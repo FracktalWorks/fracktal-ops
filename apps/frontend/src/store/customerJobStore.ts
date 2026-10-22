@@ -62,7 +62,7 @@ interface CustomerJobActions {
    * and clears stale pricing so the next Calculate uses the new rotated mesh.
    * originalFileId is accepted for logging/audit but not persisted to state.
    */
-  swapFileIdInJob: (itemId: string, newUploadedFileId: string, originalFileId: string) => void;
+  swapFileIdInJob: (itemId: string, newUploadedFileId: string, originalFileId: string, newFileUrl?: string) => void;
   clearJob: () => void;
   setCurrentJob: (job: Job | null) => void;
 
@@ -481,7 +481,7 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
         });
       },
 
-      swapFileIdInJob: (itemId, newUploadedFileId, originalFileId) => {
+      swapFileIdInJob: (itemId, newUploadedFileId, originalFileId, newFileUrl) => {
         console.info(
           `[Optimise Model] Swapping file ID on item ${itemId}: ${originalFileId} → ${newUploadedFileId}`
         );
@@ -497,7 +497,9 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
                     // file.url is what calculateRealPricing() uses as uploadedFileId.
                     // file.id synced for consistency (removeFileFromJob / updateFileInJob
                     // both match by file.id OR item.id).
-                    file: { ...item.file, id: newUploadedFileId, url: newUploadedFileId },
+                    // The rotated file's link: pricing looks files up by link.
+                    file: { ...item.file, id: newUploadedFileId, url: newFileUrl || newUploadedFileId },
+                    config: { ...item.config, fileUrl: newFileUrl || item.config.fileUrl },
                     // Clear stale pricing — the rotated mesh will produce different
                     // slicer output; the user must Confirm → Calculate to get a
                     // fresh price. Null here prevents addToCart from using the old price.

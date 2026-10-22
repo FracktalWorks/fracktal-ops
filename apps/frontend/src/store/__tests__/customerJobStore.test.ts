@@ -133,3 +133,18 @@ describe('customerJobStore', () => {
     expect(useCustomerJobStore.getState().cart.length).toBe(0);
   });
 });
+
+describe('Optimise Model: the part points at the rotated file (H1)', () => {
+  it('swaps in the new file id and its link, and clears the stale price', () => {
+    const store = useCustomerJobStore.getState();
+    store.createJob();
+    store.addFilesToJob([{ ...mockFile, id: 'item-file-1', url: 'https://h/api/files/quote/aa.stl' } as AnalyzedFile]);
+    const itemId = useCustomerJobStore.getState().currentJob!.items[0].id;
+    useCustomerJobStore.getState().swapFileIdInJob(itemId, 'new-db-id', 'item-file-1', 'https://h/api/files/quote/bb.stl?exp=1&sig=x');
+    const item = useCustomerJobStore.getState().currentJob!.items[0];
+    expect(item.file.id).toBe('new-db-id');
+    expect(item.file.url).toBe('https://h/api/files/quote/bb.stl?exp=1&sig=x');
+    expect((item.config as any).fileUrl).toBe('https://h/api/files/quote/bb.stl?exp=1&sig=x');
+    expect(item.pricing).toBeUndefined();
+  });
+});

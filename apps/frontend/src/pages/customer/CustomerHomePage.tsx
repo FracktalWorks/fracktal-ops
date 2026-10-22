@@ -1892,7 +1892,7 @@ export default function CustomerHomePage() {
                           onRetry={() => handleRetryAnalysis(item.id)}
                           isSelectedForBulk={selectedForBulk.has(item.id)}
                           onSelectForBulk={(selected) => handleToggleBulkSelect(item.id, selected)}
-                          onFileIdChange={(newId, originalId) => swapFileIdInJob(item.id, newId, originalId)}
+                          onFileIdChange={(newId, originalId, newUrl) => swapFileIdInJob(item.id, newId, originalId, newUrl)}
                         />
                         {showReviewReasons && reasons.length > 0 && (
                           <div className="mt-2 p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl text-xs">

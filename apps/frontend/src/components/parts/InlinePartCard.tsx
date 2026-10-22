@@ -191,7 +191,7 @@ export interface InlinePartCardProps {
    * the returned one so subsequent pricing calls slice the pre-rotated mesh.
    * If omitted the bake still runs but the parent won't track the new ID.
    */
-  onFileIdChange?: (newUploadedFileId: string, originalFileId: string) => void;
+  onFileIdChange?: (newUploadedFileId: string, originalFileId: string, newFileUrl: string) => void;
 }
 
 // ── Which selection step we're on ──────────────────────────────────
@@ -517,22 +517,22 @@ export function InlinePartCard({
       setBakeError('File must be uploaded to storage before it can be optimised. Click Calculate first.');
       return;
     }
-    // The backend's rotate endpoint looks up the UploadedFile by its UUID
-    // `id` field, not by URL — pass the job item `id` which IS the
-    // UploadedFile DB record id in the current store shape.
+    // The rotate endpoint identifies the file by its link. It used to take
+    // `id` here, which is this browser's own item id, never a database id --
+    // so Optimise Model always failed with 404 (H1, 2026-10-22).
     const fileId = id;
     setBakeError(null);
     setIsBakingRotation(true);
     try {
       const result = await rotateAndSaveFile({
-        uploadedFileId: fileId,
+        fileUrl: rawUrl,
         rotationXDeg: rx,
         rotationYDeg: ry,
         rotationZDeg: rz,
       });
       // Swap file ID in the parent store so future pricing calls use the
       // pre-rotated mesh.
-      onFileIdChange?.(result.uploadedFileId, fileId);
+      onFileIdChange?.(result.uploadedFileId, fileId, result.fileUrl);
       // Reset rotation to 0 — the baked mesh is already oriented correctly.
       setAppliedOrientation([0, 0, 0]);
       onConfigChange(
