@@ -1,3 +1,5 @@
+@AGENTS.md
+
 # Fracktal OPS — Project Instructions
 
 Automated 3D-printing quoting/manufacturing platform ("Fracktal Quotes") with

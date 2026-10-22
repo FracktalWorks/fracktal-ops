@@ -4,6 +4,9 @@
       "type": "stdio",
       "command": "codegraph",
       "args": ["serve", "--mcp"]
+    },
+    "agentic-harness": {
+      "command": "agentic-harness-mcp"
     }
   }
 }

@@ -1,0 +1,12 @@
+# .graphifyignore — Graphify index scoping (same syntax as .gitignore).
+# Graphify already respects .gitignore (node_modules, .venv, dist, ...).
+apps/slicer-service/resources/
+apps/slicer-service/bin/
+apps/dfm/
+apps/backend/prisma/migrations/
+apps/frontend/src/types/api-schema.d.ts
+apps/frontend/public/
+docs/research/
+*.min.js
+*.generated.*
+__pycache__/

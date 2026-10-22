@@ -1,0 +1,27 @@
+# apps/slicer-service — agent contract
+
+Owns real FDM slicing: geometry summary (`geometry.py`), printer/extruder/quality/
+material profile resolution (`profiles.py`, `materials.py`, `def_json_resolver.py`,
+`machine_classes.py`), the CuraEngine command line (`cura_command.py`, `slicer.py`)
+and parsing print time/mass/filament from its output. The backend prices from
+these numbers, so a change here changes customer prices. Load the
+`slicer-service` skill (`.claude/skills/slicer-service/SKILL.md`) before editing.
+
+## Commands (from `apps/slicer-service`)
+
+- Setup: `uv sync --frozen`
+- One suite: `uv run python -m unittest test_geometry.py` (76 tests, ~8 s)
+- All (what CI runs): `uv run python -m unittest discover -p "test_*.py"`
+- Real slicing needs the CuraEngine binary under `bin/` (see `Dockerfile`);
+  unit tests don't.
+
+## Rules
+
+- Don't edit `resources/` (vendored Cura definitions) or `bin/` (CuraEngine and
+  extracted AppImage).
+- Settings precedence is fixed: printer/extruder defs → quality profile →
+  material `<cura:setting>` → explicit caller overrides. Keep it.
+- Headless CuraEngine doesn't evaluate profile `"value"` formulas; set explicit
+  values (see `docs/FDM-COSTING-RESEARCH.md`) instead of relying on them.
+- Changing the Docker image or Cloud Run flags is a deploy change: say so in the
+  PR. `deploy.yml` ships it on merge.

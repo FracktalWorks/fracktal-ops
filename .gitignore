@@ -82,3 +82,6 @@ apps/backend/local-db/
 
 # scripts/config_snapshot.py output -- may contain staff password hashes
 *.snapshot.json
+
+# Local Graphify index (agentic-harness kit); rebuilt per clone, not committed
+graphify-out/
