@@ -213,8 +213,9 @@ export const uploadFiles = async (
 // ── Files: Rotation Bake ───────────────────────────────────────────────────
 
 export interface RotateAndSaveParams {
-  /** ID of the original UploadedFile (must be a .stl) */
-  uploadedFileId: string;
+  /** The original file's link (must be a .stl). Its key is the file's
+   *  SHA-256, so holding it is the proof of access (not a bare id). */
+  fileUrl: string;
   /** Rotation degrees — from DFM auto_orient.best_orientation */
   rotationXDeg: number;
   rotationYDeg: number;
@@ -222,8 +223,10 @@ export interface RotateAndSaveParams {
 }
 
 export interface RotateAndSaveResult {
-  /** New UploadedFile ID — use this for all subsequent /pricing/calculate calls */
+  /** New UploadedFile ID */
   uploadedFileId: string;
+  /** New file's link — use this for all subsequent /pricing/calculate calls */
+  fileUrl: string;
   /** Original file ID (unchanged in storage) */
   originalFileId: string;
   /** Display filename, e.g. "bracket_opt.stl" */

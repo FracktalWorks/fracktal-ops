@@ -30,15 +30,14 @@ Re-grounding after rotation:
 import hashlib
 import logging
 import math
-import uuid as uuid_lib
 from io import BytesIO
 from pathlib import Path
-from typing import Optional, cast
+from typing import cast
 
 import trimesh
 import numpy as np
 
-from fastapi import APIRouter, HTTPException, status, Request
+from fastapi import APIRouter, Depends, HTTPException, status, Request
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -49,6 +48,8 @@ from app.core.mesh_limits import (
     check_mesh_complexity_preload,
 )
 from app.services.storage_service import storage_service, key_from_file_url
+from app.services.file_links import StoredFileUrl
+from app.api.core.rate_limit import ComputeRateLimit
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -57,14 +58,20 @@ logger = logging.getLogger("uvicorn")
 # ── Request / Response Models ──────────────────────────────────────────────
 
 class RotateAndSaveRequest(BaseModel):
-    uploadedFileId: str
+    # The file's link (signed or not). Its key is the file's SHA-256, so
+    # holding it proves the caller was given this file -- the same rule
+    # /pricing/calculate uses. Was an UploadedFile id, which (a) let anyone
+    # with an id rotate/copy someone's model and (b) never matched: the page
+    # sent its own random item id, so Optimise Model always 404'd (H1).
+    fileUrl: StoredFileUrl
     rotationXDeg: float = Field(default=0.0, description="Rotation about X axis in degrees")
     rotationYDeg: float = Field(default=0.0, description="Rotation about Y axis in degrees")
     rotationZDeg: float = Field(default=0.0, description="Rotation about Z axis in degrees")
 
 
 class RotateAndSaveResponse(BaseModel):
-    uploadedFileId: str           # New UploadedFile record — use this for /pricing/calculate
+    uploadedFileId: str           # New UploadedFile record
+    fileUrl: str                  # New file's link — use this for /pricing/calculate
     originalFileId: str           # Original file (unchanged)
     storedFilename: str           # e.g. "bracket_opt.stl"
     appliedRotation: list[float]  # [rx, ry, rz] degrees actually applied
@@ -145,9 +152,11 @@ def _apply_rotation_and_export(content: bytes, rx: float, ry: float, rz: float) 
 
 # ── Endpoint ───────────────────────────────────────────────────────────────
 
-@router.post("/rotate-and-save", response_model=RotateAndSaveResponse)
+# CPU-heavy (mesh load + rotate + export) and writes a new file: rate-limited
+# per user / client IP like the other compute routes (H1, 2026-10-22).
+@router.post("/rotate-and-save", response_model=RotateAndSaveResponse,
+             dependencies=[Depends(ComputeRateLimit("rotate", 10))])
 async def rotate_and_save(request: Request, body: RotateAndSaveRequest):
-    logger.info(f"Rotate request received: uploadedFileId={body.uploadedFileId}, rx={body.rotationXDeg}, ry={body.rotationYDeg}, rz={body.rotationZDeg}")
 
     """
     Physically rotate an uploaded STL by the given Euler angles (Rz·Ry·Rx),
@@ -165,7 +174,6 @@ async def rotate_and_save(request: Request, body: RotateAndSaveRequest):
     - At least one of rotationXDeg/YDeg/ZDeg must be non-zero.
     - The original file is never modified; the new record is independent.
     """
-    file_id = body.uploadedFileId
     rx, ry, rz = body.rotationXDeg, body.rotationYDeg, body.rotationZDeg
 
     # Guard: reject a zero-rotation bake.
@@ -176,18 +184,13 @@ async def rotate_and_save(request: Request, body: RotateAndSaveRequest):
             "A zero rotation would produce an identical copy of the original file.",
         )
 
-    # ── 1. Resolve the original UploadedFile ──────────────────────────────
-    try:
-        uuid_lib.UUID(file_id)
-    except ValueError:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            f"uploadedFileId must be a valid UUID, got: {file_id}",
-        )
-
-    uploaded_file = await db.uploadedfile.find_unique(where={"id": file_id})
+    # ── 1. Resolve the original UploadedFile by its link ───────────────────
+    if not body.fileUrl or "/api/files/" not in body.fileUrl:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "fileUrl must be a link to an uploaded file.")
+    uploaded_file = await db.uploadedfile.find_first(where={"fileUrl": body.fileUrl})
     if not uploaded_file:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"File {file_id} not found.")
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found.")
+    file_id = uploaded_file.id
 
     if not uploaded_file.fileType or uploaded_file.fileType.lower() != ".stl":
         raise HTTPException(
@@ -206,10 +209,8 @@ async def rotate_and_save(request: Request, body: RotateAndSaveRequest):
     if content is None:
         if dl_status == 404:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Original file not found in storage.")
-        raise HTTPException(
-            status.HTTP_500_INTERNAL_SERVER_ERROR,
-            f"Failed to download original file: {dl_err}",
-        )
+        logger.error(f"Rotate: could not read {original_filename}: {dl_err}")
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Could not read the original file. Please try again.")
     logger.info(f"Downloaded original file {original_filename}, size {len(content)} bytes")
     # ── 3. Rotate + re-ground (CPU-bound, offloaded to thread pool) ───────
     try:
@@ -223,7 +224,7 @@ async def rotate_and_save(request: Request, body: RotateAndSaveRequest):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e))
     except RuntimeError as e:
         logger.error(f"Rotation bake failed for {file_id}: {e}")
-        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, str(e))
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Rotating the model failed. Please try again.")
 
     # ── 4. Derive optimised filename: {stem}_opt.stl ──────────────────────
     original_name = uploaded_file.originalName or original_filename
@@ -240,10 +241,8 @@ async def rotate_and_save(request: Request, body: RotateAndSaveRequest):
         "application/octet-stream",
     )
     if not success or not new_stored_name:
-        raise HTTPException(
-            status.HTTP_500_INTERNAL_SERVER_ERROR,
-            f"Failed to store rotated file: {err_msg}",
-        )
+        logger.error(f"Rotate: failed to store rotated file: {err_msg}")
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Could not save the rotated model. Please try again.")
 
     # ── 6. Build proxy URL (same pattern as upload.py) ────────────────────
     proxy_url = str(request.url_for("get_file", filename=new_stored_name))
@@ -272,10 +271,7 @@ async def rotate_and_save(request: Request, body: RotateAndSaveRequest):
         )
     except Exception as e:
         logger.error(f"Failed to create UploadedFile record for rotated mesh: {e}")
-        raise HTTPException(
-            status.HTTP_500_INTERNAL_SERVER_ERROR,
-            f"Rotation applied but failed to save file record: {e}",
-        )
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Could not save the rotated model. Please try again.")
 
     logger.info(
         f"Rotation bake: {file_id} → {new_record.id} "
@@ -284,6 +280,7 @@ async def rotate_and_save(request: Request, body: RotateAndSaveRequest):
 
     return RotateAndSaveResponse(
         uploadedFileId=new_record.id,
+        fileUrl=proxy_url,
         originalFileId=file_id,
         storedFilename=opt_display_name,
         appliedRotation=[rx, ry, rz],

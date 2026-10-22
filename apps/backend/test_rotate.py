@@ -115,58 +115,76 @@ class TestApplyRotationAndExport(unittest.TestCase):
             _apply_rotation_and_export(b"not a real stl file", 10.0, 0.0, 0.0)
 
 
+async def _no_rate_limit(self, request):
+    return None
+
+
 class TestRotateAndSaveEndpoint(unittest.IsolatedAsyncioTestCase):
     """POST /api/files/rotate-and-save -- HTTP-level, db/storage mocked."""
 
     async def asyncSetUp(self):
+        # Endpoint behaviour, not the limiter (covered below): many calls here.
+        limiter = patch("app.api.core.rate_limit.ComputeRateLimit.__call__", new=_no_rate_limit)
+        limiter.start()
+        self.addCleanup(limiter.stop)
         self.transport = ASGITransport(app=app)
         self.base_url = "http://testserver"
         self.file_id = str(uuid.uuid4())
+        # The file's link -- its key is the content hash (H1: no bare ids).
+        self.file_url = "http://testserver/api/files/quote/" + "cd" * 32 + ".stl"
 
     def _uploaded_file(self, file_type=".stl"):
         return MagicMock(
             id=self.file_id,
             fileType=file_type,
-            fileUrl=f"http://testserver/files/{self.file_id}.stl",
+            fileUrl=self.file_url,
             originalName="bracket.stl",
         )
 
     async def test_rejects_zero_rotation(self):
         async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
             res = await client.post("/api/files/rotate-and-save", json={
-                "uploadedFileId": self.file_id,
+                "fileUrl": self.file_url,
                 "rotationXDeg": 0.0, "rotationYDeg": 0.0, "rotationZDeg": 0.0,
             })
         self.assertEqual(res.status_code, 400)
         self.assertIn("non-zero", res.json()["detail"])
 
-    async def test_rejects_invalid_uuid(self):
+    async def test_rejects_a_link_that_is_not_an_uploaded_file(self):
         async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
             res = await client.post("/api/files/rotate-and-save", json={
-                "uploadedFileId": "not-a-uuid",
+                "fileUrl": "https://evil.example/model.stl",
                 "rotationXDeg": 45.0,
             })
         self.assertEqual(res.status_code, 400)
-        self.assertIn("valid UUID", res.json()["detail"])
+
+    async def test_a_bare_file_id_is_no_longer_accepted(self):
+        # H1: an UploadedFile id alone (they appear in other responses) must
+        # not be enough to rotate and copy someone's model.
+        async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+            res = await client.post("/api/files/rotate-and-save", json={
+                "uploadedFileId": self.file_id, "rotationXDeg": 45.0,
+            })
+        self.assertEqual(res.status_code, 422)
 
     async def test_404_when_file_not_found(self):
         with patch("app.api.routes.rotate.db") as mock_db:
-            mock_db.uploadedfile.find_unique = AsyncMock(return_value=None)
+            mock_db.uploadedfile.find_first = AsyncMock(return_value=None)
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
                 res = await client.post("/api/files/rotate-and-save", json={
-                    "uploadedFileId": self.file_id,
+                    "fileUrl": self.file_url,
                     "rotationXDeg": 45.0,
                 })
         self.assertEqual(res.status_code, 404)
 
     async def test_422_for_non_stl_file(self):
         with patch("app.api.routes.rotate.db") as mock_db:
-            mock_db.uploadedfile.find_unique = AsyncMock(
+            mock_db.uploadedfile.find_first = AsyncMock(
                 return_value=self._uploaded_file(file_type=".step")
             )
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
                 res = await client.post("/api/files/rotate-and-save", json={
-                    "uploadedFileId": self.file_id,
+                    "fileUrl": self.file_url,
                     "rotationXDeg": 45.0,
                 })
         self.assertEqual(res.status_code, 422)
@@ -178,20 +196,23 @@ class TestRotateAndSaveEndpoint(unittest.IsolatedAsyncioTestCase):
         with patch("app.api.routes.rotate.db") as mock_db, \
              patch("app.api.routes.rotate.storage_service") as mock_storage:
 
-            mock_db.uploadedfile.find_unique = AsyncMock(return_value=self._uploaded_file())
+            mock_db.uploadedfile.find_first = AsyncMock(return_value=self._uploaded_file())
             mock_db.uploadedfile.create = AsyncMock(return_value=new_record)
             mock_storage.get_file_content.return_value = (content, None, 200)
             mock_storage.store_deduped.return_value = (True, "quote/" + "ab" * 32 + ".stl", None)
 
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
                 res = await client.post("/api/files/rotate-and-save", json={
-                    "uploadedFileId": self.file_id,
+                    "fileUrl": self.file_url,
                     "rotationXDeg": 30.0, "rotationYDeg": 0.0, "rotationZDeg": 90.0,
                 })
 
         self.assertEqual(res.status_code, 200)
         body = res.json()
         self.assertEqual(body["uploadedFileId"], "new-file-id-1")
+        # The new file's link, so pricing uses the rotated model.
+        self.assertIn("/api/files/quote/", body["fileUrl"])
+        self.assertEqual(mock_db.uploadedfile.find_first.call_args.kwargs["where"], {"fileUrl": self.file_url})
         self.assertEqual(body["originalFileId"], self.file_id)
         self.assertEqual(body["storedFilename"], "bracket_opt.stl")
         self.assertEqual(body["appliedRotation"], [30.0, 0.0, 90.0])
@@ -210,34 +231,35 @@ class TestRotateAndSaveEndpoint(unittest.IsolatedAsyncioTestCase):
         with patch("app.api.routes.rotate.db") as mock_db, \
              patch("app.api.routes.rotate.storage_service") as mock_storage:
 
-            mock_db.uploadedfile.find_unique = AsyncMock(return_value=self._uploaded_file())
+            mock_db.uploadedfile.find_first = AsyncMock(return_value=self._uploaded_file())
             mock_storage.get_file_content.return_value = (content, None, 200)
             mock_storage.store_deduped.return_value = (False, None, "disk full")
 
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
                 res = await client.post("/api/files/rotate-and-save", json={
-                    "uploadedFileId": self.file_id,
+                    "fileUrl": self.file_url,
                     "rotationXDeg": 45.0,
                 })
 
         self.assertEqual(res.status_code, 500)
-        self.assertIn("disk full", res.json()["detail"])
+        # Logged, never sent to the caller (H2).
+        self.assertNotIn("disk full", res.json()["detail"])
 
     async def test_provider_error_reading_original_is_500_with_old_message_but_missing_is_404(self):
         """Legacy-path status semantics: a provider outage must not look like a
         missing file (500 + the old "Failed to download original file: ..."
         message), while a genuinely missing file is a 404."""
         for result, expected_status, expected_text in (
-            ((None, "connection reset by peer", 500), 500, "Failed to download original file: connection reset by peer"),
+            ((None, "connection reset by peer", 500), 500, "Could not read the original file"),
             ((None, "File not found in storage.", 404), 404, "not found"),
         ):
             with patch("app.api.routes.rotate.db") as mock_db, \
                  patch("app.api.routes.rotate.storage_service") as mock_storage:
-                mock_db.uploadedfile.find_unique = AsyncMock(return_value=self._uploaded_file())
+                mock_db.uploadedfile.find_first = AsyncMock(return_value=self._uploaded_file())
                 mock_storage.get_file_content.return_value = result
                 async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
                     res = await client.post("/api/files/rotate-and-save", json={
-                        "uploadedFileId": self.file_id, "rotationXDeg": 45.0,
+                        "fileUrl": self.file_url, "rotationXDeg": 45.0,
                     })
             self.assertEqual(res.status_code, expected_status)
             self.assertIn(expected_text, res.json()["detail"])
@@ -246,12 +268,12 @@ class TestRotateAndSaveEndpoint(unittest.IsolatedAsyncioTestCase):
         with patch("app.api.routes.rotate.db") as mock_db, \
              patch("app.api.routes.rotate.storage_service") as mock_storage:
 
-            mock_db.uploadedfile.find_unique = AsyncMock(return_value=self._uploaded_file())
+            mock_db.uploadedfile.find_first = AsyncMock(return_value=self._uploaded_file())
             mock_storage.get_file_content.return_value = (b"garbage, not an stl", None, 200)
 
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
                 res = await client.post("/api/files/rotate-and-save", json={
-                    "uploadedFileId": self.file_id,
+                    "fileUrl": self.file_url,
                     "rotationXDeg": 45.0,
                 })
 
@@ -267,12 +289,12 @@ class TestRotateAndSaveEndpoint(unittest.IsolatedAsyncioTestCase):
              patch("app.api.routes.rotate.storage_service") as mock_storage, \
              patch("trimesh.load") as mock_trimesh_load:
 
-            mock_db.uploadedfile.find_unique = AsyncMock(return_value=self._uploaded_file())
+            mock_db.uploadedfile.find_first = AsyncMock(return_value=self._uploaded_file())
             mock_storage.get_file_content.return_value = (oversized_content, None, 200)
 
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
                 res = await client.post("/api/files/rotate-and-save", json={
-                    "uploadedFileId": self.file_id,
+                    "fileUrl": self.file_url,
                     "rotationXDeg": 45.0,
                 })
 
@@ -307,3 +329,11 @@ class TestMeshLimitsCore(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRotateIsRateLimited(unittest.TestCase):
+    def test_rotate_and_save_carries_the_compute_rate_limit(self):
+        from app.api.core.rate_limit import ComputeRateLimit
+        route = next(r for r in app.routes if getattr(r, "path", "") == "/api/files/rotate-and-save")
+        limits = [d.call for d in route.dependant.dependencies if isinstance(d.call, ComputeRateLimit)]
+        self.assertEqual([(l.route_type, l.fallback_budget) for l in limits], [("rotate", 10)])
