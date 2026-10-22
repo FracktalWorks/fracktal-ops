@@ -5,6 +5,7 @@ from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role
 from app.api.routes.engine_shared import write_audit
 from app.services import reference_cache
+from app.api.core.errors import server_error
 
 router = APIRouter()
 
@@ -22,11 +23,8 @@ async def get_precision_options_public():
     try:
         precision_levels = sorted(await reference_cache.get_active_precision_options(), key=lambda o: o.layerHeightMm)
         return {"precisionLevels": precision_levels}
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch precision levels: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to fetch precision levels")
 
 
 # ──────────────────────────────────────────────
@@ -65,11 +63,8 @@ async def get_precision_levels():
             order={"layerHeightMm": "asc"},
         )
         return {"precisionLevels": precision_levels}
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch precision levels: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to fetch precision levels")
 
 
 # ──────────────────────────────────────────────
@@ -112,10 +107,7 @@ async def create_precision_level(body: PrecisionCreate, current_user: dict = Dep
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"A precision level with the name '{body.name}' already exists.",
             )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create precision level: {str(e)}",
-        )
+        raise server_error(500, "Failed to create precision level")
 
 
 # ──────────────────────────────────────────────
@@ -186,10 +178,7 @@ async def update_precision_level(precision_id: str, body: PrecisionUpdate, curre
                 status_code=status.HTTP_409_CONFLICT,
                 detail="A precision level with this name already exists.",
             )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to update precision level: {str(e)}",
-        )
+        raise server_error(500, "Failed to update precision level")
 
 
 # ──────────────────────────────────────────────
@@ -215,8 +204,5 @@ async def delete_precision_level(precision_id: str, current_user: dict = Depends
         return {"message": f"Precision level '{existing.label}' deleted successfully."}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to delete precision level: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to delete precision level")

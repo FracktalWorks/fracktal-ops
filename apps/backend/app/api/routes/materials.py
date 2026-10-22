@@ -11,6 +11,7 @@ from app.api.routes.engine_shared import write_audit
 from app.services import reference_cache
 from prisma.enums import ProcessFamily
 from prisma.types import MaterialWhereInput
+from app.api.core.errors import server_error
 
 router = APIRouter()
 
@@ -63,11 +64,8 @@ async def get_materials_public(current_user: Optional[dict] = Depends(get_curren
                     if hasattr(mat, field):
                         setattr(mat, field, None)
         return {"materials": materials}
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch materials: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to fetch materials")
 
 
 # ──────────────────────────────────────────────
@@ -125,11 +123,8 @@ async def get_materials():
             if hasattr(mat, 'colors') and isinstance(mat.colors, str):
                 mat.colors = json.loads(mat.colors)
         return {"materials": materials}
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch materials: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to fetch materials")
 
 
 # ──────────────────────────────────────────────
@@ -178,10 +173,7 @@ async def create_material(body: MaterialCreate, current_user: dict = Depends(req
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"A material with the name '{body.name}' already exists.",
             )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create material: {str(e)}",
-        )
+        raise server_error(500, "Failed to create material")
 
 
 # ──────────────────────────────────────────────
@@ -239,10 +231,7 @@ async def update_material(material_id: str, body: MaterialUpdate, current_user: 
                 status_code=status.HTTP_409_CONFLICT,
                 detail="A material with this name already exists.",
             )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to update material: {str(e)}",
-        )
+        raise server_error(500, "Failed to update material")
 
 
 # ──────────────────────────────────────────────
@@ -278,8 +267,5 @@ async def delete_material(material_id: str, current_user: dict = Depends(require
         return {"message": f"Material '{existing.name}' deleted successfully."}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to delete material: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to delete material")

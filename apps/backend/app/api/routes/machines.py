@@ -6,6 +6,7 @@ from app.api.routes.auth import require_role
 from app.api.routes.engine_shared import write_audit
 from app.services import reference_cache
 from prisma.enums import ProcessFamily
+from app.api.core.errors import server_error
 
 router = APIRouter()
 
@@ -94,11 +95,8 @@ async def get_machines():
             include={"process": True},
         )
         return {"machines": machines}
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch machines: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to fetch machines")
 
 
 # ──────────────────────────────────────────────
@@ -135,11 +133,8 @@ async def create_machine(body: MachineCreate, current_user: dict = Depends(requi
         return {"message": "Machine created successfully", "machine": machine}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create machine: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to create machine")
 
 
 # ──────────────────────────────────────────────
@@ -183,11 +178,8 @@ async def update_machine(machine_id: str, body: MachineUpdate, current_user: dic
         return {"message": "Machine updated successfully", "machine": machine}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to update machine: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to update machine")
 
 
 # ──────────────────────────────────────────────
@@ -213,8 +205,5 @@ async def delete_machine(machine_id: str, current_user: dict = Depends(require_r
         return {"message": f"Machine '{existing.name}' deleted successfully."}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to delete machine: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to delete machine")

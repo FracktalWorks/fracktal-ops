@@ -25,6 +25,7 @@ from prisma.enums import QuoteStatus
 import json
 from app.services.workflow_service import validate_quote_transition
 from app.services.quote_rejection import validate_rejection, record_rejection
+from app.api.core.errors import server_error
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -546,10 +547,7 @@ async def list_quote_line_items(
 
     except Exception as e:
         logger.error(f"Failed to fetch quote line items: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch quote line items: {str(e)}",
-        )
+        raise server_error(500, "Failed to fetch quote line items")
 
 # ──────────────────────────────────────────────────────────────────────────────
 # GET /api/quotes/{item_id}

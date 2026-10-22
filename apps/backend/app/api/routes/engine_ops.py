@@ -15,6 +15,7 @@ from app.api.core.db import db
 from app.api.routes.auth import require_role
 from app.services import config as engine_config
 from app.services.pricing_engine import calculate_price
+from app.api.core.errors import server_error
 
 router = APIRouter(dependencies=[Depends(require_role(["internal", "admin"]))])
 
@@ -148,11 +149,8 @@ async def backtest_price(body: BacktestRequest):
             "breakdown": price_data["break_down"],
             "processBreakdown": price_data.get("processBreakdown")
         }
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to backtest price: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to backtest price")
 
 
 # ── Slice Cache Telemetry ─────────────────────────────────────────────────────
@@ -202,8 +200,5 @@ async def get_slice_cache_metrics():
             "hitRatePercent": round(hit_rate, 2),
             "topEntries": top_entries
         }
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch slice cache metrics: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to fetch slice cache metrics")

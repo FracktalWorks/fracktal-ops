@@ -13,6 +13,7 @@ from prisma import Json, types
 from app.services.circuit_breaker import SLICER_SERVICE_BREAKER, CircuitOpenError
 from app.api.core.request_context import outbound_request_id_header
 from app.api.core.gcp_auth import get_cloud_run_identity_token
+from app.api.core.errors import server_error
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -167,14 +168,14 @@ async def analyze_slicer(
             SLICER_SERVICE_BREAKER.record_success()
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
         # A genuine transport-level failure (connection refused, DNS,
         # timeout) — not the resp.status_code != 200 branch above, which
         # already records its own failure/success and raises its own
         # HTTPException before this except block would ever see it.
         SLICER_SERVICE_BREAKER.record_failure()
         logger.exception("Failed to connect to slicer-service")
-        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Could not connect to slicer: {str(e)}")
+        raise server_error(500, "Could not connect to slicer")
         
     # Save to cache. slicer_result is the raw AnalyzeResponse from
     # slicer-service — {"geometry": {...}, "slicer": {...}} — NOT a flat

@@ -68,6 +68,7 @@ from fastapi import HTTPException, status
 from pinelabs import Amount, AsyncPinelabsApi
 
 from .base import PaymentIntent, PaymentProvider, WebhookOutcome
+from app.api.core.errors import server_error
 
 # pinelabs/environment.py's own PinelabsApiEnvironment enum only defines
 # PRODUCTION -- UAT isn't a named environment in the SDK itself, so it's
@@ -169,8 +170,8 @@ class PineLabsProvider(PaymentProvider):
                 order_amount=Amount(value=amount_paise, currency="INR"),
                 callback_url=callback_url,
             )
-        except Exception as e:
-            raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Pine Labs order creation failed: {e}")
+        except Exception:
+            raise server_error(502, "Pine Labs order creation failed")
 
         if not link.order_id or not link.redirect_url:
             raise HTTPException(

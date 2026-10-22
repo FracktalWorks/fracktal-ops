@@ -30,6 +30,7 @@ from prisma.enums import ProcessFamily, AnalysisStatus
 from prisma.types import QuoteLineItemCreateInput
 from typing import Any, Literal, Optional, cast
 from app.api.routes.auth import get_current_user_optional
+from app.api.core.errors import server_error
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -789,10 +790,11 @@ async def calculate_price_endpoint(
                 error_msg = "Slicer service is unreachable (Connection Refused). Is it running on the correct port?"
                 status_code = status.HTTP_503_SERVICE_UNAVAILABLE
             else:
-                error_msg = f"Slicer service error: {repr(e)}"
+                # The detail (repr(e)) goes to the log only, never the customer (H2).
+                error_msg = "The slicer is unavailable. Please try again in a moment."
                 status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
 
-            logger.exception(f"Slicer service error for {uploaded_file.originalName}: {error_msg}")
+            logger.exception(f"Slicer service error for {uploaded_file.originalName}: {e!r}")
             raise HTTPException(status_code, error_msg)
 
     async def _run_dfm() -> "tuple[Optional[dict], Optional[str], Optional[str]]":
@@ -1039,11 +1041,8 @@ async def calculate_price_endpoint(
 
     try:
         price_data = calculate_price(payload)
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to calculate price: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to calculate price")
 
     from datetime import datetime, timedelta
     from prisma import Json

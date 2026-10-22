@@ -36,6 +36,7 @@ from app.services.file_names import resolve_file_names
 from pydantic import BaseModel, EmailStr, Field
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user_optional, get_current_user
+from app.api.core.errors import server_error
 
 router = APIRouter()
 
@@ -267,13 +268,10 @@ async def confirm_order(
 
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
         import traceback
         traceback.print_exc()
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to confirm order: {str(e)}",
-        )
+        raise server_error(500, "Failed to confirm order")
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -751,13 +749,10 @@ async def place_order(
 
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception:
         import traceback
         traceback.print_exc()
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to place order: {str(e)}",
-        )
+        raise server_error(500, "Failed to place order")
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -785,11 +780,8 @@ async def list_customers(
         )
         total = await db.customer.count(where=where if where else None)
         return {"customers": customers, "total": total}
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch customers: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to fetch customers")
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -946,10 +938,7 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
         return {"quotes": quotes_out}
     except Exception as e:
         logger.error(f"Failed to fetch customer quotes: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch quotes: {str(e)}",
-        )
+        raise server_error(500, "Failed to fetch quotes")
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -981,11 +970,8 @@ async def get_customer(customer_id: str):
         return c_dict
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch customer: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to fetch customer")
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1098,10 +1084,7 @@ async def list_orders(
         return {"orders": orders_dicts, "total": total}
     except Exception as e:
         logger.error(f"Failed to fetch orders: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch orders: {str(e)}",
-        )
+        raise server_error(500, "Failed to fetch orders")
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1196,11 +1179,8 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
         return o_dict
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch order: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to fetch order")
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1286,11 +1266,8 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
         
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to remove item: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to remove item")
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1395,11 +1372,8 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
         return {"message": f"Order status updated to '{body.status}'", "order": order}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to update order status: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to update order status")
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1543,8 +1517,8 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
             from_name=sender_name,
             reply_to=sender_email,
         )
-    except Exception as e:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Failed to send the production handoff email: {e}")
+    except Exception:
+        raise server_error(502, "Failed to send the production handoff email")
 
     update_data: typing.Dict[str, typing.Any] = {"sentToProductionAt": datetime.utcnow()}
     # "paid" included alongside "placed"/"confirmed" -- a card/UPI order's
@@ -1608,11 +1582,8 @@ async def update_order_item_actuals(
         return {"message": "Order item actuals captured successfully", "item": updated_item}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to capture order item actuals: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to capture order item actuals")
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1702,8 +1673,5 @@ async def get_calibration_report():
             report.append(data)
             
         return {"report": report}
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to generate calibration report: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to generate calibration report")

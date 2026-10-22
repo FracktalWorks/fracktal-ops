@@ -6,6 +6,7 @@ from app.api.routes.auth import require_role
 from app.api.routes.engine_shared import write_audit
 from app.services import reference_cache
 from prisma.enums import ProcessFamily
+from app.api.core.errors import server_error
 
 router = APIRouter()
 
@@ -49,11 +50,8 @@ async def get_processes():
             order={"createdAt": "desc"},
         )
         return {"processes": processes}
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch processes: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to fetch processes")
 
 
 # ──────────────────────────────────────────────
@@ -84,10 +82,7 @@ async def create_process(body: ProcessCreate, current_user: dict = Depends(requi
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"A process with the name '{body.name}' already exists.",
             )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create process: {str(e)}",
-        )
+        raise server_error(500, "Failed to create process")
 
 
 # ──────────────────────────────────────────────
@@ -132,10 +127,7 @@ async def update_process(process_id: str, body: ProcessUpdate, current_user: dic
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"A process with this name already exists.",
             )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to update process: {str(e)}",
-        )
+        raise server_error(500, "Failed to update process")
 
 
 # ──────────────────────────────────────────────
@@ -161,8 +153,5 @@ async def delete_process(process_id: str, current_user: dict = Depends(require_r
         return {"message": f"Process '{existing.name}' deleted successfully."}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to delete process: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to delete process")

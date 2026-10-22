@@ -5,6 +5,7 @@ from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role
 from app.api.routes.engine_shared import write_audit
 from app.services import reference_cache
+from app.api.core.errors import server_error
 
 router = APIRouter()
 
@@ -22,11 +23,8 @@ async def get_infill_options_public():
     try:
         infill_options = sorted(await reference_cache.get_active_infill_options(), key=lambda o: o.percent)
         return {"infillOptions": infill_options}
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch infill options: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to fetch infill options")
 
 
 # ──────────────────────────────────────────────
@@ -63,11 +61,8 @@ async def get_infill_options():
             order={"percent": "asc"},
         )
         return {"infillOptions": infill_options}
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to fetch infill options: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to fetch infill options")
 
 
 # ──────────────────────────────────────────────
@@ -105,10 +100,7 @@ async def create_infill_option(body: InfillCreate, current_user: dict = Depends(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"An infill option with the label '{body.label}' already exists.",
             )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create infill option: {str(e)}",
-        )
+        raise server_error(500, "Failed to create infill option")
 
 
 # ──────────────────────────────────────────────
@@ -161,10 +153,7 @@ async def update_infill_option(infill_id: str, body: InfillUpdate, current_user:
                 status_code=status.HTTP_409_CONFLICT,
                 detail="An infill option with this label already exists.",
             )
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to update infill option: {str(e)}",
-        )
+        raise server_error(500, "Failed to update infill option")
 
 
 # ──────────────────────────────────────────────
@@ -190,8 +179,5 @@ async def delete_infill_option(infill_id: str, current_user: dict = Depends(requ
         return {"message": f"Infill option '{existing.label}' deleted successfully."}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to delete infill option: {str(e)}",
-        )
+    except Exception:
+        raise server_error(500, "Failed to delete infill option")
