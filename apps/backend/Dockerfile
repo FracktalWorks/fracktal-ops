@@ -35,4 +35,12 @@ EXPOSE 8001
 # silently stored with an http:// URL, which browsers then block as mixed
 # content on the https:// frontend. Found live the same day via a real
 # customer checkout console error.
-CMD uv run uvicorn main:app --host 0.0.0.0 --port ${PORT:-8001} --proxy-headers --forwarded-allow-ips='*'
+#
+# Trusted range is Cloud Run's proxy (169.254.0.0/16), NOT '*' (2026-10-22):
+# with '*' uvicorn takes the LEFTMOST X-Forwarded-For entry, which the caller
+# sets -- a request sending "X-Forwarded-For: 203.0.113.77" was logged and
+# rate-limited as 203.0.113.77, so the login, compute and resume-link limits
+# could be bypassed with one header. With only the proxy trusted, uvicorn
+# takes the last non-proxy entry: the real client, appended by Google's front
+# end. X-Forwarded-Proto (https) still comes from that trusted proxy.
+CMD uv run uvicorn main:app --host 0.0.0.0 --port ${PORT:-8001} --proxy-headers --forwarded-allow-ips=169.254.0.0/16
