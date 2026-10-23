@@ -60,7 +60,7 @@ async def _get_cached(key: str, loader: Callable[[], Awaitable[Any]]) -> Any:
 
 
 async def get_active_materials() -> list:
-    return await _get_cached("materials", lambda: db.material.find_many(where={"isActive": True}))
+    return await _get_cached("materials", lambda: db.material.find_many(where={"isActive": True}, order={"name": "asc"}))
 
 
 async def get_available_machines() -> list:

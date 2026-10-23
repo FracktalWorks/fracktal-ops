@@ -132,7 +132,7 @@ export function DashboardLayout() {
               <div className="h-2 w-2 rounded-full bg-primary" />
               <span className="capitalize">{role || 'Staff'} Mode</span>
             </div>
-            <p className="font-mono text-[11px] font-semibold text-muted-foreground mt-1">© 2026 Fracktal Works</p>
+            <p className="font-mono text-[11px] font-semibold text-muted-foreground mt-1">© {new Date().getFullYear()} Fracktal Works</p>
           </div>
         )}
       </div>

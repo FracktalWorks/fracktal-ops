@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import { PageHeader } from '@/components/shared/PageHeader';
 import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 import { PROCESS_FAMILIES, processFamilyLabel } from '@/config/processFamilies';
+import { tidyColors } from '@/lib/materialColors';
 
 type Tab = 'fracktal' | 'generic';
 
@@ -35,7 +36,8 @@ function MaterialModal({ mode, initial, onSave, onClose }: MaterialModalProps) {
   const [machineCostPerHour, setMachineCostPerHour] = useState(initial?.machineCostPerHour?.toString() ?? '');
 
   const handleSave = () => {
-    const colorList = colors.split(',').map((c) => c.trim()).filter(Boolean);
+    // "white, White " is one colour (production had ['white', 'Black', 'Grey']).
+    const colorList = tidyColors(colors.split(','));
     onSave({
       name,
       colors: colorList,
@@ -70,6 +72,9 @@ function MaterialModal({ mode, initial, onSave, onClose }: MaterialModalProps) {
           </div>
           <div>
             <label className="text-sm font-medium text-foreground">Colors (comma separated)</label>
+            <p className="text-xs text-muted-foreground">
+              The colours customers can choose for this material. Leave empty to offer the standard list. Colour doesn't change the price.
+            </p>
             <input
               type="text"
               value={colors}
@@ -207,6 +212,7 @@ function MaterialsTable({ materials, onEdit, onDelete, emptyLabel }: MaterialsTa
       header: 'Colors',
       render: (m) => (
         <div className="flex flex-wrap gap-1">
+          {m.colors.length === 0 && <span className="text-xs text-muted-foreground">Standard list</span>}
           {m.colors.slice(0, 4).map((color) => (
             <span key={color} className="px-2 py-0.5 rounded bg-muted text-xs text-muted-foreground">
               {color}

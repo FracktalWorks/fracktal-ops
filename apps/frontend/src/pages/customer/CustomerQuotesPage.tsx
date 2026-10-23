@@ -92,17 +92,19 @@ export default function CustomerQuotesPage() {
         </p>
       </div>
 
-      {/* Disclaimer Banner */}
-      <div className="flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
-        <Info className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
-        <div>
-          <p className="text-sm font-medium text-amber-500">Review required</p>
-          <p className="text-xs text-amber-500/80 mt-0.5">
-            A quote below needs your approval before it becomes an order. Approving one creates
-            an order and takes you to payment; rejecting one closes it out.
-          </p>
+      {/* Only when a quote actually waits on the customer (it showed over "0 awaiting"). */}
+      {pendingCount > 0 && (
+        <div className="flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
+          <Info className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
+          <div>
+            <p className="text-sm font-medium text-amber-500">Review required</p>
+            <p className="text-xs text-amber-500/80 mt-0.5">
+              A quote below needs your approval before it becomes an order. Approving one creates
+              an order and takes you to payment; rejecting one closes it out.
+            </p>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Stats */}
       <div className="grid gap-4 sm:grid-cols-3">

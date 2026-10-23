@@ -215,6 +215,8 @@ export default function InternalOrderDetail() {
     setIsApproveOpen(true);
   };
   const existingStaffQuotes = order?.quoteLineItems?.filter((q) => q.statusActorId).length || 0;
+  // Same rule as each item's "Needs a quote" label below.
+  const unpricedItems = (order?.items ?? []).filter((item) => !item.quoteLine && !(item.totalPrice > 0));
 
   if (loading) {
     return (
@@ -480,7 +482,7 @@ export default function InternalOrderDetail() {
                   // orders saved before names were snapshotted have none).
                   const fileName = item.fileName || item.jobItem?.file?.originalName || `Part ${index + 1}`;
                   const verdict = item.quoteLine?.dfmVerdict || null;
-                  const needsQuote = !item.quoteLine && !(item.totalPrice > 0);
+                  const needsQuote = unpricedItems.includes(item);
                   const material = item.materialName || item.jobItem?.material?.name;
                   const color    = item.color || item.jobItem?.color;
                   const process   = item.processName || item.jobItem?.processName || 'FDM';
@@ -608,6 +610,16 @@ export default function InternalOrderDetail() {
           {/* Order Summary */}
           <div className="card-industrial p-5 space-y-4">
             <h2 className="font-semibold text-foreground">Order Summary</h2>
+            {/* A part that couldn't be priced isn't in these sums: say so, or
+                the total reads as the whole order (found 2026-10-23,
+                FW-1A139B59292: 4 parts, total of 3). */}
+            {unpricedItems.length > 0 && (
+              <p className="text-xs text-amber-600 dark:text-amber-400" data-testid="unpriced-parts-note">
+                {order.items.length - unpricedItems.length} of {order.items.length} parts priced.{' '}
+                {unpricedItems.map((i) => i.fileName || 'A part').join(', ')}{' '}
+                {unpricedItems.length === 1 ? 'needs' : 'need'} a price in the quote and {unpricedItems.length === 1 ? 'is' : 'are'} not in the total below.
+              </p>
+            )}
             <div className="space-y-3 text-sm">
               <div className="flex justify-between">
                 <span className="text-muted-foreground">Subtotal</span>
@@ -624,7 +636,7 @@ export default function InternalOrderDetail() {
                 </div>
               )}
               <div className="flex justify-between pt-3 border-t border-border">
-                <span className="font-semibold text-foreground">Total</span>
+                <span className="font-semibold text-foreground">{unpricedItems.length > 0 ? 'Total so far' : 'Total'}</span>
                 <span className="font-mono font-bold text-xl text-foreground">
                   ₹{order.totalAmount.toLocaleString()}
                 </span>

@@ -110,6 +110,9 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
     await expect(page).toHaveURL(new RegExp(`/dashboard/orders/${ORDER_ID}$`));
     await expect(page.getByText('Customer asked: Can this be nylon?; DFM consult (score 61)')).toBeVisible();
     await expect(page.getByTestId('dfm-findings-i1')).toContainText('thinnest 0.60 mm, limit 0.80 mm');
+    // The part that couldn't be priced isn't in the total, and the summary says so.
+    await expect(page.getByTestId('unpriced-parts-note')).toContainText('1 of 2 parts priced. croc.stl needs a price');
+    await expect(page.getByText('Total so far')).toBeVisible();
     await expect(page.getByText('Needs a quote')).toBeVisible();
     // Not before the customer has accepted and paid (#433).
     await expect(page.getByTestId('quote-loop-note')).toBeVisible();

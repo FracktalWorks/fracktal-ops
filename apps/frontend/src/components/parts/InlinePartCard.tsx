@@ -51,6 +51,8 @@ import {
   getRecommendedProcesses,
 } from '@/lib/applicationMapping';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
+import { defaultMaterial } from '@/lib/defaultMaterial';
+import { materialColors } from '@/lib/materialColors';
 import {
   PROCESS_DEFINITIONS,
   type ProcessId,
@@ -81,7 +83,7 @@ export interface InlinePartCardProps {
   // Configuration
   materialId: string;
   materialName: string;
-  materials: Array<{ id: string; name: string; pricePerGram: number; density?: number; slicerMaterialKey?: string; family?: string }>;
+  materials: Array<{ id: string; name: string; pricePerGram: number; density?: number; slicerMaterialKey?: string; family?: string; colors?: string[] | null }>;
   color: string;
   colors: string[];
   infillPercent: number;
@@ -686,9 +688,14 @@ export function InlinePartCard({
   // selected, no name-matching or fallback step exists anymore.
   const processMaterials = useMemo(() => materials
     .filter((m) => (m.family ?? 'fdm').toLowerCase() === (selectedProcessId ?? '').toLowerCase())
-    .map((m) => ({ id: m.id, name: m.name, density: m.density ?? 1.24, pricePerGram: m.pricePerGram })),
+    .map((m) => ({ id: m.id, name: m.name, density: m.density ?? 1.24, pricePerGram: m.pricePerGram, colors: m.colors })),
     [materials, selectedProcessId]);
-  const processColors = getColorsForProcess(selectedProcessId);
+  // The chosen material's own colours (set on the Materials page), else the
+  // process's standard list (lib/materialColors.ts).
+  const processColors = useMemo(() => materialColors(
+    processMaterials.find((m) => m.id === selectedProcessMaterialId),
+    getColorsForProcess(selectedProcessId),
+  ), [processMaterials, selectedProcessMaterialId, selectedProcessId]);
   const isFDM = isFDMProcess(selectedProcessId);
 
   // Determine which steps are "completed" for sequential reveal
@@ -725,16 +732,27 @@ export function InlinePartCard({
     }
   }, [precisionOptionId, precisionOptions]);
 
-  // Auto-select first available material for the chosen process if none is selected
+  // Auto-select the cheapest material for the chosen process if none is
+  // selected. It used to be the first in the API's (unordered) list, which
+  // on production was ULTEM-1010 at Rs 220/g, so a customer clicking
+  // through was quoted ULTEM instead of PLA at Rs 8/g (found 2026-10-23).
   const hasAutoSelectedMaterialRef = useRef(false);
   useEffect(() => {
     if (!selectedProcessMaterialId && !materialId && processMaterials.length > 0 && !hasAutoSelectedMaterialRef.current) {
       hasAutoSelectedMaterialRef.current = true;
-      const firstMatId = processMaterials[0].id;
-      onConfigChangeRef.current({ materialId: firstMatId });
-      setSelectedProcessMaterialId(firstMatId);
+      const defaultMatId = defaultMaterial(processMaterials).id;
+      onConfigChangeRef.current({ materialId: defaultMatId });
+      setSelectedProcessMaterialId(defaultMatId);
     }
   }, [selectedProcessMaterialId, processMaterials]);
+
+  // A material that doesn't come in the current colour moves to its first
+  // one, so the order never names a colour that material isn't stocked in.
+  useEffect(() => {
+    if (color && processColors.length > 0 && !processColors.includes(color)) {
+      onConfigChangeRef.current({ color: processColors[0] }, { skipRecalc: true });
+    }
+  }, [color, processColors]);
 
   // Derived helpers
   const selectedCategory = APPLICATION_CATEGORIES.find((c) => c.id === tempCategoryId) ?? null;
@@ -1750,21 +1768,30 @@ export function InlinePartCard({
                       {activeSection === 'color' && (
                         <>
                           <div className="mt-2.5 flex flex-wrap gap-2 animate-in fade-in slide-in-from-top-2 duration-300">
-                            {processColors.map((c) => (
-                              <button
-                                key={c}
-                                onClick={() => {
-                                  onConfigChange({ color: c }, { skipRecalc: true });
-                                  setCalcResult(null);
-                                }}
-                                className={cn(
-                                  'w-6 h-6 rounded-full border transition-all shadow-sm',
-                                  color === c ? 'border-primary scale-110 ring-1 ring-primary/20' : 'border-border hover:border-foreground/50'
-                                )}
-                                style={{ backgroundColor: c.toLowerCase() === 'clear' ? 'transparent' : c.toLowerCase(), border: c.toLowerCase() === 'clear' ? '1px dashed hsl(var(--border))' : undefined }}
-                                title={c}
-                              />
-                            ))}
+                            {processColors.map((c) => {
+                              // A colour name the browser can't draw (e.g. "Natural")
+                              // shows as a labelled chip instead of an empty circle.
+                              const swatch = c.toLowerCase() !== 'clear' && typeof CSS !== 'undefined' && CSS.supports?.('color', c);
+                              return (
+                                <button
+                                  key={c}
+                                  onClick={() => {
+                                    onConfigChange({ color: c }, { skipRecalc: true });
+                                    setCalcResult(null);
+                                  }}
+                                  className={cn(
+                                    'transition-all shadow-sm border',
+                                    swatch ? 'w-6 h-6 rounded-full' : 'h-6 px-2 rounded-full text-[11px] text-foreground',
+                                    color === c ? 'border-primary scale-110 ring-1 ring-primary/20' : 'border-border hover:border-foreground/50'
+                                  )}
+                                  style={swatch ? { backgroundColor: c } : c.toLowerCase() === 'clear' ? { border: '1px dashed hsl(var(--border))' } : undefined}
+                                  title={c}
+                                  aria-label={c}
+                                >
+                                  {swatch ? null : c}
+                                </button>
+                              );
+                            })}
                           </div>
                           {renderWizardControls('color')}
                         </>
@@ -2012,25 +2039,14 @@ export function InlinePartCard({
                       </div>
                     </div>
                   ) : status === 'ready' && !slicer && !slicerResult ? (
-                    // `slicer` is CustomerHomePage's item.file.slicer -- the
-                    // upload-time preview slice. status only reflects
-                    // whether GEOMETRY analysis succeeded, not whether that
-                    // preview slice did, so this state fires for any
-                    // upload-time slicer failure (a non-STL format, but
-                    // equally a slicer-service timeout/crash/502) -- the
-                    // old copy confidently blamed file format regardless,
-                    // which was actively misleading during a real
-                    // slicer-service incident. Found live 2026-08-19.
-                    <div className="rounded-xl bg-secondary/20 border border-border/30 p-3 text-xs text-muted-foreground flex items-start gap-2">
-                      <AlertCircle className="h-4 w-4 text-muted-foreground shrink-0 mt-0.5" />
-                      <div>
-                        <p className="font-medium text-foreground tracking-wide">Slicer Preview Unavailable</p>
-                        <p className="text-[10px] text-muted-foreground/70 mt-1">
-                          Couldn't generate an instant slicer preview for this upload (some file formats, or a
-                          temporary slicer issue). Click Calculate for a full, accurate price.
-                        </p>
-                      </div>
-                    </div>
+                    // Upload doesn't slice (removed 2026-09-10, one real slice
+                    // at Calculate), so there is never a preview before the
+                    // first Calculate. This used to say "Slicer Preview
+                    // Unavailable ... a temporary slicer issue" on every part
+                    // of every upload (found 2026-10-23).
+                    <p className="text-xs text-muted-foreground" data-testid="slice-after-calculate">
+                      Print time and weight come from a real slice when you calculate the price.
+                    </p>
                   ) : null}
 
                   {/* Calculate button */}
