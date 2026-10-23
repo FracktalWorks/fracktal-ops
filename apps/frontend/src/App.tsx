@@ -220,13 +220,6 @@ const router = createBrowserRouter(
     // 404
     { path: "*", element: <NotFound /> },
   ],
-  {
-    future: {
-      // @ts-expect-error - v7 future flags for compatibility
-      v7_startTransition: true,
-      v7_relativeSplatPath: true,
-    },
-  }
 );
 
 /**
@@ -277,7 +270,7 @@ const App = () => {
                 route (customer flow, /dfm-check, login pages) is eager and
                 never suspends. */}
             <Suspense fallback={<RouteLoadingFallback />}>
-              <RouterProvider router={router} future={{ v7_startTransition: true }} />
+              <RouterProvider router={router} />
             </Suspense>
           </ErrorBoundary>
         </TooltipProvider>
