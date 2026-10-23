@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { useCustomerAuthStore, useStaffAuthStore } from '@/store/authStore';
+import { expireStaleSessions, useCustomerAuthStore, useStaffAuthStore } from '@/store/authStore';
 import type { SlicerAnalysisResult, PricingBreakdown } from '@/types';
 // Generated from the live backend OpenAPI schema (apps/backend/main.py) via
 // `npm run generate:api-types` — see that script + apps/backend/
@@ -24,6 +24,9 @@ type ApiSchemas = components['schemas'];
 // -- callers elsewhere don't need to change.
 function _activeAuthToken(): string | null {
   const isStaffRoute = /^\/(dashboard|internal|admin)(\/|$)/.test(window.location.pathname);
+  // An expired token would be rejected anyway; end that session first so
+  // the UI stops showing the user as logged in.
+  expireStaleSessions();
   return isStaffRoute ? useStaffAuthStore.getState().token : useCustomerAuthStore.getState().token;
 }
 
