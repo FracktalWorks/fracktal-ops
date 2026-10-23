@@ -7,7 +7,7 @@ from main import app
 from app.api.core.db import db
 from app.api.routes.auth import create_access_token
 
-from local_db_guard import require_local_database
+from local_db_guard import connect_fresh, require_local_database
 
 
 def setUpModule():
@@ -17,8 +17,7 @@ def setUpModule():
 
 class TestPricingConfigAudit(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        if not db.is_connected():
-            await db.connect()
+        await connect_fresh(db)
         self.staff_user = await db.user.create(data={
             "id": str(uuid.uuid4()),
             "email": f"staff_{uuid.uuid4()}@example.com",

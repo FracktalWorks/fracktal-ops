@@ -21,7 +21,7 @@ from app.api.core.db import db
 from app.api.routes.auth import create_access_token
 from prisma.enums import QuoteStatus, OrderStatus
 
-from local_db_guard import require_local_database
+from local_db_guard import connect_fresh, require_local_database
 
 
 def setUpModule():
@@ -31,8 +31,7 @@ def setUpModule():
 
 class TestCustomerQuotesList(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        if not db.is_connected():
-            await db.connect()
+        await connect_fresh(db)
 
         self.email = f"quote_owner_{uuid.uuid4()}@example.com"
         self.other_email = f"other_customer_{uuid.uuid4()}@example.com"

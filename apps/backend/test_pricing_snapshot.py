@@ -5,7 +5,7 @@ import uuid
 from app.services.pricing_engine import build_engine_snapshot, calculate_price, PRICING_ENGINE_VERSION
 import json
 
-from local_db_guard import require_local_database
+from local_db_guard import connect_fresh, require_local_database
 
 
 def setUpModule():
@@ -15,8 +15,7 @@ def setUpModule():
 
 class TestPricingSnapshot(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        if not db.is_connected():
-            await db.connect()
+        await connect_fresh(db)
 
     async def _cleanup(self, created):
         # Registered via addAsyncCleanup at the top of the test, so it runs
