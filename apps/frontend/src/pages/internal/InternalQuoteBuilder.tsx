@@ -31,6 +31,7 @@ import { cn } from '@/lib/utils';
 import { uploadFiles, analyzeFile, calculatePrice, getAuthHeaders } from '@/lib/api';
 import { useInvalidateInternalData } from '@/hooks/useInternalData';
 import { useSearchParams} from 'react-router-dom';
+import { defaultMaterial } from '@/lib/defaultMaterial';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
@@ -182,7 +183,7 @@ export default function InternalQuoteBuilder() {
                 const matchedMaterial = quoteLine.materialId
                   ? materials.find((m) => m.id === quoteLine.materialId)
                   : (item.materialName ? materials.find((m) => m.name.toLowerCase() === item.materialName.toLowerCase()) : undefined);
-                const defaultMaterialId = materials.length > 0 ? materials[0].id : undefined;
+                const defaultMaterialId = materials.length > 0 ? defaultMaterial(materials).id : undefined;
                 const matchedPrecision = cfg.precisionId
                   ? precisionOptions.find(
                       (p) => p.id === cfg.precisionId || p.name.toLowerCase() === String(cfg.precisionId).toLowerCase()
@@ -235,7 +236,7 @@ export default function InternalQuoteBuilder() {
               const matchedMaterial = item.materialName
                 ? materials.find((m) => m.name.toLowerCase() === item.materialName.toLowerCase())
                 : undefined;
-              const defaultMaterialId = materials.length > 0 ? materials[0].id : undefined;
+              const defaultMaterialId = materials.length > 0 ? defaultMaterial(materials).id : undefined;
 
               const infillMatch = typeof item.infillLabel === 'string' ? item.infillLabel.match(/(\d+(?:\.\d+)?)/) : null;
               const infillPercent = infillMatch ? parseFloat(infillMatch[1]) : 20;
