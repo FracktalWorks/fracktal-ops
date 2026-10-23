@@ -52,9 +52,13 @@ async def get_materials_public(current_user: Optional[dict] = Depends(get_curren
     try:
         is_staff = _is_staff_caller(current_user)
         where_clause = typing.cast(MaterialWhereInput, {} if is_staff else {"isActive": True})
+        # Alphabetical, the same for every caller. Newest-first put whatever
+        # was added last at the top of the customer's list (ULTEM-1010 on
+        # production, 2026-10-23); a new part's default is the cheapest one,
+        # chosen on the client (lib/defaultMaterial.ts).
         materials = await db.material.find_many(
             where=where_clause,
-            order={"createdAt": "desc"},
+            order={"name": "asc"},
         )
         for mat in materials:
             if hasattr(mat, 'colors') and isinstance(mat.colors, str):
@@ -111,13 +115,13 @@ class MaterialUpdate(BaseModel):
 
 @router.get("/", dependencies=[Depends(require_role(["internal", "admin"]))])
 async def get_materials():
-    """Return every material record, newest first. Internal/admin only —
+    """Return every material record, alphabetically. Internal/admin only —
     unfiltered this leaks every material's marginPercent/pricePerArea/
     startupCostBase/machineCostPerHour to anyone; only POST/PATCH/DELETE
     on this file were role-gated before this fix."""
     try:
         materials = await db.material.find_many(
-            order={"createdAt": "desc"},
+            order={"name": "asc"},
         )
         for mat in materials:
             if hasattr(mat, 'colors') and isinstance(mat.colors, str):

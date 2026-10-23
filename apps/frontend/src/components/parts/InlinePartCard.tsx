@@ -52,6 +52,7 @@ import {
 } from '@/lib/applicationMapping';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
 import { defaultMaterial } from '@/lib/defaultMaterial';
+import { materialColors } from '@/lib/materialColors';
 import {
   PROCESS_DEFINITIONS,
   type ProcessId,
@@ -82,7 +83,7 @@ export interface InlinePartCardProps {
   // Configuration
   materialId: string;
   materialName: string;
-  materials: Array<{ id: string; name: string; pricePerGram: number; density?: number; slicerMaterialKey?: string; family?: string }>;
+  materials: Array<{ id: string; name: string; pricePerGram: number; density?: number; slicerMaterialKey?: string; family?: string; colors?: string[] | null }>;
   color: string;
   colors: string[];
   infillPercent: number;
@@ -687,9 +688,14 @@ export function InlinePartCard({
   // selected, no name-matching or fallback step exists anymore.
   const processMaterials = useMemo(() => materials
     .filter((m) => (m.family ?? 'fdm').toLowerCase() === (selectedProcessId ?? '').toLowerCase())
-    .map((m) => ({ id: m.id, name: m.name, density: m.density ?? 1.24, pricePerGram: m.pricePerGram })),
+    .map((m) => ({ id: m.id, name: m.name, density: m.density ?? 1.24, pricePerGram: m.pricePerGram, colors: m.colors })),
     [materials, selectedProcessId]);
-  const processColors = getColorsForProcess(selectedProcessId);
+  // The chosen material's own colours (set on the Materials page), else the
+  // process's standard list (lib/materialColors.ts).
+  const processColors = useMemo(() => materialColors(
+    processMaterials.find((m) => m.id === selectedProcessMaterialId),
+    getColorsForProcess(selectedProcessId),
+  ), [processMaterials, selectedProcessMaterialId, selectedProcessId]);
   const isFDM = isFDMProcess(selectedProcessId);
 
   // Determine which steps are "completed" for sequential reveal
@@ -739,6 +745,14 @@ export function InlinePartCard({
       setSelectedProcessMaterialId(defaultMatId);
     }
   }, [selectedProcessMaterialId, processMaterials]);
+
+  // A material that doesn't come in the current colour moves to its first
+  // one, so the order never names a colour that material isn't stocked in.
+  useEffect(() => {
+    if (color && processColors.length > 0 && !processColors.includes(color)) {
+      onConfigChangeRef.current({ color: processColors[0] }, { skipRecalc: true });
+    }
+  }, [color, processColors]);
 
   // Derived helpers
   const selectedCategory = APPLICATION_CATEGORIES.find((c) => c.id === tempCategoryId) ?? null;
@@ -1754,21 +1768,30 @@ export function InlinePartCard({
                       {activeSection === 'color' && (
                         <>
                           <div className="mt-2.5 flex flex-wrap gap-2 animate-in fade-in slide-in-from-top-2 duration-300">
-                            {processColors.map((c) => (
-                              <button
-                                key={c}
-                                onClick={() => {
-                                  onConfigChange({ color: c }, { skipRecalc: true });
-                                  setCalcResult(null);
-                                }}
-                                className={cn(
-                                  'w-6 h-6 rounded-full border transition-all shadow-sm',
-                                  color === c ? 'border-primary scale-110 ring-1 ring-primary/20' : 'border-border hover:border-foreground/50'
-                                )}
-                                style={{ backgroundColor: c.toLowerCase() === 'clear' ? 'transparent' : c.toLowerCase(), border: c.toLowerCase() === 'clear' ? '1px dashed hsl(var(--border))' : undefined }}
-                                title={c}
-                              />
-                            ))}
+                            {processColors.map((c) => {
+                              // A colour name the browser can't draw (e.g. "Natural")
+                              // shows as a labelled chip instead of an empty circle.
+                              const swatch = c.toLowerCase() !== 'clear' && typeof CSS !== 'undefined' && CSS.supports?.('color', c);
+                              return (
+                                <button
+                                  key={c}
+                                  onClick={() => {
+                                    onConfigChange({ color: c }, { skipRecalc: true });
+                                    setCalcResult(null);
+                                  }}
+                                  className={cn(
+                                    'transition-all shadow-sm border',
+                                    swatch ? 'w-6 h-6 rounded-full' : 'h-6 px-2 rounded-full text-[11px] text-foreground',
+                                    color === c ? 'border-primary scale-110 ring-1 ring-primary/20' : 'border-border hover:border-foreground/50'
+                                  )}
+                                  style={swatch ? { backgroundColor: c } : c.toLowerCase() === 'clear' ? { border: '1px dashed hsl(var(--border))' } : undefined}
+                                  title={c}
+                                  aria-label={c}
+                                >
+                                  {swatch ? null : c}
+                                </button>
+                              );
+                            })}
                           </div>
                           {renderWizardControls('color')}
                         </>
