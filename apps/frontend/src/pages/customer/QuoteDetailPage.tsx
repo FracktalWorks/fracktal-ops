@@ -54,6 +54,10 @@ const ModelViewer = lazy(() =>
 
 interface QuoteLineItem {
   id: string;
+  /** Parts of the order this quote leaves out, with the reason. */
+  excludedParts?: { fileName: string | null; reason: string }[];
+  /** Priced by staff, not from an automatic slice. */
+  pricedByHand?: boolean;
   status: 'draft' | 'sent' | 'accepted' | 'rejected';
   quantity: number;
   color?: string;
@@ -284,6 +288,8 @@ export default function QuoteDetailPage() {
   const subtotal = quoteGroup.subtotal;
   const total = subtotal + quoteGroup.taxAmount + quoteGroup.shippingPrice;
   const isMultiFile = quoteGroup.items.length > 1;
+  // Every line of a quote carries the same list; show it once.
+  const excludedParts = quoteGroup.items.find((i) => i.excludedParts?.length)?.excludedParts ?? [];
   const displayName = isMultiFile ? `Project (${quoteGroup.items.length} files)` : (quote.fileName || (quote.folderPath && fileCacheKey(quote.folderPath).split('/').pop()) || 'Part Model');
 
   return (
@@ -655,6 +661,9 @@ export default function QuoteDetailPage() {
                     <p className="text-[11px] text-muted-foreground mt-0.5">
                       {item.material?.name || 'PLA'} · {item.color || 'White'}
                     </p>
+                    {item.pricedByHand && (
+                      <p className="text-[10px] text-muted-foreground mt-0.5">Priced by our engineers</p>
+                    )}
                   </div>
                   <div className="text-right shrink-0">
                     <span className="text-xs font-mono font-semibold text-foreground block">
@@ -667,6 +676,19 @@ export default function QuoteDetailPage() {
                 </button>
               ))}
             </div>
+
+            {/* Parts this quote leaves out of the order, and why. */}
+            {excludedParts.length > 0 && (
+              <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 space-y-1.5" data-testid="quote-excluded-parts">
+                <p className="text-xs font-semibold text-foreground">Not included in this quote</p>
+                {excludedParts.map((p, i) => (
+                  <p key={i} className="text-[11px] text-muted-foreground">
+                    <span className="font-medium text-foreground">{p.fileName || 'A part'}</span>: {p.reason}
+                  </p>
+                ))}
+                <p className="text-[10px] text-muted-foreground">Accepting this quote removes them from your order.</p>
+              </div>
+            )}
 
             {/* Financial Breakdown */}
             <div className="space-y-2.5 text-sm pt-1">

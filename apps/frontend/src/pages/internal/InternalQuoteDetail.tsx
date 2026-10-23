@@ -13,6 +13,9 @@ interface QuoteItem {
   customer: { name: string; company?: string; email: string } | null;
   order: { id: string; orderNumber: string } | null;
   fileName?: string | null;
+  configJson?: { pricedBy?: { name?: string | null } | null } | null;
+  pricedByHand?: boolean;
+  excludedParts?: { fileName: string | null; reason: string }[];
   calculatedPrice: number;
   taxAmount: number;
   shippingPrice: number;
@@ -234,9 +237,24 @@ export default function InternalQuoteDetail() {
           </div>
           <div className="p-6 space-y-4">
             <div className="flex justify-between items-center">
-              <span className="text-sm text-muted-foreground">Calculated Price</span>
+              <span className="text-sm text-muted-foreground">
+                {item.pricedByHand ? 'Price (entered by hand)' : 'Calculated Price'}
+              </span>
               <span className="font-mono text-foreground">₹{(item.calculatedPrice || 0).toLocaleString()}</span>
             </div>
+            {item.pricedByHand && (
+              <p className="text-xs text-muted-foreground" data-testid="priced-by-hand">
+                Priced by hand{item.configJson?.pricedBy?.name ? ` by ${item.configJson.pricedBy.name}` : ''}, not from a slice.
+              </p>
+            )}
+            {(item.excludedParts?.length ?? 0) > 0 && (
+              <div className="text-xs text-muted-foreground space-y-1">
+                <p className="font-medium text-foreground">Left out of this quote</p>
+                {item.excludedParts!.map((p, i) => (
+                  <p key={i}><span className="text-foreground">{p.fileName || 'A part'}</span>: {p.reason}</p>
+                ))}
+              </div>
+            )}
             <div className="flex justify-between items-center">
               <span className="text-sm text-muted-foreground">Tax</span>
               <span className="font-mono text-foreground">₹{(item.taxAmount || 0).toLocaleString()}</span>
