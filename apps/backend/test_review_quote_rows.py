@@ -148,6 +148,20 @@ class TestReviewQuoteRows(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body["shippingPrice"], 40.0)
         self.assertEqual(len(body["items"]), 2)
 
+    async def test_quote_tax_is_the_orders_tax(self):
+        # Per-line rounded GST adds up to 18.01 + 18.01 = 36.02; the order
+        # charges GST on the subtotal, rounded once: 200.06 x 18% = 36.01.
+        order_id = await self._order()
+        group = str(uuid.uuid4())
+        await self._line(order_id, 100.03, sent=True, group=group)
+        await self._line(order_id, 100.03, sent=True, group=group)
+
+        async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as ac:
+            r = await ac.get(f"/api/quotes/groups/{group}", headers=self.headers)
+
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["taxAmount"], 36.01)
+
 
 if __name__ == "__main__":
     unittest.main()

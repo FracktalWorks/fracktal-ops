@@ -414,13 +414,14 @@ async def get_quote_group(
         # create_order_from_quote_lines charges -- the page must never show
         # less than the order will cost.
         subtotal = round(sum((i.get("calculatedPrice") or 0.0) * (i.get("quantity") or 1) for i in items), 2)
+        tax, shipping = await _quote_charges(items, subtotal)
         return {
             "id": group_id,
             "items": items,
             "status": items[0].get("status"),
             "subtotal": subtotal,
-            "taxAmount": round(sum(i.get("taxAmount") or 0.0 for i in items), 2),
-            "shippingPrice": await _quote_shipping(items),
+            "taxAmount": tax,
+            "shippingPrice": shipping,
             "createdAt": items[0].get("createdAt"),
         }
     except HTTPException:
@@ -429,19 +430,24 @@ async def get_quote_group(
         raise server_error(500, "Failed to load quote")
 
 
-async def _quote_shipping(items: list) -> float:
-    """Shipping for one quote: charged once, not per file.
+async def _quote_charges(items: list, subtotal: float) -> typing.Tuple[float, float]:
+    """(tax, shipping) for one quote; shipping is charged once, not per file.
 
-    A quote for a submitted order is paid as that order, whose total includes
-    the delivery the customer chose at checkout. Showing the lines' own
-    shipping (0) quoted less than the payment charges (#433).
+    A quote for a submitted order is paid as that order, so it shows the
+    order's own sums (_sync_order_pricing_from_quotes): GST on the subtotal, rounded
+    once, and the delivery the customer chose at checkout. The lines' own
+    shipping (0) quoted less than the payment charges (#433), and adding up
+    per-line rounded tax can differ from the order's by a paisa.
     """
     order_ids = {(i.get("order") or {}).get("id") for i in items} - {None}
     if len(order_ids) == 1:
         order = await db.order.find_unique(where={"id": next(iter(order_ids))})
         if order:
-            return order.deliveryCost or 0.0
-    return max((i.get("shippingPrice") or 0.0 for i in items), default=0.0)
+            return round(subtotal * DEFAULT_GST_RATE, 2), order.deliveryCost or 0.0
+    return (
+        round(sum(i.get("taxAmount") or 0.0 for i in items), 2),
+        max((i.get("shippingPrice") or 0.0 for i in items), default=0.0),
+    )
 
 # ──────────────────────────────────────────────────────────────────────────────
 # GET /api/quotes/  — list all quote line items

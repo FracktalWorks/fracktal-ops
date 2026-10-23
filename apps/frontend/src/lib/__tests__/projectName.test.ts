@@ -107,6 +107,11 @@ describe('groupQuoteLines (staff Quotes list)', () => {
     expect(rows[0].total).toBe(700);
   });
 
+  it('a staff quote the customer has opened is still waiting on them', () => {
+    const rows = groupQuoteLines([line({ id: 'v', quoteGroupId: 'g9', status: 'viewed' })]);
+    expect(awaitingCustomer(rows)).toHaveLength(1);
+  });
+
   it('an order nobody has quoted yet needs a quote, not "accepted"', () => {
     const order = { id: 'o1', orderNumber: 'FW-1A139B59292', reviewStage: 'needs_quote' };
     const rows = groupQuoteLines([

@@ -145,7 +145,8 @@ export function groupQuoteLines(lines: QuoteLine[]): QuoteRow[] {
 /** Requests whose quote is with the customer: a submitted order's quote,
  *  or a staff quote sent on its own. The dashboard's Pending Quotes. */
 export function awaitingCustomer(rows: QuoteRow[]): QuoteRow[] {
-  return rows.filter((r) => r.status === 'quote_sent' || r.status === 'sent');
+  // 'viewed': the customer opened it but hasn't answered (review_stage.py counts it as sent).
+  return rows.filter((r) => ['quote_sent', 'sent', 'viewed'].includes(r.status));
 }
 
 /** Submitted orders waiting on staff for a (revised) quote. */
