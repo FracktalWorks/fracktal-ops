@@ -68,6 +68,8 @@ export function CustomerLayout() {
   } = useProjectStore();
 
   const projectOptions = useMemo(() => buildProjectDropdownOptions(projects), [projects]);
+  // Same count as the My Projects page: an ordered project is under My Orders.
+  const openProjectCount = useMemo(() => projects.filter((p) => p.status !== 'ordered').length, [projects]);
 
   const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({});
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
@@ -495,14 +497,14 @@ export function CustomerLayout() {
                   </span>
                 )}
               </div>
-              {!collapsed && projects.length > 0 && (
+              {!collapsed && openProjectCount > 0 && (
                 <span className="bg-amber-500/10 text-amber-400 border border-amber-500/20 font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0 mr-2">
-                  {projects.length}
+                  {openProjectCount}
                 </span>
               )}
               {collapsed && (
                 <div className="absolute left-full ml-2 px-2 py-1 bg-popover text-popover-foreground text-sm rounded-md opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50 shadow-lg border border-border">
-                  My Projects ({projects.length})
+                  My Projects ({openProjectCount})
                 </div>
               )}
             </NavLink>
@@ -655,7 +657,7 @@ export function CustomerLayout() {
                 <span>Online</span>
               </div>
               <p className="font-mono text-[11px] font-semibold text-slate-600 dark:text-slate-400 mt-1">
-                © 2025 Fracktal Works
+                © {new Date().getFullYear()} Fracktal Works
               </p>
             </div>
           )}
