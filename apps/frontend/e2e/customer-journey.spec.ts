@@ -391,4 +391,24 @@ test.describe('E2E Customer Journey Integration Suite', () => {
     await expect(page).toHaveURL(/\/checkout\?orderId=ord-1/);
     expect(confirmCalls).toBe(1);
   });
+
+  // #336: one "My Projects" entry holds the projects and the upload.
+  test('My Projects: + opens the upload, and the uploaded file shows under My Projects', async ({ page }) => {
+    await page.goto('/projects');
+    const nav = page.getByRole('navigation').first();
+    await expect(nav.getByRole('link', { name: 'Upload', exact: true })).toHaveCount(0);
+    await nav.getByRole('button', { name: 'New project: upload files' }).click();
+    await expect(page).toHaveURL(/\/$/); // the upload and configure page
+
+    await page.locator('input[type="file"]').setInputFiles({ name: 'bracket.stl', mimeType: 'model/stl', buffer: STL });
+    const continueBtn = page.locator('button:has-text("Continue")');
+    await continueBtn.waitFor({ state: 'visible' });
+    await continueBtn.click();
+
+    // The new file is in the project tree under My Projects.
+    await expect(nav.getByText(/bracket/).first()).toBeVisible();
+    // The label leads to the My Projects page.
+    await nav.getByRole('link', { name: 'My Projects' }).click();
+    await expect(page).toHaveURL(/\/projects$/);
+  });
 });
