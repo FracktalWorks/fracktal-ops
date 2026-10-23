@@ -9,6 +9,7 @@ import { cn } from '@/lib/utils';
 import { getAuthHeaders } from '@/lib/api';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { ReviewStageBadge } from '@/components/internal/ReviewStageBadge';
+import { RecordPaymentDialog } from '@/components/internal/RecordPaymentDialog';
 import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
 import { ModelViewer } from '@/components/quote/ModelViewer';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
@@ -51,6 +52,11 @@ interface Order {
   status: string;
   /** Submitted for review and not yet accepted: needs_quote / quote_sent / quote_rejected (review_stage.py). */
   reviewStage?: string | null;
+  reviewBeforePayment?: boolean;
+  /** Why it can't go to production yet (services/production_gate.py), or null. */
+  productionBlockedReason?: string | null;
+  /** The last payment staff recorded by hand. */
+  paymentRecord?: { method: string; reference: string; amount: number; by: string | null; at: string | null } | null;
   deliveryMethod: string;
   deliveryCost: number;
   estimatedDays: number;
@@ -116,7 +122,7 @@ const ORDER_STATUSES = ['placed', 'confirmed', 'in_production', 'quality_check',
 // a failed Razorpay webhook) through this UI at all. Found live 2026-08-19.
 // model_confirmed/quote_approved (#321) are customer actions, not
 // fulfilment stages, so they're dropdown-only too.
-const DROPDOWN_STATUSES = ['model_confirmed', 'pending_payment', 'paid', 'quote_approved', ...ORDER_STATUSES, 'cancelled', 'refunded'];
+const DROPDOWN_STATUSES = ['model_confirmed', 'pending_payment', 'quote_approved', ...ORDER_STATUSES, 'cancelled', 'refunded'];
 
 export default function InternalOrderDetail() {
   const { id } = useParams<{ id: string }>();
@@ -135,6 +141,19 @@ export default function InternalOrderDetail() {
     if (!id) return;
     invalidateOrder(id);
     invalidateOrders();
+  };
+
+  const [isRecordPaymentOpen, setIsRecordPaymentOpen] = useState(false);
+  const handleRecordPayment = async (payment: { method: string; reference: string; amount: number }) => {
+    const res = await fetch(`${BACKEND}/api/customers/orders/${id}/payments/manual`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify(payment),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `HTTP ${res.status}`);
+    setIsRecordPaymentOpen(false);
+    refetchOrder();
   };
 
   const handleStatusUpdate = async (newStatus: string) => {
@@ -246,7 +265,14 @@ export default function InternalOrderDetail() {
   // ORDER_STATUSES (the tracker below is fulfillment-only) — clamped so the
   // progress line renders at 0% instead of a negative width.
   // A customer-approved quote sits at the same point as a staff confirmation.
-  const trackerStatus = order.status === 'quote_approved' ? 'confirmed' : order.status;
+  // Approved but unpaid is not "Confirmed" yet: it was shown as step 2 and
+  // read as cleared for production. Paid is.
+  const trackerStatus = order.status === 'paid' ? 'confirmed'
+    : order.status === 'quote_approved' || order.status === 'pending_payment' ? 'placed'
+    : order.status;
+  // Money that arrived outside the gateway is recorded, not ticked as "Paid".
+  const canRecordPayment = !!order.productionBlockedReason
+    && ['quote_approved', 'pending_payment'].includes(order.status);
   const currentStatusIndex = Math.max(0, ORDER_STATUSES.indexOf(trackerStatus));
   const isPaymentPending = order.status === 'pending_payment';
   const isTerminalException = order.status === 'cancelled' || order.status === 'refunded';
@@ -301,6 +327,19 @@ export default function InternalOrderDetail() {
                 : 'Waiting for our quote.'}{' '}
               Send to Production opens once the customer accepts and pays.
             </p>
+          ) : order.productionBlockedReason ? (
+            // The server's own rule (production_gate.py): it used to offer the
+            // button here, then refuse it with a browser alert.
+            <div className="flex items-center gap-3">
+              <p data-testid="awaiting-payment-note" className="max-w-xs text-right text-xs text-muted-foreground">
+                Waiting for payment of ₹{order.totalAmount.toLocaleString()}. Send to Production opens once it's confirmed.
+              </p>
+              {canRecordPayment && (
+                <button onClick={() => setIsRecordPaymentOpen(true)} className="btn-secondary text-sm">
+                  Record payment
+                </button>
+              )}
+            </div>
           ) : (
           <button
             onClick={handleSendToProduction}
@@ -349,12 +388,20 @@ export default function InternalOrderDetail() {
         </div>
       )}
 
+      <RecordPaymentDialog
+        open={isRecordPaymentOpen}
+        orderNumber={order.orderNumber}
+        total={order.totalAmount}
+        onSubmit={handleRecordPayment}
+        onClose={() => setIsRecordPaymentOpen(false)}
+      />
+
       {/* Progress steps */}
       <div className="card-industrial p-5">
         {isPaymentPending && (
           <div className="mb-4 flex items-center gap-2 rounded-lg border border-warning/30 bg-warning/10 p-3 text-sm text-warning">
             <AlertCircle className="h-4 w-4 shrink-0" />
-            Payment hasn't been completed for this order — it hasn't reached "Placed" yet.
+            Waiting for the customer's payment. Nothing goes to production until it's confirmed.
           </div>
         )}
         {isTerminalException && (
@@ -648,6 +695,13 @@ export default function InternalOrderDetail() {
           <div className="card-industrial p-5 space-y-4">
             <h2 className="font-semibold text-foreground">Delivery & Payment</h2>
             <div className="space-y-3">
+              {order.paymentRecord && (
+                <p className="text-xs text-success" data-testid="payment-record">
+                  Paid by {order.paymentRecord.method.replace('_', ' ')} · ref {order.paymentRecord.reference}
+                  {' '}· ₹{order.paymentRecord.amount.toLocaleString()}
+                  {order.paymentRecord.by ? ` · recorded by ${order.paymentRecord.by}` : ''}
+                </p>
+              )}
               <div className="flex items-center gap-3">
                 <Truck className="h-4 w-4 text-muted-foreground shrink-0" />
                 <div>
