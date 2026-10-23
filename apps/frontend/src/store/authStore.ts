@@ -59,6 +59,34 @@ export function shouldClearCustomerWork(state: AuthState, prev: AuthState): bool
   return false;
 }
 
+/** On a customer login: if User B logs into a browser that User A left
+ *  dirty, hard-clear A's saved work before any hydration, for a clean slate.
+ *  Then carry the logged-out (guest) work over to the logged-in copy. */
+function adoptGuestWork(expiredUserId: string | null, userId: string): void {
+  if (expiredUserId && expiredUserId !== userId) {
+    // Work kept from an expired session belongs to that person, not this one.
+    WORK_KEYS.forEach((key) => sessionStorage.removeItem(key));
+  }
+  WORK_KEYS.forEach((key) => {
+    localStorage.removeItem(key);
+    const guest = sessionStorage.getItem(key);
+    if (guest) {
+      localStorage.setItem(key, guest);
+      sessionStorage.removeItem(key);
+    }
+  });
+}
+
+/** On a customer session expiring: logged-out work lives in sessionStorage
+ *  (hybridStorage), exactly where adoptGuestWork picks it up from. */
+function keepWorkForNextLogin(): void {
+  WORK_KEYS.forEach((key) => {
+    const saved = localStorage.getItem(key);
+    if (saved) sessionStorage.setItem(key, saved);
+    localStorage.removeItem(key);
+  });
+}
+
 // Customer and staff (internal+admin, which already share one merged
 // dashboard) are separate portals on separate URL prefixes, but a single
 // shared auth store meant logging into either one in ANY browser tab
@@ -80,31 +108,7 @@ function createAuthStore(storageKey: string) {
         expiredUserId: null,
 
         setCredentials: (token, user) => {
-          // If User B logs into a browser that User A left dirty, we hard-clear
-          // the target localStorage keys before any hydration happens to guarantee a clean slate.
-          if (storageKey === CUSTOMER_KEY) {
-            const { expiredUserId } = get();
-            if (expiredUserId && expiredUserId !== user.id) {
-              // The kept work belongs to whoever's session expired, not to
-              // the person logging in now.
-              WORK_KEYS.forEach((key) => sessionStorage.removeItem(key));
-            }
-            localStorage.removeItem('fracktal-projects');
-            localStorage.removeItem('fracktal-customer-store');
-
-            // Also migrate any active guest session over to the logged-in state
-            const guestProjects = sessionStorage.getItem('fracktal-projects');
-            const guestCart = sessionStorage.getItem('fracktal-customer-store');
-
-            if (guestProjects) {
-              localStorage.setItem('fracktal-projects', guestProjects);
-              sessionStorage.removeItem('fracktal-projects');
-            }
-            if (guestCart) {
-              localStorage.setItem('fracktal-customer-store', guestCart);
-              sessionStorage.removeItem('fracktal-customer-store');
-            }
-          }
+          if (storageKey === CUSTOMER_KEY) adoptGuestWork(get().expiredUserId, user.id);
           set({ token, user, isAuthenticated: true, expiredUserId: null });
         },
         logout: () => {
@@ -117,15 +121,7 @@ function createAuthStore(storageKey: string) {
         expireSession: () => {
           const { token, user } = get();
           if (!token) return;
-          if (storageKey === CUSTOMER_KEY) {
-            // Logged-out work lives in sessionStorage (hybridStorage), which
-            // is exactly where setCredentials picks guest work up from.
-            WORK_KEYS.forEach((key) => {
-              const saved = localStorage.getItem(key);
-              if (saved) sessionStorage.setItem(key, saved);
-              localStorage.removeItem(key);
-            });
-          }
+          if (storageKey === CUSTOMER_KEY) keepWorkForNextLogin();
           set({ token: null, user: null, isAuthenticated: false, expiredUserId: user?.id ?? null });
         },
       }),
