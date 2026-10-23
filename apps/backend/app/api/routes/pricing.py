@@ -20,6 +20,7 @@ from app.services.pricing_engine import (
 from app.services import config as engine_config
 from app.services.dfm_policy import evaluate as evaluate_dfm_policy
 from app.services import machine_selection
+from app.services.stl_bbox import stl_bounding_box
 from app.services import slice_outcomes
 from app.services.precision import normalize_precision_ref
 from app.services.circuit_breaker import SLICER_SERVICE_BREAKER, CircuitOpenError
@@ -481,13 +482,14 @@ async def calculate_price_endpoint(
         # capability covers the material, when known. "Nothing fits" is
         # not an error here — resolved_machine just stays None and pricing
         # falls back exactly as it does today.
-        # Bounding box comes from the UploadedFile's own upload-time
-        # analysis (upload.py persists boundingBoxX/Y/Z), not the request
-        # body — this is a single-slice pipeline now, so there's no
-        # pre-slice geometry on PriceRequest to read (it only carries
-        # uploadedFileId/config/dfmMeasurements; a stale `request.geometry`
-        # reference here used to raise AttributeError on every real
-        # no-machineId call, since PriceRequest was never given that field).
+        # Bounding box: the one an earlier slice of this file stored on the
+        # UploadedFile (below, after slicing), else read from the file
+        # itself. Upload stores none, so a file's first Calculate used to
+        # skip machine selection and price on the flat default rate and the
+        # default printer, unlike every later Calculate of the same file
+        # (services/stl_bbox.py). Not from the request body: PriceRequest
+        # carries no geometry (a stale `request.geometry` reference here once
+        # raised AttributeError on every real no-machineId call).
         if (
             uploaded_file.boundingBoxX is not None
             and uploaded_file.boundingBoxY is not None
@@ -498,6 +500,9 @@ async def calculate_price_endpoint(
                 float(uploaded_file.boundingBoxY),
                 float(uploaded_file.boundingBoxZ),
             ]
+        else:
+            upload_bbox = await asyncio.to_thread(stl_bounding_box, content)
+        if upload_bbox is not None:
             auto_selected = await machine_selection.select_machine(
                 db,
                 bounding_box=upload_bbox,
@@ -537,10 +542,9 @@ async def calculate_price_endpoint(
                     f"family={effective_family} material={match.name if match else None}: {reason}"
                 )
                 raise HTTPException(status.HTTP_400_BAD_REQUEST, reason)
-        # else: bbox genuinely unknown (upload-time analysis incomplete) —
+        # else: the file's size can't be read at all (not a readable STL) —
         # a data-quality gap, not a "doesn't fit" fact, so this falls back
-        # to the flat default rate exactly as before rather than blocking
-        # the quote on missing data.
+        # to the flat default rate rather than blocking the quote.
 
     if resolved_machine and match:
         cached_overrides = await reference_cache.get_active_machine_materials()
