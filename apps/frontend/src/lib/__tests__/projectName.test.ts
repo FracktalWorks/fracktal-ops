@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { projectDisplayName, isAutoProjectName } from '../projectName';
-import { groupQuoteLines, type QuoteLine } from '../quoteRows';
+import { awaitingCustomer, groupQuoteLines, needsStaffQuote, type QuoteLine } from '../quoteRows';
 
 // Mirrors apps/backend/test_project_names.py -- same rule on both sides.
 const CREATED = '2026-10-13T06:00:00Z'; // 13 Oct in India
@@ -69,5 +69,58 @@ describe('groupQuoteLines (staff Quotes list)', () => {
     expect(o.status).toBe('2 sent · 1 draft');
     const q = rows.find((r) => r.kind === 'quote')!;
     expect(q.title).toBe('x.stl + 1 more');
+  });
+
+  // #433, found live on FW-1A16767E387: the customer's own prices (order
+  // only, "accepted") and staff's quote (order + project, "sent") showed as
+  // two rows with different totals.
+  it('shows a submitted order once, priced at the quote staff sent', () => {
+    const order = { id: 'o1', orderNumber: 'FW-1A16767E387', reviewStage: 'quote_sent' };
+    const project = { id: 'p1', name: 'Project 1', displayName: 'Untitled project · 23 Oct' };
+    const rows = groupQuoteLines([
+      line({ id: 'own1', order, customer: null, status: 'accepted', calculatedPrice: 180 }),
+      line({ id: 'own2', order, customer: null, status: 'accepted', calculatedPrice: 249.92 }),
+      line({ id: 's1', order, project, quoteGroupId: 'g1', status: 'sent', sentAt: '2026-10-23T06:00:00Z', calculatedPrice: 184.46 }),
+      line({ id: 's2', order, project, quoteGroupId: 'g1', status: 'sent', sentAt: '2026-10-23T06:00:00Z', calculatedPrice: 306.17 }),
+    ]);
+    expect(rows).toHaveLength(1);
+    const [r] = rows;
+    expect(r.kind).toBe('order');
+    expect(r.title).toBe('Untitled project · 23 Oct');
+    expect(r.orderNumber).toBe('FW-1A16767E387');
+    expect(r.lines.map((l) => l.id)).toEqual(['s1', 's2']);
+    expect(r.superseded).toBe(2);
+    expect(r.total).toBe(490.63);
+    expect(r.status).toBe('quote_sent');
+    expect(r.customer?.name).toBe('Asha');
+    expect(r.href).toBe('/dashboard/orders/o1'); // every part, not the first line's page
+    expect(awaitingCustomer(rows)).toHaveLength(1);
+  });
+
+  it('a revised quote replaces the earlier one', () => {
+    const order = { id: 'o1', orderNumber: 'FW-2', reviewStage: 'quote_sent' };
+    const rows = groupQuoteLines([
+      line({ id: 'old', order, quoteGroupId: 'g1', status: 'rejected', sentAt: '2026-10-20T06:00:00Z', calculatedPrice: 900 }),
+      line({ id: 'new', order, quoteGroupId: 'g2', status: 'sent', sentAt: '2026-10-22T06:00:00Z', calculatedPrice: 700 }),
+    ]);
+    expect(rows[0].lines.map((l) => l.id)).toEqual(['new']);
+    expect(rows[0].total).toBe(700);
+  });
+
+  it('a staff quote the customer has opened is still waiting on them', () => {
+    const rows = groupQuoteLines([line({ id: 'v', quoteGroupId: 'g9', status: 'viewed' })]);
+    expect(awaitingCustomer(rows)).toHaveLength(1);
+  });
+
+  it('an order nobody has quoted yet needs a quote, not "accepted"', () => {
+    const order = { id: 'o1', orderNumber: 'FW-1A139B59292', reviewStage: 'needs_quote' };
+    const rows = groupQuoteLines([
+      line({ id: 'a', order, status: 'accepted' }),
+      line({ id: 'b', order, status: 'accepted' }),
+    ]);
+    expect(rows[0].status).toBe('needs_quote');
+    expect(rows[0].superseded).toBe(0);
+    expect(needsStaffQuote(rows)).toHaveLength(1);
+    expect(awaitingCustomer(rows)).toHaveLength(0);
   });
 });

@@ -8,6 +8,7 @@ import {
 import { cn } from '@/lib/utils';
 import { getAuthHeaders } from '@/lib/api';
 import { StatusBadge } from '@/components/shared/StatusBadge';
+import { ReviewStageBadge } from '@/components/internal/ReviewStageBadge';
 import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
 import { ModelViewer } from '@/components/quote/ModelViewer';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
@@ -48,6 +49,8 @@ interface Order {
   id: string;
   orderNumber: string;
   status: string;
+  /** Submitted for review and not yet accepted: needs_quote / quote_sent / quote_rejected (review_stage.py). */
+  reviewStage?: string | null;
   deliveryMethod: string;
   deliveryCost: number;
   estimatedDays: number;
@@ -267,7 +270,12 @@ export default function InternalOrderDetail() {
                 <h1 className="text-2xl font-bold text-foreground font-mono">
                   {order.orderNumber}
                 </h1>
-                <StatusBadge domain="order" status={order.status} />
+                {/* In the quote loop, where it is matters more than a bare "Placed" (#433). */}
+                {order.reviewStage ? (
+                  <ReviewStageBadge stage={order.reviewStage} />
+                ) : (
+                  <StatusBadge domain="order" status={order.status} />
+                )}
               </div>
               <p className="text-sm text-muted-foreground">
                 Placed {new Date(order.placedAt).toLocaleString()}
@@ -282,6 +290,16 @@ export default function InternalOrderDetail() {
             just as a redundant shortcut with a confusingly similar name to
             the real "Send to Production" handoff. One action, one button. */}
         <div className="flex items-center gap-3">
+          {/* Nothing goes to production before the customer has accepted
+              the quote and paid (#433): offered here, it skipped both. */}
+          {order.reviewStage ? (
+            <p data-testid="quote-loop-note" className="max-w-xs text-right text-xs text-muted-foreground">
+              {order.reviewStage === 'quote_sent'
+                ? 'Quote sent. Waiting for the customer to accept it.'
+                : 'Waiting for our quote.'}{' '}
+              Send to Production opens once the customer accepts and pays.
+            </p>
+          ) : (
           <button
             onClick={handleSendToProduction}
             disabled={sending}
@@ -294,6 +312,7 @@ export default function InternalOrderDetail() {
             {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
             {order.sentToProductionAt ? 'Sent to Production ✓' : 'Send to Production'}
           </button>
+          )}
           <select
             value={order.status}
             onChange={(e) => handleStatusUpdate(e.target.value)}
@@ -568,10 +587,16 @@ export default function InternalOrderDetail() {
                 needs a full checkout with delivery/payment), which left no
                 path into internal reanalysis/requoting for it at all.
                 Found live 2026-08-11. */}
-            {order.items.length > 0 && (order.status === 'placed' || order.status === 'model_confirmed' || order.status === 'confirmed') && (
+            {/* Not while a quote is with the customer: a second one would be a
+                duplicate (#433). After a rejection, it's the revised quote. */}
+            {order.reviewStage === 'quote_sent' ? (
+              <div className="p-4 bg-muted/30 border-t border-border text-right text-sm text-muted-foreground" data-testid="quote-with-customer">
+                The quote is with the customer. If they reject it, you can send a revised one here.
+              </div>
+            ) : order.items.length > 0 && (order.status === 'placed' || order.status === 'model_confirmed' || order.status === 'confirmed') && (
               <div className="p-4 bg-muted/30 border-t border-border flex justify-end">
                 <button onClick={handleApprove} className="btn-primary">
-                  Approve & Create Quote
+                  {order.reviewStage === 'quote_rejected' ? 'Create Revised Quote' : 'Approve & Create Quote'}
                 </button>
               </div>
             )}

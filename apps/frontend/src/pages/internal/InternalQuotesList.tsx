@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { FileText, Plus, ArrowRight, AlertCircle, ChevronDown, ChevronRight } from 'lucide-react';
 import { useQuotesQuery } from '@/hooks/useInternalData';
 import { PageHeader } from '@/components/shared/PageHeader';
 import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
-import { groupQuoteLines, quoteLineName, type QuoteLine, type QuoteRow } from '@/lib/quoteRows';
+import { ReviewStageBadge, NEEDS_QUOTE } from '@/components/internal/ReviewStageBadge';
+import { groupQuoteLines, needsStaffQuote, quoteLineName, REVIEW_STAGES, type QuoteLine, type QuoteRow } from '@/lib/quoteRows';
 
 const STATUS_BADGE: Record<string, string> = {
   draft: 'bg-amber-500/10 text-amber-500',
@@ -31,13 +32,17 @@ function StatusBadge({ status }: { status: string }) {
 export default function InternalQuotesList() {
   const [showSelfServeDrafts, setShowSelfServeDrafts] = useState(false);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  // The dashboard's "needs a quote" banner links here (#433).
+  const [searchParams, setSearchParams] = useSearchParams();
+  const onlyNeedsQuote = searchParams.get('filter') === NEEDS_QUOTE;
 
   // Shares its cache with InternalDashboard (same query key) — see
   // useInternalData.ts.
   const { data, isLoading: loading, error: queryError } = useQuotesQuery(showSelfServeDrafts);
   const lines = (data || []) as QuoteLine[];
-  // One row per project / order / staff quote, not one per model (lib/quoteRows.ts).
-  const rows = useMemo(() => groupQuoteLines(lines), [lines]);
+  // One row per order / project / staff quote, not one per model (lib/quoteRows.ts).
+  const allRows = useMemo(() => groupQuoteLines(lines), [lines]);
+  const rows = onlyNeedsQuote ? needsStaffQuote(allRows) : allRows;
   const error = queryError ? (queryError as Error).message || 'Failed to load quote items' : null;
 
   const toggle = (key: string) =>
@@ -57,7 +62,9 @@ export default function InternalQuotesList() {
           <Link to={r.href} className="text-sm font-medium text-foreground hover:text-primary">
             {r.title}
           </Link>
-          <p className="text-[11px] text-muted-foreground">{KIND_LABEL[r.kind]}</p>
+          <p className="text-[11px] text-muted-foreground">
+            {r.kind === 'order' && r.title !== `Order ${r.orderNumber}` ? `Order ${r.orderNumber}` : KIND_LABEL[r.kind]}
+          </p>
         </div>
       ),
     },
@@ -100,6 +107,11 @@ export default function InternalQuotesList() {
                     <StatusBadge status={l.status} />
                   </li>
                 ))}
+                {r.superseded > 0 && (
+                  <li className="text-[11px] text-muted-foreground">
+                    Replaces the customer's own {r.superseded === 1 ? 'price' : `${r.superseded} prices`} from their submission
+                  </li>
+                )}
               </ul>
             )}
           </div>
@@ -121,7 +133,13 @@ export default function InternalQuotesList() {
       key: 'status',
       header: 'Status',
       render: (r) =>
-        r.mixedStatus ? <span className="text-xs text-muted-foreground">{r.status}</span> : <StatusBadge status={r.status} />,
+        REVIEW_STAGES.includes(r.status) ? (
+          <ReviewStageBadge stage={r.status} className="px-2 py-0.5 text-[10px]" />
+        ) : r.mixedStatus ? (
+          <span className="text-xs text-muted-foreground">{r.status}</span>
+        ) : (
+          <StatusBadge status={r.status} />
+        ),
     },
     {
       key: 'actions',
@@ -142,6 +160,16 @@ export default function InternalQuotesList() {
         subtitle="One row per customer request: a project, an order or a staff quote"
         actions={
           <div className="flex items-center gap-4">
+            <label className="flex items-center gap-2 text-sm cursor-pointer hover:text-primary transition-colors text-muted-foreground">
+              <input
+                type="checkbox"
+                data-testid="filter-needs-quote"
+                className="w-4 h-4 rounded border-border bg-card text-primary focus:ring-primary focus:ring-offset-background"
+                checked={onlyNeedsQuote}
+                onChange={(e) => setSearchParams(e.target.checked ? { filter: NEEDS_QUOTE } : {})}
+              />
+              Needs a quote only
+            </label>
             <label className="flex items-center gap-2 text-sm cursor-pointer hover:text-primary transition-colors text-muted-foreground">
               <input
                 type="checkbox"

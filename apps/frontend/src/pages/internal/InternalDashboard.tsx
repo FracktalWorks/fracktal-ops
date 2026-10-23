@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import {
   LayoutDashboard,
@@ -14,19 +15,7 @@ import {
 import { cn } from '@/lib/utils';
 import { useQuotesQuery, useOrdersQuery } from '@/hooks/useInternalData';
 import type { OrderItem } from '@/types/internal';
-import { ReviewStageBadge } from '@/components/internal/ReviewStageBadge';
-
-interface QuoteItem {
-  id: string;
-  status: string;
-  orderId: string | null;
-  customer: { name: string; company?: string } | null;
-  calculatedPrice: number;
-  taxAmount: number;
-  shippingPrice: number;
-  quantity: number;
-  createdAt: string;
-}
+import { awaitingCustomer, groupQuoteLines, type QuoteLine } from '@/lib/quoteRows';
 
 interface Order {
   id: string;
@@ -55,36 +44,37 @@ const orderStatusColors: Record<string, string> = {
   refunded: 'bg-muted text-muted-foreground',
 };
 
-const quoteNumber = (q: QuoteItem) => `QI-${q.id.slice(0, 8).toUpperCase()}`;
-
 export default function InternalDashboard() {
   // Shares its cache with InternalQuotesList/InternalOrdersList (same
   // query keys, see useInternalData.ts) — navigating between Dashboard and
   // either list page no longer re-fetches the identical 200-row list.
   const { data: quotesData, isLoading: quotesLoading } = useQuotesQuery();
   const { data: ordersData, isLoading: ordersLoading } = useOrdersQuery();
-  const quotes = (quotesData || []) as QuoteItem[];
+  const quoteLines = (quotesData || []) as QuoteLine[];
   const orders = (ordersData || []) as Order[];
   const loading = quotesLoading || ordersLoading;
 
-  // Pending sales work = quotes sent to a customer and not yet ordered.
-  // Drafts (staff work in progress) aren't waiting on the customer yet.
-  const pendingQuotes = quotes.filter((q) => q.status === 'sent' && !q.orderId);
-  const pipelineValue = pendingQuotes.reduce(
-    (sum, q) => sum + q.calculatedPrice + q.taxAmount + q.shippingPrice,
-    0
-  );
+  // Requests, the same rows as All Quotes (lib/quoteRows.ts).
+  const requests = useMemo(() => groupQuoteLines(quoteLines), [quoteLines]);
+  // Pending sales work = quotes with the customer, including the quote for
+  // a submitted order. Counting only lines without an order missed every
+  // one of those: "0 pending, ₹0 pipeline" while a quote waited (#433).
+  const pendingQuotes = awaitingCustomer(requests);
+  const pipelineValue = pendingQuotes.reduce((sum, r) => sum + r.total, 0);
   // model_confirmed (pre-checkout) is already excluded server-side from the
   // default orders list; filtered here too so it never counts as active.
   // Finished or abandoned orders (delivered, cancelled, refunded) aren't active either.
+  // Nor is a submitted order still in the quote loop: it's a quote, in All
+  // Quotes, until the customer accepts (#433).
   const activeOrders = orders.filter(
-    (o) => !['delivered', 'cancelled', 'refunded', 'model_confirmed'].includes(o.status)
+    (o) => !o.reviewStage && !['delivered', 'cancelled', 'refunded', 'model_confirmed'].includes(o.status)
   );
   // Submitted orders waiting on us (no email yet, #395: this is how staff find out).
   const needsQuote = orders.filter((o) => o.reviewStage === 'needs_quote' || o.reviewStage === 'quote_rejected');
   const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
-  const quotesThisWeek = quotes.filter(
-    (q) => q.status === 'sent' && new Date(q.createdAt).getTime() >= weekAgo
+  // Quotes sent this week: one per request, not one per part.
+  const quotesThisWeek = requests.filter(
+    (r) => r.lines.some((l) => l.sentAt && new Date(l.sentAt).getTime() >= weekAgo)
   ).length;
 
   return (
@@ -112,7 +102,7 @@ export default function InternalDashboard() {
 
         {!loading && needsQuote.length > 0 && (
           <Link
-            to="/dashboard/orders?filter=needs_quote"
+            to="/dashboard/quotes?filter=needs_quote"
             data-testid="needs-quote-banner"
             className="card-industrial flex items-center justify-between gap-4 border-amber-500/30 bg-amber-500/5 p-4 hover:bg-amber-500/10 transition-colors"
           >
@@ -197,24 +187,24 @@ export default function InternalDashboard() {
                   </Link>
                 </div>
                 <div className="divide-y divide-border">
-                  {pendingQuotes.slice(0, 5).map((quote) => (
+                  {pendingQuotes.slice(0, 5).map((request) => (
                     <Link
-                      key={quote.id}
-                      to={`/dashboard/quotes`}
+                      key={request.key}
+                      to={request.href}
                       className="flex items-center gap-4 p-4 hover:bg-muted/30 transition-colors"
                     >
                       <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-muted">
                         <FileText className="h-5 w-5 text-muted-foreground" />
                       </div>
                       <div className="flex-1 min-w-0">
-                        <p className="font-mono text-sm font-medium text-foreground">{quoteNumber(quote)}</p>
+                        <p className="text-sm font-medium text-foreground truncate">{request.title}</p>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                          {quote.customer?.name || 'Unknown customer'} • qty {quote.quantity}
+                          {request.customer?.name || 'Unknown customer'} • {request.lines.length}{' '}
+                          {request.lines.length === 1 ? 'part' : 'parts'}
+                          {request.orderNumber ? ` • ${request.orderNumber}` : ''}
                         </p>
                       </div>
-                      <p className="font-mono font-semibold text-foreground">
-                        ₹{(quote.calculatedPrice + quote.taxAmount + quote.shippingPrice).toLocaleString()}
-                      </p>
+                      <p className="font-mono font-semibold text-foreground">₹{request.total.toLocaleString()}</p>
                     </Link>
                   ))}
                   {pendingQuotes.length === 0 && (
@@ -247,16 +237,12 @@ export default function InternalDashboard() {
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2">
                           <p className="font-mono text-sm font-medium text-foreground">{order.orderNumber}</p>
-                          {order.reviewStage ? (
-                            <ReviewStageBadge stage={order.reviewStage} className="px-2 py-0.5 text-[10px]" />
-                          ) : (
-                            <span className={cn(
-                              "px-2 py-0.5 rounded-full text-[10px] font-medium capitalize",
-                              orderStatusColors[order.status] || "bg-muted text-muted-foreground"
-                            )}>
-                              {order.status.replace("_", " ")}
-                            </span>
-                          )}
+                          <span className={cn(
+                            "px-2 py-0.5 rounded-full text-[10px] font-medium capitalize",
+                            orderStatusColors[order.status] || "bg-muted text-muted-foreground"
+                          )}>
+                            {order.status.replace("_", " ")}
+                          </span>
                         </div>
                         <p className="text-xs text-muted-foreground mt-0.5">
                           {order.customer?.name || 'Unknown customer'} • {order.items?.length ?? 0} items

@@ -68,7 +68,13 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
   test('staff find the submitted order, see why it needs review, price the unpriced part and send the quote', async ({ page }) => {
     await signIn(page, 'fracktal-auth-staff', { id: 'staff-1', name: 'Ravi', email: 'ravi@fracktal.in', role: 'internal' });
     await referenceData(page);
-    await json(page, '**/api/quotes/?limit=200**', { quotes: [] });
+    // The customer's own priced line on the submitted order (#433: it's a
+    // quote, listed in All Quotes, until they accept).
+    await json(page, '**/api/quotes/?limit=200**', { quotes: [{
+      id: 'ql-1', customer: { name: 'Asha Rao' }, project: null, calculatedPrice: 300, quantity: 1,
+      createdAt: '2026-10-22T05:00:00Z', material: { name: 'PLA' }, status: 'accepted', sentAt: null, fileName: 'bracket.stl',
+      order: { id: ORDER_ID, orderNumber: 'FW-REVIEW', status: 'placed', reviewStage: 'needs_quote' },
+    }] });
     await page.route('**/api/customers/orders/all**', (route: Route) => route.fulfill({
       status: 200, contentType: 'application/json',
       body: JSON.stringify({ orders: route.request().url().includes('status_filter=model_confirmed') ? [] : [order('placed')] }),
@@ -96,16 +102,18 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
     const banner = page.getByTestId('needs-quote-banner');
     await expect(banner).toContainText('1 submitted order needs a quote');
     await banner.click();
-    await expect(page).toHaveURL(/\/dashboard\/orders\?filter=needs_quote/);
-    await expect(page.getByRole('option', { name: 'Needs quote (1)' })).toBeAttached();
+    await expect(page).toHaveURL(/\/dashboard\/quotes\?filter=needs_quote/);
     await expect(page.getByTestId('review-stage-needs_quote')).toBeVisible();
-    await page.getByRole('link', { name: 'View', exact: true }).click();
+    await page.getByRole('link', { name: 'Order FW-REVIEW', exact: true }).click();
 
     // The order: why each part needs a manual review, and only valid next statuses.
     await expect(page).toHaveURL(new RegExp(`/dashboard/orders/${ORDER_ID}$`));
     await expect(page.getByText('Customer asked: Can this be nylon?; DFM consult (score 61)')).toBeVisible();
     await expect(page.getByTestId('dfm-findings-i1')).toContainText('thinnest 0.60 mm, limit 0.80 mm');
     await expect(page.getByText('Needs a quote')).toBeVisible();
+    // Not before the customer has accepted and paid (#433).
+    await expect(page.getByTestId('quote-loop-note')).toBeVisible();
+    await expect(page.getByRole('button', { name: /send to production/i })).toHaveCount(0);
     await expect(page.getByRole('combobox')).toBeVisible();
     const statuses = await page.getByRole('combobox').locator('option').allTextContents();
     expect(statuses.join('|')).not.toMatch(/In Production/);
@@ -161,9 +169,14 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
       status: 200, contentType: 'application/json', body: JSON.stringify(myOrder()) }));
     const group = () => ({
       id: GROUP_ID, status: quoteStatus, subtotal: 2800, taxAmount: 504, shippingPrice: 0, createdAt: '2026-10-22T06:00:00Z',
-      items: [{ id: 'q-1', status: quoteStatus, quantity: 2, calculatedPrice: 1250, taxAmount: 450, shippingPrice: 0,
-                fileName: 'croc.stl', createdAt: '2026-10-22T06:00:00Z',
-                order: { id: ORDER_ID, orderNumber: 'FW-REVIEW', status: orderStatus } }],
+      items: [
+        { id: 'q-1', status: quoteStatus, quantity: 2, calculatedPrice: 1250, taxAmount: 450, shippingPrice: 0,
+          fileName: 'croc.stl', createdAt: '2026-10-22T06:00:00Z',
+          order: { id: ORDER_ID, orderNumber: 'FW-REVIEW', status: orderStatus } },
+        { id: 'q-2', status: quoteStatus, quantity: 1, calculatedPrice: 300, taxAmount: 54, shippingPrice: 0,
+          fileName: 'bracket.stl', createdAt: '2026-10-22T06:00:00Z',
+          order: { id: ORDER_ID, orderNumber: 'FW-REVIEW', status: orderStatus } },
+      ],
     });
     await page.route(`**/api/quotes/groups/${GROUP_ID}`, (route) => route.fulfill({
       status: 200, contentType: 'application/json', body: JSON.stringify(group()) }));
@@ -187,6 +200,12 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
     await expect(page.getByTestId(`view-quote-${ORDER_ID}`)).toBeVisible();
 
     await page.goto(`/quote/${GROUP_ID}`);
+    // Every part can be previewed, not just the first (#433).
+    await expect(page.getByTestId('quote-part-tab-0')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByText('Qty: 2')).toBeVisible();
+    await page.getByTestId('quote-part-tab-1').click();
+    await expect(page.getByTestId('quote-part-tab-1')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByText('Qty: 1')).toBeVisible();
     await page.getByRole('button', { name: /approve quote/i }).click();
     const pay = page.getByRole('button', { name: /pay ₹/i });
     await expect(pay).toBeVisible();
@@ -214,5 +233,38 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
     await expect(toProduction).toBeEnabled();
     await toProduction.click();
     await expect.poll(() => sent, { timeout: 10_000 }).toBe(true);
+  });
+
+  // Found live 2026-10-23: the staff quote page printed the signed file link
+  // as "Folder path", and its one long unbroken string ran past the card.
+  test('staff quote page: the model file is a link, and long values stay inside their card', async ({ page }) => {
+    await signIn(page, 'fracktal-auth-staff', { id: 'staff-1', name: 'Ravi', email: 'ravi@fracktal.in', role: 'internal' });
+    await referenceData(page);
+    const signed = `${PRICED_URL}?exp=1792825159&sig=${'d'.repeat(32)}`;
+    await json(page, '**/api/quotes/q-long', {
+      id: 'q-long', status: 'sent', statusUpdatedAt: '2026-10-23T06:00:00Z', createdAt: '2026-10-23T06:00:00Z',
+      customer: { name: 'Asha Rao', company: 'XYZ.Co', email: `asha.${'x'.repeat(90)}@example.com` }, // no break points, like a file hash
+      order: { id: ORDER_ID, orderNumber: 'FW-REVIEW' }, fileName: 'USB-holder-Base.stl', folderPath: signed,
+      calculatedPrice: 184.46, taxAmount: 33.2, shippingPrice: 0, quantity: 1, layers: 29, supportType: 'none',
+      material: { name: 'PLA' }, process: { name: 'FDM' }, machine: null,
+      internalNotes: `Check ${'y'.repeat(160)}`,
+    });
+    await page.setViewportSize({ width: 1024, height: 900 });
+
+    await page.goto('/dashboard/quote/q-long');
+    const link = page.getByTestId('model-file-link');
+    await expect(link).toHaveText('USB-holder-Base.stl');
+    await expect(link).toHaveAttribute('href', signed);
+    await expect(page.getByText('?exp=', { exact: false })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'FW-REVIEW (all parts)' })).toHaveAttribute('href', `/dashboard/orders/${ORDER_ID}`);
+
+    // Nothing wider than the card it sits in, and no sideways page scroll.
+    const spills = await page.evaluate(() =>
+      [...document.querySelectorAll('.card-industrial')].filter((c) => c.scrollWidth > c.clientWidth + 1).length);
+    expect(spills).toBe(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    // For a person to look at: after the startup splash (1.7 s) has gone.
+    await expect(page.getByText('Loading...', { exact: true })).toHaveCount(0, { timeout: 5_000 });
+    await page.screenshot({ path: 'test-results/staff-quote-long-values.png', fullPage: true });
   });
 });

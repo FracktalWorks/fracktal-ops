@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { Package, Filter, AlertCircle } from 'lucide-react';
 import { useAwaitingCheckoutOrdersQuery, useOrdersQuery } from '@/hooks/useInternalData';
 import { PageHeader } from '@/components/shared/PageHeader';
@@ -7,7 +7,7 @@ import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { StatCard } from '@/components/dashboard/StatCard';
 import type { OrderItem } from '@/types/internal';
-import { ReviewStageBadge, NEEDS_QUOTE } from '@/components/internal/ReviewStageBadge';
+import { NEEDS_QUOTE } from '@/components/internal/ReviewStageBadge';
 
 interface Order {
   id: string;
@@ -58,7 +58,12 @@ export default function InternalOrdersList() {
     isLoading: awaitingLoading,
     error: awaitingError,
   } = useAwaitingCheckoutOrdersQuery();
-  const orders = useMemo(() => (data || []) as Order[], [data]);
+  const allOrders = useMemo(() => (data || []) as Order[], [data]);
+  // A submitted order still in the quote loop (needs a quote, quote sent or
+  // rejected) is a quote, listed in All Quotes, until the customer accepts
+  // it. Listing it here too showed one request in both places (#433).
+  const orders = useMemo(() => allOrders.filter((o) => !o.reviewStage), [allOrders]);
+  const inQuoteLoop = allOrders.length - orders.length;
   const awaitingOrders = useMemo(() => (awaitingData || []) as Order[], [awaitingData]);
   const [searchParams] = useSearchParams();
   const [statusFilter, setStatusFilter] = useState<string>(searchParams.get('filter') || 'all');
@@ -68,8 +73,6 @@ export default function InternalOrdersList() {
   const queryError = showingAwaiting ? awaitingError : ordersError;
   const error = queryError ? (queryError as Error).message || 'Failed to load orders' : null;
 
-  const needsQuoteCount = orders.filter((o) => o.reviewStage === NEEDS_QUOTE || o.reviewStage === 'quote_rejected').length;
-
   const statusesPresent = useMemo(
     () => Array.from(new Set(orders.map((o) => o.status))),
     [orders]
@@ -77,9 +80,11 @@ export default function InternalOrdersList() {
 
   const filteredOrders = useMemo(() => {
     if (showingAwaiting) return awaitingOrders;
-    if (statusFilter === NEEDS_QUOTE) return orders.filter((o) => o.reviewStage === NEEDS_QUOTE || o.reviewStage === 'quote_rejected');
     return statusFilter === 'all' ? orders : orders.filter((o) => o.status === statusFilter);
   }, [orders, awaitingOrders, statusFilter, showingAwaiting]);
+
+  // Old links to the "Needs quote" filter: those requests are in All Quotes now.
+  if (searchParams.get('filter') === NEEDS_QUOTE) return <Navigate to={`/dashboard/quotes?filter=${NEEDS_QUOTE}`} replace />;
 
   const columns: DataTableColumn<Order>[] = [
     {
@@ -105,8 +110,7 @@ export default function InternalOrdersList() {
     {
       key: 'status',
       header: 'Status',
-      // A submitted order shows where it is in the quote loop instead of a bare "Placed".
-      render: (order) => order.reviewStage ? <ReviewStageBadge stage={order.reviewStage} /> : <StatusBadge domain="order" status={order.status} />,
+      render: (order) => <StatusBadge domain="order" status={order.status} />,
     },
     {
       key: 'process',
@@ -180,7 +184,6 @@ export default function InternalOrdersList() {
               aria-label="Filter orders by status"
             >
               <option value="all">All statuses</option>
-              <option value={NEEDS_QUOTE}>Needs quote ({needsQuoteCount})</option>
               {statusesPresent.map((status) => (
                 <option key={status} value={status}>
                   {STATUS_LABELS[status] || status}
@@ -196,7 +199,9 @@ export default function InternalOrdersList() {
 
       <div className="grid gap-4 sm:grid-cols-4">
         <StatCard label="Total Orders" value={orders.length} icon={<Package className="h-5 w-5" />} />
-        <StatCard label="Needs quote" value={needsQuoteCount} icon={<Package className="h-5 w-5" />} />
+        <Link to="/dashboard/quotes" data-testid="orders-in-quote-loop">
+          <StatCard label="In review (see All Quotes)" value={inQuoteLoop} icon={<Package className="h-5 w-5" />} />
+        </Link>
         <StatCard label="In Production" value={orders.filter((o) => o.status === 'in_production').length} icon={<Package className="h-5 w-5" />} />
         <StatCard
           label="Completed"
