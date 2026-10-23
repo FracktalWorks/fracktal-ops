@@ -100,7 +100,7 @@ interface Order {
 const statusLabels: Record<string, string> = {
   pending_payment: 'Pending Payment',
   paid: 'Paid',
-  model_confirmed: 'Model Confirmed',
+  model_confirmed: 'Awaiting checkout',
   placed: 'Placed',
   quote_approved: 'Quote Approved',
   confirmed: 'Confirmed',

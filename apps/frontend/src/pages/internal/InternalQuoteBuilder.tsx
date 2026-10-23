@@ -1044,7 +1044,7 @@ export default function InternalQuoteBuilder() {
                 className="btn-secondary text-xs"
               >
                 <Plus className="h-3 w-3" />
-                Add Line Item
+                Add a charge
               </button>
             </div>
 
@@ -1173,8 +1173,8 @@ export default function InternalQuoteBuilder() {
             {currentInternalQuote.items.some(i => i.file.volumeMm3 === 0) ? (
               <div className="p-4 text-center text-amber-500 bg-amber-500/10 rounded-lg text-sm flex flex-col items-center">
                 <AlertCircle className="h-6 w-6 mb-2" />
-                <p>Some parts require analysis.</p>
-                <p className="text-xs opacity-80 mt-1">Please analyze all parts to view the complete pricing summary.</p>
+                <p>Some parts don't have a price yet.</p>
+                <p className="text-xs opacity-80 mt-1">Price every part to see the full summary.</p>
               </div>
             ) : !hasCalculated ? (
               <div className="p-4 text-center text-muted-foreground bg-muted/50 rounded-lg text-sm flex flex-col items-center">

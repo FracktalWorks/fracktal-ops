@@ -170,12 +170,12 @@ export function InternalJobCard({
                 {isAnalyzing ? (
                   <span className="flex items-center gap-2">
                     <Loader2 className="h-3 w-3 animate-spin" />
-                    Analyzing…
+                    Slicing…
                   </span>
                 ) : !!item.slicerOutput ? (
-                  'Analyze'
+                  'Re-slice'
                 ) : (
-                  'Analyze'
+                  'Slice & price'
                 )}
               </button>
             )}
@@ -361,7 +361,7 @@ export function InternalJobCard({
             {/* Slicer output */}
             {item.slicerOutput && (
               <div>
-                <p className="text-xs text-slate-500 mb-2">Slicer Output</p>
+                <p className="text-xs text-slate-500 mb-2">Slice results</p>
                 <div className="font-mono text-xs space-y-1">
                   <div className="flex justify-between">
                     <span className="text-slate-500">print_time</span>
@@ -398,7 +398,7 @@ export function InternalJobCard({
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-slate-500">machine_time</span>
+                  <span className="text-slate-500">machine time</span>
                   <span className="text-emerald-400">
                     ₹{item.pricing.breakdown.machineTime_price}
                   </span>

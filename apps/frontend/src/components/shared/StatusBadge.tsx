@@ -15,7 +15,7 @@ interface StatusEntry {
  */
 const registries: Record<string, Record<string, StatusEntry>> = {
   order: {
-    model_confirmed: { label: 'Model Confirmed', color: 'bg-muted text-muted-foreground', icon: CheckCircle },
+    model_confirmed: { label: 'Awaiting checkout', color: 'bg-muted text-muted-foreground', icon: CheckCircle },
     placed: { label: 'Placed', color: 'bg-success/10 text-success', icon: CheckCircle },
     quote_approved: { label: 'Quote Approved', color: 'bg-teal-500/10 text-teal-500', icon: CheckCircle },
     confirmed: { label: 'Confirmed', color: 'bg-blue-500/10 text-blue-500', icon: CheckCircle },

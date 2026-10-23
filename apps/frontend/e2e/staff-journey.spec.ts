@@ -119,7 +119,9 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
     // The part that couldn't be priced isn't in the total, and the summary says so.
     await expect(page.getByTestId('unpriced-parts-note')).toContainText('1 of 2 parts priced. croc.stl needs a price');
     await expect(page.getByText('Total so far')).toBeVisible();
-    await expect(page.getByText('Needs a quote')).toBeVisible();
+    // The unpriced part's label, and the order's stage badge, both read "Needs a quote" (#378).
+    await expect(page.locator('p', { hasText: 'Needs a quote' })).toBeVisible();
+    await expect(page.getByTestId('review-stage-needs_quote')).toHaveText('Needs a quote');
     // Not before the customer has accepted and paid (#433).
     await expect(page.getByTestId('quote-loop-note')).toBeVisible();
     await expect(page.getByRole('button', { name: /send to production/i })).toHaveCount(0);
