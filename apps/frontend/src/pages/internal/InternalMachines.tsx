@@ -253,7 +253,7 @@ export default function InternalMachines() {
                   />
                 </div>
                 <div>
-                  <label className="text-sm font-medium text-foreground">Model</label>
+                  <label className="text-sm font-medium text-foreground">Printer model</label>
                   <input
                     type="text"
                     value={model}
@@ -314,7 +314,7 @@ export default function InternalMachines() {
                 </p>
               </div>
               <div>
-                <label className="text-sm font-medium text-foreground">Slicer Printer ID</label>
+                <label className="text-sm font-medium text-foreground">Slicer profile id</label>
                 <select value={slicerPrinterId} onChange={(e) => setSlicerPrinterId(e.target.value)} className="input-field mt-1 w-full">
                   <option value="">— Not linked (falls back to julia_250) —</option>
                   {SLICER_PRINTER_IDS.map((id) => (

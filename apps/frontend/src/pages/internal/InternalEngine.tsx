@@ -1010,12 +1010,12 @@ export default function InternalEngine() {
 
       {/* Back-Test Section (Always visible at bottom) */}
       <div className="mt-8">
-        <SectionCard title="Back-Test Validation" note="Enter an OrderItem ID to recalculate its price using the *current live settings* shown above. Useful for tuning parameters before making them official.">
+        <SectionCard title="Back-Test Validation" note="Enter an order part's id to recalculate its price using the *current live settings* shown above. Useful for tuning parameters before making them official.">
           <div className="p-6 space-y-4">
             <div className="flex gap-2 max-w-md">
               <input
                 type="text"
-                placeholder="OrderItem ID..."
+                placeholder="Order part id"
                 className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                 value={backtestId}
                 onChange={(e) => setBacktestId(e.target.value)}

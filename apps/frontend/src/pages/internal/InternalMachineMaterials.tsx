@@ -125,7 +125,7 @@ export default function InternalMachineMaterials() {
     <div className="space-y-6 max-w-[1200px] mx-auto animate-in">
       <PageHeader
         icon={Settings}
-        title="Machine-Material Overrides"
+        title="Machine rates"
         subtitle="Configure specific cost per hour overrides when a material is run on a specific machine."
         actions={
           <button onClick={openAddModal} className="btn-primary">

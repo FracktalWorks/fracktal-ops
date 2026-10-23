@@ -77,7 +77,7 @@ export default function InternalQuoteDetail() {
     return (
       <div className="flex items-center justify-center h-64 gap-3 text-muted-foreground">
         <Loader2 className="h-6 w-6 animate-spin" />
-        Loading quote item…
+        Loading the part…
       </div>
     );
   }
@@ -88,10 +88,10 @@ export default function InternalQuoteDetail() {
         <div className="mx-auto h-20 w-20 rounded-2xl bg-muted flex items-center justify-center mb-6">
           <AlertCircle className="h-10 w-10 text-muted-foreground" />
         </div>
-        <h1 className="text-2xl font-bold text-foreground">Quote Item Not Found</h1>
+        <h1 className="text-2xl font-bold text-foreground">Part not found</h1>
         <p className="text-muted-foreground mt-2">{ error || "This quote item doesn't exist" }</p>
         <button onClick={() => navigate('/dashboard/quotes')} className="btn-primary mt-6">
-          View All Quote Items
+          All Quotes
         </button>
       </div>
     );
@@ -194,7 +194,7 @@ export default function InternalQuoteDetail() {
             <div className="p-6 border-b border-border">
               <h2 className="text-lg font-semibold text-foreground flex items-center gap-2">
                 <Package className="h-5 w-5 text-primary" />
-                Item Details
+                Part details
               </h2>
             </div>
             <div className="p-6 grid gap-6 sm:grid-cols-2 [&>*]:min-w-0 [overflow-wrap:anywhere]">
