@@ -13,7 +13,13 @@ import trimesh
 
 from transforms import rotation_matrix_3x3
 
-logger = logging.getLogger("slicer_service.geometry")
+# "uvicorn": the logger uvicorn configures, so INFO lines reach Cloud Run.
+# A logger of our own ("slicer_service.geometry") was never configured, so
+# Python dropped everything below WARNING: the mesh-repair diagnostics and
+# #232's support-complexity telemetry never reached production (found
+# 2026-10-23: 0 shadow-metric lines in 24 days, 204 slices). Same logger as
+# main.py and slicer.py.
+logger = logging.getLogger("uvicorn")
 
 # M83 = relative extrusion mode. Matched as its own G-code word (not a
 # substring of some other Mxxx code) with an optional trailing comment.
@@ -626,8 +632,6 @@ def check_slicing_feasibility(
     # track predicted complexity vs. actual CuraEngine runtime.
     if support_enabled and mesh is not None and getattr(mesh, "face_normals", None) is not None:
         import numpy as np
-        import logging
-        _logger = logging.getLogger("slicer_service.geometry")
 
         normals = mesh.face_normals
         
@@ -649,7 +653,7 @@ def check_slicing_feasibility(
         # Values go in the message: the service's plain log format drops
         # `extra` fields, which would leave the telemetry empty in Cloud Run.
         # Compare against the request's slice duration to judge the metric.
-        _logger.info(
+        logger.info(
             "support_complexity_shadow_metric triangles=%d overhang_faces=%d "
             "boundary_edges=%d rotation=(%g,%g,%g)",
             int(triangle_count), overhang_face_count, boundary_edges,

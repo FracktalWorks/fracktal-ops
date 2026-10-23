@@ -899,32 +899,31 @@ class TestSupportComplexityShadowMetric(unittest.TestCase):
         geometry = {"triangleCount": len(mesh.faces), "isManifold": True}
         check_slicing_feasibility(geometry, support_enabled=True, mesh=mesh)
         
-    @unittest.mock.patch("logging.getLogger")
-    def test_watertight_support_heavy_mesh_is_shadow_logged_not_rejected(self, mock_get_logger):
-        # Issue #232 regression test
+    def test_watertight_support_heavy_mesh_is_shadow_logged_not_rejected(self):
+        # Issue #232 regression test. Logged through "uvicorn", the logger the
+        # service configures: a logger of its own was never configured, so the
+        # line never reached Cloud Run (patching getLogger hid that).
         import numpy as np
-        
-        mock_logger = unittest.mock.Mock()
-        mock_get_logger.return_value = mock_logger
-        
+
         mesh = trimesh.creation.icosphere(subdivisions=5, radius=40)
         # Add noise to make it highly organic/fragmented boundary
         np.random.seed(42)
         mesh.vertices += np.random.normal(0, 1.0, mesh.vertices.shape)
         geometry = {"triangleCount": len(mesh.faces), "isManifold": True}
-        
-        # Must not raise MeshTooComplexError
-        check_slicing_feasibility(geometry, support_enabled=True, mesh=mesh)
-        
-        # Verify telemetry was logged
-        mock_logger.info.assert_called_once()
-        args, _kwargs = mock_logger.info.call_args
-        self.assertTrue(args[0].startswith("support_complexity_shadow_metric"))
+
+        with self.assertLogs("uvicorn", level="INFO") as logs:
+            # Must not raise MeshTooComplexError
+            check_slicing_feasibility(geometry, support_enabled=True, mesh=mesh)
+
+        (line,) = [m for m in logs.output if "support_complexity_shadow_metric" in m]
         # Values are formatted into the message (the log format drops `extra`).
-        # args: fmt, triangles, overhang_faces, boundary_edges, rx, ry, rz
-        self.assertGreater(args[3], 10000)
-        self.assertIn("boundary_edges=%d", args[0])
-        
+        boundary_edges = int(line.split("boundary_edges=")[1].split()[0])
+        self.assertGreater(boundary_edges, 10000)
+
+    def test_geometry_logs_reach_the_configured_logger(self):
+        import geometry
+        self.assertEqual(geometry.logger.name, "uvicorn")
+
     def test_smooth_watertight_mesh_passes(self):
         # A 20k triangle smooth sphere should pass even with supports enabled
         mesh = trimesh.creation.icosphere(subdivisions=5, radius=40)
