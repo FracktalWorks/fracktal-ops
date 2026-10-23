@@ -728,6 +728,13 @@ export default function CustomerHomePage() {
       setPendingRenameFiles([]);
       setRenameValues({});
       processFiles(renamedFiles, { type: 'auto' });
+    } else if (activeProj && (activeProj.items?.length ?? 0) === 0) {
+      // The open project is empty: the customer just made it (My Projects'
+      // + button, #336), so the files go into it. Asking "existing or new
+      // project?" right after they chose a new one was a second question.
+      setPendingRenameFiles([]);
+      setRenameValues({});
+      processFiles(renamedFiles, { type: 'existing', targetProjectId: activeProj.id });
     } else {
       setPendingUnanalyzedFiles(renamedFiles);
       setIsUploadPromptOpen(true);

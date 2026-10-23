@@ -97,8 +97,12 @@ test.describe('Issue #165 - Upload File Dropdown Reindexing After Order Placemen
 
     await page.reload();
 
-    const uploadNav = page.getByRole('link', { name: 'Upload' });
-    await expect(uploadNav).toBeVisible();
+    // One "My Projects" entry holds the project tree and the upload (#336);
+    // there is no separate "Upload" section any more.
+    const projectsNav = page.getByRole('link', { name: 'My Projects' });
+    await expect(projectsNav).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Upload', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'New project: upload files' })).toBeVisible();
 
     const buffer = Buffer.from('solid test\nendsolid test\n');
 

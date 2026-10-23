@@ -11,7 +11,6 @@ import { guestOrderIdsQueryParam } from '@/lib/guestOrders';
 import { BrandLogo } from '@/components/layout/BrandLogo';
 import { TopNavbar } from '@/components/layout/TopNavbar';
 import {
-  Upload,
   Package,
   ChevronLeft,
   ChevronRight,
@@ -42,12 +41,6 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
-
-const customerNavItems = [
-  { icon: Upload, label: 'Upload', path: '/' },
-  { icon: FileText, label: 'My Quotes', path: '/quotes' },
-  { icon: Package, label: 'My Orders', path: '/orders' },
-];
 
 
 export function CustomerLayout() {
@@ -239,43 +232,56 @@ export function CustomerLayout() {
 
         {/* Navigation */}
         <nav className="flex-1 space-y-1 p-3 overflow-y-auto overflow-x-hidden">
-          {/* 1. Get Quote Expandable Item */}
+          {/* 1. My Projects: the one place for projects and uploads (#336).
+              It replaces a separate "Upload" section holding the project
+              tree plus a "My Projects" link: + starts a project and opens the
+              upload, a project in the tree opens it, the label opens the
+              My Projects page. Active on both that page and "/", where a
+              project is uploaded and configured. */}
           <div className="space-y-1">
             <div
               className={cn(
-                'group flex items-center justify-between rounded-lg text-sm transition-all',
-                location.pathname === '/'
+                'group relative flex items-center justify-between rounded-lg text-sm transition-all',
+                location.pathname === '/' || location.pathname === '/projects'
                   ? 'bg-sidebar-accent text-sidebar-accent-foreground font-semibold border border-sidebar-border/30'
                   : 'text-muted-foreground hover:bg-sidebar-accent/50 hover:text-foreground border border-transparent'
               )}
             >
               <NavLink
-                to="/"
-                onClick={() => {
-                  // Keep active session intact, just navigate back to '/' page
-                }}
+                to="/projects"
                 className={cn(
                   'flex flex-1 items-center px-3 py-2 text-sm',
                   collapsed && 'justify-center px-2'
                 )}
               >
                 <div className="flex items-center">
-                  <Upload className="h-5 w-5 shrink-0" />
+                  <FolderOpen className="h-5 w-5 shrink-0" />
                   {!collapsed && (
                     <span className="ml-3 transition-all duration-300 whitespace-nowrap">
-                      Upload
+                      My Projects
                     </span>
                   )}
                 </div>
               </NavLink>
+              {collapsed && (
+                <div className="absolute left-full ml-2 px-2 py-1 bg-popover text-popover-foreground text-sm rounded-md opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50 shadow-lg border border-border">
+                  My Projects ({openProjectCount})
+                </div>
+              )}
 
-              {/* Chevron & Add Project buttons (only if not collapsed) */}
+              {/* Count, add-project and expand buttons (only if not collapsed) */}
               {!collapsed && (
                 <div className="flex items-center gap-1 pr-2 shrink-0">
+                  {openProjectCount > 0 && (
+                    <span className="bg-amber-500/10 text-amber-400 border border-amber-500/20 font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0">
+                      {openProjectCount}
+                    </span>
+                  )}
                   <button
                     onClick={handleCreateProject}
                     className="p-1 rounded hover:bg-sidebar-accent text-muted-foreground/60 hover:text-foreground transition-opacity"
-                    title="Create Project"
+                    title="New project: upload files"
+                    aria-label="New project: upload files"
                   >
                     <Plus className="h-3.5 w-3.5" />
                   </button>
@@ -474,40 +480,6 @@ export function CustomerLayout() {
                 })}
               </div>
             )}
-          </div>
-
-          {/* My Projects NavLink */}
-          <div className="pt-3">
-            <div className="sidebar-divider mx-3 mb-3" />
-            <NavLink
-              to="/projects"
-              className={({ isActive }) =>
-                cn(
-                  'nav-item group relative flex items-center justify-between',
-                  isActive && 'nav-item-active',
-                  collapsed && 'justify-center px-2'
-                )
-              }
-            >
-              <div className="flex items-center">
-                <FolderOpen className="h-5 w-5 shrink-0" />
-                {!collapsed && (
-                  <span className="transition-all duration-300 whitespace-nowrap ml-3">
-                    My Projects
-                  </span>
-                )}
-              </div>
-              {!collapsed && openProjectCount > 0 && (
-                <span className="bg-amber-500/10 text-amber-400 border border-amber-500/20 font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0 mr-2">
-                  {openProjectCount}
-                </span>
-              )}
-              {collapsed && (
-                <div className="absolute left-full ml-2 px-2 py-1 bg-popover text-popover-foreground text-sm rounded-md opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50 shadow-lg border border-border">
-                  My Projects ({openProjectCount})
-                </div>
-              )}
-            </NavLink>
           </div>
 
           {/* Support Requests NavLink removed per user request */}
