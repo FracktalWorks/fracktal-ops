@@ -501,7 +501,7 @@ async def calculate_price_endpoint(
                 float(uploaded_file.boundingBoxZ),
             ]
         else:
-            upload_bbox = await run_in_threadpool(stl_bounding_box, content)
+            upload_bbox = await asyncio.to_thread(stl_bounding_box, content)
         if upload_bbox is not None:
             auto_selected = await machine_selection.select_machine(
                 db,
