@@ -414,29 +414,34 @@ async def get_quote_group(
         # create_order_from_quote_lines charges -- the page must never show
         # less than the order will cost.
         subtotal = round(sum((i.get("calculatedPrice") or 0.0) * (i.get("quantity") or 1) for i in items), 2)
-        # One shipment per quote: shipping is charged once, not per file.
-        shipping = max((i.get("shippingPrice") or 0.0 for i in items), default=0.0)
-        # A quote for a submitted order is paid as that order, whose total
-        # includes the delivery the customer chose at checkout. Showing the
-        # lines' own shipping (0) quoted less than the payment charges (#433).
-        order_ids = {(i.get("order") or {}).get("id") for i in items} - {None}
-        if len(order_ids) == 1:
-            order = await db.order.find_unique(where={"id": next(iter(order_ids))})
-            if order:
-                shipping = order.deliveryCost or 0.0
         return {
             "id": group_id,
             "items": items,
             "status": items[0].get("status"),
             "subtotal": subtotal,
             "taxAmount": round(sum(i.get("taxAmount") or 0.0 for i in items), 2),
-            "shippingPrice": shipping,
+            "shippingPrice": await _quote_shipping(items),
             "createdAt": items[0].get("createdAt"),
         }
     except HTTPException:
         raise
     except Exception:
         raise server_error(500, "Failed to load quote")
+
+
+async def _quote_shipping(items: list) -> float:
+    """Shipping for one quote: charged once, not per file.
+
+    A quote for a submitted order is paid as that order, whose total includes
+    the delivery the customer chose at checkout. Showing the lines' own
+    shipping (0) quoted less than the payment charges (#433).
+    """
+    order_ids = {(i.get("order") or {}).get("id") for i in items} - {None}
+    if len(order_ids) == 1:
+        order = await db.order.find_unique(where={"id": next(iter(order_ids))})
+        if order:
+            return order.deliveryCost or 0.0
+    return max((i.get("shippingPrice") or 0.0 for i in items), default=0.0)
 
 # ──────────────────────────────────────────────────────────────────────────────
 # GET /api/quotes/  — list all quote line items

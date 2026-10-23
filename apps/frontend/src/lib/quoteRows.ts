@@ -85,6 +85,28 @@ function currentQuote(lines: QuoteLine[]): QuoteLine[] {
   return latest.quoteGroupId ? sent.filter((l) => l.quoteGroupId === latest.quoteGroupId) : [latest];
 }
 
+function titleAndLink(
+  kind: QuoteRowKind,
+  ls: QuoteLine[],
+  project: QuoteLine['project'] | undefined,
+): Pick<QuoteRow, 'title' | 'href' | 'orderNumber'> {
+  const first = ls[0];
+  if (kind === 'order') {
+    const orderNumber = first.order!.orderNumber;
+    return {
+      orderNumber,
+      title: project ? project.displayName || project.name : `Order ${orderNumber}`,
+      // Every part, the quote and the next action are on the order page.
+      href: `/dashboard/orders/${first.order!.id}`,
+    };
+  }
+  // No staff Projects page (#379): the others open the quote itself.
+  const href = `/dashboard/quote/${first.id}`;
+  if (kind === 'project') return { title: project!.displayName || project!.name, href };
+  if (kind === 'quote' && ls.length > 1) return { title: `${quoteLineName(first)} + ${ls.length - 1} more`, href };
+  return { title: quoteLineName(first), href };
+}
+
 function summariseStatus(lines: QuoteLine[]): { status: string; mixed: boolean } {
   const counts = new Map<string, number>();
   for (const l of lines) counts.set(l.status, (counts.get(l.status) || 0) + 1);
@@ -111,27 +133,8 @@ export function groupQuoteLines(lines: QuoteLine[]): QuoteRow[] {
     const stage = all.find((l) => l.order?.reviewStage)?.order?.reviewStage;
     const { status, mixed } = stage ? { status: stage, mixed: false } : summariseStatus(ls);
     const project = all.find((l) => l.project)?.project;
-    let title: string;
-    let href: string;
-    let orderNumber: string | undefined;
-    if (kind === 'order') {
-      orderNumber = first.order!.orderNumber;
-      title = project ? project.displayName || project.name : `Order ${orderNumber}`;
-      // Every part, the quote and the next action are on the order page.
-      href = `/dashboard/orders/${first.order!.id}`;
-    } else if (kind === 'project') {
-      title = project!.displayName || project!.name;
-      // No staff Projects page (#379): open the quote itself.
-      href = `/dashboard/quote/${first.id}`;
-    } else if (kind === 'quote') {
-      title = ls.length === 1 ? quoteLineName(first) : `${quoteLineName(first)} + ${ls.length - 1} more`;
-      href = `/dashboard/quote/${first.id}`;
-    } else {
-      title = quoteLineName(first);
-      href = `/dashboard/quote/${first.id}`;
-    }
     rows.push({
-      key, kind, title, href, orderNumber,
+      key, kind, ...titleAndLink(kind, ls, project),
       customer: ls.find((l) => l.customer)?.customer ?? all.find((l) => l.customer)?.customer ?? null,
       lines: ls, superseded: all.length - ls.length, total, updatedAt, status, mixedStatus: mixed,
     });
