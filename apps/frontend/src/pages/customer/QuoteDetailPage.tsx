@@ -124,6 +124,8 @@ export default function QuoteDetailPage() {
   const [rejectCode, setRejectCode] = useState('');
   const [rejectText, setRejectText] = useState('');
   const [paying, setPaying] = useState(false);
+  // Which part the 3D preview and specs show (#433: always the first one).
+  const [selectedIndex, setSelectedIndex] = useState(0);
 
   const fetchQuote = async () => {
     if (!id) return;
@@ -226,7 +228,9 @@ export default function QuoteDetailPage() {
     }
   };
 
-  const quote = quoteGroup?.items[0];
+  const quote = quoteGroup?.items[Math.min(selectedIndex, (quoteGroup?.items.length || 1) - 1)];
+  const partName = (item: QuoteLineItem) =>
+    item.fileName || (item.folderPath && fileCacheKey(item.folderPath).split('/').pop()) || 'Part Model';
 
   const resolvedModelUrl = useMemo(() => {
     if (!quote) return null;
@@ -386,6 +390,29 @@ export default function QuoteDetailPage() {
               </span>
             </div>
 
+            {/* One tab per part: the preview, metrics and specs below follow it. */}
+            {isMultiFile && (
+              <div className="flex flex-wrap gap-2 p-3 border-b border-border bg-card/40" role="tablist" aria-label="Parts in this quote">
+                {quoteGroup.items.map((item, i) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={item.id === quote.id}
+                    data-testid={`quote-part-tab-${i}`}
+                    onClick={() => setSelectedIndex(i)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-mono border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                      item.id === quote.id
+                        ? 'bg-primary/10 border-primary/40 text-primary font-semibold'
+                        : 'bg-background/50 border-border/60 text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {i + 1}. {partName(item)}
+                  </button>
+                ))}
+              </div>
+            )}
+
             {/* Viewport */}
             <div className="relative h-[380px] w-full bg-black/40 overflow-hidden">
               {resolvedModelUrl ? (
@@ -398,9 +425,10 @@ export default function QuoteDetailPage() {
                   }
                 >
                   <ModelViewer
+                    key={quote.id}
                     className="w-full h-full"
                     fileUrl={resolvedModelUrl}
-                    fileName={displayName}
+                    fileName={partName(quote)}
                     rotationDeg={quote.rotationDeg}
                   />
                 </Suspense>
@@ -609,11 +637,20 @@ export default function QuoteDetailPage() {
 
             {/* Line Item preview */}
             <div className="space-y-2 max-h-60 overflow-y-auto pr-1 custom-scrollbar">
-              {quoteGroup.items.map((item) => (
-                <div key={item.id} className="p-3 rounded-xl bg-muted/30 border border-border/50 flex items-center justify-between">
+              {quoteGroup.items.map((item, i) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setSelectedIndex(i)}
+                  aria-pressed={item.id === quote.id}
+                  title="Show this part in the preview"
+                  className={`w-full text-left p-3 rounded-xl border flex items-center justify-between transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                    isMultiFile && item.id === quote.id ? 'bg-primary/5 border-primary/30' : 'bg-muted/30 border-border/50 hover:bg-muted/50'
+                  }`}
+                >
                   <div className="min-w-0 flex-1 pr-2">
                     <p className="text-xs font-semibold text-foreground truncate font-mono">
-                      {item.fileName || (item.folderPath && fileCacheKey(item.folderPath).split('/').pop()) || 'Part Model'}
+                      {partName(item)}
                     </p>
                     <p className="text-[11px] text-muted-foreground mt-0.5">
                       {item.material?.name || 'PLA'} · {item.color || 'White'}
@@ -627,7 +664,7 @@ export default function QuoteDetailPage() {
                       ₹{item.calculatedPrice.toLocaleString()} × {item.quantity}
                     </span>
                   </div>
-                </div>
+                </button>
               ))}
             </div>
 
@@ -646,7 +683,7 @@ export default function QuoteDetailPage() {
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-muted-foreground text-xs">Courier Shipping</span>
+                <span className="text-muted-foreground text-xs">Delivery</span>
                 <span className="font-mono text-xs text-foreground font-medium">
                   ₹{quoteGroup.shippingPrice.toLocaleString()}
                 </span>

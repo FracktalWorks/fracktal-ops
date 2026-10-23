@@ -26,6 +26,7 @@ import json
 from app.services.workflow_service import validate_quote_transition
 from app.services.quote_rejection import validate_rejection, record_rejection
 from app.api.core.errors import server_error
+from app.services.review_stage import review_stage
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -413,20 +414,29 @@ async def get_quote_group(
         # create_order_from_quote_lines charges -- the page must never show
         # less than the order will cost.
         subtotal = round(sum((i.get("calculatedPrice") or 0.0) * (i.get("quantity") or 1) for i in items), 2)
+        # One shipment per quote: shipping is charged once, not per file.
+        shipping = max((i.get("shippingPrice") or 0.0 for i in items), default=0.0)
+        # A quote for a submitted order is paid as that order, whose total
+        # includes the delivery the customer chose at checkout. Showing the
+        # lines' own shipping (0) quoted less than the payment charges (#433).
+        order_ids = {(i.get("order") or {}).get("id") for i in items} - {None}
+        if len(order_ids) == 1:
+            order = await db.order.find_unique(where={"id": next(iter(order_ids))})
+            if order:
+                shipping = order.deliveryCost or 0.0
         return {
             "id": group_id,
             "items": items,
             "status": items[0].get("status"),
             "subtotal": subtotal,
             "taxAmount": round(sum(i.get("taxAmount") or 0.0 for i in items), 2),
-            # One shipment per quote: shipping is charged once, not per file.
-            "shippingPrice": max((i.get("shippingPrice") or 0.0 for i in items), default=0.0),
+            "shippingPrice": shipping,
             "createdAt": items[0].get("createdAt"),
         }
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        raise server_error(500, "Failed to load quote")
 
 # ──────────────────────────────────────────────────────────────────────────────
 # GET /api/quotes/  — list all quote line items
@@ -483,9 +493,14 @@ async def list_quote_line_items(
             f'''
             SELECT
                 q.id, q."quoteGroupId", q."orderId", q."calculatedPrice", q."taxAmount",
-                q."shippingPrice", q."createdAt", q.quantity, q.status,
-                c.name as "customerName", c.company as "customerCompany", c.email as "customerEmail",
+                q."shippingPrice", q."createdAt", q.quantity, q.status, q."sentAt",
+                -- The customer's own self-serve lines carry no customer; the
+                -- order they submitted does (#433).
+                COALESCE(c.name, oc.name, ou.name) as "customerName",
+                COALESCE(c.company, oc.company, ou.company) as "customerCompany",
+                COALESCE(c.email, oc.email, ou.email) as "customerEmail",
                 o.id as "orderIdJoined", o."orderNumber" as "orderNumber",
+                o.status as "orderStatus", o."reviewBeforePayment" as "orderReviewBeforePayment",
                 p.id as "projectIdJoined", p.name as "projectName", p.status as "projectStatus",
                 p."createdAt" as "projectCreatedAt",
                 (SELECT array_agg(pi."fileName") FROM "project_items" pi WHERE pi."projectId" = p.id) as "projectFileNames",
@@ -494,6 +509,8 @@ async def list_quote_line_items(
             FROM "quote_line_items" q
             LEFT JOIN "customers" c ON c.id = q."customerId"
             LEFT JOIN "orders" o ON o.id = q."orderId"
+            LEFT JOIN "customers" oc ON oc.id = o."customerId"
+            LEFT JOIN "users" ou ON ou.id = o."userId"
             LEFT JOIN "projects" p ON p.id = q."projectId"
             LEFT JOIN "materials" m ON m.id = q."materialId"
             {where_sql}
@@ -515,6 +532,10 @@ async def list_quote_line_items(
             for r in rows
         ])
 
+        # Where each submitted order is in the quote loop, from ALL its lines
+        # (not just the ones on this page) -- the same rule the order pages use.
+        stages = await _review_stages(rows)
+
         result = []
         for r in rows:
             result.append({
@@ -527,9 +548,14 @@ async def list_quote_line_items(
                 "createdAt": r["createdAt"].isoformat() if hasattr(r["createdAt"], "isoformat") else r["createdAt"],
                 "quantity": r["quantity"],
                 "status": r["status"],
+                # Set on the lines staff sent; the customer's own priced lines never are.
+                "sentAt": r["sentAt"].isoformat() if hasattr(r["sentAt"], "isoformat") else r["sentAt"],
                 "fileName": file_names.get(r["id"]),
                 "customer": {"name": r["customerName"], "company": r["customerCompany"], "email": r["customerEmail"]} if r["customerName"] else None,
-                "order": {"id": r["orderIdJoined"], "orderNumber": r["orderNumber"]} if r["orderIdJoined"] else None,
+                "order": {
+                    "id": r["orderIdJoined"], "orderNumber": r["orderNumber"], "status": r["orderStatus"],
+                    "reviewStage": stages.get(r["orderIdJoined"]),
+                } if r["orderIdJoined"] else None,
                 "project": {
                     "id": r["projectIdJoined"], "name": r["projectName"], "status": r["projectStatus"],
                     "displayName": project_display_name(r["projectName"], r["projectFileNames"] or [], r["projectCreatedAt"]),
@@ -548,6 +574,25 @@ async def list_quote_line_items(
     except Exception as e:
         logger.error(f"Failed to fetch quote line items: {e}")
         raise server_error(500, "Failed to fetch quote line items")
+
+
+async def _review_stages(rows: list) -> typing.Dict[str, typing.Optional[str]]:
+    """order id -> review stage (review_stage.py) for the submitted orders in `rows`."""
+    orders = {
+        r["orderIdJoined"]: SimpleNamespace(reviewBeforePayment=True, status=r["orderStatus"])
+        for r in rows
+        if r["orderIdJoined"] and r["orderReviewBeforePayment"] and r["orderStatus"] == "placed"
+    }
+    if not orders:
+        return {}
+    lines = await db.query_raw(
+        'SELECT "orderId", status, "sentAt" FROM "quote_line_items" WHERE "orderId" = ANY($1::uuid[])',
+        list(orders),
+    )
+    by_order: typing.Dict[str, list] = {}
+    for line in lines:
+        by_order.setdefault(line["orderId"], []).append(SimpleNamespace(status=line["status"], sentAt=line["sentAt"]))
+    return {oid: review_stage(o, by_order.get(oid, [])) for oid, o in orders.items()}
 
 # ──────────────────────────────────────────────────────────────────────────────
 # GET /api/quotes/{item_id}
@@ -680,8 +725,8 @@ async def get_quote_line_item(item_id: str, current_user: dict = Depends(get_cur
         return d
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        raise server_error(500, "Failed to load quote")
 
 # ──────────────────────────────────────────────────────────────────────────────
 # POST /api/quotes/  — create new line items (can accept a list)
@@ -833,8 +878,8 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
                 logger.warning(f"Failed to sync pricing for order {oid}: {sync_err}")
 
         return {"items": created}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        raise server_error(500, "Failed to create quote")
 
 # ──────────────────────────────────────────────────────────────────────────────
 # PATCH /api/quotes/{item_id}  — update a line item
@@ -927,8 +972,8 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
         return _serialize_line_item(updated)
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        raise server_error(500, "Failed to update quote")
 
 # ──────────────────────────────────────────────────────────────────────────────
 # POST /api/quotes/{item_id}/send
@@ -1052,8 +1097,8 @@ async def send_quote_line_item(
         return result
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        raise server_error(500, "Failed to send quote")
 
 # ──────────────────────────────────────────────────────────────────────────────
 # POST /api/quotes/groups/{group_id}/send
@@ -1157,8 +1202,8 @@ async def send_quote_group(
         return {"items": [_serialize_line_item(item) for item in updated_items], "emailSent": email_sent}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        raise server_error(500, "Failed to send quote")
 
 # ──────────────────────────────────────────────────────────────────────────────
 # PATCH /api/quotes/groups/{group_id}/status
@@ -1277,8 +1322,8 @@ async def update_quote_group_status(
         return {"items": [_serialize_line_item(item, for_customer=(user_role == "customer")) for item in updated]}
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        raise server_error(500, "Failed to update quote status")
 
 # ──────────────────────────────────────────────────────────────────────────────
 # PATCH /api/quotes/{item_id}/status
@@ -1395,8 +1440,8 @@ async def update_quote_status(
         return _serialize_line_item(updated, for_customer=(user_role == "customer"))
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        raise server_error(500, "Failed to update quote status")
 
 # Fields never meant to leave the internal portal -- cost-breakdown
 # components (reveal margin once compared against calculatedPrice, the

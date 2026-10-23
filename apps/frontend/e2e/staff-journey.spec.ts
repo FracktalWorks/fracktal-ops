@@ -68,7 +68,13 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
   test('staff find the submitted order, see why it needs review, price the unpriced part and send the quote', async ({ page }) => {
     await signIn(page, 'fracktal-auth-staff', { id: 'staff-1', name: 'Ravi', email: 'ravi@fracktal.in', role: 'internal' });
     await referenceData(page);
-    await json(page, '**/api/quotes/?limit=200**', { quotes: [] });
+    // The customer's own priced line on the submitted order (#433: it's a
+    // quote, listed in All Quotes, until they accept).
+    await json(page, '**/api/quotes/?limit=200**', { quotes: [{
+      id: 'ql-1', customer: { name: 'Asha Rao' }, project: null, calculatedPrice: 300, quantity: 1,
+      createdAt: '2026-10-22T05:00:00Z', material: { name: 'PLA' }, status: 'accepted', sentAt: null, fileName: 'bracket.stl',
+      order: { id: ORDER_ID, orderNumber: 'FW-REVIEW', status: 'placed', reviewStage: 'needs_quote' },
+    }] });
     await page.route('**/api/customers/orders/all**', (route: Route) => route.fulfill({
       status: 200, contentType: 'application/json',
       body: JSON.stringify({ orders: route.request().url().includes('status_filter=model_confirmed') ? [] : [order('placed')] }),
@@ -96,16 +102,18 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
     const banner = page.getByTestId('needs-quote-banner');
     await expect(banner).toContainText('1 submitted order needs a quote');
     await banner.click();
-    await expect(page).toHaveURL(/\/dashboard\/orders\?filter=needs_quote/);
-    await expect(page.getByRole('option', { name: 'Needs quote (1)' })).toBeAttached();
+    await expect(page).toHaveURL(/\/dashboard\/quotes\?filter=needs_quote/);
     await expect(page.getByTestId('review-stage-needs_quote')).toBeVisible();
-    await page.getByRole('link', { name: 'View', exact: true }).click();
+    await page.getByRole('link', { name: 'Order FW-REVIEW', exact: true }).click();
 
     // The order: why each part needs a manual review, and only valid next statuses.
     await expect(page).toHaveURL(new RegExp(`/dashboard/orders/${ORDER_ID}$`));
     await expect(page.getByText('Customer asked: Can this be nylon?; DFM consult (score 61)')).toBeVisible();
     await expect(page.getByTestId('dfm-findings-i1')).toContainText('thinnest 0.60 mm, limit 0.80 mm');
     await expect(page.getByText('Needs a quote')).toBeVisible();
+    // Not before the customer has accepted and paid (#433).
+    await expect(page.getByTestId('quote-loop-note')).toBeVisible();
+    await expect(page.getByRole('button', { name: /send to production/i })).toHaveCount(0);
     await expect(page.getByRole('combobox')).toBeVisible();
     const statuses = await page.getByRole('combobox').locator('option').allTextContents();
     expect(statuses.join('|')).not.toMatch(/In Production/);
@@ -161,9 +169,14 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
       status: 200, contentType: 'application/json', body: JSON.stringify(myOrder()) }));
     const group = () => ({
       id: GROUP_ID, status: quoteStatus, subtotal: 2800, taxAmount: 504, shippingPrice: 0, createdAt: '2026-10-22T06:00:00Z',
-      items: [{ id: 'q-1', status: quoteStatus, quantity: 2, calculatedPrice: 1250, taxAmount: 450, shippingPrice: 0,
-                fileName: 'croc.stl', createdAt: '2026-10-22T06:00:00Z',
-                order: { id: ORDER_ID, orderNumber: 'FW-REVIEW', status: orderStatus } }],
+      items: [
+        { id: 'q-1', status: quoteStatus, quantity: 2, calculatedPrice: 1250, taxAmount: 450, shippingPrice: 0,
+          fileName: 'croc.stl', createdAt: '2026-10-22T06:00:00Z',
+          order: { id: ORDER_ID, orderNumber: 'FW-REVIEW', status: orderStatus } },
+        { id: 'q-2', status: quoteStatus, quantity: 1, calculatedPrice: 300, taxAmount: 54, shippingPrice: 0,
+          fileName: 'bracket.stl', createdAt: '2026-10-22T06:00:00Z',
+          order: { id: ORDER_ID, orderNumber: 'FW-REVIEW', status: orderStatus } },
+      ],
     });
     await page.route(`**/api/quotes/groups/${GROUP_ID}`, (route) => route.fulfill({
       status: 200, contentType: 'application/json', body: JSON.stringify(group()) }));
@@ -187,6 +200,12 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
     await expect(page.getByTestId(`view-quote-${ORDER_ID}`)).toBeVisible();
 
     await page.goto(`/quote/${GROUP_ID}`);
+    // Every part can be previewed, not just the first (#433).
+    await expect(page.getByTestId('quote-part-tab-0')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByText('Qty: 2')).toBeVisible();
+    await page.getByTestId('quote-part-tab-1').click();
+    await expect(page.getByTestId('quote-part-tab-1')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByText('Qty: 1')).toBeVisible();
     await page.getByRole('button', { name: /approve quote/i }).click();
     const pay = page.getByRole('button', { name: /pay ₹/i });
     await expect(pay).toBeVisible();

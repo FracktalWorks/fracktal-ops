@@ -14,8 +14,11 @@ SECRET = "connection to 10.1.2.3:5432 failed for user postgres password=hunter2"
 
 # A 5xx response whose message interpolates the caught exception:
 #   raise HTTPException(500, f"Failed to X: {e}")  /  detail=f"...{str(e)}"
+# or, for a 500, is the exception text itself (#433 found seven of these):
+#   raise HTTPException(status_code=500, detail=str(e))
 LEAK = re.compile(
-    r'HTTPException\(\s*(?:status_code=)?(?:status\.HTTP_5\d\d_\w+|5\d\d)\s*,\s*(?:detail=)?f"[^"]*\{(?:str\()?(?:e|err|exc)\)?\}',
+    r'HTTPException\(\s*(?:status_code=)?(?:status\.HTTP_5\d\d_\w+|5\d\d)\s*,\s*(?:detail=)?f"[^"]*\{(?:str\()?(?:e|err|exc)\)?\}'
+    r'|HTTPException\(\s*(?:status_code=)?(?:status\.HTTP_500_\w+|500)\s*,\s*(?:detail=)?str\((?:e|err|exc)\)',
     re.S,
 )
 
