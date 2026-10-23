@@ -588,11 +588,12 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
   )
 );
 
-import { useCustomerAuthStore } from './authStore';
+import { useCustomerAuthStore, shouldClearCustomerWork } from './authStore';
 
-// Listen for logouts and reset the store securely
+// Listen for logouts and reset the store securely (an expired session keeps
+// the work for the same customer's next login; see shouldClearCustomerWork)
 useCustomerAuthStore.subscribe((state, prevState) => {
-  if (prevState.isAuthenticated && !state.isAuthenticated) {
+  if (shouldClearCustomerWork(state, prevState)) {
     useProjectStore.getState().reset();
   }
 });

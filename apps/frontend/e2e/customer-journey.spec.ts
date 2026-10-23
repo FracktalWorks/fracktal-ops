@@ -193,15 +193,22 @@ test.describe('E2E Customer Journey Integration Suite', () => {
   }
 
   /** Upload one part, step through the configurator and press Calculate. */
-  async function uploadAndPrice(page: Page) {
+  /** A JWT-shaped token; the app reads only its `exp` (authStore ends a
+   *  session whose token has expired). The default expires in 2100. */
+  function jwt(expSeconds = 4102444800) {
+    const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    return `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: 'cust-e2e', exp: expSeconds })}.e2e-signature`;
+  }
+
+  async function uploadAndPrice(page: Page, token = jwt()) {
     // Pricing needs a signed-in customer (InlinePartCard's Calculate gate).
-    await page.addInitScript(() => {
+    await page.addInitScript((t) => {
       localStorage.setItem('fracktal-auth-customer', JSON.stringify({
-        state: { token: 'e2e-token', isAuthenticated: true,
+        state: { token: t, isAuthenticated: true,
                  user: { id: 'cust-e2e', name: 'Jane Doe', email: 'jane.doe@example.com', role: 'customer' } },
         version: 0,
       }));
-    });
+    }, token);
     await json(page, '**/api/auth/me', { id: 'cust-e2e', name: 'Jane Doe', email: 'jane.doe@example.com', role: 'customer' });
     await page.goto('/');
     await page.locator('input[type="file"]').setInputFiles({ name: 'test_box.stl', mimeType: 'model/stl', buffer: STL });
@@ -342,5 +349,46 @@ test.describe('E2E Customer Journey Integration Suite', () => {
     await expect(page).toHaveURL(/\/orders/);
 
     await expect(page.getByText('FW-GUEST-123', { exact: true })).toBeVisible();
+  });
+
+  // Found live 2026-10-23: a customer whose 7-day login had run out still saw
+  // their name in the sidebar, and confirming the order bounced them to
+  // /login for no visible reason.
+  test('An expired session asks to log in again and keeps the project', async ({ page }) => {
+    await page.clock.install();
+    await json(page, '**/api/customers/checkout-mode', { reviewBeforePayment: false });
+    await json(page, '**/api/pricing/calculate', priced('quote-line-pass-123', 'pass', 85));
+    await json(page, '**/api/customers/orders/all**', { orders: [] });
+    let confirmCalls = 0;
+    await page.route('**/api/customers/confirm-order', (route) => {
+      confirmCalls += 1;
+      return route.fulfill({ status: 201, contentType: 'application/json',
+        body: JSON.stringify({ orderId: 'ord-1', orderNumber: 'FW-1', status: 'model_confirmed' }) });
+    });
+
+    await uploadAndPrice(page, jwt(Math.floor(Date.now() / 1000) + 2 * 3600));
+    await expect(page.locator('#btn-project-continue')).toHaveText(/Continue to checkout/);
+
+    await page.clock.fastForward('03:00:00'); // the login token is now past its expiry
+    await page.locator('#btn-project-continue').click();
+    await page.locator('#btn-project-continue-confirm').click();
+
+    await expect(page).toHaveURL(/\/login/);
+    await expect(page.getByText('Your session has expired', { exact: true })).toBeVisible();
+    await expect(page.getByText('Log in / Sign up').first()).toBeVisible();
+    expect(confirmCalls).toBe(0);
+
+    await json(page, '**/api/auth/login', { access_token: jwt(), token_type: 'bearer',
+      user: { id: 'cust-e2e', name: 'Jane Doe', email: 'jane.doe@example.com', role: 'customer' } });
+    await page.locator('input[type="email"]').fill('jane.doe@example.com');
+    await page.locator('input[type="password"]').fill('secret-password');
+    await page.locator('button[type="submit"]').click();
+
+    // Back on the same project, still priced, and the order goes through.
+    await expect(page.locator('#btn-project-continue')).toHaveText(/Continue to checkout/);
+    await page.locator('#btn-project-continue').click();
+    await page.locator('#btn-project-continue-confirm').click();
+    await expect(page).toHaveURL(/\/checkout\?orderId=ord-1/);
+    expect(confirmCalls).toBe(1);
   });
 });

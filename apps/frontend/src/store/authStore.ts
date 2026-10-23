@@ -14,11 +14,49 @@ interface AuthState {
   token: string | null;
   user: User | null;
   isAuthenticated: boolean;
+  // Set when the session ended because the token expired (not an explicit
+  // logout): whose work is being kept for them until they log in again.
+  expiredUserId: string | null;
 }
 
 interface AuthActions {
   setCredentials: (token: string, user: User) => void;
   logout: () => void;
+  expireSession: () => void;
+}
+
+const CUSTOMER_KEY = 'fracktal-auth-customer';
+// The customer's in-progress work: projects and the cart.
+const WORK_KEYS = ['fracktal-projects', 'fracktal-customer-store'];
+
+// Treat a token as expired a minute early, so a request never leaves with a
+// token that expires before the backend checks it.
+const EXPIRY_MARGIN_MS = 60_000;
+
+/** True when `token` is a JWT past (or within a minute of) its `exp`, or
+ *  can't be read at all. False for no token. */
+export function isTokenExpired(token: string | null, now: number = Date.now()): boolean {
+  if (!token) return false;
+  try {
+    const part = token.split('.')[1];
+    const base64 = part.replace(/-/g, '+').replace(/_/g, '/');
+    const exp = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '='))).exp;
+    return typeof exp !== 'number' || exp * 1000 <= now + EXPIRY_MARGIN_MS;
+  } catch {
+    return true;
+  }
+}
+
+/** Whether the customer's local work (projects, cart) must be wiped on this
+ *  auth change: an explicit logout, or a DIFFERENT person logging in after
+ *  the previous session expired. An expiry alone keeps the work, so the
+ *  same customer finds their project again after logging back in. */
+export function shouldClearCustomerWork(state: AuthState, prev: AuthState): boolean {
+  if (prev.isAuthenticated && !state.isAuthenticated) return !state.expiredUserId;
+  if (!prev.isAuthenticated && state.isAuthenticated && prev.expiredUserId) {
+    return prev.expiredUserId !== state.user?.id;
+  }
+  return false;
 }
 
 // Customer and staff (internal+admin, which already share one merged
@@ -35,22 +73,29 @@ interface AuthActions {
 function createAuthStore(storageKey: string) {
   return create<AuthState & AuthActions>()(
     persist(
-      (set) => ({
+      (set, get) => ({
         token: null,
         user: null,
         isAuthenticated: false,
+        expiredUserId: null,
 
         setCredentials: (token, user) => {
           // If User B logs into a browser that User A left dirty, we hard-clear
           // the target localStorage keys before any hydration happens to guarantee a clean slate.
-          if (storageKey === 'fracktal-auth-customer') {
+          if (storageKey === CUSTOMER_KEY) {
+            const { expiredUserId } = get();
+            if (expiredUserId && expiredUserId !== user.id) {
+              // The kept work belongs to whoever's session expired, not to
+              // the person logging in now.
+              WORK_KEYS.forEach((key) => sessionStorage.removeItem(key));
+            }
             localStorage.removeItem('fracktal-projects');
             localStorage.removeItem('fracktal-customer-store');
-            
+
             // Also migrate any active guest session over to the logged-in state
             const guestProjects = sessionStorage.getItem('fracktal-projects');
             const guestCart = sessionStorage.getItem('fracktal-customer-store');
-            
+
             if (guestProjects) {
               localStorage.setItem('fracktal-projects', guestProjects);
               sessionStorage.removeItem('fracktal-projects');
@@ -60,18 +105,56 @@ function createAuthStore(storageKey: string) {
               sessionStorage.removeItem('fracktal-customer-store');
             }
           }
-          set({ token, user, isAuthenticated: true });
+          set({ token, user, isAuthenticated: true, expiredUserId: null });
         },
         logout: () => {
-          set({ token: null, user: null, isAuthenticated: false });
+          set({ token: null, user: null, isAuthenticated: false, expiredUserId: null });
+        },
+        // The token ran out (7 days) or the backend rejected it. Until
+        // 2026-10-23 nothing noticed: the sidebar kept showing the customer
+        // as logged in while every request went out as a guest, and
+        // confirming an order bounced them to /login for no visible reason.
+        expireSession: () => {
+          const { token, user } = get();
+          if (!token) return;
+          if (storageKey === CUSTOMER_KEY) {
+            // Logged-out work lives in sessionStorage (hybridStorage), which
+            // is exactly where setCredentials picks guest work up from.
+            WORK_KEYS.forEach((key) => {
+              const saved = localStorage.getItem(key);
+              if (saved) sessionStorage.setItem(key, saved);
+              localStorage.removeItem(key);
+            });
+          }
+          set({ token: null, user: null, isAuthenticated: false, expiredUserId: user?.id ?? null });
         },
       }),
       {
         name: storageKey,
+        // A browser left for a week reopens with an expired token: end the
+        // session before any other store reads it.
+        onRehydrateStorage: () => (state) => {
+          if (state && isTokenExpired(state.token)) state.expireSession();
+        },
       }
     )
   );
 }
 
-export const useCustomerAuthStore = createAuthStore('fracktal-auth-customer');
+export const useCustomerAuthStore = createAuthStore(CUSTOMER_KEY);
 export const useStaffAuthStore = createAuthStore('fracktal-auth-staff');
+
+/** End whichever sessions have expired. Runs before every API request (see
+ *  lib/api.ts), every minute, and when the tab comes back into view. */
+export function expireStaleSessions(): void {
+  for (const store of [useCustomerAuthStore, useStaffAuthStore]) {
+    if (isTokenExpired(store.getState().token)) store.getState().expireSession();
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.setInterval(expireStaleSessions, 60_000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') expireStaleSessions();
+  });
+}

@@ -994,7 +994,25 @@ export default function CustomerHomePage() {
       const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
       // Get logged-in user ID if available
-      const { useCustomerAuthStore } = await import('@/store/authStore');
+      const { useCustomerAuthStore, isTokenExpired } = await import('@/store/authStore');
+      // A session that ran out (or that the backend rejects, below) ends
+      // here, keeping the project; logging back in returns to it.
+      const askToLogInAgain = () => {
+        useCustomerAuthStore.getState().expireSession();
+        toast({
+          title: 'Your session has expired',
+          description: 'Log in again to place this order. Your project is saved and will be here when you return.',
+          variant: 'destructive',
+        });
+        navigate('/login');
+      };
+      // Also when the session already ended in the background: the order
+      // belongs on their account, not placed as a guest.
+      const auth = useCustomerAuthStore.getState();
+      if (isTokenExpired(auth.token) || (!auth.isAuthenticated && auth.expiredUserId)) {
+        askToLogInAgain();
+        return;
+      }
       const userId = useCustomerAuthStore.getState().user?.id || undefined;
 
       const store = useCustomerJobStore.getState();
@@ -1074,12 +1092,7 @@ export default function CustomerHomePage() {
       });
 
       if (res.status === 401) {
-        toast({
-          title: 'Please log in to continue',
-          description: 'Your session has expired or you need to sign in to place this order.',
-          variant: 'destructive',
-        });
-        navigate('/login');
+        askToLogInAgain();
         return;
       }
 
