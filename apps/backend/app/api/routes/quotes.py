@@ -10,7 +10,7 @@ from datetime import datetime
 import uuid
 from fastapi import APIRouter, HTTPException, status, Depends, Query
 from pydantic import BaseModel, Field
-from app.services.file_links import StoredFileUrl
+from app.services.file_links import StoredFileUrl, canonical_file_url
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
 from app.services.money import to_paise, DEFAULT_GST_RATE
@@ -184,6 +184,9 @@ async def _sync_order_pricing_from_quotes(
 
     await db.order.update(where={"id": order_id}, data=typing.cast(typing.Any, order_update_data))
 
+    if accepted_lines:
+        order_items = await _drop_excluded_order_items(order_items, accepted_lines)
+
     # Also update OrderItems if matching
     for ql in active_quote_lines:
         line_total = round((ql.calculatedPrice or 0.0) * (ql.quantity or 1), 2)
@@ -211,6 +214,69 @@ async def _sync_order_pricing_from_quotes(
                     "quoteLineId": ql.id,
                 }),
             )
+
+async def _drop_excluded_order_items(order_items: list, accepted_lines: list) -> list:
+    """Take off the order the parts the accepted quote says are not included;
+    returns the items that stay.
+
+    Staff can leave a part out of a quote (e.g. a mesh too broken to print)
+    with a reason the customer sees. It used to stay on the order at Rs 0 and
+    go to the factory with the rest on Send to Production (found 2026-10-23).
+    Only the parts the quote names (by file) are removed, never "whatever no
+    accepted line matches": a re-saved (rotated) file has a new address and
+    must not be dropped by mistake. The reason stays on the quote lines.
+    """
+    excluded = {
+        canonical_file_url(p.get("folderPath"))
+        for line in accepted_lines
+        for p in excluded_parts(getattr(line, "configJson", None))
+    } - {None}
+    if not excluded:
+        return order_items
+    kept = {canonical_file_url(getattr(line, "folderPath", None)) for line in accepted_lines}
+    remaining = []
+    for oi in order_items:
+        path = canonical_file_url(oi.folderPath)
+        if path in excluded and path not in kept:
+            await db.orderitem.delete(where={"id": oi.id})
+            logger.info(f"Order {oi.orderId}: removed {oi.fileName or oi.id}, not included in the accepted quote")
+        else:
+            remaining.append(oi)
+    return remaining
+
+
+def excluded_parts(config: typing.Any) -> typing.List[dict]:
+    """The parts a quote leaves out of an order: [{fileName, folderPath, reason}]."""
+    parts = (config or {}).get("excludedParts") if isinstance(config, dict) else None
+    return [p for p in parts or [] if isinstance(p, dict) and p.get("folderPath") and p.get("reason")]
+
+
+def _stamp_quote_config(config: Optional[dict], current_user: dict) -> Optional[dict]:
+    """Server-set parts of a staff quote line's configJson.
+
+    pricedBy: who typed a hand price (priceSource "manual"), from the login,
+    never from the request -- every other price comes from a real slice, so
+    a hand price is a named staff decision. excludedParts: kept only when
+    each entry has a file and a reason (the customer is shown the reason).
+    """
+    if config is None:
+        return None
+    config = dict(config)
+    config.pop("pricedBy", None)
+    if config.get("priceSource") == "manual":
+        config["pricedBy"] = {"id": current_user.get("id"), "name": current_user.get("name")}
+    if "excludedParts" in config:
+        config["excludedParts"] = [
+            {
+                "fileName": str(p.get("fileName") or "")[:255],
+                "folderPath": canonical_file_url(p["folderPath"]),
+                "reason": str(p["reason"]).strip()[:500],
+            }
+            for p in excluded_parts(config)
+            if str(p["reason"]).strip()
+        ]
+    return config
+
 
 # ──────────────────────────────────────────────
 # Pydantic Schemas
@@ -781,7 +847,7 @@ async def _customer_id_for(order_id: Optional[str], project_id: Optional[str]) -
 
 
 @router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["internal", "admin"]))])
-async def create_quote_line_items(body: List[QuoteLineItemCreate]):
+async def create_quote_line_items(body: List[QuoteLineItemCreate], current_user: dict = Depends(get_current_user)):
     try:
         created = []
         if not body:
@@ -849,7 +915,7 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate]):
                     data["engineSnapshotJson"] = Json(item.engineSnapshotJson)
                     data["engineVersion"] = item.engineVersion
                 if item.configJson is not None:
-                    data["configJson"] = Json(item.configJson)
+                    data["configJson"] = Json(_stamp_quote_config(item.configJson, current_user))
                 if item.id:
                     data["id"] = item.id
                 if item.createdAt:
@@ -1530,6 +1596,13 @@ def _serialize_line_item(item, for_customer: bool = False) -> typing.Optional[ty
             "id": item.machine.id,
             "name": item.machine.name,
         }
+
+    # configJson is staff-only; these two parts of it are for the customer too.
+    config = getattr(item, "configJson", None)
+    d["pricedByHand"] = isinstance(config, dict) and config.get("priceSource") == "manual"
+    d["excludedParts"] = [
+        {"fileName": p.get("fileName"), "reason": p.get("reason")} for p in excluded_parts(config)
+    ]
 
     if for_customer:
         for field in _CUSTOMER_HIDDEN_FIELDS:

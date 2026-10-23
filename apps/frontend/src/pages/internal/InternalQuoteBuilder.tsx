@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useInternalQuoteStore } from '@/store/internalQuoteStore';
 import { useStaffAuthStore } from '@/store/authStore';
 import { InternalJobCard } from '@/components/internal/InternalJobCard';
+import { LeaveOutPartDialog, type ExcludedPart } from '@/components/internal/LeaveOutPartDialog';
 import {
   useMachinesQuery,
   useProcessesQuery,
@@ -296,6 +297,10 @@ export default function InternalQuoteBuilder() {
   // Built from a customer's portal order or request: their details and part
   // list are theirs (#371, #373). Offline quotes are built by staff.
   const isPortalQuote = Boolean(orderId);
+  // Parts of the customer's order this quote leaves out, each with the
+  // reason the customer sees (LeaveOutPartDialog).
+  const [excludedParts, setExcludedParts] = useState<ExcludedPart[]>([]);
+  const [leavingOut, setLeavingOut] = useState<{ id: string; fileName: string; folderPath: string } | null>(null);
 
   const handleFilesSelected = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
@@ -563,6 +568,9 @@ export default function InternalQuoteBuilder() {
         precisionId: i.config.precisionId,
         materialId: i.config.materialId,
         ...(i.file?.name ? { fileName: i.file.name } : {}),
+        // A price staff typed, not one from a slice; the server records who.
+        priceSource: i.pricing.overridePrice ? 'manual' : 'slice',
+        ...(excludedParts.length > 0 ? { excludedParts } : {}),
       },
     }));
 
@@ -951,7 +959,11 @@ export default function InternalQuoteBuilder() {
                     item={item}
                     machines={machines}
                     processes={processes}
-                    onRemove={() => removeItemFromQuote(item.id)}
+                    onRemove={() =>
+                      isPortalQuote
+                        ? setLeavingOut({ id: item.id, fileName: item.file.name, folderPath: item.file.url || '' })
+                        : removeItemFromQuote(item.id)
+                    }
                     onUpdateConfig={(config) => {
                       updateItemConfig(item.id, config);
                       calculateItemPricing(item.id);
@@ -962,6 +974,28 @@ export default function InternalQuoteBuilder() {
                 ))}
               </div>
             )}
+
+            {excludedParts.length > 0 && (
+              <div className="card-industrial p-4 space-y-2" data-testid="excluded-parts">
+                <p className="text-sm font-semibold text-foreground">Not included in this quote</p>
+                {excludedParts.map((p) => (
+                  <p key={p.folderPath} className="text-xs text-muted-foreground">
+                    <span className="font-medium text-foreground">{p.fileName}</span>: {p.reason}
+                  </p>
+                ))}
+                <p className="text-[11px] text-muted-foreground">Reload the order to start over with every part.</p>
+              </div>
+            )}
+            <LeaveOutPartDialog
+              fileName={leavingOut?.fileName ?? null}
+              onClose={() => setLeavingOut(null)}
+              onConfirm={(reason) => {
+                if (!leavingOut) return;
+                setExcludedParts((prev) => [...prev, { fileName: leavingOut.fileName, folderPath: leavingOut.folderPath, reason }]);
+                removeItemFromQuote(leavingOut.id);
+                setLeavingOut(null);
+              }}
+            />
 
             {currentInternalQuote.items.length === 0 && (
               <label

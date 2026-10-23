@@ -208,7 +208,8 @@ export function InternalJobCard({
             >
               <IndianRupee className="h-3 w-3" />
             </button>
-            <button onClick={onRemove} className="btn-secondary text-xs px-2 text-destructive">
+            <button onClick={onRemove} className="btn-secondary text-xs px-2 text-destructive"
+              title={`Remove ${item.file.name}`} aria-label={`Remove ${item.file.name}`}>
               <Trash2 className="h-3 w-3" />
             </button>
           </div>

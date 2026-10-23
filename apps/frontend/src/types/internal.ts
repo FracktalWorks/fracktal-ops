@@ -77,6 +77,8 @@ export interface InternalPricing {
   supportTimeSeconds?: number;
   engineSnapshotJson?: unknown;
   engineVersion?: string;
+  /** A unit price staff typed (overrideItemPrice), not one from a slice. */
+  overridePrice?: number;
 }
 
 // Slicer output — same shape as the customer portal's SlicerData (both are

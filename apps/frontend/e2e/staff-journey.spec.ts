@@ -151,6 +151,43 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
     const crocLine = savedQuote.find((q: any) => q.folderPath === UNPRICED_URL);
     expect(crocLine.calculatedPrice).toBe(1250);
     expect(crocLine.quantity).toBe(2);
+    expect(crocLine.configJson.priceSource).toBe('manual'); // the server records who
+    expect(savedQuote.find((q: any) => q.folderPath === PRICED_URL).configJson.priceSource).toBe('slice');
+  });
+
+  test('staff leave a part out of the quote, with the reason the customer will see', async ({ page }) => {
+    await signIn(page, 'fracktal-auth-staff', { id: 'staff-1', name: 'Ravi', email: 'ravi@fracktal.in', role: 'internal' });
+    await referenceData(page);
+    await json(page, '**/api/quotes/?limit=200**', { quotes: [] });
+    await json(page, `**/api/customers/orders/${ORDER_ID}`, order('placed'));
+    await json(page, '**/api/pricing/calculate', { detail: 'This part takes too long to slice automatically.' }, 422);
+    let savedQuote: any = null;
+    await page.route('**/api/quotes/', async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      savedQuote = route.request().postDataJSON();
+      await route.fulfill({ status: 201, contentType: 'application/json',
+        body: JSON.stringify({ items: savedQuote.map((q: any, i: number) => ({ id: `q-${i}`, quoteGroupId: GROUP_ID, ...q })) }) });
+    });
+    await json(page, '**/api/quotes/groups/*/send', { emailSent: false });
+
+    await page.goto(`/dashboard/orders/${ORDER_ID}`);
+    await page.getByRole('button', { name: /approve & create quote/i }).click();
+    await page.getByRole('button', { name: /approve & build quote/i }).click();
+    await expect(page).toHaveURL(new RegExp(`/dashboard/quote/new\\?orderId=${ORDER_ID}`));
+
+    await page.getByRole('button', { name: 'Remove croc.stl' }).click();
+    const leaveOut = page.getByRole('button', { name: 'Leave it out' });
+    await expect(leaveOut).toBeDisabled(); // a reason is required
+    await page.getByTestId('leave-out-reason').fill('The mesh has gaps we cannot print. Please send a repaired file.');
+    await leaveOut.click();
+    await expect(page.getByTestId('excluded-parts')).toContainText('croc.stl: The mesh has gaps');
+
+    await page.getByRole('button', { name: 'Send to Customer', exact: true }).click();
+    await expect(page).toHaveURL(/\/dashboard\/quotes/);
+    expect(savedQuote).toHaveLength(1);
+    expect(savedQuote[0].configJson.excludedParts).toEqual([
+      { fileName: 'croc.stl', folderPath: UNPRICED_URL, reason: 'The mesh has gaps we cannot print. Please send a repaired file.' },
+    ]);
   });
 
   test('the customer sees "Quote ready", accepts it and pays', async ({ page }) => {
@@ -179,7 +216,8 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
       id: GROUP_ID, status: quoteStatus, subtotal: 2800, taxAmount: 504, shippingPrice: 0, createdAt: '2026-10-22T06:00:00Z',
       items: [
         { id: 'q-1', status: quoteStatus, quantity: 2, calculatedPrice: 1250, taxAmount: 450, shippingPrice: 0,
-          fileName: 'croc.stl', createdAt: '2026-10-22T06:00:00Z',
+          fileName: 'croc.stl', createdAt: '2026-10-22T06:00:00Z', pricedByHand: true,
+          excludedParts: [{ fileName: 'ratata.stl', reason: 'The mesh has gaps we cannot print.' }],
           order: { id: ORDER_ID, orderNumber: 'FW-REVIEW', status: orderStatus } },
         { id: 'q-2', status: quoteStatus, quantity: 1, calculatedPrice: 300, taxAmount: 54, shippingPrice: 0,
           fileName: 'bracket.stl', createdAt: '2026-10-22T06:00:00Z',
@@ -208,6 +246,9 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
     await expect(page.getByTestId(`view-quote-${ORDER_ID}`)).toBeVisible();
 
     await page.goto(`/quote/${GROUP_ID}`);
+    // A part the quote leaves out is named with its reason; a hand price is labelled.
+    await expect(page.getByTestId('quote-excluded-parts')).toContainText('ratata.stl: The mesh has gaps we cannot print.');
+    await expect(page.getByText('Priced by our engineers')).toBeVisible();
     // Every part can be previewed, not just the first (#433).
     await expect(page.getByTestId('quote-part-tab-0')).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByText('Qty: 2')).toBeVisible();
