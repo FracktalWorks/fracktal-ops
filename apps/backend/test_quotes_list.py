@@ -23,7 +23,7 @@ from app.api.routes.auth import create_access_token
 from prisma import Json
 
 
-from local_db_guard import require_local_database
+from local_db_guard import connect_fresh, require_local_database
 
 
 def setUpModule():
@@ -33,8 +33,7 @@ def setUpModule():
 
 class TestQuotesList(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        if not db.is_connected():
-            await db.connect()
+        await connect_fresh(db)
         self.customer = await db.customer.create(data={
             "id": str(uuid.uuid4()),
             "email": f"test_{uuid.uuid4()}@example.com",
@@ -63,17 +62,29 @@ class TestQuotesList(unittest.IsolatedAsyncioTestCase):
             "dfmAnalysisJson": Json(big_blob),
         })
         # A second, older row -- used to confirm ordering (newest first).
+        # Sent, so it's a real staff quote: since 2026-10-08 the list hides a
+        # lone self-serve draft (no order/project, never sent) by default.
         self.older_item = await db.quotelineitem.create(data={
             "id": str(uuid.uuid4()),
             "customer": {"connect": {"id": self.customer.id}},
-            "status": "draft",
+            "status": "sent",
+            "sentAt": datetime.utcnow() - timedelta(days=1),
             "quantity": 1,
             "calculatedPrice": 10.0,
             "createdAt": datetime.utcnow() - timedelta(days=1),
         })
+        # A customer's own Calculate result that never went anywhere.
+        self.self_serve_draft = await db.quotelineitem.create(data={
+            "id": str(uuid.uuid4()),
+            "customer": {"connect": {"id": self.customer.id}},
+            "status": "draft",
+            "quantity": 1,
+            "calculatedPrice": 5.0,
+            "createdAt": datetime.utcnow() - timedelta(days=2),
+        })
 
     async def asyncTearDown(self):
-        for item_id in (self.quote_item.id, self.older_item.id):
+        for item_id in (self.quote_item.id, self.older_item.id, self.self_serve_draft.id):
             try:
                 await db.quotelineitem.delete(where={"id": item_id})
             except Exception:
@@ -146,6 +157,16 @@ class TestQuotesList(unittest.IsolatedAsyncioTestCase):
                 params={"project_id": str(uuid.uuid4())},
             )
             self.assertEqual(resp2.json()["quotes"], [])
+
+    async def test_lone_self_serve_drafts_are_hidden_unless_asked_for(self):
+        headers = {"Authorization": f"Bearer {self.staff_token}"}
+        async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as ac:
+            default = (await ac.get("/api/quotes/", headers=headers, params={"customer_id": self.customer.id})).json()
+            everything = (await ac.get("/api/quotes/", headers=headers,
+                                       params={"customer_id": self.customer.id, "includeSelfServeDrafts": "true"})).json()
+        self.assertNotIn(self.self_serve_draft.id, [q["id"] for q in default["quotes"]])
+        self.assertEqual(everything["total"], 3)
+        self.assertIn(self.self_serve_draft.id, [q["id"] for q in everything["quotes"]])
 
 
 if __name__ == "__main__":

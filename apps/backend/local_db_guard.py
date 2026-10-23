@@ -92,3 +92,19 @@ def require_local_database() -> None:
                 "These tests create and delete rows; point DATABASE_URL at a local database "
                 "(bash scripts/dev-db.sh url)."
             )
+
+
+async def connect_fresh(db) -> None:
+    """Connect `db` on the current test's event loop.
+
+    Each IsolatedAsyncioTestCase runs on a new event loop, but the Prisma
+    client is a module-level singleton: if an earlier test left it connected,
+    its connection belongs to a loop that is now closed, and the next query
+    fails with "Event loop is closed" (found 2026-10-23 when these suites ran
+    in one process for the first time). Drop any inherited connection first."""
+    if db.is_connected():
+        try:
+            await db.disconnect()
+        except Exception:
+            pass
+    await db.connect()

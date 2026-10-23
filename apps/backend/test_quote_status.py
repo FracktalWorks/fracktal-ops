@@ -7,7 +7,7 @@ from app.api.core.db import db
 from app.api.routes.auth import create_access_token  # adjust import if path differs
 import uuid
 
-from local_db_guard import require_local_database
+from local_db_guard import connect_fresh, require_local_database
 
 
 def setUpModule():
@@ -17,8 +17,7 @@ def setUpModule():
 
 class TestQuoteStatus(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        if not db.is_connected():
-            await db.connect()
+        await connect_fresh(db)
         # User and Customer are deliberately decoupled (no FK between
         # them) -- ownership is matched by email at check time, so the
         # owning User and Customer share an email here (deliberately
