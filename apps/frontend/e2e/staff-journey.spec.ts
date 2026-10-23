@@ -17,7 +17,8 @@ function order(status: string, extra: Record<string, unknown> = {}) {
   return {
     id: ORDER_ID, orderNumber: 'FW-REVIEW', status, reviewBeforePayment: true,
     reviewStage: status === 'placed' ? 'needs_quote' : null,
-    allowedNextStatuses: status === 'paid' ? ['confirmed', 'in_production', 'cancelled', 'refunded'] : ['pending_payment', 'paid', 'cancelled'],
+    // As the server sends it: never "paid" (that's the webhook or a recorded payment).
+    allowedNextStatuses: status === 'paid' ? ['confirmed', 'in_production', 'cancelled', 'refunded'] : ['pending_payment', 'cancelled'],
     deliveryMethod: 'pickup', deliveryCost: 0, estimatedDays: 3, paymentMethod: 'pay_later',
     subtotal: 300, taxAmount: 54, totalAmount: 354, placedAt: '2026-10-22T05:00:00Z', updatedAt: '2026-10-22T05:00:00Z',
     reviewedByStaff: status !== 'placed', sentToProductionAt: null,
@@ -221,6 +222,43 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
     await expect(page.getByText(/is paid/)).toBeVisible();
     expect(intentCalls).toBe(1);
     await expect(page.getByRole('button', { name: /pay ₹/i })).toHaveCount(0);
+  });
+
+  test('approved but unpaid: staff see why, record the bank transfer, then production opens', async ({ page }) => {
+    await signIn(page, 'fracktal-auth-staff', { id: 'staff-1', name: 'Ravi', email: 'ravi@fracktal.in', role: 'internal' });
+    await referenceData(page);
+    let paid = false;
+    let recorded: any = null;
+    const current = () => paid
+      ? { ...order('paid'), productionBlockedReason: null,
+          paymentRecord: { method: 'bank_transfer', reference: 'UTR123456', amount: 354, by: 'Ravi', at: null } }
+      : { ...order('quote_approved'), productionBlockedReason: 'Order FW-REVIEW was submitted for review: it goes to production once the customer has accepted the quote and the payment is confirmed.' };
+    await page.route(`**/api/customers/orders/${ORDER_ID}`, (route) => route.fulfill({
+      status: 200, contentType: 'application/json', body: JSON.stringify(current()) }));
+    await page.route(`**/api/customers/orders/${ORDER_ID}/payments/manual`, async (route) => {
+      recorded = route.request().postDataJSON();
+      paid = true;
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'paid' }) });
+    });
+
+    await page.goto(`/dashboard/orders/${ORDER_ID}`);
+    // No Send to Production to be refused later; the reason instead.
+    await expect(page.getByTestId('awaiting-payment-note')).toContainText('Waiting for payment of ₹354');
+    await expect(page.getByRole('button', { name: /send to production/i })).toHaveCount(0);
+    // "Paid" isn't something to pick from the status menu.
+    const statuses = await page.getByRole('combobox').locator('option').allTextContents();
+    expect(statuses).not.toContain('Paid');
+
+    await page.getByRole('button', { name: 'Record payment' }).click();
+    const save = page.getByRole('button', { name: 'Record payment' }).last();
+    await expect(save).toBeDisabled(); // a reference is required
+    await page.getByTestId('payment-reference').fill('UTR123456');
+    await save.click();
+
+    expect(recorded).toEqual({ method: 'bank_transfer', reference: 'UTR123456', amount: 354 });
+    await expect(page.getByTestId('payment-record')).toContainText('ref UTR123456');
+    await expect(page.getByTestId('payment-record')).toContainText('recorded by Ravi');
+    await expect(page.getByRole('button', { name: /send to production/i })).toBeEnabled();
   });
 
   test('once paid, staff send it to production', async ({ page }) => {

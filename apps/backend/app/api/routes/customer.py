@@ -29,6 +29,10 @@ from typing import List, Optional
 from fastapi import APIRouter, HTTPException, status, Depends
 from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price
 from app.services.workflow_service import allowed_next_order_statuses
+from app.services.production_gate import production_block_reason
+from app.services.workflow_service import validate_order_transition
+from prisma import Json
+from prisma.enums import OrderStatus
 from app.services.order_drafts import has_parts, prices_expired_at
 from app.services.review_stage import review_stage
 from app.services.dfm_findings import summarize as summarize_dfm
@@ -1176,6 +1180,10 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
         o_dict["allowedNextStatuses"] = allowed_next_order_statuses(
             order.status, getattr(order, "reviewBeforePayment", False) is True
         )
+        # The order page shows this instead of offering a Send to Production
+        # the server would refuse (found 2026-10-23, FW-1A16767E387).
+        o_dict["productionBlockedReason"] = production_block_reason(order)
+        o_dict["paymentRecord"] = await _latest_payment_record(order.id)
         return o_dict
     except HTTPException:
         raise
@@ -1387,6 +1395,80 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
 # recipient (AppSetting "production_handoff_email").
 
 
+class ManualPayment(BaseModel):
+    method: typing.Literal["bank_transfer", "upi", "cash", "cheque"]
+    reference: str = Field(..., min_length=3, max_length=100)
+    amount: float = Field(..., gt=0)
+
+
+@router.post("/orders/{order_id}/payments/manual", dependencies=[Depends(require_role(["admin", "internal"]))])
+async def record_manual_payment(order_id: str, body: ManualPayment, current_user: dict = Depends(get_current_user)):
+    """Staff record a payment received outside the gateway (bank transfer,
+    cash, a UPI transfer to the account...). Replaces picking "Paid" from the
+    status menu, which marked an order paid with no amount, no reference and
+    no record of who did it, and so let it go to production. The amount must
+    be the order total; the Payment row and an ActivityLog entry (who, how,
+    reference) are written with the status change, in one transaction."""
+    from app.services.money import to_paise
+    order = await db.order.find_unique(where={"id": order_id})
+    if not order:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
+    if order.status == "paid":
+        raise HTTPException(status.HTTP_409_CONFLICT, f"Order {order.orderNumber} is already paid.")
+    try:
+        validate_order_transition(order.status, OrderStatus.paid)
+    except ValueError:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"An order in '{order.status}' can't be marked paid.")
+    expected = to_paise(order.totalAmount)
+    received = to_paise(body.amount)
+    if received != expected:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Amount Rs {body.amount:,.2f} doesn't match the order total Rs {order.totalAmount:,.2f}. "
+            "Record the full payment once it has all arrived.",
+        )
+    reference = body.reference.strip()
+    async with db.tx() as tx:
+        payment = await tx.payment.create(data=typing.cast(typing.Any, {
+            "order": {"connect": {"id": order.id}},
+            "gateway": f"manual:{body.method}",
+            "intentId": reference,
+            "amount": received,
+            "status": "succeeded",
+        }))
+        await tx.order.update(where={"id": order.id}, data={"status": typing.cast(typing.Any, "paid")})
+        await tx.activitylog.create(data=typing.cast(typing.Any, {
+            "action": "payment_recorded",
+            "orderId": order.id,
+            "userId": current_user.get("id"),
+            "details": Json({
+                "method": body.method, "reference": reference, "amountPaise": received,
+                "paymentId": payment.id, "by": current_user.get("name") or current_user.get("email"),
+            }),
+        }))
+    logger.info(f"Order {order.orderNumber}: {body.method} payment {reference} recorded by {current_user.get('email')}")
+    return {"orderId": order.id, "status": "paid", "paymentId": payment.id}
+
+
+async def _latest_payment_record(order_id: str) -> typing.Optional[dict]:
+    """The last payment staff recorded by hand on this order, for the order page."""
+    try:
+        log = await db.activitylog.find_first(
+            where={"orderId": order_id, "action": "payment_recorded"}, order={"createdAt": "desc"},
+        )
+    except Exception as e:
+        logger.warning(f"Could not load the payment record for order {order_id}: {e}")
+        return None
+    if not log or not isinstance(log.details, dict):
+        return None
+    d = log.details
+    return {
+        "method": d.get("method"), "reference": d.get("reference"),
+        "amount": (d.get("amountPaise") or 0) / 100, "by": d.get("by"),
+        "at": log.createdAt.isoformat() if getattr(log, "createdAt", None) else None,
+    }
+
+
 @router.post("/orders/{order_id}/send-to-production", dependencies=[Depends(require_role(["admin", "internal"]))])
 async def send_order_to_production(order_id: str, current_user: dict = Depends(get_current_user)):
     from datetime import datetime
@@ -1406,20 +1488,10 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
     # note behavior below: those methods have no automated payment status
     # at all, so gating them the same way would make the button permanently
     # unusable for a manual-confirmation order.
-    from app.services.payments import is_gateway_method
-    if getattr(order, "reviewBeforePayment", False) is True and order.status != "paid":
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            f"Order {order.orderNumber} was submitted for review: send the customer a quote "
-            "and wait for the payment to be confirmed before sending it to production.",
-        )
-    if is_gateway_method(order.paymentMethod) and order.status != "paid":
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            f"Order {order.orderNumber} was paid by {order.paymentMethod} but its status is "
-            f"'{order.status}', not 'paid'. Wait for the payment webhook to confirm the charge "
-            "before sending this to production.",
-        )
+    # The same rule the order page shows (services/production_gate.py).
+    blocked = production_block_reason(order)
+    if blocked:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, blocked)
 
     recipient = await get_app_setting(
         "production_handoff_email",

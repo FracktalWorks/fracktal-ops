@@ -100,4 +100,8 @@ def allowed_next_order_statuses(current, review_before_payment: bool = False) ->
     allowed = set(VALID_ORDER_TRANSITIONS.get(state, set()))
     if review_before_payment and state in _PRE_PAYMENT_STATES:
         allowed -= _NEEDS_PAYMENT_FIRST
+    # "Paid" comes from the gateway webhook or from recording a payment
+    # (POST .../payments/manual: amount, reference, who), never from the
+    # status menu, which marked orders paid with no record (2026-10-23).
+    allowed.discard(OrderStatus.paid)
     return [s.value for s in OrderStatus if s in allowed]

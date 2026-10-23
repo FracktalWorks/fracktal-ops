@@ -1,0 +1,95 @@
+"""
+Payment before production (2026-10-23, FW-1A16767E387).
+
+The order page offered Send to Production for an approved-but-unpaid review
+order, then a browser alert said no. And any staff member could pick "Paid"
+from the status menu, with no amount, reference or record of who, after
+which the order went to production. Now the order says why it can't go yet,
+"paid" is not in the menu, and staff record an offline payment instead.
+Runs against a local Postgres only (local_db_guard).
+"""
+
+import unittest
+import uuid
+from typing import Any, cast
+
+from httpx import AsyncClient
+from httpx._transports.asgi import ASGITransport
+from prisma.enums import OrderStatus
+
+from main import app
+from app.api.core.db import db
+from app.api.routes.auth import create_access_token
+from local_db_guard import require_local_database
+
+
+def setUpModule():
+    require_local_database()
+
+
+class TestManualPayment(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        if db.is_connected():
+            try:
+                await db.disconnect()
+            except Exception:
+                pass
+        await db.connect()
+        tag = uuid.uuid4().hex[:10]
+        self.staff = await db.user.create(data={"id": str(uuid.uuid4()), "email": f"staff_{tag}@example.com",
+                                                "role": "internal", "name": "Ravi"})
+        self.h = {"Authorization": f"Bearer {create_access_token(data={'sub': self.staff.id, 'role': 'internal'})}"}
+        self.order_id = str(uuid.uuid4())
+        await db.order.create(data=cast(Any, {
+            "id": self.order_id, "orderNumber": f"FW-P-{tag}", "status": OrderStatus.quote_approved,
+            "reviewBeforePayment": True, "deliveryMethod": "standard", "deliveryCost": 40.0, "estimatedDays": 7,
+            "paymentMethod": "pay_later", "subtotal": 490.63, "taxAmount": 88.31, "totalAmount": 618.94,
+            "items": {"create": [{"quantity": 1, "unitPrice": 490.63, "totalPrice": 490.63, "fileName": "a.stl"}]},
+        }))
+
+    async def asyncTearDown(self):
+        await db.activitylog.delete_many(where={"orderId": self.order_id})
+        await db.payment.delete_many(where={"orderId": self.order_id})
+        await db.orderitem.delete_many(where={"orderId": self.order_id})
+        await db.order.delete(where={"id": self.order_id})
+        await db.user.delete(where={"id": self.staff.id})
+        await db.disconnect()
+
+    async def test_record_an_offline_payment_then_production_opens(self):
+        async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as c:
+            detail = (await c.get(f"/api/customers/orders/{self.order_id}", headers=self.h)).json()
+            self.assertIn("payment is confirmed", detail["productionBlockedReason"])
+            self.assertNotIn("paid", detail["allowedNextStatuses"])
+
+            r = await c.patch(f"/api/customers/orders/{self.order_id}/status", headers=self.h, json={"status": "paid"})
+            self.assertEqual(r.status_code, 409, r.text)
+
+            r = await c.post(f"/api/customers/orders/{self.order_id}/payments/manual", headers=self.h,
+                             json={"method": "bank_transfer", "reference": "UTR123456", "amount": 578.94})
+            self.assertEqual(r.status_code, 400, r.text)  # not the order total
+            self.assertIn("doesn't match the order total", r.json()["detail"])
+
+            r = await c.post(f"/api/customers/orders/{self.order_id}/payments/manual", headers=self.h,
+                             json={"method": "bank_transfer", "reference": "UTR123456", "amount": 618.94})
+            self.assertEqual(r.status_code, 200, r.text)
+
+            detail = (await c.get(f"/api/customers/orders/{self.order_id}", headers=self.h)).json()
+            self.assertEqual(detail["status"], "paid")
+            self.assertIsNone(detail["productionBlockedReason"])
+            self.assertEqual(detail["paymentRecord"]["reference"], "UTR123456")
+            self.assertEqual(detail["paymentRecord"]["by"], "Ravi")
+            self.assertEqual(detail["paymentRecord"]["amount"], 618.94)
+
+            r = await c.post(f"/api/customers/orders/{self.order_id}/payments/manual", headers=self.h,
+                             json={"method": "cash", "reference": "again", "amount": 618.94})
+            self.assertEqual(r.status_code, 409, r.text)  # already paid
+
+        (payment,) = await db.payment.find_many(where={"orderId": self.order_id})
+        self.assertEqual((payment.gateway, payment.intentId, payment.amount, str(payment.status)),
+                         ("manual:bank_transfer", "UTR123456", 61894, "succeeded"))
+        log = await db.activitylog.find_first(where={"orderId": self.order_id, "action": "payment_recorded"})
+        self.assertEqual(log.userId, self.staff.id)
+
+
+if __name__ == "__main__":
+    unittest.main()

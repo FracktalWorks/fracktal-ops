@@ -57,10 +57,11 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
 
     def test_allowed_next_statuses(self):
         from app.services.workflow_service import allowed_next_order_statuses as nxt
-        self.assertEqual(nxt("placed"), ["confirmed", "in_production", "pending_payment", "paid", "cancelled"])
+        # Never "paid": that is the webhook or a recorded payment (2026-10-23).
+        self.assertEqual(nxt("placed"), ["confirmed", "in_production", "pending_payment", "cancelled"])
         # Review before payment: no factory before payment.
-        self.assertEqual(nxt("placed", True), ["pending_payment", "paid", "cancelled"])
-        self.assertEqual(nxt("quote_approved", True), ["pending_payment", "paid", "cancelled"])
+        self.assertEqual(nxt("placed", True), ["pending_payment", "cancelled"])
+        self.assertEqual(nxt("quote_approved", True), ["pending_payment", "cancelled"])
         self.assertIn("in_production", nxt("paid", True))
         self.assertEqual(nxt("delivered"), [])
         self.assertEqual(nxt("not-a-status"), [])
@@ -85,7 +86,7 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException) as e:
             await update_order_status(order_id="ord_2", body=OrderStatusUpdate(status="in_production"))
         self.assertEqual(e.exception.status_code, 409)
-        self.assertIn("Allowed next: pending_payment, paid, cancelled", e.exception.detail)
+        self.assertIn("Allowed next: pending_payment, cancelled", e.exception.detail)
         mock_db_order.update.assert_not_called()
 
 
