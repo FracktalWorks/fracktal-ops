@@ -141,7 +141,10 @@ export default function InternalQuoteDetail() {
         </div>
       </div>
 
-      <div className="grid gap-6 md-lg:grid-cols-3">
+      {/* min-w-0 + overflow-wrap: a grid cell otherwise grows to fit its
+          longest unbroken word, so a long link/email/note ran past the card
+          edge (found 2026-10-23, the "Folder path" link). */}
+      <div className="grid gap-6 md-lg:grid-cols-3 [&>*]:min-w-0">
         <div className="md-lg:col-span-2 space-y-6">
           <div className="card-industrial position-relative overflow-hidden">
             <div className="p-6 border-b border-border">
@@ -150,7 +153,7 @@ export default function InternalQuoteDetail() {
                 Customer Information
               </h2>
             </div>
-            <div className="p-6 grid gap-6 sm:grid-cols-2">
+            <div className="p-6 grid gap-6 sm:grid-cols-2 [&>*]:min-w-0 [overflow-wrap:anywhere]">
               <div>
                 <p className="text-xs text-muted-foreground uppercase font-medium mb-1">Name</p>
                 <p className="text-foreground font-medium">{item.customer?.name || '-' }</p>
@@ -191,7 +194,7 @@ export default function InternalQuoteDetail() {
                 Item Details
               </h2>
             </div>
-            <div className="p-6 grid gap-6 sm:grid-cols-2">
+            <div className="p-6 grid gap-6 sm:grid-cols-2 [&>*]:min-w-0 [overflow-wrap:anywhere]">
               <div>
                 <p className="text-xs text-muted-foreground uppercase font-medium mb-1">Material</p>
                 <p className="text-foreground font-medium">{item.material?.name || '-' }</p>
@@ -208,7 +211,7 @@ export default function InternalQuoteDetail() {
                 <p className="text-xs text-muted-foreground uppercase font-medium mb-1">Model file</p>
                 {/* The stored path is a signed download link, not something to read (#433). */}
                 {item.folderPath ? (
-                  <a href={item.folderPath} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline break-all">
+                  <a href={item.folderPath} target="_blank" rel="noopener noreferrer" className="text-primary hover:underline" data-testid="model-file-link">
                     {item.fileName || 'Download model'}
                   </a>
                 ) : (
@@ -217,7 +220,7 @@ export default function InternalQuoteDetail() {
               </div>
               <div>
                 <p className="text-xs text-muted-foreground uppercase font-medium mb-1">Internal Notes</p>
-                <p className="text-foreground">{item.internalNotes || '-' }</p>
+                <p className="text-foreground whitespace-pre-wrap">{item.internalNotes || '-' }</p>
               </div>
             </div>
           </div>

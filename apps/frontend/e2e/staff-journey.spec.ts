@@ -234,4 +234,37 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
     await toProduction.click();
     await expect.poll(() => sent, { timeout: 10_000 }).toBe(true);
   });
+
+  // Found live 2026-10-23: the staff quote page printed the signed file link
+  // as "Folder path", and its one long unbroken string ran past the card.
+  test('staff quote page: the model file is a link, and long values stay inside their card', async ({ page }) => {
+    await signIn(page, 'fracktal-auth-staff', { id: 'staff-1', name: 'Ravi', email: 'ravi@fracktal.in', role: 'internal' });
+    await referenceData(page);
+    const signed = `${PRICED_URL}?exp=1792825159&sig=${'d'.repeat(32)}`;
+    await json(page, '**/api/quotes/q-long', {
+      id: 'q-long', status: 'sent', statusUpdatedAt: '2026-10-23T06:00:00Z', createdAt: '2026-10-23T06:00:00Z',
+      customer: { name: 'Asha Rao', company: 'XYZ.Co', email: `asha.${'x'.repeat(90)}@example.com` }, // no break points, like a file hash
+      order: { id: ORDER_ID, orderNumber: 'FW-REVIEW' }, fileName: 'USB-holder-Base.stl', folderPath: signed,
+      calculatedPrice: 184.46, taxAmount: 33.2, shippingPrice: 0, quantity: 1, layers: 29, supportType: 'none',
+      material: { name: 'PLA' }, process: { name: 'FDM' }, machine: null,
+      internalNotes: `Check ${'y'.repeat(160)}`,
+    });
+    await page.setViewportSize({ width: 1024, height: 900 });
+
+    await page.goto('/dashboard/quote/q-long');
+    const link = page.getByTestId('model-file-link');
+    await expect(link).toHaveText('USB-holder-Base.stl');
+    await expect(link).toHaveAttribute('href', signed);
+    await expect(page.getByText('?exp=', { exact: false })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'FW-REVIEW (all parts)' })).toHaveAttribute('href', `/dashboard/orders/${ORDER_ID}`);
+
+    // Nothing wider than the card it sits in, and no sideways page scroll.
+    const spills = await page.evaluate(() =>
+      [...document.querySelectorAll('.card-industrial')].filter((c) => c.scrollWidth > c.clientWidth + 1).length);
+    expect(spills).toBe(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    // For a person to look at: after the startup splash (1.7 s) has gone.
+    await expect(page.getByText('Loading...', { exact: true })).toHaveCount(0, { timeout: 5_000 });
+    await page.screenshot({ path: 'test-results/staff-quote-long-values.png', fullPage: true });
+  });
 });
