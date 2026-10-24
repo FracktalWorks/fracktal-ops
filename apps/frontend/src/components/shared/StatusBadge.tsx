@@ -1,4 +1,4 @@
-import { type LucideIcon, CheckCircle, Factory, Truck, FolderKanban, HelpCircle, Eye, FileCheck, PackageCheck } from 'lucide-react';
+import { type LucideIcon, CheckCircle, Clock, CreditCard, Factory, Truck, FolderKanban, HelpCircle, Eye, FileCheck, PackageCheck, RotateCcw, XCircle } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 interface StatusEntry {
@@ -16,6 +16,8 @@ interface StatusEntry {
 const registries: Record<string, Record<string, StatusEntry>> = {
   order: {
     model_confirmed: { label: 'Awaiting checkout', color: 'bg-muted text-muted-foreground', icon: CheckCircle },
+    pending_payment: { label: 'Pending Payment', color: 'bg-warning/10 text-warning', icon: Clock },
+    paid: { label: 'Paid', color: 'bg-success/10 text-success', icon: CreditCard },
     placed: { label: 'Placed', color: 'bg-success/10 text-success', icon: CheckCircle },
     quote_approved: { label: 'Quote Approved', color: 'bg-teal-500/10 text-teal-500', icon: CheckCircle },
     confirmed: { label: 'Confirmed', color: 'bg-blue-500/10 text-blue-500', icon: CheckCircle },
@@ -24,6 +26,8 @@ const registries: Record<string, Record<string, StatusEntry>> = {
     ready: { label: 'Ready', color: 'bg-success/10 text-success', icon: FolderKanban },
     shipped: { label: 'Shipped', color: 'bg-indigo-500/10 text-indigo-500', icon: Truck },
     delivered: { label: 'Delivered', color: 'bg-success/10 text-success', icon: CheckCircle },
+    cancelled: { label: 'Cancelled', color: 'bg-destructive/10 text-destructive', icon: XCircle },
+    refunded: { label: 'Refunded', color: 'bg-muted text-muted-foreground', icon: RotateCcw },
   },
   project: {
     configuring: { label: 'Configuring', color: 'bg-muted text-muted-foreground', icon: FolderKanban },
@@ -42,7 +46,13 @@ interface StatusBadgeProps {
 
 export function StatusBadge({ domain, status, className }: StatusBadgeProps) {
   const registry = registries[domain];
-  const entry = registry[status] ?? Object.values(registry)[0];
+  // An unlisted status shows as itself. Falling back to the first entry
+  // labelled every paid, cancelled and refunded order "Awaiting checkout".
+  const entry = registry[status] ?? {
+    label: status.replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase()),
+    color: 'bg-muted text-muted-foreground',
+    icon: HelpCircle,
+  };
   const Icon = entry.icon;
 
   return (

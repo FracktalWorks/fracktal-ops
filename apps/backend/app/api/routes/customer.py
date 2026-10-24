@@ -1393,6 +1393,13 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
 # including TARGET-ARCHITECTURE.md, on a direct re-check 2026-08-11).
 # Founder's call: manual button trigger, email to an admin-configurable
 # recipient (AppSetting "production_handoff_email").
+#
+# 2026-10-24 (Pavan): the portal is the handoff. The button moves the order
+# to In Production and records who sent it; the factory works from Orders ->
+# In Production, where every part's file, settings and orientation are. The
+# email is an extra notification, sent only when a recipient is set. It used
+# to be required: with no recipient the button refused, and with a recipient
+# but no SMTP it reported success while nothing reached the factory.
 
 
 class ManualPayment(BaseModel):
@@ -1472,14 +1479,23 @@ async def _latest_payment_record(order_id: str) -> typing.Optional[dict]:
 @router.post("/orders/{order_id}/send-to-production", dependencies=[Depends(require_role(["admin", "internal"]))])
 async def send_order_to_production(order_id: str, current_user: dict = Depends(get_current_user)):
     from datetime import datetime
-    from app.api.routes.app_settings import get_app_setting
-    from app.services.email import send_email_async
 
     order = await db.order.find_unique(where={"id": order_id}, include={"items": True, "customer": True})
     if not order:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
     if not order.items:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "This order has no items to send.")
+    if order.sentToProductionAt:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Order {order.orderNumber} was already sent to production on "
+            f"{order.sentToProductionAt:%d %b %Y, %H:%M} UTC.",
+        )
+    if order.status in _NOT_SENDABLE:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Order {order.orderNumber} is {order.status.replace('_', ' ')}: it can't be sent to production.",
+        )
 
     # Hard gate, per Pavan 2026-09-09: a card/UPI order must show a real
     # "paid" status (set only by the Razorpay/Pine Labs webhook, never by
@@ -1493,16 +1509,64 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
     if blocked:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, blocked)
 
-    recipient = await get_app_setting(
-        "production_handoff_email",
-        default="",
-        description="Recipient for the internal \"Send to Production\" handoff — set this before using the button.",
-    )
-    if not recipient:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            "No production handoff recipient configured. Set it under Admin → App Settings (key: production_handoff_email) first.",
+    update_data: typing.Dict[str, typing.Any] = {"sentToProductionAt": datetime.utcnow()}
+    # "paid" included alongside "placed"/"confirmed" -- a card/UPI order's
+    # real lifecycle is pending_payment -> paid (set directly by the
+    # payment webhook, see place_order's initial_order_status), so it
+    # never passes through "placed"/"confirmed" at all. Without this, a
+    # paid order sent to production stayed stuck at status="paid" forever
+    # -- confirmed live via a real test during PR #163's review (issue
+    # #169), since OrderPage.tsx's own stepper already (correctly) treats
+    # "paid" as equivalent to "placed" for display, but the backend never
+    # advanced it past that point.
+    if order.status in ("model_confirmed", "placed", "quote_approved", "confirmed", "paid"):
+        update_data["status"] = "in_production"
+    sender = current_user.get("name") or current_user.get("email") or current_user.get("id")
+    async with db.tx() as tx:
+        # Only if nobody sent it meanwhile: two clicks at once send it once.
+        sent = await tx.order.update_many(
+            where={"id": order_id, "sentToProductionAt": None}, data=typing.cast(typing.Any, update_data),
         )
+        if sent:
+            await tx.activitylog.create(data=typing.cast(typing.Any, {
+                "action": "sent_to_production",
+                "orderId": order.id,
+                "userId": current_user.get("id"),
+                "details": Json({"by": sender, "fromStatus": str(order.status)}),
+            }))
+    if not sent:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"Order {order.orderNumber} was already sent to production.")
+    logger.info(f"Order {order.orderNumber} sent to production by {current_user.get('email')}")
+
+    emailed = await _email_production_handoff(order, current_user)
+    return {
+        "message": f"Order {order.orderNumber} is in production.",
+        "emailed": emailed,
+        "sentToProductionAt": update_data["sentToProductionAt"].isoformat(),
+    }
+
+
+# Already in production or past it, or no longer an order.
+_NOT_SENDABLE = ("in_production", "quality_check", "ready", "shipped", "delivered", "cancelled", "refunded")
+
+
+async def _email_production_handoff(order: typing.Any, current_user: dict) -> bool:
+    """The optional email copy of a handoff: True only if it really went out.
+    Never raises: the order is already in production by now."""
+    from app.api.routes.app_settings import get_app_setting
+    from app.services.email import send_email_async
+
+    try:
+        recipient = await get_app_setting(
+            "production_handoff_email",
+            default="",
+            description="Optional: also email each \"Send to Production\" handoff here.",
+        )
+    except Exception as e:
+        logger.warning(f"Order {order.orderNumber}: could not read production_handoff_email: {e}")
+        return False
+    if not recipient:
+        return False
 
     # Payment status text + invoice attachment -- previously this email
     # carried neither: just part specs, no proof of payment and nothing
@@ -1580,7 +1644,7 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
     sender_name = current_user.get("name") or sender_email
 
     try:
-        sent_via_smtp = await send_email_async(
+        return bool(await send_email_async(
             to=recipient,
             subject=f"[Production] Order {order.orderNumber} ready",
             body="\n".join(lines),
@@ -1588,31 +1652,10 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
             from_address=sender_email,
             from_name=sender_name,
             reply_to=sender_email,
-        )
-    except Exception:
-        raise server_error(502, "Failed to send the production handoff email")
-
-    update_data: typing.Dict[str, typing.Any] = {"sentToProductionAt": datetime.utcnow()}
-    # "paid" included alongside "placed"/"confirmed" -- a card/UPI order's
-    # real lifecycle is pending_payment -> paid (set directly by the
-    # payment webhook, see place_order's initial_order_status), so it
-    # never passes through "placed"/"confirmed" at all. Without this, a
-    # paid order sent to production stayed stuck at status="paid" forever
-    # -- confirmed live via a real test during PR #163's review (issue
-    # #169), since OrderPage.tsx's own stepper already (correctly) treats
-    # "paid" as equivalent to "placed" for display, but the backend never
-    # advanced it past that point.
-    if order.status in ("model_confirmed", "placed", "quote_approved", "confirmed", "paid"):
-        update_data["status"] = "in_production"
-    updated = await db.order.update(where={"id": order_id}, data=typing.cast(typing.Any, update_data))
-    if not updated:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
-
-    return {
-        "message": f"Order sent to {recipient}" if sent_via_smtp else f"SMTP not configured — logged instead of sent (would have gone to {recipient})",
-        "sentViaSmtp": sent_via_smtp,
-        "sentToProductionAt": updated.sentToProductionAt.isoformat() if updated.sentToProductionAt else None,
-    }
+        ))
+    except Exception as e:
+        logger.error(f"Order {order.orderNumber}: production handoff email to {recipient} failed: {e}")
+        return False
 
 
 # ──────────────────────────────────────────────────────────────────────────────

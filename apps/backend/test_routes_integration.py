@@ -540,6 +540,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
              patch("app.api.routes.pricing.httpx.AsyncClient") as mock_client_cls, \
              patch("app.api.routes.pricing.calculate_price", side_effect=fake_calculate_price), \
              patch("app.services.dfm_engine.analyze_with_dfm_engine", new=fake_dfm), \
+             patch("app.api.routes.pricing.get_cloud_run_identity_token", return_value=None), \
              patch("app.services.config.get_config", new=AsyncMock(return_value=fake_config)):
 
             mock_db.uploadedfile.find_unique = AsyncMock(return_value=uploaded_file)
@@ -1166,6 +1167,7 @@ class TestDfmPolicy(unittest.IsolatedAsyncioTestCase):
              patch("app.api.routes.pricing.httpx.AsyncClient") as mock_client_cls, \
              patch("app.api.routes.pricing.calculate_price", side_effect=fake_calculate_price), \
              patch("app.services.dfm_engine.analyze_with_dfm_engine", new=fake_dfm), \
+             patch("app.api.routes.pricing.get_cloud_run_identity_token", return_value=None), \
              patch("app.services.config.get_config", new=AsyncMock(return_value=fake_config)):
 
             mock_db.uploadedfile.find_unique = AsyncMock(return_value=uploaded_file)

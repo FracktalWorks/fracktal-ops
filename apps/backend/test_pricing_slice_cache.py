@@ -114,6 +114,7 @@ class PricingReusesSlices(unittest.IsolatedAsyncioTestCase):
              patch("app.services.slice_cache.db", MagicMock(slicecache=self.table)), \
              patch("app.services.slice_cache.single_flight", counting_single_flight), \
              patch("app.api.routes.pricing.SLICER_SERVICE_BREAKER", self.breaker), \
+             patch("app.api.routes.pricing.get_cloud_run_identity_token", return_value=None), \
              patch("app.api.routes.pricing.storage_service.get_file_content", return_value=(_stl(), None, 200)), \
              patch("app.api.routes.pricing.httpx.AsyncClient", side_effect=lambda *a, **kw: FakeSlicer()), \
              patch("app.services.dfm_engine.analyze_with_dfm_engine", new=AsyncMock(return_value={"printability_score": 0.9})), \

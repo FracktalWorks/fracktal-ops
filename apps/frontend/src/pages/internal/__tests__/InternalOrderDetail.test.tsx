@@ -159,6 +159,32 @@ describe('InternalOrderDetail — Issue #338', () => {
     expect(mockInvalidateOrders).toHaveBeenCalled();
   });
 
+  // The portal is the handoff (2026-10-24): the factory needs each part's
+  // file and the customer's orientation from this page.
+  it('offers each part for download with the orientation to print it in', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: { ...mockOrder, items: [{ ...mockOrder.items[0], rotationXDeg: 90, rotationYDeg: 0, rotationZDeg: 45 }] },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+    expect(screen.getByTestId('download-item_1')).toHaveAttribute('href', 'https://example.com/bracket.stl');
+    expect(screen.getByTestId('orientation-item_1')).toHaveTextContent('X 90°, then Y 0°, then Z 45°');
+  });
+
+  it('shows a sent order as sent, and does not send it again', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: { ...mockOrder, status: 'in_production', sentToProductionAt: '2026-10-24T10:08:00Z' },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+    const sent = screen.getByRole('button', { name: /sent to production/i });
+    expect(sent).toBeDisabled();
+    fireEvent.click(sent);
+    expect(window.fetch).not.toHaveBeenCalled();
+  });
+
   it('still renders "Send to Production" button and triggers production action', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
 
