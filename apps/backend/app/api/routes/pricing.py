@@ -22,6 +22,7 @@ from app.services.dfm_policy import evaluate as evaluate_dfm_policy
 from app.services import machine_selection
 from app.services.stl_bbox import stl_bounding_box
 from app.services import slice_outcomes
+from app.services import slice_cache
 from app.services.precision import normalize_precision_ref
 from app.services.circuit_breaker import SLICER_SERVICE_BREAKER, CircuitOpenError
 from app.api.core.request_context import outbound_request_id_header
@@ -512,6 +513,10 @@ async def calculate_price_endpoint(
                 rotation_x_deg=request.config.rotationXDeg,
                 rotation_y_deg=request.config.rotationYDeg,
                 rotation_z_deg=request.config.rotationZDeg,
+                # The same cached rows as the rest of this route: no extra
+                # queries per quote (it read both tables every time).
+                machines=await reference_cache.get_available_machines(),
+                machine_materials=await reference_cache.get_active_machine_materials(),
             )
             if auto_selected:
                 resolved_machine = auto_selected
@@ -693,6 +698,10 @@ async def calculate_price_endpoint(
     legacy_slicer_url = os.environ.get("SLICER_SERVICE_URL", "http://localhost:8002")
     analyze_url = f"{legacy_slicer_url}/analyze"
     resolved_material_key = _slicer_material_key(resolved_material)
+    # The same file with the same slicer settings reuses its slice
+    # (services/slice_cache.py): still a real slice, without the wait.
+    content_hash = await asyncio.to_thread(slice_cache.file_hash, content)
+
     async def _run_legacy_slicer() -> dict:
         # Circuit breaker: after repeated consecutive slicer-service
         # failures, fail fast with a clear 503 instead of making this
@@ -737,6 +746,11 @@ async def calculate_price_endpoint(
                 )
                 if slice_outcomes.TOO_COMPLEX.seen(too_complex_key):
                     raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, slice_outcomes.TOO_COMPLEX_MESSAGE)
+                cache_key = slice_cache.key_for(content_hash, slicer_data)
+                cached = await slice_cache.lookup(cache_key)
+                if cached:
+                    logger.info(f"Slice cache hit for {uploaded_file.originalName} ({cache_key[:8]})")
+                    return cached
                 headers = outbound_request_id_header()
                 token = get_cloud_run_identity_token(legacy_slicer_url)
                 if token:
@@ -784,7 +798,10 @@ async def calculate_price_endpoint(
                         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail)
                     raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer failed: {detail}")
                 SLICER_SERVICE_BREAKER.record_success()
-                return slicer_response.json()
+                result = slicer_response.json()
+                if result.get("geometry") or result.get("slicer"):
+                    await slice_cache.store(cache_key, content_hash, slicer_data, result)
+                return result
         except HTTPException:
             raise
         except Exception as e:

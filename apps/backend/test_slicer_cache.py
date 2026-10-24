@@ -93,7 +93,7 @@ class TestCacheMissWritesRealValues(unittest.IsolatedAsyncioTestCase):
         mock_client_cm.__aenter__ = AsyncMock(return_value=mock_client)
         mock_client_cm.__aexit__ = AsyncMock(return_value=False)
 
-        with patch("app.api.routes.slicer.db") as mock_db, \
+        with patch("app.services.slice_cache.db") as mock_db, \
              patch("app.api.routes.slicer.httpx.AsyncClient", return_value=mock_client_cm):
             mock_db.slicecache.find_unique = AsyncMock(return_value=None)  # cache miss
             mock_db.slicecache.create = AsyncMock()
@@ -139,7 +139,7 @@ class TestCacheMissWritesRealValues(unittest.IsolatedAsyncioTestCase):
         mock_client_cm.__aenter__ = AsyncMock(return_value=mock_client)
         mock_client_cm.__aexit__ = AsyncMock(return_value=False)
 
-        with patch("app.api.routes.slicer.db") as mock_db, \
+        with patch("app.services.slice_cache.db") as mock_db, \
              patch("app.api.routes.slicer.httpx.AsyncClient", return_value=mock_client_cm):
             mock_db.slicecache.find_unique = AsyncMock(return_value=None)
             mock_db.slicecache.create = AsyncMock()
@@ -181,7 +181,7 @@ class TestCacheHitReturnsRealShape(unittest.IsolatedAsyncioTestCase):
         cached_row.supportTimeS = 0.0
         cached_row.skirtTimeS = 70.6
 
-        with patch("app.api.routes.slicer.db") as mock_db:
+        with patch("app.services.slice_cache.db") as mock_db:
             mock_db.slicecache.find_unique = AsyncMock(return_value=cached_row)
             mock_db.slicecache.update = AsyncMock()
 
@@ -217,7 +217,7 @@ class TestCacheKeyCarriesTheSlicerVersion(unittest.IsolatedAsyncioTestCase):
         )
 
     def test_bumping_the_version_changes_the_key(self):
-        import app.api.routes.slicer as route
+        import app.services.slice_cache as route  # the version lives with the key builder
         with patch.object(route, "SLICER_CACHE_VERSION", "v-old"):
             old = route.build_slice_cache_key(self.FILE_HASH, self.CONFIG)
         with patch.object(route, "SLICER_CACHE_VERSION", "v-new"):
@@ -256,7 +256,7 @@ class TestCacheKeyCarriesTheSlicerVersion(unittest.IsolatedAsyncioTestCase):
         mock_client_cm.__aenter__ = AsyncMock(return_value=mock_client)
         mock_client_cm.__aexit__ = AsyncMock(return_value=False)
 
-        with patch("app.api.routes.slicer.db") as mock_db, \
+        with patch("app.services.slice_cache.db") as mock_db, \
              patch("app.api.routes.slicer.httpx.AsyncClient", return_value=mock_client_cm):
             mock_db.slicecache.find_unique = AsyncMock(return_value=None)
             mock_db.slicecache.create = AsyncMock()
