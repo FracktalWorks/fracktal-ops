@@ -3,7 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 import typing
 import json
 from prisma.models import Material
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role, get_current_user_optional
@@ -76,6 +76,31 @@ async def get_materials_public(current_user: Optional[dict] = Depends(get_curren
 # Pydantic Schemas
 # ──────────────────────────────────────────────
 
+def _clean_name(value: typing.Optional[str]) -> typing.Optional[str]:
+    """Names are matched and shown everywhere: "PLA " and "PLA" were two
+    different materials to the database, and the space reached customers."""
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        raise ValueError("Material name can't be empty.")
+    return value
+
+
+def _clean_colors(value: typing.Optional[List[str]]) -> typing.Optional[List[str]]:
+    """Trimmed, blanks dropped, each colour once (first spelling kept)."""
+    if value is None:
+        return None
+    seen: set = set()
+    cleaned = []
+    for color in value:
+        color = color.strip()
+        if color and color.lower() not in seen:
+            seen.add(color.lower())
+            cleaned.append(color)
+    return cleaned
+
+
 class MaterialCreate(BaseModel):
     name: str
     colors: List[str]               # multiple values e.g. ["White", "Black", "Gray"]
@@ -94,6 +119,16 @@ class MaterialCreate(BaseModel):
     startupCostBase: Optional[float] = None
     machineCostPerHour: Optional[float] = None
 
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, v):
+        return _clean_name(v)
+
+    @field_validator("colors")
+    @classmethod
+    def clean_colors(cls, v):
+        return _clean_colors(v)
+
 
 class MaterialUpdate(BaseModel):
     name: Optional[str] = None
@@ -107,6 +142,16 @@ class MaterialUpdate(BaseModel):
     pricePerArea: Optional[float] = None
     startupCostBase: Optional[float] = None
     machineCostPerHour: Optional[float] = None
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, v):
+        return _clean_name(v)
+
+    @field_validator("colors")
+    @classmethod
+    def clean_colors(cls, v):
+        return _clean_colors(v)
 
 
 # ──────────────────────────────────────────────

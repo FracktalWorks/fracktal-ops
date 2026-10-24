@@ -703,8 +703,53 @@ async def calculate_price_endpoint(
     content_hash = await asyncio.to_thread(slice_cache.file_hash, content)
 
     async def _run_legacy_slicer() -> dict:
-        # Circuit breaker: after repeated consecutive slicer-service
-        # failures, fail fast with a clear 503 instead of making this
+        slicer_data = {
+            "printerId": resolved_printer_id,
+            "materialKey": resolved_material_key,
+            "infillPercent": str(request.config.infillPercent),
+            "layerHeight": str(resolved_layer_height),
+            "qualityType": resolved_quality_type,
+            # MUST be rotationXDeg/YDeg/ZDeg — apps/slicer-service's
+            # main.py declares its Form params with that exact name
+            # (see AnalyzeParams in api.ts, which sends both names
+            # defensively). The old "rotationX"/"rotationY"/"rotationZ"
+            # keys here never matched anything on the receiving end —
+            # FastAPI just silently defaulted them to 0.0, meaning this
+            # backend's own re-slice call NEVER actually rotated the
+            # mesh, regardless of what the frontend sent. Found live
+            # 2026-08-08 by slicing the same rotation twice and getting
+            # byte-identical print time/layers both times.
+            "rotationXDeg": str(request.config.rotationXDeg),
+            "rotationYDeg": str(request.config.rotationYDeg),
+            "rotationZDeg": str(request.config.rotationZDeg),
+            "supportEnabled": "true" if request.config.supportEnabled else "false"
+        }
+        # This part timed out with these exact settings recently:
+        # don't burn another full slice budget on it (#232).
+        too_complex_key = slice_outcomes.part_key(
+            str(getattr(uploaded_file, "geometryHash", None) or uploaded_file.id), slicer_data
+        )
+        if slice_outcomes.TOO_COMPLEX.seen(too_complex_key):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, slice_outcomes.TOO_COMPLEX_MESSAGE)
+        cache_key = slice_cache.key_for(content_hash, slicer_data)
+        # Identical requests arriving together (a double-click, a second
+        # tab, a retry while the first is still slicing) share one slice.
+        return await slice_cache.single_flight(
+            cache_key, lambda: _reuse_or_slice(cache_key, slicer_data, too_complex_key)
+        )
+
+    async def _reuse_or_slice(cache_key: str, slicer_data: dict, too_complex_key: str) -> dict:
+        # Runs once per key at a time and can outlive the request that
+        # started it (slice_cache.single_flight), so it opens its own client
+        # and turns every failure into an HTTPException itself: the breaker
+        # then counts one failure per slice, not one per waiting request.
+        cached = await slice_cache.lookup(cache_key)
+        if cached:
+            logger.info(f"Slice cache hit for {uploaded_file.originalName} ({cache_key[:8]})")
+            return cached
+        # Circuit breaker, checked after the cache so a stored slice is still
+        # served while the slicer is down. After repeated consecutive
+        # slicer-service failures, fail fast with a clear 503 instead of making this
         # (the single most latency-sensitive customer-facing endpoint)
         # wait out the full 300s timeout on a service that's already known
         # to be down. Shared breaker instance with upload.py/slicer.py's
@@ -718,39 +763,6 @@ async def calculate_price_endpoint(
         try:
             async with httpx.AsyncClient() as client:
                 files_data = {"file": (uploaded_file.originalName, content, "application/octet-stream")}
-                slicer_data = {
-                    "printerId": resolved_printer_id,
-                    "materialKey": resolved_material_key,
-                    "infillPercent": str(request.config.infillPercent),
-                    "layerHeight": str(resolved_layer_height),
-                    "qualityType": resolved_quality_type,
-                    # MUST be rotationXDeg/YDeg/ZDeg — apps/slicer-service's
-                    # main.py declares its Form params with that exact name
-                    # (see AnalyzeParams in api.ts, which sends both names
-                    # defensively). The old "rotationX"/"rotationY"/"rotationZ"
-                    # keys here never matched anything on the receiving end —
-                    # FastAPI just silently defaulted them to 0.0, meaning this
-                    # backend's own re-slice call NEVER actually rotated the
-                    # mesh, regardless of what the frontend sent. Found live
-                    # 2026-08-08 by slicing the same rotation twice and getting
-                    # byte-identical print time/layers both times.
-                    "rotationXDeg": str(request.config.rotationXDeg),
-                    "rotationYDeg": str(request.config.rotationYDeg),
-                    "rotationZDeg": str(request.config.rotationZDeg),
-                    "supportEnabled": "true" if request.config.supportEnabled else "false"
-                }
-                # This part timed out with these exact settings recently:
-                # don't burn another full slice budget on it (#232).
-                too_complex_key = slice_outcomes.part_key(
-                    str(getattr(uploaded_file, "geometryHash", None) or uploaded_file.id), slicer_data
-                )
-                if slice_outcomes.TOO_COMPLEX.seen(too_complex_key):
-                    raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, slice_outcomes.TOO_COMPLEX_MESSAGE)
-                cache_key = slice_cache.key_for(content_hash, slicer_data)
-                cached = await slice_cache.lookup(cache_key)
-                if cached:
-                    logger.info(f"Slice cache hit for {uploaded_file.originalName} ({cache_key[:8]})")
-                    return cached
                 headers = outbound_request_id_header()
                 token = get_cloud_run_identity_token(legacy_slicer_url)
                 if token:
