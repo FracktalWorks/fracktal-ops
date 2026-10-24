@@ -14,13 +14,24 @@ Why the database and not process memory: a hit has to survive Cloud Run
 scaling to zero and be shared by every instance, and a miss costs minutes.
 Process memory loses everything on each cold start and keeps a separate copy
 per instance. A row is a few hundred bytes; the lookup is one indexed read.
+
+Two more things live here (2026-10-24):
+- single_flight: identical requests that arrive while a slice is running
+  wait for that slice instead of starting their own. Per instance only;
+  two instances can still slice the same part once each.
+- prune_if_due: rows nobody has used for SLICE_CACHE_KEEP_DAYS are deleted,
+  at most once a day per instance. Old slicer versions' rows stop being
+  used, so they age out the same way. Deleting a row only costs a re-slice.
 """
 
+import asyncio
 import hashlib
 import json
 import logging
 import os
+import time
 import typing
+from datetime import datetime, timedelta, timezone
 
 from prisma import Json, types
 
@@ -40,6 +51,11 @@ logger = logging.getLogger("uvicorn")
 # the cache under the NEW key with the OLD slicer's output.
 #   fc1-v2 = FC-1 machine-class settings (#228/#243) + mesh grounding (#255)
 SLICER_CACHE_VERSION = os.environ.get("SLICER_CACHE_VERSION", "fc1-v2")
+
+# Longer than any quote stays open (30 days) or file stays stored (35 days),
+# so a part being worked on never loses its slice.
+SLICE_CACHE_KEEP_DAYS = int(os.environ.get("SLICE_CACHE_KEEP_DAYS", "90"))
+PRUNE_EVERY_S = 24 * 3600
 
 
 def file_hash(content: bytes) -> str:
@@ -134,3 +150,52 @@ async def store(cache_key: str, content_hash: str, slicer_params: typing.Mapping
         await db.slicecache.create(data=data)
     except Exception as e:
         logger.error(f"Failed to save slice result to cache: {e}")
+    # After a real slice: rare, and the request already waited seconds.
+    await prune_if_due()
+
+
+_in_flight: dict = {}
+
+
+async def single_flight(cache_key: str, make: typing.Callable[[], typing.Awaitable[dict]]) -> dict:
+    """Run make() once for every caller asking for cache_key at the same
+    time on this instance; each gets its result or its exception.
+
+    The shared run is shielded: a caller that disconnects (closed tab,
+    client timeout) doesn't cancel the slice the others are waiting on, and
+    the finished slice is still stored for the customer's retry."""
+    task = _in_flight.get(cache_key)
+    if task is None or task.get_loop() is not asyncio.get_running_loop():
+        task = asyncio.ensure_future(make())
+        _in_flight[cache_key] = task
+        task.add_done_callback(lambda t: _finished(cache_key, t))
+    return await asyncio.shield(task)
+
+
+def _finished(cache_key: str, task: asyncio.Future) -> None:
+    if _in_flight.get(cache_key) is task:
+        del _in_flight[cache_key]
+    if not task.cancelled():
+        task.exception()  # retrieved: no "never retrieved" warning if every caller left
+
+
+_last_prune: typing.Optional[float] = None
+
+
+async def prune_if_due() -> None:
+    """Delete rows unused for SLICE_CACHE_KEEP_DAYS, at most once a day per
+    instance (an instance's first call always runs). Best effort.
+    lastAccessedAt is refreshed on every hit (lookup's hitCount update)."""
+    global _last_prune
+    now = time.monotonic()
+    if _last_prune is not None and now - _last_prune < PRUNE_EVERY_S:
+        return
+    _last_prune = now  # also on failure: a broken delete isn't retried on every slice
+    cutoff = datetime.now(timezone.utc) - timedelta(days=SLICE_CACHE_KEEP_DAYS)
+    try:
+        deleted = await db.slicecache.delete_many(where={"lastAccessedAt": {"lt": cutoff}})
+    except Exception as e:
+        logger.error(f"Slice cache cleanup failed: {e}")
+        return
+    if deleted:
+        logger.info(f"Slice cache cleanup: deleted {deleted} row(s) unused for {SLICE_CACHE_KEEP_DAYS} days")

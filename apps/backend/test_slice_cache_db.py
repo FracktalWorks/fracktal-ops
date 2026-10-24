@@ -3,6 +3,7 @@ slice_cache table, local Postgres only; see local_db_guard)."""
 
 import unittest
 import uuid
+from datetime import datetime, timezone
 
 from app.api.core.db import db
 from app.services import slice_cache
@@ -47,6 +48,34 @@ class SliceCacheRoundTrip(unittest.IsolatedAsyncioTestCase):
         await slice_cache.store(self.key, self.content_hash, self.params, RESULT)
         row = await db.slicecache.find_unique(where={"cacheKey": self.key})
         self.assertEqual(row.hitCount, 1)
+
+    async def _age(self, cache_key, days):
+        await db.execute_raw(
+            f"UPDATE slice_cache SET \"lastAccessedAt\" = now() - interval '{int(days)} days' WHERE \"cacheKey\" = $1",
+            cache_key,
+        )
+
+    async def test_a_hit_keeps_the_row_from_being_pruned(self):
+        await slice_cache.store(self.key, self.content_hash, self.params, RESULT)
+        await self._age(self.key, slice_cache.SLICE_CACHE_KEEP_DAYS + 5)
+        await slice_cache.lookup(self.key)
+        row = await db.slicecache.find_unique(where={"cacheKey": self.key})
+        self.assertLess((datetime.now(timezone.utc) - row.lastAccessedAt).total_seconds(), 60)
+
+    async def test_prune_deletes_only_rows_unused_for_the_keep_period(self):
+        stale_params = dict(self.params, tag=uuid.uuid4().hex)
+        stale_key = slice_cache.key_for(self.content_hash, stale_params)
+        try:
+            await slice_cache.store(self.key, self.content_hash, self.params, RESULT)
+            await slice_cache.store(stale_key, self.content_hash, stale_params, RESULT)
+            await self._age(stale_key, slice_cache.SLICE_CACHE_KEEP_DAYS + 1)
+            slice_cache._last_prune = None
+            await slice_cache.prune_if_due()
+            self.assertIsNone(await db.slicecache.find_unique(where={"cacheKey": stale_key}))
+            self.assertIsNotNone(await db.slicecache.find_unique(where={"cacheKey": self.key}))
+        finally:
+            slice_cache._last_prune = None
+            await db.slicecache.delete_many(where={"cacheKey": stale_key})
 
     async def test_any_setting_changes_the_key(self):
         for name in self.params:
