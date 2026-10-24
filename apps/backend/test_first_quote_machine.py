@@ -92,6 +92,7 @@ class FirstCalculatePicksTheMachine(unittest.IsolatedAsyncioTestCase):
             ref_db.precisionoption.find_many = AsyncMock(return_value=[])
             ref_db.parameterset.find_many = AsyncMock(return_value=[])
             ref_db.machinematerial.find_many = AsyncMock(return_value=[])
+            ref_db.machine.find_many = AsyncMock(return_value=[])  # select_machine itself is mocked
             for key in ("materials", "processes", "precision_options", "parameter_sets", "machines", "machine_materials"):
                 reference_cache.invalidate(key)
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as client:

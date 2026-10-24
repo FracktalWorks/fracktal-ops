@@ -135,6 +135,8 @@ async def select_machine(
     rotation_x_deg: float = 0.0,
     rotation_y_deg: float = 0.0,
     rotation_z_deg: float = 0.0,
+    machines: Optional[list] = None,
+    machine_materials: Optional[list] = None,
 ) -> Optional[dict]:
     """
     Returns the cheapest available, fitting, temperature-compatible
@@ -149,7 +151,13 @@ async def select_machine(
     cost ranking and returned in the result. When costs are tied, smallest
     build volume is used as the deterministic tie-breaker.
     """
-    machines = await db.machine.find_many(where={"isAvailable": True, "family": process_family})
+    # machines / machine_materials: the caller's already-cached rows
+    # (pricing passes reference_cache's, so a quote costs no extra queries);
+    # without them, read the database.
+    if machines is None:
+        machines = await db.machine.find_many(where={"isAvailable": True, "family": process_family})
+    else:
+        machines = [m for m in machines if m.isAvailable and m.family == process_family]
 
     bounding_box = _get_rotated_bounding_box(bounding_box, rotation_x_deg, rotation_y_deg, rotation_z_deg)
 
@@ -166,10 +174,12 @@ async def select_machine(
         return None
 
     overrides: dict[str, float] = {}
-    if material_id and hasattr(db, "machinematerial"):
+    if material_id and (machine_materials is not None or hasattr(db, "machinematerial")):
         try:
-            mm_rows = await db.machinematerial.find_many(
-                where={"materialId": material_id, "isActive": True}
+            mm_rows = (
+                [mm for mm in machine_materials if mm.materialId == material_id and mm.isActive]
+                if machine_materials is not None
+                else await db.machinematerial.find_many(where={"materialId": material_id, "isActive": True})
             )
             for mm in mm_rows:
                 if getattr(mm, "costPerHourOverride", None) is not None:
