@@ -218,7 +218,8 @@ class Production(unittest.IsolatedAsyncioTestCase):
         app.dependency_overrides[get_current_user] = lambda: {"id": "s1", "role": "internal"}
         self.addCleanup(app.dependency_overrides.pop, get_current_user, None)
         order = SimpleNamespace(id="o1", orderNumber="FW-1", status="placed", paymentMethod="pay_later",
-                                reviewBeforePayment=True, items=[SimpleNamespace()], customer=None)
+                                reviewBeforePayment=True, items=[SimpleNamespace()], customer=None,
+                                sentToProductionAt=None)
         db = MagicMock()
         db.order.find_unique = AsyncMock(return_value=order)
         with patch("app.api.routes.customer.db", db):

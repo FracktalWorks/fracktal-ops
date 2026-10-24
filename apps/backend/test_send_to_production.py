@@ -1,23 +1,30 @@
 """
 POST /api/customers/orders/{order_id}/send-to-production — unit tests
 ========================================================================
-Regression coverage for the 2026-09-08 fix: this email previously carried
-neither a payment status nor an invoice attachment, despite the app
-already having working invoice-PDF generation (used by the order-
-confirmation email) sitting unused here. No prior test coverage existed
-for this route at all.
+The portal is the handoff (2026-10-24): the order moves to In Production
+and the handoff is logged, with or without email. The email is an extra
+copy, sent only when production_handoff_email is set, and its failure never
+undoes the handoff. Before, the button refused without a recipient (FW-1A16767E387,
+paid, blocked) and "succeeded" without SMTP while nothing reached the factory.
+
+The email content checks below are the 2026-09-08 regression coverage:
+payment status and invoice attachment.
 
 Direct function-call style (bypasses FastAPI's Depends() plumbing,
 current_user passed as a plain dict) -- same pattern already used for
 other role-gated routes in test_routes_integration.py.
 """
 
+import contextlib
+import datetime
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi import HTTPException
 
 from app.api.routes.customer import send_order_to_production
+
+STAFF = {"id": "u1", "role": "internal", "name": "Staff", "email": "staff@fracktal.in"}
 
 
 def make_order_item(file_name="bracket.stl", material="PLA", color="White", process="FDM",
@@ -40,6 +47,7 @@ def make_order(order_number="FW-TEST1", status="paid", payment_method="card", it
     order.orderNumber = order_number
     order.status = status
     order.paymentMethod = payment_method
+    order.reviewBeforePayment = False
     order.deliveryMethod = "pickup"
     order.estimatedDays = 3
     order.customer = MagicMock(name="Jane", email="jane@example.com")
@@ -48,154 +56,156 @@ def make_order(order_number="FW-TEST1", status="paid", payment_method="card", it
     return order
 
 
-class TestSendToProduction(unittest.IsolatedAsyncioTestCase):
+class Handoff:
+    """The route with its database and email mocked; .send() calls it."""
+
+    def __init__(self, order, recipient="ops@fracktal.in", email_result=True, already_sent_meanwhile=False):
+        self.db = MagicMock()
+        self.db.order.find_unique = AsyncMock(return_value=order)
+        self.tx = MagicMock()
+        self.tx.order.update_many = AsyncMock(return_value=0 if already_sent_meanwhile else 1)
+        self.tx.activitylog.create = AsyncMock()
+        self.db.tx.return_value.__aenter__ = AsyncMock(return_value=self.tx)
+        self.db.tx.return_value.__aexit__ = AsyncMock(return_value=False)
+        self.recipient = recipient
+        if isinstance(email_result, Exception):
+            self.email = AsyncMock(side_effect=email_result)
+        else:
+            self.email = AsyncMock(return_value=email_result)
+        self.invoice = MagicMock(return_value=b"%PDF-fake")
+
+    async def send(self):
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch("app.api.routes.customer.db", self.db))
+            stack.enter_context(patch("app.api.routes.app_settings.get_app_setting",
+                                      new=AsyncMock(return_value=self.recipient)))
+            stack.enter_context(patch("app.services.invoice.generate_invoice_pdf", self.invoice))
+            stack.enter_context(patch("app.services.email.send_email_async", self.email))
+            return await send_order_to_production(order_id="order-1", current_user=STAFF)
+
+    @property
+    def update(self):
+        return self.tx.order.update_many.await_args.kwargs
+
+    @property
+    def email_body(self):
+        return self.email.await_args.kwargs["body"]
+
+
+class TheHandoff(unittest.IsolatedAsyncioTestCase):
+    async def test_a_paid_order_goes_to_production_without_any_email_setup(self):
+        h = Handoff(make_order(status="paid"), recipient="")
+        result = await h.send()
+        self.assertEqual(h.update["data"]["status"], "in_production")
+        self.assertIsNotNone(h.update["data"]["sentToProductionAt"])
+        self.assertFalse(result["emailed"])
+        h.email.assert_not_called()
+
+    async def test_the_handoff_is_logged_with_who_sent_it(self):
+        h = Handoff(make_order(status="paid"), recipient="")
+        await h.send()
+        log = h.tx.activitylog.create.await_args.kwargs["data"]
+        self.assertEqual(log["action"], "sent_to_production")
+        self.assertEqual(log["userId"], "u1")
+        self.assertEqual(log["details"].data["by"], "Staff")
+
+    async def test_an_email_failure_does_not_undo_the_handoff(self):
+        h = Handoff(make_order(status="paid"), email_result=RuntimeError("smtp down"))
+        result = await h.send()
+        self.assertFalse(result["emailed"])
+        self.assertEqual(h.update["data"]["status"], "in_production")
+
+    async def test_no_smtp_is_reported_as_not_emailed(self):
+        h = Handoff(make_order(status="paid"), email_result=False)
+        self.assertFalse((await h.send())["emailed"])
+
+    async def test_a_second_send_is_refused(self):
+        order = make_order(status="in_production")
+        order.sentToProductionAt = datetime.datetime(2026, 10, 24, 10, 8)
+        h = Handoff(order)
+        with self.assertRaises(HTTPException) as ctx:
+            await h.send()
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertIn("already sent to production on 24 Oct 2026", ctx.exception.detail)
+        h.tx.order.update_many.assert_not_called()
+
+    async def test_two_clicks_at_once_send_it_once(self):
+        h = Handoff(make_order(status="paid"), already_sent_meanwhile=True)
+        with self.assertRaises(HTTPException) as ctx:
+            await h.send()
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertEqual(h.update["where"], {"id": "order-1", "sentToProductionAt": None})
+        h.tx.activitylog.create.assert_not_called()
+        h.email.assert_not_called()
+
+    async def test_cancelled_refunded_or_later_orders_are_refused(self):
+        for status in ("cancelled", "refunded", "in_production", "shipped", "delivered"):
+            h = Handoff(make_order(status=status, payment_method="pay_later"))
+            with self.assertRaises(HTTPException) as ctx:
+                await h.send()
+            self.assertEqual(ctx.exception.status_code, 409, status)
+            h.tx.order.update_many.assert_not_called()
+
+    async def test_unpaid_gateway_order_is_hard_blocked(self):
+        """Card/UPI orders must be genuinely 'paid' (set only by the payment
+        webhook) before production can be handed the job -- no override."""
+        h = Handoff(make_order(status="pending_payment", payment_method="card"))
+        with self.assertRaises(HTTPException) as ctx:
+            await h.send()
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("paid", ctx.exception.detail)
+        h.tx.order.update_many.assert_not_called()
+
+    async def test_an_unpaid_manual_order_keeps_its_status(self):
+        # bank_transfer/pay_later outside review aren't gated (2026-09-09);
+        # the order is marked sent but stays pending payment.
+        h = Handoff(make_order(status="pending_payment", payment_method="bank_transfer"))
+        await h.send()
+        self.assertNotIn("status", h.update["data"])
+
+    async def test_missing_order_raises_404(self):
+        h = Handoff(None)
+        with self.assertRaises(HTTPException) as ctx:
+            await h.send()
+        self.assertEqual(ctx.exception.status_code, 404)
+
+
+class TheEmailCopy(unittest.IsolatedAsyncioTestCase):
     async def test_paid_order_includes_payment_status_and_invoice_attachment(self):
-        order = make_order(status="paid")
-
-        with patch("app.api.routes.customer.db") as mock_db, \
-             patch("app.api.routes.app_settings.get_app_setting", new=AsyncMock(return_value="ops@fracktal.in")), \
-             patch("app.services.invoice.generate_invoice_pdf", return_value=b"%PDF-fake") as mock_invoice, \
-             patch("app.services.email.send_email_async", new=AsyncMock(return_value=True)) as mock_send:
-            mock_db.order.find_unique = AsyncMock(return_value=order)
-            mock_db.order.update = AsyncMock(return_value=order)
-
-            result = await send_order_to_production(
-                order_id="order-1",
-                current_user={"id": "u1", "role": "internal", "name": "Staff"},
-            )
-
-        self.assertTrue(result["sentViaSmtp"])
-        mock_invoice.assert_called_once()
-
-        _, call_kwargs = mock_send.call_args
-        self.assertIsNotNone(call_kwargs["attachments"])
-        self.assertEqual(call_kwargs["attachments"][0][0], "invoice-FW-TEST1.pdf")
-        self.assertIn("Payment status: PAID", call_kwargs["body"])
+        h = Handoff(make_order(status="paid"))
+        self.assertTrue((await h.send())["emailed"])
+        h.invoice.assert_called_once()
+        kw = h.email.await_args.kwargs
+        self.assertEqual(kw["to"], "ops@fracktal.in")
+        self.assertEqual(kw["attachments"][0][0], "invoice-FW-TEST1.pdf")
+        self.assertIn("Payment status: PAID", kw["body"])
+        self.assertEqual(kw["reply_to"], "staff@fracktal.in")
 
     async def test_email_links_the_priced_file_not_a_legacy_row_with_the_same_hash(self):
         """The file URL in the production email comes from the quote's own
         folderPath. find_first(geometryHash) can return a dead legacy <uuid>.stl
         row that shares the hash after the storage cutover."""
         good_url = "https://api.example.com/api/files/quote/" + "ab" * 32 + ".stl"
-        legacy = MagicMock(fileUrl="https://api.example.com/api/files/8a5c-legacy.stl")
-        quote = MagicMock(folderPath=good_url, geometryHash="ab" * 32)
-        order = make_order(status="paid", items=[make_order_item(quote_line_id="q1")])
-
-        with patch("app.api.routes.customer.db") as mock_db, \
-             patch("app.api.routes.app_settings.get_app_setting", new=AsyncMock(return_value="ops@fracktal.in")), \
-             patch("app.services.invoice.generate_invoice_pdf", return_value=b"%PDF-fake"), \
-             patch("app.services.email.send_email_async", new=AsyncMock(return_value=True)) as mock_send:
-            mock_db.order.find_unique = AsyncMock(return_value=order)
-            mock_db.order.update = AsyncMock(return_value=order)
-            mock_db.quotelineitem.find_unique = AsyncMock(return_value=quote)
-            mock_db.uploadedfile.find_first = AsyncMock(return_value=legacy)
-
-            await send_order_to_production(
-                order_id="order-1",
-                current_user={"id": "u1", "role": "internal", "name": "Staff"},
-            )
-
-        body = mock_send.call_args.kwargs["body"]
-        self.assertIn(good_url, body)
-        self.assertNotIn("8a5c-legacy.stl", body)
-
-    async def test_unpaid_gateway_order_is_hard_blocked(self):
-        """Card/UPI orders must be genuinely 'paid' (set only by the payment
-        webhook) before production can be handed the job -- no override."""
-        order = make_order(status="pending_payment", payment_method="card")
-
-        with patch("app.api.routes.customer.db") as mock_db:
-            mock_db.order.find_unique = AsyncMock(return_value=order)
-
-            with self.assertRaises(HTTPException) as ctx:
-                await send_order_to_production(
-                    order_id="order-1",
-                    current_user={"id": "u1", "role": "internal", "name": "Staff"},
-                )
-            self.assertEqual(ctx.exception.status_code, 400)
-            self.assertIn("paid", ctx.exception.detail)
-
-    async def test_paid_gateway_order_is_allowed(self):
-        order = make_order(status="paid", payment_method="card")
-
-        with patch("app.api.routes.customer.db") as mock_db, \
-             patch("app.api.routes.app_settings.get_app_setting", new=AsyncMock(return_value="ops@fracktal.in")), \
-             patch("app.services.invoice.generate_invoice_pdf", return_value=b"%PDF-fake"), \
-             patch("app.services.email.send_email_async", new=AsyncMock(return_value=True)):
-            mock_db.order.find_unique = AsyncMock(return_value=order)
-            mock_db.order.update = AsyncMock(return_value=order)
-
-            result = await send_order_to_production(
-                order_id="order-1",
-                current_user={"id": "u1", "role": "internal", "name": "Staff"},
-            )
-        self.assertTrue(result["sentViaSmtp"])
+        h = Handoff(make_order(status="paid", items=[make_order_item(quote_line_id="q1")]))
+        h.db.quotelineitem.find_unique = AsyncMock(return_value=MagicMock(folderPath=good_url, geometryHash="ab" * 32))
+        h.db.uploadedfile.find_first = AsyncMock(return_value=MagicMock(fileUrl="https://api.example.com/api/files/8a5c-legacy.stl"))
+        await h.send()
+        self.assertIn(good_url, h.email_body)
+        self.assertNotIn("8a5c-legacy.stl", h.email_body)
 
     async def test_unpaid_manual_method_flags_it_explicitly_in_the_body(self):
-        order = make_order(status="pending_payment", payment_method="bank_transfer")
-
-        with patch("app.api.routes.customer.db") as mock_db, \
-             patch("app.api.routes.app_settings.get_app_setting", new=AsyncMock(return_value="ops@fracktal.in")), \
-             patch("app.services.invoice.generate_invoice_pdf", return_value=b"%PDF-fake"), \
-             patch("app.services.email.send_email_async", new=AsyncMock(return_value=True)) as mock_send:
-            mock_db.order.find_unique = AsyncMock(return_value=order)
-            mock_db.order.update = AsyncMock(return_value=order)
-
-            await send_order_to_production(
-                order_id="order-1",
-                current_user={"id": "u1", "role": "internal", "name": "Staff"},
-            )
-
-        _, call_kwargs = mock_send.call_args
-        self.assertIn("PENDING_PAYMENT", call_kwargs["body"])
-        self.assertIn("manual bank transfer", call_kwargs["body"])
+        h = Handoff(make_order(status="pending_payment", payment_method="bank_transfer"))
+        await h.send()
+        self.assertIn("PENDING_PAYMENT", h.email_body)
+        self.assertIn("manual bank transfer", h.email_body)
 
     async def test_invoice_generation_failure_does_not_block_the_email(self):
         """Best-effort, same spirit as the order-confirmation email's own
-        invoice generation -- a PDF failure must never block the actual
-        production handoff."""
-        order = make_order(status="paid")
-
-        with patch("app.api.routes.customer.db") as mock_db, \
-             patch("app.api.routes.app_settings.get_app_setting", new=AsyncMock(return_value="ops@fracktal.in")), \
-             patch("app.services.invoice.generate_invoice_pdf", side_effect=RuntimeError("boom")), \
-             patch("app.services.email.send_email_async", new=AsyncMock(return_value=True)) as mock_send:
-            mock_db.order.find_unique = AsyncMock(return_value=order)
-            mock_db.order.update = AsyncMock(return_value=order)
-
-            result = await send_order_to_production(
-                order_id="order-1",
-                current_user={"id": "u1", "role": "internal", "name": "Staff"},
-            )
-
-        self.assertTrue(result["sentViaSmtp"])
-        _, call_kwargs = mock_send.call_args
-        self.assertIsNone(call_kwargs["attachments"])
-
-    async def test_no_recipient_configured_raises_400(self):
-        order = make_order()
-
-        with patch("app.api.routes.customer.db") as mock_db, \
-             patch("app.api.routes.app_settings.get_app_setting", new=AsyncMock(return_value="")):
-            mock_db.order.find_unique = AsyncMock(return_value=order)
-
-            with self.assertRaises(HTTPException) as ctx:
-                await send_order_to_production(
-                    order_id="order-1",
-                    current_user={"id": "u1", "role": "internal", "name": "Staff"},
-                )
-            self.assertEqual(ctx.exception.status_code, 400)
-
-    async def test_missing_order_raises_404(self):
-        with patch("app.api.routes.customer.db") as mock_db:
-            mock_db.order.find_unique = AsyncMock(return_value=None)
-
-            with self.assertRaises(HTTPException) as ctx:
-                await send_order_to_production(
-                    order_id="does-not-exist",
-                    current_user={"id": "u1", "role": "internal", "name": "Staff"},
-                )
-            self.assertEqual(ctx.exception.status_code, 404)
+        invoice generation -- a PDF failure must never block the handoff."""
+        h = Handoff(make_order(status="paid"))
+        h.invoice.side_effect = RuntimeError("boom")
+        self.assertTrue((await h.send())["emailed"])
+        self.assertIsNone(h.email.await_args.kwargs["attachments"])
 
 
 if __name__ == "__main__":

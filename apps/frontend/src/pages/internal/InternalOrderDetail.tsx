@@ -3,7 +3,7 @@ import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
   Package, ArrowLeft, User, Building2, Mail, Phone,
   Truck, CreditCard, Clock,
-  Loader2, AlertCircle, MapPin, Eye,
+  Loader2, AlertCircle, MapPin, Eye, Factory,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { getAuthHeaders } from '@/lib/api';
@@ -178,10 +178,8 @@ export default function InternalOrderDetail() {
   };
 
   const handleSendToProduction = async () => {
-    if (!id) return;
-    if (order?.sentToProductionAt) {
-      if (!window.confirm('This order was already sent to production. Send again?')) return;
-    } else if (!order?.reviewedByStaff) {
+    if (!id || order?.sentToProductionAt) return;
+    if (!order?.reviewedByStaff) {
       // Soft gate, not a hard block — staff can still choose to send an
       // unreviewed order (e.g. a simple, trusted repeat customer), but the
       // default path should be "reanalyze/requote first", not "click
@@ -203,10 +201,9 @@ export default function InternalOrderDetail() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      // The portal is the handoff: the order is now under Orders → In
+      // Production. An email copy goes out only when one is configured.
       refetchOrder();
-      if (!data.sentViaSmtp) {
-        alert(`${data.message}\n\n(No email provider configured yet — this was logged on the backend instead of actually sent. Set SMTP_HOST to enable real delivery.)`);
-      }
     } catch (err: any) {
       alert(`Failed to send to production: ${err.message}`);
     } finally {
@@ -343,14 +340,16 @@ export default function InternalOrderDetail() {
           ) : (
           <button
             onClick={handleSendToProduction}
-            disabled={sending}
-            title={order.sentToProductionAt ? `Sent ${new Date(order.sentToProductionAt).toLocaleString()} — click to resend` : 'Email this order\'s parts + config to the production team'}
+            disabled={sending || !!order.sentToProductionAt}
+            title={order.sentToProductionAt
+              ? `Sent ${new Date(order.sentToProductionAt).toLocaleString()}`
+              : 'Move this order to In Production, where the factory picks it up'}
             className={cn(
               'btn-primary flex items-center gap-2',
-              order.sentToProductionAt && '!bg-emerald-600 hover:!bg-emerald-700'
+              order.sentToProductionAt && '!bg-emerald-600 hover:!bg-emerald-700 disabled:!opacity-100 cursor-default'
             )}
           >
-            {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
+            {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Factory className="h-4 w-4" />}
             {order.sentToProductionAt ? 'Sent to Production ✓' : 'Send to Production'}
           </button>
           )}
@@ -577,6 +576,27 @@ export default function InternalOrderDetail() {
                           {[process, material, color, precision, infill ? `${infill} infill` : null]
                             .filter(Boolean).join(' • ')}
                         </p>
+                        {/* What the factory needs to print it: the file and the
+                            customer's orientation (the file is as uploaded). */}
+                        {modelUrl && (
+                          <p className="text-xs">
+                            <a
+                              href={modelUrl}
+                              download={fileName}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-primary hover:underline"
+                              data-testid={`download-${item.id}`}
+                            >
+                              Download file
+                            </a>
+                            {rotationDeg && (
+                              <span className="text-muted-foreground" data-testid={`orientation-${item.id}`}>
+                                {' · '}Print rotated X {rotationDeg[0]}°, then Y {rotationDeg[1]}°, then Z {rotationDeg[2]}°
+                              </span>
+                            )}
+                          </p>
+                        )}
                         {/* DFM result for staff review (it was not shown at all) */}
                         <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
                           {verdict && (
