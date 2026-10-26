@@ -273,6 +273,10 @@ export default function InternalOrderDetail() {
   const currentStatusIndex = Math.max(0, ORDER_STATUSES.indexOf(trackerStatus));
   const isPaymentPending = order.status === 'pending_payment';
   const isTerminalException = order.status === 'cancelled' || order.status === 'refunded';
+  // The server refuses these (customer.py _NOT_SENDABLE); a sent order shows
+  // as sent instead, whatever its status.
+  const pastHandoff = !order.sentToProductionAt
+    && ['in_production', 'quality_check', 'ready', 'shipped', 'delivered', 'cancelled', 'refunded'].includes(order.status);
 
   return (
     <div className="space-y-6">
@@ -317,14 +321,14 @@ export default function InternalOrderDetail() {
         <div className="flex items-center gap-3">
           {/* Nothing goes to production before the customer has accepted
               the quote and paid (#433): offered here, it skipped both. */}
-          {order.reviewStage ? (
+          {pastHandoff ? null : !order.sentToProductionAt && order.reviewStage ? (
             <p data-testid="quote-loop-note" className="max-w-xs text-right text-xs text-muted-foreground">
               {order.reviewStage === 'quote_sent'
                 ? 'Quote sent. Waiting for the customer to accept it.'
                 : 'Waiting for our quote.'}{' '}
               Send to Production opens once the customer accepts and pays.
             </p>
-          ) : order.productionBlockedReason ? (
+          ) : !order.sentToProductionAt && order.productionBlockedReason ? (
             // The server's own rule (production_gate.py): it used to offer the
             // button here, then refuse it with a browser alert.
             <div className="flex items-center gap-3">

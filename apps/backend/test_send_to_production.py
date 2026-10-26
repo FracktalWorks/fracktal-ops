@@ -59,7 +59,9 @@ def make_order(order_number="FW-TEST1", status="paid", payment_method="card", it
 class Handoff:
     """The route with its database and email mocked; .send() calls it."""
 
-    def __init__(self, order, recipient="ops@fracktal.in", email_result=True, already_sent_meanwhile=False):
+    def __init__(self, order, recipient="ops@fracktal.in", email_result=True, already_sent_meanwhile=False,
+                 has_payment=False):
+        self.has_payment = AsyncMock(return_value=has_payment)
         self.db = MagicMock()
         self.db.order.find_unique = AsyncMock(return_value=order)
         self.tx = MagicMock()
@@ -77,6 +79,7 @@ class Handoff:
     async def send(self):
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch("app.api.routes.customer.db", self.db))
+            stack.enter_context(patch("app.api.routes.customer.has_succeeded_payment", self.has_payment))
             stack.enter_context(patch("app.api.routes.app_settings.get_app_setting",
                                       new=AsyncMock(return_value=self.recipient)))
             stack.enter_context(patch("app.services.invoice.generate_invoice_pdf", self.invoice))
@@ -155,6 +158,25 @@ class TheHandoff(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.status_code, 400)
         self.assertIn("paid", ctx.exception.detail)
         h.tx.order.update_many.assert_not_called()
+
+    async def test_a_paid_review_order_moved_on_from_paid_can_still_be_sent(self):
+        # Paid, then moved to Confirmed from the status menu: the payment
+        # row is the proof, not the status (2026-10-26).
+        order = make_order(status="confirmed", payment_method="pay_later")
+        order.reviewBeforePayment = True
+        h = Handoff(order, recipient="", has_payment=True)
+        await h.send()
+        self.assertEqual(h.update["data"]["status"], "in_production")
+        h.has_payment.assert_awaited_once_with("order-1")
+
+    async def test_an_unpaid_review_order_is_still_blocked(self):
+        order = make_order(status="confirmed", payment_method="pay_later")
+        order.reviewBeforePayment = True
+        h = Handoff(order, has_payment=False)
+        with self.assertRaises(HTTPException) as ctx:
+            await h.send()
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("submitted for review", ctx.exception.detail)
 
     async def test_an_unpaid_manual_order_keeps_its_status(self):
         # bank_transfer/pay_later outside review aren't gated (2026-09-09);

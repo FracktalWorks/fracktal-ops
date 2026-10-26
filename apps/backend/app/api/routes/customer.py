@@ -29,7 +29,7 @@ from typing import List, Optional
 from fastapi import APIRouter, HTTPException, status, Depends
 from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price
 from app.services.workflow_service import allowed_next_order_statuses
-from app.services.production_gate import production_block_reason
+from app.services.production_gate import has_succeeded_payment, production_block_reason
 from app.services.workflow_service import validate_order_transition
 from prisma import Json
 from prisma.enums import OrderStatus
@@ -1182,7 +1182,10 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
         )
         # The order page shows this instead of offering a Send to Production
         # the server would refuse (found 2026-10-23, FW-1A16767E387).
-        o_dict["productionBlockedReason"] = production_block_reason(order)
+        # Nothing to wait for once it has been sent.
+        o_dict["productionBlockedReason"] = None if order.sentToProductionAt else production_block_reason(
+            order, paid=await has_succeeded_payment(order.id)
+        )
         o_dict["paymentRecord"] = await _latest_payment_record(order.id)
         return o_dict
     except HTTPException:
@@ -1505,7 +1508,7 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
     # at all, so gating them the same way would make the button permanently
     # unusable for a manual-confirmation order.
     # The same rule the order page shows (services/production_gate.py).
-    blocked = production_block_reason(order)
+    blocked = production_block_reason(order, paid=await has_succeeded_payment(order.id))
     if blocked:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, blocked)
 

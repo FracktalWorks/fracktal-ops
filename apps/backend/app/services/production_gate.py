@@ -9,18 +9,30 @@ browser alert when the server refused it (found 2026-10-23, FW-1A16767E387).
 - bank_transfer / pay_later orders that skipped review are not blocked (an
   owner decision, 2026-09-09); the handoff email flags them unpaid. Staff can
   record their payment with POST .../payments/manual.
+
+"Paid" means a succeeded Payment row (the gateway webhook and a recorded
+payment both write one), not the order's status. The status says "paid" only
+until the order moves on: FW-1A16767E387, paid and sent, then read "Waiting
+for payment" at In Production (2026-10-26), and a paid order moved to
+Confirmed from the status menu could never be sent.
 """
 
 import typing
 
+from app.api.core.db import db
 from app.services.payments import is_gateway_method
 
 
-def production_block_reason(order: typing.Any) -> typing.Optional[str]:
-    """Why this order can't go to production yet, or None if it can."""
-    # Exactly "paid", as before: staff can move an unpaid card order straight
-    # to confirmed/in_production, so a later status proves nothing.
-    if order.status == "paid":
+async def has_succeeded_payment(order_id: str) -> bool:
+    return await db.payment.find_first(where={"orderId": order_id, "status": "succeeded"}) is not None
+
+
+def production_block_reason(order: typing.Any, paid: bool = False) -> typing.Optional[str]:
+    """Why this order can't go to production yet, or None if it can.
+    `paid`: the order has a succeeded payment (has_succeeded_payment)."""
+    # A later status alone proves nothing: staff can move an unpaid card
+    # order straight to confirmed/in_production.
+    if paid or order.status == "paid":
         return None
     if getattr(order, "reviewBeforePayment", False) is True:
         return (
