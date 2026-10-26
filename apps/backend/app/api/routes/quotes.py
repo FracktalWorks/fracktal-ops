@@ -927,7 +927,12 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate], current_user:
                     tax_remaining -= item_tax
                 data["taxAmount"] = item_tax
 
-                if item.engineSnapshotJson is not None:
+                # A hand price has no engine result behind it. A snapshot kept
+                # from the part's earlier automatic price would be what an
+                # order made from this quote charges (orders.py reads its
+                # total_price first), not the price staff typed.
+                hand_priced = isinstance(item.configJson, dict) and item.configJson.get("priceSource") == "manual"
+                if item.engineSnapshotJson is not None and not hand_priced:
                     # The object itself, not json.dumps() of it: that stored a
                     # JSON *string*, which reads back as a str, not a dict (#369).
                     data["engineSnapshotJson"] = Json(item.engineSnapshotJson)

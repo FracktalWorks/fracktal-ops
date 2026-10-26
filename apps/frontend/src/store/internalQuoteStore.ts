@@ -462,11 +462,20 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
             ? {
                 ...item,
                 pricingError: undefined,
+                // A typed price has no cost split, margin or engine result
+                // behind it: keeping the automatic ones left them in the
+                // summary, and the engine snapshot would have priced an order
+                // made from this quote at the old automatic price.
                 pricing: {
                   ...item.pricing,
                   overridePrice: unit,
                   calculatedPrice: unit,
                   finalPrice: Math.round(unit * (item.config.quantity || 1) * 100) / 100,
+                  breakdown: { material_cost: 0, machineTime_price: 0, support_cost: 0, post_processing_cost: 0 },
+                  margin_price: 0,
+                  marginPercent: 0,
+                  engineSnapshotJson: undefined,
+                  engineVersion: undefined,
                 },
               }
             : item
@@ -562,6 +571,7 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
           quantity: item.config.quantity || 1,
           finalPrice: item.pricing.finalPrice,
           marginPerUnit: item.pricing.margin_price,
+          pricedByHand: item.pricing.overridePrice != null,
         })),
         customTotal,
         currentInternalQuote.discountPercent,

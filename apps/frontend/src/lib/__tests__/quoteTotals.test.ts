@@ -29,6 +29,20 @@ describe('computeQuoteTotals (#374)', () => {
     expect(computeQuoteTotals([part(1)], 0, 50).margin).toBeLessThan(0);
   });
 
+  // FW-1A139B59292 (2026-10-26): 3 sliced parts (₹5,732.98, margin ₹1,146.59
+  // on ₹4,586.39 cost) and ratata.stl priced by hand at ₹1,233. The hand
+  // price was counted as cost, so a 25% markup read "20% on cost".
+  it('keeps a hand price out of the cost and the margin', () => {
+    const t = computeQuoteTotals([
+      { quantity: 1, finalPrice: 5732.98, marginPerUnit: 1146.59 },
+      { quantity: 1, finalPrice: 1233, marginPerUnit: 0, pricedByHand: true },
+    ], 0, 0);
+    expect(t.subtotal).toBe(6965.98);
+    expect(t.margin).toBe(1146.59);
+    expect(t.marginPercent).toBeCloseTo(25, 1);
+    expect(t.handPricedTotal).toBe(1233);
+  });
+
   it('custom lines count toward the total but not the parts margin', () => {
     const t = computeQuoteTotals([part(1)], 70, 0);
     expect(t.subtotal).toBe(200);
