@@ -1,5 +1,26 @@
 # Fracktal OPS — Progress Log
 
+## 2026-10-26 — Issue #320: Establish and Enforce a Nullable-vs-Required Data Policy
+
+Addressed platform-wide data ambiguity where numerous fields across Prisma models were persisted as `NULL` without defined nullability semantics:
+- **Canonical Policy Documented:** Authored `docs/NULLABILITY-POLICY.md` categorizing all fields across all 27 Prisma models into 5 authoritative classes:
+  - **Category A:** Always Required (NOT NULL in schema, enforced in API)
+  - **Category B:** Lifecycle-Dependent (Nullable in DB, enforced non-null on state transitions in `workflow_service.py`)
+  - **Category C:** Semantic Null (Nullable in DB with concrete business meaning: inheritance, unlinked optional relation, guest checkout)
+  - **Category D:** Transitional Paise (Dual-write migration phase with float counterparts)
+  - **Category E:** Invalid Nullable (`order_items.fileName` historically nullable, backfill scripted)
+- **Lifecycle Invariants Enforced in Service Layer:**
+  - `apps/backend/app/services/workflow_service.py`: Implemented `validate_upload_invariants` (complete geometry on `ready`), `validate_quote_invariants` (`sentAt`, `sentById`, `calculatedPrice >= 0` on `sent`/`accepted`), `validate_order_invariants` (customer identity/contact/address at checkout, `trackingNumber` on `shipped`, `deliveredAt` on `delivered`), and `validate_payment_invariants` (`gateway`, `intentId`, `orderId`, `amount > 0` on `succeeded`).
+  - Integrated into route transition handlers across `quotes.py` (`send_quote_line_item`, `send_quote_group`, `update_quote_status`, `update_quote_group_status`), `customer.py` (`place_order`, `update_order_status`), and `pricing.py`.
+- **PATCH Validation Hardened:**
+  - Updated CRUD PATCH routes in `materials.py`, `machines.py`, `processes.py`, `precision.py`, and `infill.py` to use `exclude_unset=True`. Explicit `null` on required Category A fields is rejected (HTTP 422), while explicit `null` on Category C override fields (e.g., `marginPercent`, `density`, `slicerPrinterId`, `description`) is honored as a clearing operation.
+- **Read-Only Audit Tool:** Created `apps/backend/scripts/audit_nullability.py` providing non-destructive schema inspection across all tables with null percentages, sample IDs, lifecycle breakdowns, and `--json` support.
+- **DBA Migration Handoff:** Authored `docs/MIGRATION-HANDOFF-ISSUE-320.md` detailing step-by-step production migrations for human owners (deterministic SQL backfills for `order_items.fileName` and paise fields, `SET NOT NULL` DDL, verification queries, and rollback steps).
+- **Prisma Schema Annotations:** Annotated `apps/backend/prisma/schema.prisma` with an authoritative governance policy header.
+- **Automated Verification:**
+  - Added unit test suite in `apps/backend/test_nullability_policy.py` covering all invariant validators, PATCH semantics, and route hooks (28 tests passed).
+  - Regenerated OpenAPI specs and frontend types (`npm run generate:api-types`), verified with `npx tsc -b` (0 errors) and full frontend vitest suite (37 files, 204 tests passed).
+
 ## 2026-09-25 — FC-1 acceptance criterion (a): `sourceVerifiedAt` sign-off against the real Fracktory 5.9.13 app
 
 Ran the real installed desktop app's own resource tree

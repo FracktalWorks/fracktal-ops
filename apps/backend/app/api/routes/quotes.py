@@ -23,7 +23,7 @@ import typing
 from prisma import Json
 from prisma.enums import QuoteStatus
 import json
-from app.services.workflow_service import validate_quote_transition
+from app.services.workflow_service import validate_quote_transition, validate_quote_invariants
 from app.services.quote_rejection import validate_rejection, record_rejection
 from app.api.core.errors import server_error
 from app.services.review_stage import review_stage
@@ -1101,6 +1101,16 @@ async def send_quote_line_item(
             update_data["statusActorId"] = actor_id
             update_data["sentById"] = actor_id
 
+        merged_quote_data = {
+            "id": item.id,
+            "calculatedPrice": getattr(item, "calculatedPrice", None),
+            **update_data,
+        }
+        try:
+            validate_quote_invariants(merged_quote_data, QuoteStatus.sent)
+        except ValueError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
         updated = await db.quotelineitem.update(
             where={"id": item_id},
             data=typing.cast(typing.Any, update_data),
@@ -1230,6 +1240,17 @@ async def send_quote_group(
                 if not getattr(item, "sentAt", None):
                     data["sentAt"] = now
                     data["sentById"] = actor_id
+
+                check_data = {
+                    "sentAt": data.get("sentAt") or getattr(item, "sentAt", None),
+                    "sentById": data.get("sentById") or getattr(item, "sentById", None) or actor_id,
+                    "calculatedPrice": getattr(item, "calculatedPrice", None),
+                }
+                try:
+                    validate_quote_invariants(check_data, QuoteStatus.sent)
+                except ValueError as e:
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
                 upd = await tx.quotelineitem.update(
                     where={"id": item.id},
                     data=typing.cast(typing.Any, data),
@@ -1348,6 +1369,15 @@ async def update_quote_group_status(
         rejection = validate_rejection(payload.reasonCode, payload.reason) if target_status == "rejected" else None
 
         if target_status == "accepted":
+            for itm in items:
+                try:
+                    validate_quote_invariants(
+                        {"calculatedPrice": getattr(itm, "calculatedPrice", None)},
+                        QuoteStatus.accepted
+                    )
+                except ValueError as e:
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
             # Check if any item has an order ID
             order_ids = set(item.orderId for item in items if item.orderId)
             
@@ -1466,6 +1496,14 @@ async def update_quote_status(
         # order-connect update, so it replaces the plain status patch
         # below for the accept path specifically.
         if target_status == "accepted":
+            try:
+                validate_quote_invariants(
+                    {"calculatedPrice": getattr(item, "calculatedPrice", None)},
+                    QuoteStatus.accepted
+                )
+            except ValueError as e:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
             if item.orderId:
                 # Quote was created against an existing order: accept quote, sync pricing, and confirm order
                 await db.quotelineitem.update(

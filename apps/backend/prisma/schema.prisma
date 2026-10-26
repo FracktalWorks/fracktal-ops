@@ -8,6 +8,24 @@ datasource db {
   directUrl = env("DIRECT_URL")
 }
 
+// ==============================================================================
+// NULLABILITY & LIFECYCLE DATA GOVERNANCE POLICY (Issue #320)
+// ==============================================================================
+// Every field in this schema belongs to one of five authoritative categories:
+// - [Category A]: Always Required (NOT NULL in DB, required in API schemas)
+// - [Category B]: Lifecycle-Dependent (Nullable in DB, enforced non-null by
+//                 app/services/workflow_service.py upon state transitions)
+// - [Category C]: Semantic Null (Nullable in DB, null has concrete business meaning
+//                 such as inheritance, unlinked optional relation, or guest mode)
+// - [Category D]: Transitional Integer Paise (Dual-write phase with float counterpart;
+//                 backfilled and enforced via docs/MIGRATION-HANDOFF-ISSUE-320.md)
+// - [Category E]: Invalid Nullable (Historically nullable due to lack of policy;
+//                 backfilled and tightened via docs/MIGRATION-HANDOFF-ISSUE-320.md)
+//
+// See docs/NULLABILITY-POLICY.md for the complete inventory, business rationale,
+// and PATCH update semantics.
+// ==============================================================================
+
 model Material {
   id                 String            @id @default(uuid()) @db.Uuid
   name               String            @unique
