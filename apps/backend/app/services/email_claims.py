@@ -5,7 +5,7 @@ A logged-in customer used to own every one of them whose email matched their
 account's. But registering doesn't prove the address is yours (there is no
 verification email), so anyone could register with a guest customer's email
 and read their orders (name, phone, address), and accept or reject their
-quotes (found 2026-10-26, audit #458).
+quotes (found by the 2026-10-26 audit).
 
 An email match now counts only for records made after the account existed:
 someone with an account who checks out without logging in still finds that
