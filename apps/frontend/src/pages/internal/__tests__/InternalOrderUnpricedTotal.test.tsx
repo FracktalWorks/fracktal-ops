@@ -10,7 +10,9 @@ const order = {
   placedAt: '2026-10-14T09:19:23Z', updatedAt: '2026-10-14T09:19:23Z',
   customer: { id: 'c1', name: 'Pavan', email: 'p@example.com', company: 'XYZ.Co' },
   items: [
-    { id: 'i1', quantity: 1, unitPrice: 2341.1, totalPrice: 2341.1, fileName: 'Stanford_Bunny.stl', quoteLine: { id: 'q1' } },
+    { id: 'i1', quantity: 1, unitPrice: 2341.1, totalPrice: 2341.1, fileName: 'Stanford_Bunny.stl', quoteLine: { id: 'q1' },
+      // Saved 12-13 Oct 2026 with the slicer's 403 page inside.
+      reviewReason: 'Provisional estimate: (error: rejected (403): <html><head><title>403 Forbidden</title></head><body><h1>Error: Forbidden</h1></body></html> )' },
     { id: 'i2', quantity: 1, unitPrice: 0, totalPrice: 0, fileName: 'ratata.stl' },
   ],
   quoteLineItems: [],
@@ -35,6 +37,9 @@ describe('an order with a part still to price', () => {
       </MemoryRouter>,
     );
     expect(screen.getByText('₹2,341.10')).toBeInTheDocument();
+    // A saved review reason shows words, not an error page's markup.
+    expect(screen.getByText(/403 Forbidden Error: Forbidden/)).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain('<html>');
 
     fireEvent.click(screen.getByRole('button', { name: /approve & create quote/i }));
     const dialog = screen.getByRole('alertdialog');

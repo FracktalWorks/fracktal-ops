@@ -81,6 +81,18 @@ class StaffDrafts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status_code, 201, r.text)
         return r.json()["items"][0]
 
+    async def test_slice_figures_with_decimals_are_saved_not_refused(self):
+        # A print time of 10387.4 s made the server refuse the whole quote (422)
+        # on Save & Send (2026-10-26).
+        async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as c:
+            r = await c.post("/api/quotes/", headers=self.h, json=[{
+                "orderId": self.order_id, "quantity": 1, "folderPath": FILE, "calculatedPrice": 1994.87,
+                "printTimeSeconds": 10387.4, "layers": 539.0, "filamentGrams": 100.3,
+            }])
+        self.assertEqual(r.status_code, 201, r.text)
+        line = await db.quotelineitem.find_unique(where={"id": r.json()["items"][0]["id"]})
+        self.assertEqual((line.printTimeSeconds, line.layers), (10387, 539))
+
     async def test_a_hand_price_is_saved_without_an_engine_snapshot(self):
         # Kept from the part's earlier automatic price, the snapshot is what an
         # order made from the quote would charge, not the price staff typed.

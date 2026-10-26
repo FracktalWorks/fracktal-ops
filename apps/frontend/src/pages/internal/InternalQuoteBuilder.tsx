@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { useInternalQuoteStore } from '@/store/internalQuoteStore';
+import { useInternalQuoteStore, pricingConfigKey, rotationOf } from '@/store/internalQuoteStore';
 import { useStaffAuthStore } from '@/store/authStore';
 import { InternalJobCard } from '@/components/internal/InternalJobCard';
 import { LeaveOutPartDialog, type ExcludedPart } from '@/components/internal/LeaveOutPartDialog';
@@ -235,7 +235,7 @@ export default function InternalQuoteBuilder() {
                   margin_price: marginPrice,
                   marginPercent: costSum > 0 ? (marginPrice / costSum) * 100 : 0,
                   resolvedMachine: undefined,
-                });
+                }, { provisional: Boolean(quoteLine.engineSnapshotJson?.provisional) });
                 return;
               }
 
@@ -567,12 +567,17 @@ export default function InternalQuoteBuilder() {
         laborCost: i.pricing.breakdown?.post_processing_cost,
       }),
       
-      supportVolumeMm3: i.slicerOutput?.supportVolumeMm3,
-      infillVolumeMm3: i.slicerOutput?.infillVolumeMm3,
-      shellVolumeMm3: i.slicerOutput?.shellVolumeMm3,
-      printTimeSeconds: i.slicerOutput?.printTimeSeconds,
-      filamentGrams: i.slicerOutput?.filamentGrams,
-      layers: i.slicerOutput?.layers,
+      // Real slice figures only (never the made-up estimate), whole seconds
+      // and layers: a print time of 10387.4 s made the server refuse the
+      // whole quote with a 422 (2026-10-26).
+      ...(i.slicerOutput && !i.slicerOutput.estimate ? {
+        supportVolumeMm3: i.slicerOutput.supportVolumeMm3,
+        infillVolumeMm3: i.slicerOutput.infillVolumeMm3,
+        shellVolumeMm3: i.slicerOutput.shellVolumeMm3,
+        printTimeSeconds: Math.round(i.slicerOutput.printTimeSeconds),
+        filamentGrams: i.slicerOutput.filamentGrams,
+        layers: Math.round(i.slicerOutput.layers),
+      } : {}),
       
       engineSnapshotJson: i.pricing.engineSnapshotJson,
       engineVersion: i.pricing.engineVersion,
@@ -598,7 +603,14 @@ export default function InternalQuoteBuilder() {
       body: JSON.stringify(payload),
     });
 
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      // The server's reason, not just "HTTP 422".
+      const body = await res.json().catch(() => null);
+      const detail = typeof body?.detail === 'string' ? body.detail
+        : Array.isArray(body?.detail) ? body.detail.map((d: any) => `${(d.loc || []).slice(-1)[0]}: ${d.msg}`).join('; ')
+        : '';
+      throw new Error(detail ? `${detail} (HTTP ${res.status})` : `HTTP ${res.status}`);
+    }
     const data = await res.json();
     // These new/updated quotes should show up immediately on
     // /dashboard/quotes (navigated to below) and /dashboard, not wait out
@@ -700,82 +712,90 @@ export default function InternalQuoteBuilder() {
   // forever, or go out at ₹0.
   const everyPartPriced = (currentInternalQuote?.items.length ?? 0) > 0
     && (currentInternalQuote?.items.every((i) => (i.pricing.calculatedPrice || 0) > 0) ?? false);
-  const [hasCalculated, setHasCalculated] = useState(() => {
-    return currentInternalQuote?.items.some(i => i.pricing.finalPrice > 0) || false;
-  });
-
-  // Re-check hasCalculated when currentInternalQuote is loaded
-  useEffect(() => {
-    if (currentInternalQuote?.items.some(i => i.pricing.finalPrice > 0)) {
-      setHasCalculated(true);
-    }
-  }, [currentInternalQuote?.id]);
+  // Parts whose settings changed since their price was made: their price is
+  // out of date until Calculate, and a quote never goes out with one.
+  const stalePriceParts = (currentInternalQuote?.items ?? []).filter((item) =>
+    item.slicerOutput && !item.slicerOutput.estimate
+    && item.pricing.overridePrice == null
+    && item.pricedConfigKey !== pricingConfigKey(item.config));
 
   const handleCalculate = async () => {
     if (!currentInternalQuote) return;
-    
+
+    // Only parts whose settings changed since they were priced: an unchanged
+    // part would get the same price back, after a full slice of a large mesh
+    // (165 s for one on 2026-10-26). A price staff typed stays as it is, and
+    // a part with no real slice is priced by hand.
+    const stale = stalePriceParts;
+    if (stale.length === 0) return;
+
+    const failed: string[] = [];
     try {
       setIsCalculating(true);
-      
-      // Calculate real pricing for each item using the pricing engine API
-      for (const item of currentInternalQuote.items) {
-        // Every part with a real slice, re-priced with its current settings.
-        // A price staff typed stays: Calculate used to replace it silently.
-        if (!item.slicerOutput || item.slicerOutput.estimate) continue;
-        if (item.pricing.overridePrice != null) continue;
-        
-        const priceData = await calculatePrice({
-          uploadedFileId: item.file.url || item.file.name,
-          config: {
-            materialId: item.config.materialId,
-            infillPercent: item.config.infillPercent,
-            precisionId: item.config.precisionId,
-            quantity: item.config.quantity,
-            // Was missing entirely — the Machine dropdown in
-            // InternalJobCard.tsx sets item.config.machineId, but this call
-            // never forwarded it, so an explicit staff pick had zero effect
-            // on the actual price: every internal quote silently
-            // auto-selected regardless (found + fixed 2026-08-10). Empty
-            // string ("Auto-assign") deliberately becomes undefined, not
-            // "", so pricing.py's `if machine_id:` falls through to
-            // auto-selection exactly like the no-override case.
-            machineId: item.config.machineId || undefined,
-            supportMode: item.config.supportMode ?? (item.config.supportType === 'none' ? 'off' : 'auto'),
-            // Was missing here too — this is the "Recalculate All" bulk
-            // path, a separate call site from internalQuoteStore.ts's own
-            // calculateRealInternalPricing (issue #132).
-            color: item.config.color,
-          }
-        });
-        
-        updateItemPricing(item.id, {
-          // Per unit, like everywhere else (the quote line saves it and the
-          // server multiplies by quantity). This was unit × quantity, so a
-          // part ordered 3 times was saved at 9× its price.
-          calculatedPrice: priceData.unit_price,
-          finalPrice: priceData.total_price,
-          breakdown: {
-            material_cost: priceData.material_cost,
-            machineTime_price: priceData.machineTime_price,
-            support_cost: priceData.support_cost,
-            post_processing_cost: priceData.post_processing_cost,
-          },
-          margin_price: priceData.margin_price,
-          marginPercent: priceData.marginPercent,
-          resolvedMachine: priceData.resolvedMachine,
-          supportsRequired: priceData.supportsRequired,
-          supportGrams: priceData.supportGrams,
-          supportTimeSeconds: priceData.supportTimeSeconds,
-          engineSnapshotJson: priceData.engineSnapshotJson,
-          engineVersion: priceData.engineVersion,
-        });
+
+      // A few at a time, not one after another.
+      const queue = [...stale];
+      const repriceNext = async (): Promise<void> => {
+        const item = queue.shift();
+        if (!item) return;
+        const configKey = pricingConfigKey(item.config);
+        try {
+          const priceData = await calculatePrice({
+            uploadedFileId: item.file.url || item.file.name,
+            config: {
+              materialId: item.config.materialId,
+              infillPercent: item.config.infillPercent,
+              precisionId: item.config.precisionId,
+              quantity: item.config.quantity,
+              // Was missing entirely — the Machine dropdown in
+              // InternalJobCard.tsx sets item.config.machineId, but this call
+              // never forwarded it, so an explicit staff pick had zero effect
+              // on the actual price: every internal quote silently
+              // auto-selected regardless (found + fixed 2026-08-10). Empty
+              // string ("Auto-assign") deliberately becomes undefined, not
+              // "", so pricing.py's `if machine_id:` falls through to
+              // auto-selection exactly like the no-override case.
+              machineId: item.config.machineId || undefined,
+              supportMode: item.config.supportMode ?? (item.config.supportType === 'none' ? 'off' : 'auto'),
+              // Was missing here too — this is the "Recalculate All" bulk
+              // path, a separate call site from internalQuoteStore.ts's own
+              // calculateRealInternalPricing (issue #132).
+              color: item.config.color,
+              ...rotationOf(item.config),
+            }
+          });
+
+          updateItemPricing(item.id, {
+            // Per unit, like everywhere else (the quote line saves it and the
+            // server multiplies by quantity). This was unit × quantity, so a
+            // part ordered 3 times was saved at 9× its price.
+            calculatedPrice: priceData.unit_price,
+            finalPrice: priceData.total_price,
+            breakdown: {
+              material_cost: priceData.material_cost,
+              machineTime_price: priceData.machineTime_price,
+              support_cost: priceData.support_cost,
+              post_processing_cost: priceData.post_processing_cost,
+            },
+            margin_price: priceData.margin_price,
+            marginPercent: priceData.marginPercent,
+            resolvedMachine: priceData.resolvedMachine,
+            supportsRequired: priceData.supportsRequired,
+            supportGrams: priceData.supportGrams,
+            supportTimeSeconds: priceData.supportTimeSeconds,
+            engineSnapshotJson: priceData.engineSnapshotJson,
+            engineVersion: priceData.engineVersion,
+          }, configKey);
+        } catch (err) {
+          console.warn(`Could not re-price "${item.file.name}":`, err);
+          failed.push(item.file.name);
+        }
+        return repriceNext();
+      };
+      await Promise.all([repriceNext(), repriceNext(), repriceNext()]);
+      if (failed.length > 0) {
+        alert(`Could not re-price ${failed.join(', ')}. Their previous prices are kept; try again or price them by hand.`);
       }
-      
-      setHasCalculated(true);
-      
-    } catch (err) {
-      console.error(err);
-      alert('Failed to calculate exact quote prices. Please try again.');
     } finally {
       setIsCalculating(false);
     }
@@ -873,8 +893,9 @@ export default function InternalQuoteBuilder() {
           </button>
           <button
             onClick={handleSend}
-            disabled={isBusy || !everyPartPriced}
+            disabled={isBusy || !everyPartPriced || stalePriceParts.length > 0}
             className="btn-primary group"
+            title={stalePriceParts.length > 0 ? 'A price is out of date: Calculate first' : undefined}
           >
             {isSending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
             {isSending ? "Sending..." : "Send to Customer"}
@@ -1206,7 +1227,7 @@ export default function InternalQuoteBuilder() {
                 <p>Some parts don't have a price yet.</p>
                 <p className="text-xs opacity-80 mt-1">Price every part to see the full summary.</p>
               </div>
-            ) : !hasCalculated ? (
+            ) : currentInternalQuote.items.length === 0 ? (
               <div className="p-4 text-center text-muted-foreground bg-muted/50 rounded-lg text-sm flex flex-col items-center">
                 <IndianRupee className="h-6 w-6 mb-2 opacity-50" />
                 <p>Ready to quote.</p>
@@ -1387,9 +1408,13 @@ export default function InternalQuoteBuilder() {
               </button>
               <button
                 onClick={handleSend}
-                disabled={isBusy || !everyPartPriced}
+                disabled={isBusy || !everyPartPriced || stalePriceParts.length > 0}
                 className="w-full btn-primary"
-                title={everyPartPriced ? '' : 'Every part needs a price before the quote is sent'}
+                title={!everyPartPriced
+                  ? 'Every part needs a price before the quote is sent'
+                  : stalePriceParts.length > 0
+                    ? `${stalePriceParts.map((i) => i.file.name).join(', ')}: price out of date (settings changed, or not yet from a real slice). Calculate first`
+                    : ''}
               >
                 {isSending ? (
                   <Loader2 className="h-4 w-4 animate-spin mx-auto" />
