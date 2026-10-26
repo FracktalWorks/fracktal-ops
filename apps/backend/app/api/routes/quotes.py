@@ -120,6 +120,11 @@ async def _assert_quote_owner(item, current_user):
     raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
 
 
+# Lines that never price the order: staff's unsent work, and quotes that are
+# no longer live. A newer draft used to win the "latest line per file" pick.
+_NOT_PRICING_THE_ORDER = ("draft", "cancelled", "rejected", "expired")
+
+
 async def _sync_order_pricing_from_quotes(
     order_id: str,
     new_status: Optional[str] = None,
@@ -141,7 +146,7 @@ async def _sync_order_pricing_from_quotes(
         return
 
     quote_lines = accepted_lines or await db.quotelineitem.find_many(
-        where={"orderId": order_id},
+        where={"orderId": order_id, "status": {"not_in": list(_NOT_PRICING_THE_ORDER)}},
         order={"createdAt": "desc"},
     )
     if not quote_lines:
@@ -558,6 +563,8 @@ async def list_quote_line_items(
         
         if not include_self_serve_drafts:
             conditions.append('(q.status != \'draft\' OR q."orderId" IS NOT NULL OR q."projectId" IS NOT NULL OR q."sentAt" IS NOT NULL)')
+        # A staff draft replaced by a later save: never sent, never a quote.
+        conditions.append('NOT (q.status = \'cancelled\' AND q."sentAt" IS NULL AND q."quoteGroupId" IS NOT NULL)')
 
         where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
@@ -876,7 +883,18 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate], current_user:
         group_tax = round(subtotal * DEFAULT_GST_RATE, 2)
         tax_remaining = group_tax
 
+        order_ids = {item.orderId for item in body if item.orderId and is_valid_uuid(item.orderId)}
         async with db.tx() as tx:
+            # One open staff draft per order: saving again replaces the last
+            # unsent one. Save as Draft twice, or a draft then Save & Send,
+            # used to leave each save behind as a separate quote. Only staff
+            # saves carry a quoteGroupId; the customer's own priced lines
+            # (accepted, no group) are never touched.
+            for oid in order_ids:
+                await tx.quotelineitem.update_many(
+                    where={"orderId": oid, "status": "draft", "sentAt": None, "quoteGroupId": {"not": None}},
+                    data=typing.cast(typing.Any, {"status": "cancelled", "statusUpdatedAt": datetime.utcnow()}),
+                )
             for i, item in enumerate(body):
                 data: typing.Dict[str, typing.Any] = {
                     "quoteGroupId": group_id,
@@ -946,14 +964,10 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate], current_user:
                     except Exception as touch_err:
                         logger.warning(f"Could not refresh retention clock for staff quote file {item.folderPath}: {touch_err}")
 
-        # Sync order totals if any quote items were associated with an order
-        order_ids = {item.orderId for item in body if item.orderId and is_valid_uuid(item.orderId)}
-        for oid in order_ids:
-            try:
-                await _sync_order_pricing_from_quotes(oid)
-            except Exception as sync_err:
-                logger.warning(f"Failed to sync pricing for order {oid}: {sync_err}")
-
+        # The order is not re-priced here: a draft is staff's work in
+        # progress. Saving one used to rewrite the customer's order total and
+        # item prices at once (2026-10-26). The order follows a quote once it
+        # is sent or accepted.
         return {"items": created}
     except Exception:
         raise server_error(500, "Failed to create quote")
@@ -1041,7 +1055,7 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
         if not updated:
             raise HTTPException(status_code=404, detail="Item not found")
 
-        if updated.orderId:
+        if updated.orderId and updated.status not in _NOT_PRICING_THE_ORDER:
             try:
                 await _sync_order_pricing_from_quotes(updated.orderId)
             except Exception as sync_err:

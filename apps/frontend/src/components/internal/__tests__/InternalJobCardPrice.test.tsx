@@ -35,4 +35,25 @@ describe('quote builder part card: staff price a part by hand', () => {
       machines={[]} processes={[]} onRemove={vi.fn()} onUpdateConfig={vi.fn()} onOverridePrice={vi.fn()} />);
     expect(screen.getByTestId('part-price-p1')).toHaveTextContent('× 2 = ₹1,000.00');
   });
+
+  // ratata.stl (2026-10-26) read "0.0 cm³ · 10 × 10 × 10 mm", Mass 0.0 g,
+  // Layers 50: placeholders and made-up figures shown as measurements.
+  it('shows no made-up size or slice figures for a part that was never sliced', () => {
+    const estimate = { estimate: true, printTimeSeconds: 1800, filamentGrams: 0, filamentMeters: 0, massGrams: 0,
+                       layers: 50, supportVolumeMm3: 0, infillVolumeMm3: 0, shellVolumeMm3: 0 };
+    render(<InternalJobCard item={{ ...item, slicerOutput: estimate }}
+      machines={[]} processes={[]} onRemove={vi.fn()} onUpdateConfig={vi.fn()} onOverridePrice={vi.fn()} />);
+    expect(screen.getByTestId('size-not-measured')).toBeInTheDocument();
+    expect(screen.queryByText(/cm³/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Mass')).not.toBeInTheDocument();
+  });
+
+  it('shows the slice figures once the part has been sliced', () => {
+    const real = { printTimeSeconds: 1800, filamentGrams: 53.8, filamentMeters: 18, massGrams: 53.8,
+                   layers: 174, supportVolumeMm3: 0, infillVolumeMm3: 1, shellVolumeMm3: 1 };
+    render(<InternalJobCard item={{ ...item, file: { ...item.file, volumeMm3: 118300 }, slicerOutput: real }}
+      machines={[]} processes={[]} onRemove={vi.fn()} onUpdateConfig={vi.fn()} onOverridePrice={vi.fn()} />);
+    expect(screen.getByText('118.3 cm³')).toBeInTheDocument();
+    expect(screen.getByText('53.8 g')).toBeInTheDocument();
+  });
 });

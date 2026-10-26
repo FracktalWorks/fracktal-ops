@@ -14,6 +14,9 @@ export interface UploadedFile {
 }
 
 export interface SlicerData {
+  /** Rough figures made up before a real slice (internalQuoteStore's
+   *  generateMockSlicerOutput). Never shown as measurements. */
+  estimate?: boolean;
   printTimeSeconds: number;
   filamentGrams: number;
   filamentMeters: number;

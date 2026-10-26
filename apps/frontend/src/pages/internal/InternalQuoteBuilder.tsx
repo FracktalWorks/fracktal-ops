@@ -107,13 +107,18 @@ export default function InternalQuoteBuilder() {
     category: 'other' as const,
   });
 
-  // Create quote on mount if none exists, or fetch order
+  // A quote belongs to the order it was opened for. The builder used to keep
+  // whatever quote was in memory: after quoting one order, "Approve & build
+  // quote" on another showed (and would have saved) the first order's parts
+  // against the second (2026-10-26). Same order: unsaved work is kept.
   useEffect(() => {
-    if (!currentInternalQuote) {
-      createQuote();
+    const inMemory = useInternalQuoteStore.getState().currentInternalQuote;
+    const fresh = !inMemory || (inMemory.sourceOrderId ?? null) !== (orderId ?? null);
+    if (fresh) {
+      createQuote(undefined, orderId ?? undefined);
     }
     
-    if (orderId && (!currentInternalQuote || currentInternalQuote.items.length === 0)) {
+    if (orderId && (fresh || inMemory.items.length === 0)) {
       const fetchOrderForQuote = async () => {
         setIsLoadingOrder(true);
         try {
@@ -159,7 +164,11 @@ export default function InternalQuoteBuilder() {
               };
             });
             
-            addItemsToQuote(mappedFiles);
+            // Priced below, part by part: a part with the customer's saved
+            // slice keeps its price. Pricing every part here as well re-priced
+            // them with placeholder settings, raced the saved price, and wrote
+            // a stray quote line per part on every visit (2026-10-26).
+            addItemsToQuote(mappedFiles, { price: false });
 
             order.items.forEach((item: any) => {
               const materials = queryClient.getQueryData<MaterialOption[]>(QUERY_KEYS.materials) ?? [];
@@ -644,9 +653,8 @@ export default function InternalQuoteBuilder() {
 
     }
 
-    // We saved quote line items successfully.
-    // Clean up current quote and go back to list
-    // clearCurrentQuote();
+    // Saved: the next visit starts a new quote rather than re-saving this one.
+    createQuote();
     navigate('/dashboard/quotes');
   };
 
@@ -703,6 +711,8 @@ export default function InternalQuoteBuilder() {
       // Calculate real pricing for each item using the pricing engine API
       for (const item of currentInternalQuote.items) {
         if (!item.slicerOutput || item.file.volumeMm3 === 0) continue;
+        // A price staff typed stays: Calculate used to replace it silently.
+        if (item.pricing.overridePrice != null) continue;
         
         const priceData = await calculatePrice({
           uploadedFileId: item.file.url || item.file.name,
@@ -729,7 +739,10 @@ export default function InternalQuoteBuilder() {
         });
         
         updateItemPricing(item.id, {
-          calculatedPrice: priceData.unit_price * item.config.quantity,
+          // Per unit, like everywhere else (the quote line saves it and the
+          // server multiplies by quantity). This was unit × quantity, so a
+          // part ordered 3 times was saved at 9× its price.
+          calculatedPrice: priceData.unit_price,
           finalPrice: priceData.total_price,
           breakdown: {
             material_cost: priceData.material_cost,
@@ -1170,7 +1183,9 @@ export default function InternalQuoteBuilder() {
             <h2 className="font-semibold text-foreground">Quote Summary</h2>
 
             {/* Check if parts need analysis */}
-            {currentInternalQuote.items.some(i => i.file.volumeMm3 === 0) ? (
+            {/* A part priced by hand has no geometry (it couldn't be sliced),
+                so "no geometry" kept this up after every part had a price. */}
+            {!everyPartPriced ? (
               <div className="p-4 text-center text-amber-500 bg-amber-500/10 rounded-lg text-sm flex flex-col items-center">
                 <AlertCircle className="h-6 w-6 mb-2" />
                 <p>Some parts don't have a price yet.</p>

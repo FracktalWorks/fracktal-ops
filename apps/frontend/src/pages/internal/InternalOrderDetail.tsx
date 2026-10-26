@@ -24,6 +24,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
+import { formatINR } from '@/lib/money';
 import { useOrderDetailQuery, useInvalidateInternalData } from '@/hooks/useInternalData';
 import type { OrderItem } from '@/types/internal';
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
@@ -333,7 +334,7 @@ export default function InternalOrderDetail() {
             // button here, then refuse it with a browser alert.
             <div className="flex items-center gap-3">
               <p data-testid="awaiting-payment-note" className="max-w-xs text-right text-xs text-muted-foreground">
-                Waiting for payment of ₹{order.totalAmount.toLocaleString()}. Send to Production opens once it's confirmed.
+                Waiting for payment of {formatINR(order.totalAmount, false)}. Send to Production opens once it's confirmed.
               </p>
               {canRecordPayment && (
                 <button onClick={() => setIsRecordPaymentOpen(true)} className="btn-secondary text-sm">
@@ -643,7 +644,7 @@ export default function InternalOrderDetail() {
                           <p className="text-xs font-semibold text-amber-600 dark:text-amber-400">Needs a quote</p>
                         ) : (
                           <p className="font-mono font-semibold text-foreground">
-                            ₹{(item.totalPrice || 0).toLocaleString()}
+                            {formatINR((item.totalPrice || 0), false)}
                           </p>
                         )}
                         <p className="text-xs text-muted-foreground">Qty: {item.quantity}</p>
@@ -694,22 +695,22 @@ export default function InternalOrderDetail() {
             <div className="space-y-3 text-sm">
               <div className="flex justify-between">
                 <span className="text-muted-foreground">Subtotal</span>
-                <span className="font-mono">₹{order.subtotal.toLocaleString()}</span>
+                <span className="font-mono">{formatINR(order.subtotal, false)}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-muted-foreground">GST (18%)</span>
-                <span className="font-mono">₹{order.taxAmount.toLocaleString()}</span>
+                <span className="font-mono">{formatINR(order.taxAmount, false)}</span>
               </div>
               {order.deliveryCost > 0 && (
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Delivery</span>
-                  <span className="font-mono">₹{order.deliveryCost.toLocaleString()}</span>
+                  <span className="font-mono">{formatINR(order.deliveryCost, false)}</span>
                 </div>
               )}
               <div className="flex justify-between pt-3 border-t border-border">
                 <span className="font-semibold text-foreground">{unpricedItems.length > 0 ? 'Total so far' : 'Total'}</span>
                 <span className="font-mono font-bold text-xl text-foreground">
-                  ₹{order.totalAmount.toLocaleString()}
+                  {formatINR(order.totalAmount, false)}
                 </span>
               </div>
             </div>
@@ -722,7 +723,7 @@ export default function InternalOrderDetail() {
               {order.paymentRecord && (
                 <p className="text-xs text-success" data-testid="payment-record">
                   Paid by {order.paymentRecord.method.replace('_', ' ')} · ref {order.paymentRecord.reference}
-                  {' '}· ₹{order.paymentRecord.amount.toLocaleString()}
+                  {' '}· {formatINR(order.paymentRecord.amount, false)}
                   {order.paymentRecord.by ? ` · recorded by ${order.paymentRecord.by}` : ''}
                 </p>
               )}
@@ -774,9 +775,13 @@ export default function InternalOrderDetail() {
                   <dt>Customer</dt>
                   <dd className="text-foreground">{order.customer?.name || '—'}{order.customer?.company ? ` · ${order.customer.company}` : ''}</dd>
                   <dt>Parts</dt>
-                  <dd className="text-foreground">{order.items.length}</dd>
-                  <dt>Total</dt>
-                  <dd className="font-mono text-foreground">₹{(order.totalAmount || 0).toLocaleString()}</dd>
+                  <dd className="text-foreground">
+                    {order.items.length}
+                    {unpricedItems.length > 0 && ` (${order.items.length - unpricedItems.length} priced)`}
+                  </dd>
+                  {/* Unpriced parts aren't in the total yet: "Total" read as final. */}
+                  <dt>{unpricedItems.length > 0 ? 'Total so far' : 'Total'}</dt>
+                  <dd className="font-mono text-foreground" data-testid="approve-total">{formatINR((order.totalAmount || 0), false)}</dd>
                 </dl>
                 {existingStaffQuotes > 0 && (
                   <p role="alert" className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-amber-600 dark:text-amber-400">

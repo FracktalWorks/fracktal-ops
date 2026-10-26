@@ -124,13 +124,21 @@ export function InternalJobCard({
               )}
             </div>
             <div className="flex items-center gap-3 mt-1 text-xs text-muted-foreground">
-              <span className="flex items-center gap-1">
-                <Ruler className="h-3 w-3" />
-                {volumeCm3.toFixed(1)} cm³
-              </span>
-              <span>
-                {item.file.boundingBox.map((d) => d.toFixed(0)).join(' × ')} mm
-              </span>
+              {/* No volume means the part was never measured (it couldn't be
+                  sliced): its size here was a 10 × 10 × 10 mm placeholder. */}
+              {item.file.volumeMm3 > 0 ? (
+                <>
+                  <span className="flex items-center gap-1">
+                    <Ruler className="h-3 w-3" />
+                    {volumeCm3.toFixed(1)} cm³
+                  </span>
+                  <span>
+                    {item.file.boundingBox.map((d) => d.toFixed(0)).join(' × ')} mm
+                  </span>
+                </>
+              ) : (
+                <span data-testid="size-not-measured">Size not measured</span>
+              )}
             </div>
 
             {/* Quick config */}
@@ -249,8 +257,8 @@ export function InternalJobCard({
           </div>
         </div>
 
-        {/* Slicer output summary — shown after analysis */}
-        {item.slicerOutput && (
+        {/* Slicer output summary — shown after a real slice, never for estimates */}
+        {item.slicerOutput && !item.slicerOutput.estimate && (
           <div className="mt-3 pt-3 border-t border-border grid grid-cols-3 gap-2 text-xs">
             <div className="flex flex-col items-center bg-muted/40 rounded px-2 py-1.5">
               <span className="text-muted-foreground flex items-center gap-1 mb-0.5">
@@ -359,7 +367,7 @@ export function InternalJobCard({
           </p>
           <div className="grid gap-4 sm:grid-cols-2">
             {/* Slicer output */}
-            {item.slicerOutput && (
+            {item.slicerOutput && !item.slicerOutput.estimate && (
               <div>
                 <p className="text-xs text-slate-500 mb-2">Slice results</p>
                 <div className="font-mono text-xs space-y-1">
