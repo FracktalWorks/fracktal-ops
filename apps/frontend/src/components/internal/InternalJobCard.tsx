@@ -48,8 +48,11 @@ export function InternalJobCard({
 }: InternalJobCardProps) {
   const [isExpanded, setIsExpanded] = useState(false);
   const unitPrice = item.pricing.calculatedPrice || 0;
-  const [priceDraft, setPriceDraft] = useState<string>(unitPrice > 0 ? String(unitPrice) : '');
-  useEffect(() => { setPriceDraft(unitPrice > 0 ? String(unitPrice) : ''); }, [unitPrice]);
+  // To the paisa ("2341.10", not "2341.1"); parses back to the same number,
+  // so leaving the box without a change doesn't make it a hand price.
+  const shownPrice = unitPrice > 0 ? unitPrice.toFixed(2) : '';
+  const [priceDraft, setPriceDraft] = useState<string>(shownPrice);
+  useEffect(() => { setPriceDraft(shownPrice); }, [shownPrice]);
   const commitPrice = () => {
     const value = parseFloat(priceDraft);
     if (!Number.isNaN(value) && value > 0 && value !== unitPrice) onOverridePrice?.(value);

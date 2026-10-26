@@ -156,6 +156,8 @@ export interface InternalQuote {
   total: number;
   margin: number;
   marginPercent: number;
+  /** Parts priced by hand: outside the cost breakdown and the margin */
+  handPricedTotal?: number;
   // Notes
   internalNotes?: string;
   customerNotes?: string;

@@ -46,7 +46,10 @@ const orderB = {
   deliveryCost: 0,
   items: [{
     id: 'item-b1', fileName: 'bracket.stl', folderPath: 'https://x/api/files/quote/b1.stl', quantity: 1,
-    quoteLine: { id: 'ql-b1', slicerJson: slice, calculatedPrice: 1478.35, configJson: { infillPercent: 20 } },
+    quoteLine: {
+      id: 'ql-b1', slicerJson: slice, calculatedPrice: 1478.35, configJson: { infillPercent: 20 },
+      uploadedFile: { volumeMm3: 118300, boundingBoxX: 224, boundingBoxY: 80, boundingBoxZ: 35 },
+    },
   }],
 };
 
@@ -92,6 +95,50 @@ describe('quote builder: one quote per order (2026-10-26)', () => {
     const [part] = useInternalQuoteStore.getState().currentInternalQuote!.items;
     expect(part.pricing.calculatedPrice).toBe(1478.35);
     expect(calculatePrice).not.toHaveBeenCalled();
+  });
+
+  it("shows a sliced part's measured size from its upload", async () => {
+    renderBuilder('?orderId=order-B');
+    await waitFor(() => expect(screen.getByText('118.3 cm³')).toBeInTheDocument());
+    expect(screen.getByText('224 × 80 × 35 mm')).toBeInTheDocument();
+    expect(screen.queryByTestId('size-not-measured')).not.toBeInTheDocument();
+  });
+});
+
+describe('quote builder: a part priced by hand in the summary (2026-10-26)', () => {
+  it('keeps the hand price out of the cost breakdown and the margin', () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    store.addItemsToQuote([file('s1', 'sliced.stl', 5000), file('h1', 'ratata.stl', 0)], { price: false });
+    store.setItemAnalysis('s1', slice as any, {
+      calculatedPrice: 125, finalPrice: 125, margin_price: 25, marginPercent: 25,
+      breakdown: { material_cost: 40, machineTime_price: 40, support_cost: 0, post_processing_cost: 20 },
+    } as any);
+    store.overrideItemPrice('h1', 1233);
+    renderBuilder();
+
+    expect(screen.getByTestId('breakdown-scope')).toHaveTextContent('the 1 automatically priced part');
+    expect(screen.getByTestId('hand-priced-total')).toHaveTextContent('ratata.stl');
+    expect(screen.getByTestId('hand-priced-total')).toHaveTextContent('₹1,233.00');
+    expect(screen.getByTestId('margin-scope')).toBeInTheDocument();
+    expect(screen.getByText(/25% on cost/)).toBeInTheDocument();
+  });
+
+  it('a hand price on a part priced automatically drops its old split, margin and engine result', () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    store.addItemsToQuote([file('s2', 'gear.stl', 5000)], { price: false });
+    store.setItemAnalysis('s2', slice as any, {
+      calculatedPrice: 125, finalPrice: 125, margin_price: 25, marginPercent: 25,
+      breakdown: { material_cost: 40, machineTime_price: 40, support_cost: 0, post_processing_cost: 20 },
+      engineSnapshotJson: { total_price: 125 },
+    } as any);
+    store.overrideItemPrice('s2', 300);
+    const { pricing } = useInternalQuoteStore.getState().currentInternalQuote!.items[0];
+    expect(pricing.calculatedPrice).toBe(300);
+    expect(pricing.margin_price).toBe(0);
+    expect(pricing.breakdown.material_cost).toBe(0);
+    expect(pricing.engineSnapshotJson).toBeUndefined();
   });
 });
 

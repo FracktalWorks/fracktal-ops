@@ -1112,7 +1112,9 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
             where={"id": order_id},
             include={
                 "customer": True,
-                "items": {"include": {"quoteLine": True}},
+                # The priced upload's measured size, for the staff quote
+                # builder (it showed "Size not measured" on sliced parts).
+                "items": {"include": {"quoteLine": {"include": {"uploadedFile": True}}}},
                 "quoteLineItems": True,
             },
         )

@@ -33,6 +33,7 @@ import { uploadFiles, analyzeFile, calculatePrice, getAuthHeaders } from '@/lib/
 import { useInvalidateInternalData } from '@/hooks/useInternalData';
 import { useSearchParams} from 'react-router-dom';
 import { defaultMaterial } from '@/lib/defaultMaterial';
+import { formatINR } from '@/lib/money';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
@@ -146,6 +147,9 @@ export default function InternalQuoteBuilder() {
             const mappedFiles: AnalyzedFile[] = order.items.map((item: any) => {
               const url = item.folderPath || item.jobItem?.file?.url || '';
               const fileName = item.fileName || item.jobItem?.file?.originalName || 'unknown.stl';
+              // The priced upload's measured size; none for a part that was
+              // never measured (it couldn't be sliced).
+              const upload = item.quoteLine?.uploadedFile;
               
               return {
                 id: item.id, // we can use the order item ID
@@ -154,12 +158,14 @@ export default function InternalQuoteBuilder() {
                 type: '.' + fileName.split('.').pop()?.toLowerCase(),
                 url,
                 uploadedAt: new Date(),
-                geometryHash: '',
-                volumeMm3: 0,
-                surfaceAreaMm2: 0,
-                boundingBox: [10, 10, 10],
-                triangleCount: 0,
-                isManifold: true,
+                geometryHash: upload?.geometryHash || '',
+                volumeMm3: upload?.volumeMm3 || 0,
+                surfaceAreaMm2: upload?.surfaceAreaMm2 || 0,
+                boundingBox: upload?.volumeMm3
+                  ? [upload.boundingBoxX || 0, upload.boundingBoxY || 0, upload.boundingBoxZ || 0]
+                  : [10, 10, 10],
+                triangleCount: upload?.triangleCount || 0,
+                isManifold: upload?.isManifold ?? true,
                 analysisStatus: 'ready' as const,
               };
             });
@@ -553,10 +559,13 @@ export default function InternalQuoteBuilder() {
       // already comes from — falls back to 0 (visibly missing, not
       // silently wrong) if pricing hasn't resolved yet.
       shippingPrice: i.pricing.shippingPrice ?? 0,
-      materialCost: i.pricing.breakdown?.material_cost,
-      machineTimeCost: i.pricing.breakdown?.machineTime_price,
-      supportCost: i.pricing.breakdown?.support_cost,
-      laborCost: i.pricing.breakdown?.post_processing_cost,
+      // A hand price has no cost split: saved as unknown, not ₹0.
+      ...(i.pricing.overridePrice != null ? {} : {
+        materialCost: i.pricing.breakdown?.material_cost,
+        machineTimeCost: i.pricing.breakdown?.machineTime_price,
+        supportCost: i.pricing.breakdown?.support_cost,
+        laborCost: i.pricing.breakdown?.post_processing_cost,
+      }),
       
       supportVolumeMm3: i.slicerOutput?.supportVolumeMm3,
       infillVolumeMm3: i.slicerOutput?.infillVolumeMm3,
@@ -710,8 +719,9 @@ export default function InternalQuoteBuilder() {
       
       // Calculate real pricing for each item using the pricing engine API
       for (const item of currentInternalQuote.items) {
-        if (!item.slicerOutput || item.file.volumeMm3 === 0) continue;
+        // Every part with a real slice, re-priced with its current settings.
         // A price staff typed stays: Calculate used to replace it silently.
+        if (!item.slicerOutput || item.slicerOutput.estimate) continue;
         if (item.pricing.overridePrice != null) continue;
         
         const priceData = await calculatePrice({
@@ -771,7 +781,12 @@ export default function InternalQuoteBuilder() {
     }
   };
 
-  const aggregateBreakdown = currentInternalQuote?.items.reduce((acc, item) => {
+  // Parts priced by hand have no cost split: the breakdown and the margin are
+  // the automatically priced parts', and the hand prices are their own line.
+  // Summed together, the breakdown read "across 4 parts" while covering 3.
+  const autoPricedItems = (currentInternalQuote?.items ?? []).filter((i) => i.pricing.overridePrice == null);
+  const handPricedItems = (currentInternalQuote?.items ?? []).filter((i) => i.pricing.overridePrice != null);
+  const aggregateBreakdown = autoPricedItems.reduce((acc, item) => {
     const qty = item.config.quantity || 1;
     return {
       material_cost:    acc.material_cost    + (item.pricing?.breakdown?.material_cost    || 0) * qty,
@@ -787,7 +802,7 @@ export default function InternalQuoteBuilder() {
   // into. This used to silently dump the entire delta onto items[0] only,
   // corrupting whichever part happened to be first while the on-screen
   // total looked right. See docs/TEAM-TASKS.md's 2026-08-13 entry.
-  const canEditAggregateBreakdown = (currentInternalQuote?.items.length ?? 0) === 1;
+  const canEditAggregateBreakdown = (currentInternalQuote?.items.length ?? 0) === 1 && handPricedItems.length === 0;
 
   const handleUpdateBreakdown = (key: keyof InternalPricing['breakdown'], valStr: string) => {
     const newTotalValue = parseFloat(valStr);
@@ -1202,9 +1217,11 @@ export default function InternalQuoteBuilder() {
                 {/* Cost Breakdown */}
                 <div className="space-y-3 pb-3 border-b border-border">
                   <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">Cost Breakdown</h3>
-                  {!canEditAggregateBreakdown && (
-                    <p className="text-[11px] text-muted-foreground -mt-1 mb-1">
-                      Sum across {currentInternalQuote.items.length} parts — edit costs per-part below, not here.
+                  {!canEditAggregateBreakdown && autoPricedItems.length > 0 && (
+                    <p className="text-[11px] text-muted-foreground -mt-1 mb-1" data-testid="breakdown-scope">
+                      {handPricedItems.length > 0
+                        ? `Sum across the ${autoPricedItems.length} automatically priced part${autoPricedItems.length === 1 ? '' : 's'} — edit costs per-part below, not here.`
+                        : `Sum across ${currentInternalQuote.items.length} parts — edit costs per-part below, not here.`}
                     </p>
                   )}
                   {[
@@ -1230,6 +1247,17 @@ export default function InternalQuoteBuilder() {
                       </div>
                     </div>
                   ))}
+                  {handPricedItems.length > 0 && (
+                    <div className="flex justify-between items-start gap-3 text-sm pt-2 border-t border-dashed border-border" data-testid="hand-priced-total">
+                      <span className="text-muted-foreground">
+                        Priced by hand
+                        <span className="block text-[11px]">
+                          {handPricedItems.map((i) => i.file.name).join(', ')}: a price you set, with no cost split
+                        </span>
+                      </span>
+                      <span className="font-mono shrink-0">{formatINR(currentInternalQuote.handPricedTotal ?? 0, false)}</span>
+                    </div>
+                  )}
                 </div>
                 {/* Items breakdown */}
                 <div className="space-y-2 text-sm">
@@ -1325,7 +1353,14 @@ export default function InternalQuoteBuilder() {
                     )}
                     title="Already included in the prices above. After any discount; % is a markup on cost."
                   >
-                    <span>Your margin (included in the price{currentInternalQuote.discount > 0 ? ', after discount' : ''})</span>
+                    <span>
+                      Your margin (included in the price{currentInternalQuote.discount > 0 ? ', after discount' : ''})
+                      {handPricedItems.length > 0 && (
+                        <span className="block text-[11px] opacity-80" data-testid="margin-scope">
+                          On the automatically priced parts; hand prices are not in it
+                        </span>
+                      )}
+                    </span>
                     <span className="font-mono">
                       ₹{currentInternalQuote.margin.toLocaleString()} ({currentInternalQuote.marginPercent.toFixed(0)}% on cost)
                     </span>
