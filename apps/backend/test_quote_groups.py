@@ -174,6 +174,7 @@ class GroupCreateTests(_Base):
                     return SimpleNamespace(id=f"id-{len(created)}", **{k: v for k, v in data.items() if k not in ("customer", "order", "project", "material", "process", "machine")})
 
                 tx.quotelineitem.create = create
+                tx.quotelineitem.update_many = AsyncMock(return_value=0)  # earlier drafts superseded
                 return tx
 
             async def __aexit__(self, *a):
@@ -209,6 +210,7 @@ class GroupCreateTests(_Base):
                     return SimpleNamespace(id="id-1", **{k: v for k, v in data.items() if k not in ("customer", "order", "project")})
 
                 tx.quotelineitem.create = create
+                tx.quotelineitem.update_many = AsyncMock(return_value=0)  # earlier drafts superseded
                 return tx
 
             async def __aexit__(self, *a):
@@ -257,6 +259,7 @@ class QuoteCustomerTests(_Base):
                     return SimpleNamespace(id="id-1", **{k: v for k, v in data.items() if k not in ("customer", "order", "project")})
 
                 tx.quotelineitem.create = create
+                tx.quotelineitem.update_many = AsyncMock(return_value=0)  # earlier drafts superseded
                 return tx
 
             async def __aexit__(self, *a):

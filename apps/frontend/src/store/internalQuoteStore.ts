@@ -39,11 +39,13 @@ interface InternalQuoteState {
 
 interface InternalQuoteActions {
   // Quote CRUD
-  createQuote: (customer?: CustomerAssignment) => InternalQuote;
+  createQuote: (customer?: CustomerAssignment, sourceOrderId?: string) => InternalQuote;
   updateQuote: (updates: Partial<InternalQuote>) => void;
 
   // Quote items
-  addItemsToQuote: (files: AnalyzedFile[]) => void;
+  // price: false when the caller prices the parts itself (an order's parts
+  // come with the slice and price the customer was quoted).
+  addItemsToQuote: (files: AnalyzedFile[], options?: { price?: boolean }) => void;
   removeItemFromQuote: (itemId: string) => void;
   updateItemConfig: (itemId: string, config: Partial<InternalJobItemConfig>) => void;
   updateItemFile: (itemId: string, fileUpdate: Partial<AnalyzedFile>) => void;
@@ -97,6 +99,7 @@ const generateMockSlicerOutput = (file: AnalyzedFile, config: InternalJobItemCon
   const estimatedMassGrams = Math.round((infillVolume + shellVolume + supportVolume) * density);
 
   return {
+    estimate: true,
     printTimeSeconds: file.slicer?.printTimeSeconds ?? Math.round(volumeCm3 * 180 + 1800),
     filamentGrams: file.slicer?.filamentGrams ?? estimatedMassGrams,
     filamentMeters: file.slicer?.filamentMeters ?? Math.round((infillVolume + shellVolume + supportVolume) * 0.4),
@@ -144,17 +147,20 @@ const calculateRealInternalPricing = async (
     },
   });
 
+  // To the paisa, as the customer is quoted: whole rupees here made a
+  // re-sliced ₹1,478.35 part save as ₹1,478.
+  const paise = (rupees: number) => Math.round(rupees * 100) / 100;
   return {
     quoteLineId: result.quoteLineId,
-    calculatedPrice: Math.round(result.unit_price),
-    finalPrice: Math.round(result.total_price),
+    calculatedPrice: paise(result.unit_price),
+    finalPrice: paise(result.total_price),
     breakdown: {
-      material_cost: Math.round(result.material_cost),
-      machineTime_price: Math.round(result.machineTime_price),
-      support_cost: Math.round(result.support_cost),
-      post_processing_cost: Math.round(result.post_processing_cost),
+      material_cost: paise(result.material_cost),
+      machineTime_price: paise(result.machineTime_price),
+      support_cost: paise(result.support_cost),
+      post_processing_cost: paise(result.post_processing_cost),
     },
-    margin_price: Math.round(result.margin_price),
+    margin_price: paise(result.margin_price),
     marginPercent: result.marginPercent,
     // Real, weight-based per-part estimate (money.py's
     // compute_shipping_price) — was previously not captured at all here,
@@ -176,10 +182,11 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
     currentInternalQuote: null,
 
     // Quote CRUD
-    createQuote: (customer) => {
+    createQuote: (customer, sourceOrderId) => {
       const newQuote: InternalQuote = {
         id: crypto.randomUUID(),
         quoteNumber: generateQuoteNumber(),
+        sourceOrderId,
         status: 'draft',
         customer: {
           existingCustomerId: customer?.existingCustomerId ?? '',
@@ -223,7 +230,7 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
     },
 
     // Quote items
-    addItemsToQuote: (files) => {
+    addItemsToQuote: (files, options) => {
       const { currentInternalQuote } = get();
       if (!currentInternalQuote) return;
 
@@ -263,6 +270,7 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
 
       // Fetch the real price for each new item asynchronously (fire-and-forget —
       // the reactive store update is what the UI actually watches).
+      if (options?.price === false) return;
       newItems.forEach((item) => {
         get().calculateItemPricing(item.id);
       });

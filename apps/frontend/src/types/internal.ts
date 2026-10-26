@@ -140,6 +140,9 @@ export interface CustomerAssignment {
 export interface InternalQuote {
   id: string;
   quoteNumber: string;
+  // The customer order this quote was opened for, if any: the builder never
+  // shows or saves it against another order.
+  sourceOrderId?: string;
   status: InternalQuoteStatus;
   customer: CustomerAssignment;
   items: InternalQuoteItem[];

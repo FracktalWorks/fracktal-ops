@@ -1,0 +1,137 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+
+vi.mock('@/lib/api', () => ({
+  calculatePrice: vi.fn(),
+  uploadFiles: vi.fn(),
+  analyzeFile: vi.fn(),
+  getAuthHeaders: () => ({ Authorization: 'Bearer t' }),
+}));
+vi.mock('@/hooks/useReferenceData', () => ({
+  useMachinesQuery: () => ({ data: [] }),
+  useProcessesQuery: () => ({ data: [] }),
+  useMaterialsQuery: () => ({ data: [] }),
+  usePrecisionOptionsQuery: () => ({ data: [] }),
+  QUERY_KEYS: { materials: ['materials'], precisionOptions: ['precision'] },
+}));
+vi.mock('@/hooks/useInternalData', () => ({
+  useInvalidateInternalData: () => ({ invalidateQuotes: vi.fn(), invalidateOrders: vi.fn() }),
+}));
+vi.mock('@/components/quote/ModelViewer', () => ({ ModelViewer: () => null }));
+vi.mock('@/components/parts/ModelThumbnail', () => ({ ModelThumbnail: () => null }));
+
+import { calculatePrice } from '@/lib/api';
+import { useInternalQuoteStore } from '@/store/internalQuoteStore';
+import InternalQuoteBuilder from '../InternalQuoteBuilder';
+
+const slice = {
+  printTimeSeconds: 3600, filamentGrams: 53.8, filamentMeters: 18, massGrams: 53.8, layers: 174,
+  supportVolumeMm3: 0, infillVolumeMm3: 1000, shellVolumeMm3: 2000,
+};
+const pricing = (unit: number, qty = 1) => ({
+  calculatedPrice: unit, finalPrice: unit * qty,
+  breakdown: { material_cost: 1, machineTime_price: 1, support_cost: 0, post_processing_cost: 0 },
+  margin_price: 0, marginPercent: 0,
+});
+const file = (id: string, name: string, volumeMm3 = 0) => ({
+  id, name, size: 1, type: '.stl', url: `https://x/api/files/quote/${id}.stl`, uploadedAt: new Date(),
+  geometryHash: '', volumeMm3, surfaceAreaMm2: 0, boundingBox: [10, 10, 10] as [number, number, number],
+  triangleCount: 0, isManifold: true, analysisStatus: 'ready' as const,
+});
+
+const orderB = {
+  id: 'order-B', customerId: 'c1', customer: { id: 'c1', name: 'Pavan', email: 'p@example.com', company: 'XYZ.Co' },
+  deliveryCost: 0,
+  items: [{
+    id: 'item-b1', fileName: 'bracket.stl', folderPath: 'https://x/api/files/quote/b1.stl', quantity: 1,
+    quoteLine: { id: 'ql-b1', slicerJson: slice, calculatedPrice: 1478.35, configJson: { infillPercent: 20 } },
+  }],
+};
+
+function renderBuilder(query = '') {
+  const client = new QueryClient();
+  return render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[`/dashboard/quote/new${query}`]}>
+        <Routes>
+          <Route path="/dashboard/quote/new" element={<InternalQuoteBuilder />} />
+          <Route path="/dashboard/quotes" element={<p>quotes list</p>} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+beforeEach(() => {
+  vi.mocked(calculatePrice).mockReset();
+  useInternalQuoteStore.setState({ currentInternalQuote: null });
+  window.fetch = vi.fn(async (url: any) => ({
+    ok: true,
+    json: async () => (String(url).includes('/orders/order-B') ? orderB : {}),
+  })) as any;
+});
+
+describe('quote builder: one quote per order (2026-10-26)', () => {
+  it("opening another order shows that order's parts, not the last quote's", async () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote(undefined, 'order-A');
+    store.addItemsToQuote([file('a1', 'order-a-part.stl')], { price: false });
+
+    renderBuilder('?orderId=order-B');
+
+    await waitFor(() => expect(screen.getByText('bracket.stl')).toBeInTheDocument());
+    expect(screen.queryByText('order-a-part.stl')).not.toBeInTheDocument();
+    expect(useInternalQuoteStore.getState().currentInternalQuote!.sourceOrderId).toBe('order-B');
+  });
+
+  it("does not re-price a part that comes with the customer's saved slice", async () => {
+    renderBuilder('?orderId=order-B');
+    await waitFor(() => expect(screen.getByText('bracket.stl')).toBeInTheDocument());
+    const [part] = useInternalQuoteStore.getState().currentInternalQuote!.items;
+    expect(part.pricing.calculatedPrice).toBe(1478.35);
+    expect(calculatePrice).not.toHaveBeenCalled();
+  });
+});
+
+describe('quote builder: Calculate', () => {
+  function offlineQuote() {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    store.addItemsToQuote([file('p1', 'gear.stl', 5000), file('p2', 'hand.stl', 5000)], { price: false });
+    store.updateItemConfig('p1', { quantity: 3 });
+    store.setItemAnalysis('p1', slice as any, pricing(90, 3) as any);
+    store.setItemAnalysis('p2', slice as any, pricing(50) as any);
+    store.overrideItemPrice('p2', 777);
+  }
+
+  it('saves the unit price for a part ordered 3 times, not 3 × the unit price', async () => {
+    offlineQuote();
+    vi.mocked(calculatePrice).mockResolvedValue({
+      unit_price: 100, total_price: 300, material_cost: 1, machineTime_price: 1, support_cost: 0,
+      post_processing_cost: 0, margin_price: 0, marginPercent: 0,
+    } as any);
+    renderBuilder();
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^calculate$/i })); });
+
+    await waitFor(() => expect(calculatePrice).toHaveBeenCalledTimes(1));
+    const items = useInternalQuoteStore.getState().currentInternalQuote!.items;
+    expect(items.find((i) => i.id === 'p1')!.pricing.calculatedPrice).toBe(100);
+    expect(items.find((i) => i.id === 'p1')!.pricing.finalPrice).toBe(300);
+    // The hand-priced part was not re-priced.
+    expect(items.find((i) => i.id === 'p2')!.pricing.calculatedPrice).toBe(777);
+  });
+
+  it('shows the summary once every part has a price, including one priced by hand', () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    store.addItemsToQuote([file('p3', 'ratata.stl', 0)], { price: false });
+    renderBuilder();
+    expect(screen.getByText("Some parts don't have a price yet.")).toBeInTheDocument();
+
+    act(() => { useInternalQuoteStore.getState().overrideItemPrice('p3', 2122); });
+    expect(screen.queryByText("Some parts don't have a price yet.")).not.toBeInTheDocument();
+  });
+});
