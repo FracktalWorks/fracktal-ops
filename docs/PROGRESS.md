@@ -1,5 +1,35 @@
 # Fracktal OPS — Progress Log
 
+## 2026-10-26 — Issue #448: Customer email normalization & immutable order customer snapshots
+
+- **Problem & Root Cause**:
+  1. Customer emails had inconsistent casing/spacing across customer checkout and internal staff creation paths, causing lookup fragmentation.
+  2. Orders directly referenced the mutable `Customer` record for delivery/contact info, causing historical orders, PDFs, and invoices to mutate whenever a customer placed an order with a new address or when guest checkouts overwrote customer attributes.
+  3. Guest checkouts under an existing customer email could silently overwrite the registered customer's saved name/address/company in `Customer`.
+
+- **Delivered Solution**:
+  1. **Email Normalization & Indexing**:
+     - Introduced `normalize_customer_email` in `app/services/customer_snapshot.py` enforcing `strip().lower()` consistently.
+     - Added functional lowercase index `idx_customer_email_lower` (`LOWER(email)`) via Prisma migration `20261026140000_order_customer_snapshots_and_email_index`.
+     - Created diagnostic reporting script `apps/backend/scripts/report_duplicate_customer_emails.py` to identify legacy casing duplicates.
+  2. **Immutable Order Customer Snapshots**:
+     - Extended `Order` model in Prisma schema with snapshot fields:
+       `billingName`, `billingCompany`, `contactEmail`, `contactPhone`,
+       `deliveryLine1`, `deliveryLine2`, `deliveryCity`, `deliveryState`, `deliveryPincode`, `deliveryCountry`.
+     - Populated snapshots deterministically during `place_order` in `customer.py`.
+     - Built `resolve_order_customer_identity()` in `customer_snapshot.py` to prefer the order snapshot with transparent fallback to the linked `Customer` row for historical orders (zero backfill disruption).
+  3. **Guest Checkout Isolation**:
+     - Verified that unauthenticated/guest checkouts linking to existing customer emails do not overwrite the existing `Customer` profile fields.
+     - Disallowed logged-in users from placing orders under someone else's email address.
+  4. **Operational Consumer Decoupling**:
+     - `orders.py`: Internal orders endpoints, order details, and search prioritize order snapshots.
+     - `invoice.py`: PDF generation and invoice views consume resolved order snapshot identity.
+     - Frontend: Updated `OrderPage.tsx`, `InternalOrderDetail.tsx`, `InternalOrdersList.tsx`, and `InternalDashboard.tsx` to display order snapshot contact/delivery info.
+  5. **Verification & Tests**:
+     - Frontend Vitest suite: 52 files, 275 tests passed.
+     - Frontend TypeScript: `npx tsc -b` zero errors.
+     - Backend test suite: `test_customer_snapshot.py` (6 tests) and `test_customer_checkout.py` (18 tests) all passed.
+
 ## 2026-09-25 — FC-1 acceptance criterion (a): `sourceVerifiedAt` sign-off against the real Fracktory 5.9.13 app
 
 Ran the real installed desktop app's own resource tree

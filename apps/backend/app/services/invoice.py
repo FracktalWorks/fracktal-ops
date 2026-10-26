@@ -84,17 +84,32 @@ def generate_invoice_pdf(
     elements.append(Spacer(1, 10 * mm))
 
     # ── Order / customer meta ───────────────────────────────────────
+    from app.services.customer_snapshot import resolve_order_customer_identity
+
+    identity = resolve_order_customer_identity(order)
     order_number = getattr(order, "orderNumber", "") or ""
     created_at = getattr(order, "createdAt", None)
     date_str = created_at.strftime("%d %b %Y") if isinstance(created_at, datetime) else datetime.utcnow().strftime("%d %b %Y")
 
+    resolved_name = customer_name or identity["name"] or "N/A"
+    resolved_email = customer_email or identity["email"]
+    resolved_company = identity["company"]
+    resolved_phone = identity["phone"]
+    resolved_address = identity["formatted_address"]
+
     meta_table_data = [
         ["Invoice for order:", order_number],
         ["Date:", date_str],
-        ["Bill to:", customer_name or "N/A"],
+        ["Bill to:", resolved_name],
     ]
-    if customer_email:
-        meta_table_data.append(["Email:", customer_email])
+    if resolved_company:
+        meta_table_data.append(["Company:", resolved_company])
+    if resolved_email:
+        meta_table_data.append(["Email:", resolved_email])
+    if resolved_phone:
+        meta_table_data.append(["Phone:", resolved_phone])
+    if resolved_address:
+        meta_table_data.append(["Delivery address:", resolved_address])
 
     meta_table = Table(meta_table_data, colWidths=[35 * mm, 120 * mm])
     meta_table.setStyle(

@@ -64,7 +64,11 @@ export default function OrderPage() {
       const success = await processPaymentRetry(
         order.id,
         `${BACKEND}/api`,
-        { name: order.customer?.name, email: order.customer?.email, phone: order.customer?.phone },
+        {
+          name: (order as any).billingName || order.customer?.name,
+          email: (order as any).contactEmail || order.customer?.email,
+          phone: (order as any).contactPhone || order.customer?.phone,
+        },
         toast
       );
 
@@ -417,25 +421,28 @@ export default function OrderPage() {
           <div className="card-industrial p-5 space-y-4">
             <h2 className="font-semibold text-foreground">Delivery Details</h2>
 
-            {order.customer && (
+            {(order.customer || (order as any).billingName || (order as any).deliveryLine1) && (
               <div className="space-y-3">
                 <div className="flex items-start gap-3">
                   <MapPin className="h-4 w-4 text-muted-foreground mt-0.5" />
                   <div className="text-sm">
                     <p className="font-medium text-foreground">
-                      {order.customer.name}
+                      {(order as any).billingName || order.customer?.name}
                     </p>
-                    {order.customer.company && (
-                      <p className="text-muted-foreground">{order.customer.company}</p>
+                    {((order as any).billingCompany || order.customer?.company) && (
+                      <p className="text-muted-foreground">{(order as any).billingCompany || order.customer?.company}</p>
                     )}
-                    {order.deliveryMethod === 'courier' && order.customer.address && (
+                    {order.deliveryMethod === 'courier' && ((order as any).deliveryLine1 || order.customer?.address) && (
                       <>
                         <p className="text-muted-foreground">
-                          {order.customer.address}
+                          {(order as any).deliveryLine1 || order.customer?.address}
                         </p>
                         <p className="text-muted-foreground">
-                          {order.customer.city}, {order.customer.state}{' '}
-                          {order.customer.pincode}
+                          {[
+                            (order as any).deliveryCity || order.customer?.city,
+                            (order as any).deliveryState || order.customer?.state,
+                            (order as any).deliveryPincode || order.customer?.pincode,
+                          ].filter(Boolean).join(', ')}
                         </p>
                       </>
                     )}

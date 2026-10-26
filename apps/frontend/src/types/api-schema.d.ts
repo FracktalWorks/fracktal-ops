@@ -31,6 +31,13 @@ export interface paths {
         /**
          * Get File
          * @description Fetch a file using StorageService (GCS or local disk).
+         *
+         *     Needs a signed link (``?exp=&sig=``, minted on every JSON response that
+         *     carries the link -- services/file_links.py) or a staff session. A bare
+         *     link copied out of an email, history or a log no longer downloads.
+         *
+         *     ``name`` (optional) is the file name the download is saved as -- the
+         *     customer's own name instead of the storage hash.
          */
         get: operations["get_file_api_files__filename__get"];
         put?: never;
@@ -50,7 +57,23 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Rotate And Save */
+        /**
+         * Rotate And Save
+         * @description Physically rotate an uploaded STL by the given Euler angles (Rz·Ry·Rx),
+         *     re-ground the mesh to the print bed, save it as a NEW UploadedFile record
+         *     named ``{stem}_opt.stl``, and return the new uploadedFileId.
+         *
+         *     Intended for the "Optimise Model" flow:
+         *       1. Customer runs Full DFM (autoOrient=true) → receives best_orientation.
+         *       2. Customer clicks "Optimise Model" → browser calls this endpoint.
+         *       3. On success, use the returned uploadedFileId for /pricing/calculate
+         *          with rotationXDeg=0 (rotation is already baked into the mesh).
+         *
+         *     Constraints:
+         *     - Only .stl files are supported (trimesh native; others need conversion).
+         *     - At least one of rotationXDeg/YDeg/ZDeg must be non-zero.
+         *     - The original file is never modified; the new record is independent.
+         */
         post: operations["rotate_and_save_api_files_rotate_and_save_post"];
         delete?: never;
         options?: never;
@@ -67,7 +90,7 @@ export interface paths {
         };
         /**
          * Get Materials
-         * @description Return every material record, newest first. Internal/admin only —
+         * @description Return every material record, alphabetically. Internal/admin only —
          *     unfiltered this leaks every material's marginPercent/pricePerArea/
          *     startupCostBase/machineCostPerHour to anyone; only POST/PATCH/DELETE
          *     on this file were role-gated before this fix.
@@ -434,9 +457,8 @@ export interface paths {
          * Get Projects
          * @description Return all projects, newest first. Optionally filter by customer email.
          *     Internal/admin only — unfiltered this would leak every customer's PII and
-         *     pricing. Per-project reads (GET /{project_id}) stay unauthenticated since
-         *     the guest checkout flow depends on unauthenticated project creation/access
-         *     scoped by an unguessable UUID.
+         *     pricing. Per-project routes (/{project_id}) are open to guests too, but
+         *     only with that project's access token -- see _assert_project_access.
          */
         get: operations["get_projects_api_projects__get"];
         put?: never;
@@ -519,6 +541,52 @@ export interface paths {
         patch: operations["update_project_api_projects__project_id__patch"];
         trace?: never;
     };
+    "/api/projects/{project_id}/request-quote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Request Project Quote
+         * @description Submit an entire project for internal engineering review and quote preparation.
+         *     Always available when all parts have finished pricing, even if some have consult/block verdicts.
+         *     NEVER creates an order and NEVER creates a payment intent.
+         *     Idempotent: updates existing project to needs_help rather than duplicating.
+         */
+        post: operations["request_project_quote_api_projects__project_id__request_quote_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project_id}/request-help": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Request Project Help
+         * @description Request engineering help for a specific part (or entire project).
+         *     Attaches help request to the specified project without creating a new project.
+         *     Sets helpRequested: true on the target item and updates project status to needs_help.
+         *     Idempotent: safe to call repeatedly for same or different parts.
+         */
+        post: operations["request_project_help_api_projects__project_id__request_help_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/customers/confirm-order": {
         parameters: {
             query?: never;
@@ -530,9 +598,11 @@ export interface paths {
         put?: never;
         /**
          * Confirm Order
-         * @description Create an Order with status='confirmed' and attach OrderItems.
+         * @description Create an Order with status='model_confirmed' and attach OrderItems.
          *     This is called when the customer clicks "Confirm Order" on the configurator.
-         *     The order stays in 'confirmed' status until the customer completes checkout.
+         *     The order stays 'model_confirmed' until the customer completes checkout --
+         *     distinct from 'quote_approved' (customer approved a staff quote) and
+         *     'confirmed' (staff confirmed a placed order), #321.
          *
          *     Delegates to create_order_from_quote_lines (app/services/orders.py) --
          *     the same function quotes.py's internal accept-transition uses -- rather
@@ -584,6 +654,28 @@ export interface paths {
          * @description Return a paginated list of customers. Optionally filter by email.
          */
         get: operations["list_customers_api_customers__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/customers/checkout-mode": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Checkout Mode
+         * @description Whether checkout submits orders for engineer review (no payment) or
+         *     takes payment for automatically priced parts. Public: the customer page
+         *     needs it before login.
+         */
+        get: operations["checkout_mode_api_customers_checkout_mode_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -686,6 +778,12 @@ export interface paths {
          *         UUIDs they already possess, e.g. from their own just-completed
          *         checkout) — never the full table. No ids -> empty result, not
          *         every customer's data.
+         *
+         *     Pre-checkout orders: a customer's Continue click creates an Order in
+         *     'model_confirmed' before any checkout or payment. Those are not placed
+         *     orders, so with no status_filter they are excluded from both the list
+         *     and `total` (internal Orders list, dashboard counts, customer My Orders).
+         *     Pass status_filter=model_confirmed to get them ("Awaiting checkout").
          */
         get: operations["list_orders_api_customers_orders_all_get"];
         put?: never;
@@ -778,6 +876,31 @@ export interface paths {
         patch: operations["update_order_status_api_customers_orders__order_id__status_patch"];
         trace?: never;
     };
+    "/api/customers/orders/{order_id}/payments/manual": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record Manual Payment
+         * @description Staff record a payment received outside the gateway (bank transfer,
+         *     cash, a UPI transfer to the account...). Replaces picking "Paid" from the
+         *     status menu, which marked an order paid with no amount, no reference and
+         *     no record of who did it, and so let it go to production. The amount must
+         *     be the order total; the Payment row and an ActivityLog entry (who, how,
+         *     reference) are written with the status change, in one transaction.
+         */
+        post: operations["record_manual_payment_api_customers_orders__order_id__payments_manual_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/customers/orders/{order_id}/send-to-production": {
         parameters: {
             query?: never;
@@ -828,6 +951,32 @@ export interface paths {
          *     grouped by process and material.
          */
         get: operations["get_calibration_report_api_customers_reports_calibration_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/quotes/groups/{group_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Quote Group
+         * @description One staff quote = every line created by one POST /quotes/ (#298).
+         *
+         *     Each line goes through the single-line GET below, so a group gets exactly
+         *     the same rules per line: the owner check on EVERY line (not just the
+         *     first), drafts hidden from customers, and the same enrichment (file name,
+         *     dimensions, infill, precision, process). A quote from before groups
+         *     existed is addressed by its own line id.
+         */
+        get: operations["get_quote_group_api_quotes_groups__group_id__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -911,6 +1060,40 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/quotes/groups/{group_id}/send": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Send Quote Group */
+        post: operations["send_quote_group_api_quotes_groups__group_id__send_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/quotes/groups/{group_id}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Quote Group Status */
+        patch: operations["update_quote_group_status_api_quotes_groups__group_id__status_patch"];
         trace?: never;
     };
     "/api/quotes/{item_id}/status": {
@@ -1354,23 +1537,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/internal/estimates/reconcile-provisional": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Reconcile Provisional */
-        post: operations["reconcile_provisional_api_internal_estimates_reconcile_provisional_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/orders/{order_id}/payment-intent": {
         parameters: {
             query?: never;
@@ -1412,6 +1578,150 @@ export interface paths {
          *     over the exact raw payload.
          */
         post: operations["payment_webhook_api_webhooks_payment__provider__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/support-requests/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Support Requests
+         * @description List all support requests for internal staff.
+         */
+        get: operations["list_support_requests_api_support_requests__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/support-requests/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Support Request
+         * @description Get a single support request (redacting sensitive fields for non-staff).
+         */
+        get: operations["get_support_request_api_support_requests__id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Update Support Request
+         * @description Assign or update support request details (Staff only).
+         */
+        patch: operations["update_support_request_api_support_requests__id__patch"];
+        trace?: never;
+    };
+    "/api/support-requests/{id}/transition": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Transition Support Request
+         * @description Change status of a support request adhering to state machine rules.
+         */
+        post: operations["transition_support_request_api_support_requests__id__transition_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/support-requests/{id}/notes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add Note
+         * @description Add a customer note or internal staff note.
+         */
+        post: operations["add_note_api_support_requests__id__notes_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/support-requests/{id}/request-information": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Request Information
+         * @description Staff request for more information from customer with email notification.
+         */
+        post: operations["request_information_api_support_requests__id__request_information_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/support-requests/{id}/create-quote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Quote
+         * @description Handoff support request to quoted status and generate quote lines (Staff only).
+         */
+        post: operations["create_quote_api_support_requests__id__create_quote_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/support-requests/{id}/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Activity
+         * @description Get activity logs for a support request (redacting internal notes for non-staff).
+         */
+        get: operations["get_activity_api_support_requests__id__activity_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1500,21 +1810,37 @@ export interface components {
         Body_analyze_dfm_api_dfm_analyze_post: {
             /** File */
             file: string;
-            /**
-             * Overhangthreshold
-             * @default 45
-             */
-            overhangThreshold: number;
-            /**
-             * Thinwalllimit
-             * @default 2
-             */
-            thinWallLimit: number;
+            /** Overhangthreshold */
+            overhangThreshold?: number | null;
+            /** Thinwalllimit */
+            thinWallLimit?: number | null;
             /**
              * Autoorient
              * @default true
              */
             autoOrient: boolean;
+            /** Materialkey */
+            materialKey?: string | null;
+            /**
+             * Rotationxdeg
+             * @default 0
+             */
+            rotationXDeg: number;
+            /**
+             * Rotationydeg
+             * @default 0
+             */
+            rotationYDeg: number;
+            /**
+             * Rotationzdeg
+             * @default 0
+             */
+            rotationZDeg: number;
+            /**
+             * Raw
+             * @default false
+             */
+            raw: boolean;
             /**
              * Processfamily
              * @description e.g. 'fdm', 'sla', 'sls', 'mjf' — routes to the correct per-process DFM checks
@@ -1611,6 +1937,8 @@ export interface components {
             ignoreDfm: boolean;
             /** Overridereason */
             overrideReason?: string | null;
+            /** Customernote */
+            customerNote?: string | null;
         };
         /**
          * ConfirmOrderRequest
@@ -1623,13 +1951,30 @@ export interface components {
             projectName?: string | null;
             /** Projectid */
             projectId?: string | null;
-            /** Items */
+            /**
+             * Items
+             * @default []
+             */
             items: components["schemas"]["ConfirmOrderItemPayload"][];
+            /**
+             * Reviewitems
+             * @default []
+             */
+            reviewItems: components["schemas"]["ReviewItemPayload"][];
             /**
              * Createneworder
              * @default false
              */
             createNewOrder: boolean;
+        };
+        /** CreateQuoteBody */
+        CreateQuoteBody: {
+            /** Items */
+            items: {
+                [key: string]: unknown;
+            }[];
+            /** Note */
+            note?: string | null;
         };
         /** CurrentUserOut */
         CurrentUserOut: {
@@ -1645,6 +1990,20 @@ export interface components {
             company?: string | null;
             /** Role */
             role: string;
+        };
+        /**
+         * CustomerContact
+         * @description An offline customer typed in by staff (#371).
+         */
+        CustomerContact: {
+            /** Name */
+            name?: string | null;
+            /** Email */
+            email: string;
+            /** Company */
+            company?: string | null;
+            /** Phone */
+            phone?: string | null;
         };
         /** CustomerInfo */
         CustomerInfo: {
@@ -1839,6 +2198,11 @@ export interface components {
              * @description Color name or hex code
              */
             color?: string | null;
+            /**
+             * Filename
+             * @description The customer's own name for this file. Snapshotted on the quote line so quotes, orders and the staff views show it, not the storage hash.
+             */
+            fileName?: string | null;
         };
         /** LoginRequest */
         LoginRequest: {
@@ -1956,6 +2320,18 @@ export interface components {
             /** Maxnozzletempc */
             maxNozzleTempC?: number | null;
         };
+        /** ManualPayment */
+        ManualPayment: {
+            /**
+             * Method
+             * @enum {string}
+             */
+            method: "bank_transfer" | "upi" | "cash" | "cheque";
+            /** Reference */
+            reference: string;
+            /** Amount */
+            amount: number;
+        };
         /** MaterialCreate */
         MaterialCreate: {
             /** Name */
@@ -2031,6 +2407,8 @@ export interface components {
         OrderStatusUpdate: {
             /** Status */
             status: string;
+            /** Trackingnumber */
+            trackingNumber?: string | null;
         };
         /** ParameterSetCreate */
         ParameterSetCreate: {
@@ -2287,6 +2665,57 @@ export interface components {
             dfmVerdict?: string | null;
             /** Dfmcheckedat */
             dfmCheckedAt?: string | null;
+            /** Fileid */
+            fileId?: string | null;
+            /** Quotelineid */
+            quoteLineId?: string | null;
+            /**
+             * Helprequested
+             * @default false
+             */
+            helpRequested: boolean | null;
+            /** Helprequestedat */
+            helpRequestedAt?: string | null;
+            /** Configuration */
+            configuration?: unknown | null;
+            /** Dfmreasons */
+            dfmReasons?: unknown | null;
+            /** Reviewstatus */
+            reviewStatus?: string | null;
+            /** Staffdecision */
+            staffDecision?: string | null;
+            /** Staffdecisionreason */
+            staffDecisionReason?: string | null;
+        };
+        /** ProjectItemHelpRequest */
+        ProjectItemHelpRequest: {
+            /** Itemid */
+            itemId?: string | null;
+            /** Fileid */
+            fileId?: string | null;
+            /** Quotelineid */
+            quoteLineId?: string | null;
+            /** Filename */
+            fileName?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Customeremail */
+            customerEmail?: string | null;
+            /** Customername */
+            customerName?: string | null;
+            /** Customerphone */
+            customerPhone?: string | null;
+        };
+        /** ProjectQuoteRequest */
+        ProjectQuoteRequest: {
+            /** Customeremail */
+            customerEmail?: string | null;
+            /** Customername */
+            customerName?: string | null;
+            /** Customerphone */
+            customerPhone?: string | null;
+            /** Notes */
+            notes?: string | null;
         };
         /** ProjectUpdate */
         ProjectUpdate: {
@@ -2307,6 +2736,8 @@ export interface components {
         QuoteLineItemCreate: {
             /** Id */
             id?: string | null;
+            /** Quotegroupid */
+            quoteGroupId?: string | null;
             /** Customerid */
             customerId?: string | null;
             /** Orderid */
@@ -2317,7 +2748,7 @@ export interface components {
              * Status
              * @default draft
              */
-            status: string | null;
+            status: ("draft" | "sent" | "accepted" | "rejected") | null;
             /** Materialid */
             materialId?: string | null;
             /** Processid */
@@ -2395,6 +2826,11 @@ export interface components {
             } | null;
             /** Engineversion */
             engineVersion?: string | null;
+            /** Configjson */
+            configJson?: {
+                [key: string]: unknown;
+            } | null;
+            customerContact?: components["schemas"]["CustomerContact"] | null;
             /** Internalnotes */
             internalNotes?: string | null;
             /** Createdat */
@@ -2410,9 +2846,15 @@ export interface components {
             status: string;
             /** Overridereason */
             overrideReason?: string | null;
+            /** Reasoncode */
+            reasonCode?: string | null;
+            /** Reason */
+            reason?: string | null;
         };
         /** QuoteLineItemUpdate */
         QuoteLineItemUpdate: {
+            /** Quotegroupid */
+            quoteGroupId?: string | null;
             /** Customerid */
             customerId?: string | null;
             /** Orderid */
@@ -2480,15 +2922,6 @@ export interface components {
             /** Internalnotes */
             internalNotes?: string | null;
         };
-        /** ReconcileRequest */
-        ReconcileRequest: {
-            /**
-             * Limit
-             * @description Max provisional lines to re-slice this run
-             * @default 25
-             */
-            limit: number;
-        };
         /** RegisterRequest */
         RegisterRequest: {
             /** Name */
@@ -2528,6 +2961,11 @@ export interface components {
             /** Role */
             role: string;
         };
+        /** RequestInformationBody */
+        RequestInformationBody: {
+            /** Message */
+            message: string;
+        };
         /** ResumeLinkRequest */
         ResumeLinkRequest: {
             /**
@@ -2541,10 +2979,33 @@ export interface components {
             /** Token */
             token: string;
         };
+        /**
+         * ReviewItemPayload
+         * @description A part that could not be priced automatically, submitted for review.
+         */
+        ReviewItemPayload: {
+            /** Fileurl */
+            fileUrl: string | null;
+            /** Filename */
+            fileName: string;
+            /**
+             * Quantity
+             * @default 1
+             */
+            quantity: number;
+            /** Materialname */
+            materialName?: string | null;
+            /** Color */
+            color?: string | null;
+            /** Infillpercent */
+            infillPercent?: number | null;
+            /** Reason */
+            reason?: string | null;
+        };
         /** RotateAndSaveRequest */
         RotateAndSaveRequest: {
-            /** Uploadedfileid */
-            uploadedFileId: string;
+            /** Fileurl */
+            fileUrl: string | null;
             /**
              * Rotationxdeg
              * @description Rotation about X axis in degrees
@@ -2568,6 +3029,8 @@ export interface components {
         RotateAndSaveResponse: {
             /** Uploadedfileid */
             uploadedFileId: string;
+            /** Fileurl */
+            fileUrl: string;
             /** Originalfileid */
             originalFileId: string;
             /** Storedfilename */
@@ -2619,6 +3082,23 @@ export interface components {
             phone?: string | null;
             /** Role */
             role: string;
+        };
+        /** SupportRequestNote */
+        SupportRequestNote: {
+            /**
+             * Internal
+             * @default false
+             */
+            internal: boolean;
+            /** Note */
+            note: string;
+        };
+        /** SupportRequestTransition */
+        SupportRequestTransition: {
+            /** Status */
+            status: string;
+            /** Note */
+            note?: string | null;
         };
         /** ValidationError */
         ValidationError: {
@@ -2682,7 +3162,11 @@ export interface operations {
     };
     get_file_api_files__filename__get: {
         parameters: {
-            query?: never;
+            query?: {
+                exp?: string | null;
+                sig?: string | null;
+                name?: string | null;
+            };
             header?: never;
             path: {
                 filename: string;
@@ -3628,6 +4112,76 @@ export interface operations {
             };
         };
     };
+    request_project_quote_api_projects__project_id__request_quote_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ProjectQuoteRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    request_project_help_api_projects__project_id__request_help_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectItemHelpRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     confirm_order_api_customers_confirm_order_post: {
         parameters: {
             query?: never;
@@ -3723,6 +4277,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    checkout_mode_api_customers_checkout_mode_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };
@@ -3910,6 +4484,41 @@ export interface operations {
             };
         };
     };
+    record_manual_payment_api_customers_orders__order_id__payments_manual_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                order_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManualPayment"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     send_order_to_production_api_customers_orders__order_id__send_to_production_post: {
         parameters: {
             query?: never;
@@ -3996,12 +4605,44 @@ export interface operations {
             };
         };
     };
+    get_quote_group_api_quotes_groups__group_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_quote_line_items_api_quotes__get: {
         parameters: {
             query?: {
                 customer_id?: string | null;
                 order_id?: string | null;
                 project_id?: string | null;
+                includeSelfServeDrafts?: boolean;
                 limit?: number;
                 offset?: number;
             };
@@ -4132,9 +4773,7 @@ export interface operations {
     };
     send_quote_line_item_api_quotes__item_id__send_post: {
         parameters: {
-            query?: {
-                request?: unknown;
-            };
+            query?: never;
             header?: never;
             path: {
                 item_id: string;
@@ -4142,6 +4781,72 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    send_quote_group_api_quotes_groups__group_id__send_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_quote_group_status_api_quotes_groups__group_id__status_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QuoteLineItemStatusUpdate"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -5155,41 +5860,6 @@ export interface operations {
             };
         };
     };
-    reconcile_provisional_api_internal_estimates_reconcile_provisional_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: {
-            content: {
-                "application/json": components["schemas"]["ReconcileRequest"] | null;
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     create_order_payment_intent_api_orders__order_id__payment_intent_post: {
         parameters: {
             query?: never;
@@ -5227,6 +5897,265 @@ export interface operations {
             header?: never;
             path: {
                 provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_support_requests_api_support_requests__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    get_support_request_api_support_requests__id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_support_request_api_support_requests__id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: unknown;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    transition_support_request_api_support_requests__id__transition_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SupportRequestTransition"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_note_api_support_requests__id__notes_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SupportRequestNote"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    request_information_api_support_requests__id__request_information_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RequestInformationBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_quote_api_support_requests__id__create_quote_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateQuoteBody"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_activity_api_support_requests__id__activity_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
             };
             cookie?: never;
         };
