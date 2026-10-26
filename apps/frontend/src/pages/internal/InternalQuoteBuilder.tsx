@@ -567,12 +567,17 @@ export default function InternalQuoteBuilder() {
         laborCost: i.pricing.breakdown?.post_processing_cost,
       }),
       
-      supportVolumeMm3: i.slicerOutput?.supportVolumeMm3,
-      infillVolumeMm3: i.slicerOutput?.infillVolumeMm3,
-      shellVolumeMm3: i.slicerOutput?.shellVolumeMm3,
-      printTimeSeconds: i.slicerOutput?.printTimeSeconds,
-      filamentGrams: i.slicerOutput?.filamentGrams,
-      layers: i.slicerOutput?.layers,
+      // Real slice figures only (never the made-up estimate), whole seconds
+      // and layers: a print time of 10387.4 s made the server refuse the
+      // whole quote with a 422 (2026-10-26).
+      ...(i.slicerOutput && !i.slicerOutput.estimate ? {
+        supportVolumeMm3: i.slicerOutput.supportVolumeMm3,
+        infillVolumeMm3: i.slicerOutput.infillVolumeMm3,
+        shellVolumeMm3: i.slicerOutput.shellVolumeMm3,
+        printTimeSeconds: Math.round(i.slicerOutput.printTimeSeconds),
+        filamentGrams: i.slicerOutput.filamentGrams,
+        layers: Math.round(i.slicerOutput.layers),
+      } : {}),
       
       engineSnapshotJson: i.pricing.engineSnapshotJson,
       engineVersion: i.pricing.engineVersion,
@@ -598,7 +603,14 @@ export default function InternalQuoteBuilder() {
       body: JSON.stringify(payload),
     });
 
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      // The server's reason, not just "HTTP 422".
+      const body = await res.json().catch(() => null);
+      const detail = typeof body?.detail === 'string' ? body.detail
+        : Array.isArray(body?.detail) ? body.detail.map((d: any) => `${(d.loc || []).slice(-1)[0]}: ${d.msg}`).join('; ')
+        : '';
+      throw new Error(detail ? `${detail} (HTTP ${res.status})` : `HTTP ${res.status}`);
+    }
     const data = await res.json();
     // These new/updated quotes should show up immediately on
     // /dashboard/quotes (navigated to below) and /dashboard, not wait out

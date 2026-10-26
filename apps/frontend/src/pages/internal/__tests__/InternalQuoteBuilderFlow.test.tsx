@@ -76,6 +76,49 @@ beforeEach(() => {
   })) as any;
 });
 
+describe('quote builder: saving (2026-10-26)', () => {
+  // Save & Send failed with a 422: the server refused a print time of 10387.4 s.
+  it('sends whole seconds and layers, and no made-up figures', async () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    store.addItemsToQuote([file('s1', 'sliced.stl', 5000), file('h1', 'ratata.stl', 0)], { price: false });
+    store.setItemAnalysis('s1', { ...slice, printTimeSeconds: 10387.4, layers: 538.6 } as any, pricing(125) as any);
+    store.overrideItemPrice('h1', 1233);
+    const posts: any[] = [];
+    window.fetch = vi.fn(async (url: any, init: any) => {
+      if (String(url).endsWith('/api/quotes/') && init?.method === 'POST') posts.push(JSON.parse(init.body));
+      return { ok: true, json: async () => ({ items: [] }) };
+    }) as any;
+    renderBuilder();
+
+    await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: /save as draft|save draft/i })[0]); });
+
+    await waitFor(() => expect(posts).toHaveLength(1));
+    const [sliced, hand] = posts[0];
+    expect(sliced).toMatchObject({ printTimeSeconds: 10387, layers: 539 });
+    expect(hand.printTimeSeconds).toBeUndefined(); // ratata.stl was never sliced
+  });
+
+  it("says why the server refused a save, not just the status code", async () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    store.addItemsToQuote([file('h2', 'part.stl', 0)], { price: false });
+    store.overrideItemPrice('h2', 100);
+    window.fetch = vi.fn(async () => ({
+      ok: false, status: 422,
+      json: async () => ({ detail: [{ loc: ['body', 0, 'printTimeSeconds'], msg: 'Input should be a valid integer' }] }),
+    })) as any;
+    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    renderBuilder();
+
+    await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: /save as draft|save draft/i })[0]); });
+
+    await waitFor(() => expect(alertSpy).toHaveBeenCalled());
+    expect(alertSpy.mock.calls[0][0]).toContain('printTimeSeconds: Input should be a valid integer (HTTP 422)');
+    alertSpy.mockRestore();
+  });
+});
+
 describe('quote builder: one quote per order (2026-10-26)', () => {
   it("opening another order shows that order's parts, not the last quote's", async () => {
     const store = useInternalQuoteStore.getState();
