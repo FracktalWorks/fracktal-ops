@@ -172,6 +172,30 @@ describe('InternalOrderDetail — Issue #338', () => {
     expect(screen.getByTestId('orientation-item_1')).toHaveTextContent('X 90°, then Y 0°, then Z 45°');
   });
 
+  it('a sent order never reads "Waiting for payment" (FW-1A16767E387, 2026-10-26)', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: {
+        ...mockOrder, status: 'in_production', sentToProductionAt: '2026-10-26T04:34:35Z',
+        productionBlockedReason: 'Order FW-1 was submitted for review: ...',
+      },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+    expect(screen.queryByTestId('awaiting-payment-note')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /sent to production/i })).toBeDisabled();
+  });
+
+  it('offers no Send to Production for an order already past it', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: { ...mockOrder, status: 'shipped', sentToProductionAt: null },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+    expect(screen.queryByRole('button', { name: /send to production/i })).not.toBeInTheDocument();
+  });
+
   it('shows a sent order as sent, and does not send it again', () => {
     vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
       data: { ...mockOrder, status: 'in_production', sentToProductionAt: '2026-10-24T10:08:00Z' },

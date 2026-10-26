@@ -84,11 +84,40 @@ class TestManualPayment(unittest.IsolatedAsyncioTestCase):
                              json={"method": "cash", "reference": "again", "amount": 618.94})
             self.assertEqual(r.status_code, 409, r.text)  # already paid
 
+            # Sent: In Production, and the page no longer says it waits for
+            # payment (it did, 2026-10-26: the rule read only the status).
+            r = await c.post(f"/api/customers/orders/{self.order_id}/send-to-production", headers=self.h)
+            self.assertEqual(r.status_code, 200, r.text)
+            detail = (await c.get(f"/api/customers/orders/{self.order_id}", headers=self.h)).json()
+            self.assertEqual(detail["status"], "in_production")
+            self.assertIsNotNone(detail["sentToProductionAt"])
+            self.assertIsNone(detail["productionBlockedReason"])
+
         (payment,) = await db.payment.find_many(where={"orderId": self.order_id})
         self.assertEqual((payment.gateway, payment.intentId, payment.amount, str(payment.status)),
                          ("manual:bank_transfer", "UTR123456", 61894, "succeeded"))
         log = await db.activitylog.find_first(where={"orderId": self.order_id, "action": "payment_recorded"})
         self.assertEqual(log.userId, self.staff.id)
+
+    async def test_paid_then_moved_to_confirmed_can_still_be_sent(self):
+        async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as c:
+            r = await c.post(f"/api/customers/orders/{self.order_id}/payments/manual", headers=self.h,
+                             json={"method": "upi", "reference": "UTR000123421", "amount": 618.94})
+            self.assertEqual(r.status_code, 200, r.text)
+            r = await c.patch(f"/api/customers/orders/{self.order_id}/status", headers=self.h, json={"status": "confirmed"})
+            self.assertEqual(r.status_code, 200, r.text)
+            detail = (await c.get(f"/api/customers/orders/{self.order_id}", headers=self.h)).json()
+            self.assertIsNone(detail["productionBlockedReason"])
+            r = await c.post(f"/api/customers/orders/{self.order_id}/send-to-production", headers=self.h)
+            self.assertEqual(r.status_code, 200, r.text)
+
+    async def test_unpaid_and_moved_on_still_waits_for_payment(self):
+        await db.order.update(where={"id": self.order_id}, data={"status": cast(Any, "confirmed")})
+        async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as c:
+            detail = (await c.get(f"/api/customers/orders/{self.order_id}", headers=self.h)).json()
+            self.assertIn("payment is confirmed", detail["productionBlockedReason"])
+            r = await c.post(f"/api/customers/orders/{self.order_id}/send-to-production", headers=self.h)
+            self.assertEqual(r.status_code, 400, r.text)
 
 
 if __name__ == "__main__":

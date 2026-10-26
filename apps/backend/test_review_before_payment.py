@@ -222,7 +222,7 @@ class Production(unittest.IsolatedAsyncioTestCase):
                                 sentToProductionAt=None)
         db = MagicMock()
         db.order.find_unique = AsyncMock(return_value=order)
-        with patch("app.api.routes.customer.db", db):
+        with patch("app.api.routes.customer.db", db),              patch("app.api.routes.customer.has_succeeded_payment", new=AsyncMock(return_value=False)):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
                 r = await c.post("/api/customers/orders/o1/send-to-production")
         self.assertEqual(r.status_code, 400)
