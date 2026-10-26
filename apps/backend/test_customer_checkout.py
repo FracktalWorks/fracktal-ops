@@ -231,7 +231,9 @@ class TestRemoveItemPaiseRecompute(unittest.IsolatedAsyncioTestCase):
         order_id = str(uuid.uuid4())
         item_id = str(uuid.uuid4())
         remaining_item = MagicMock(totalPrice=100.0)
-        order_mock = MagicMock(id=order_id, userId=None, deliveryCost=50.0, items=[MagicMock(id=item_id)])
+        # Parts come off only at checkout (2026-10-26 audit).
+        order_mock = MagicMock(id=order_id, userId=None, deliveryCost=50.0, items=[MagicMock(id=item_id)],
+                               status="model_confirmed")
 
         captured = {}
 

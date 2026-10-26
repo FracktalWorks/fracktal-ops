@@ -241,6 +241,8 @@ async def get_current_user(request: Request) -> dict:
         "phone": user.phone,
         "company": user.company,
         "role": user.role,
+        # Email-matched guest records count only from here on (email_claims.py).
+        "createdAt": user.createdAt,
     }
 
 
@@ -372,7 +374,10 @@ class CurrentUserOut(BaseModel):
 # ──────────────────────────────────────────────
 
 @router.post("/register", status_code=status.HTTP_201_CREATED, response_model=RegisterResponse)
-async def register(body: RegisterRequest):
+async def register(body: RegisterRequest, request: Request):
+    # Per IP, like login: registration had no limit, so a script could create
+    # accounts without end (2026-10-26 audit).
+    _check_login_rate_limit(request, "<register>")
     if body.password != body.confirm_password:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
