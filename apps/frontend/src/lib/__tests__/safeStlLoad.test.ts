@@ -144,4 +144,14 @@ describe('loadStlSafely', () => {
     const err = onError.mock.calls[0][0] as Error;
     expect(err.message).toMatch(/3,500,000/);
   });
+
+  // Thumbnails start their download early and hand it in (2026-10-26).
+  it('uses a download the caller already started instead of fetching again', async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    const onError = vi.fn();
+    await loadStlSafely('https://example.com/early.stl', vi.fn(), onError, Promise.resolve(new ArrayBuffer(10)));
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledTimes(1); // the 10-byte file itself is invalid
+  });
 });

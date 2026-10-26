@@ -23,6 +23,17 @@ class ProvisionalGate(unittest.TestCase):
                 "estimate": {"request": {"parameters": {"supportEnabled": True}}}}
         self.assertIn("supports", provisional_review_reason(snap, 5000))
 
+    def test_an_error_page_in_the_detail_reads_as_words(self):
+        # The slicer's 403 page (12-13 Oct 2026) reached the staff order page as HTML.
+        page = ('slicer-service rejected the request (403): <html><head><title>403 Forbidden</title></head>'
+                '<body><h1>Error: Forbidden</h1><h2>Your client does not have permission to get URL '
+                '<code>/analyze</code> from this server.</h2></body></html>')
+        reason = provisional_review_reason(
+            {"provisional": True, "fallback": {"lineValue": 10, "retryable": False, "reason": "error", "detail": page}}, 5000)
+        self.assertNotIn("<", reason)
+        self.assertIn("403 Forbidden", reason)
+        self.assertLess(len(reason), 260)
+
     def test_snapshot_stored_as_json_text(self):
         snap = json.dumps({"provisional": True, "reconciliationFlag": {"summary": "time +40%"}})
         self.assertIn("time +40%", provisional_review_reason(snap, 5000))

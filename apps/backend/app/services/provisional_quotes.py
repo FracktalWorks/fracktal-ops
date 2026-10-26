@@ -10,6 +10,7 @@ has expired (~2026-11-13).
 """
 
 import json
+import re
 import typing
 
 REVIEW_THRESHOLD_KEY = "fallback_manual_review_threshold"
@@ -36,6 +37,13 @@ def _supports_requested(request_body: typing.Any) -> bool:
     return bool(params.get("supportEnabled"))
 
 
+def _plain(detail: typing.Any, limit: int = 160) -> str:
+    """Words, not markup: a stored detail can be a whole HTML error page (the
+    slicer's 403 on 12-13 Oct 2026), which reached the staff order page."""
+    text = re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", str(detail or ""))).strip()
+    return text if len(text) <= limit else text[:limit].rstrip() + "…"
+
+
 def provisional_review_reason(snapshot: typing.Any, threshold: float) -> typing.Optional[str]:
     """Why a provisional quote line must not become an order without a staff
     override, or None (also None for every real-slice quote line)."""
@@ -50,7 +58,7 @@ def provisional_review_reason(snapshot: typing.Any, threshold: float) -> typing.
     if value > float(threshold):
         return f"it is a provisional fallback estimate worth {value:.2f}, above the manual-review threshold {float(threshold):.2f}"
     if not fb.get("retryable", True):
-        return f"it is a provisional fallback estimate that cannot be re-sliced automatically ({fb.get('reason')}: {fb.get('detail')})"
+        return f"it is a provisional fallback estimate that cannot be re-sliced automatically ({fb.get('reason')}: {_plain(fb.get('detail'))})"
     if (_supports_requested((snapshot.get("estimate") or {}).get("request"))
             and fb.get("supportsLikely") is not False):
         return "it is a provisional fallback estimate for a part with supports"

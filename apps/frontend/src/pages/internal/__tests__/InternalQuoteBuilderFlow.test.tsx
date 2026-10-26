@@ -103,6 +103,27 @@ describe('quote builder: one quote per order (2026-10-26)', () => {
     expect(screen.getByText('224 × 80 × 35 mm')).toBeInTheDocument();
     expect(screen.queryByTestId('size-not-measured')).not.toBeInTheDocument();
   });
+
+  // Priced by the retired estimator on 12-14 Oct 2026, not a real slice: it
+  // must be sliced before the quote goes out.
+  it('a provisional price blocks Send until Calculate slices the part', async () => {
+    const provisional = {
+      ...orderB,
+      items: [{ ...orderB.items[0], quoteLine: { ...orderB.items[0].quoteLine, engineSnapshotJson: { provisional: true } } }],
+    };
+    window.fetch = vi.fn(async () => ({ ok: true, json: async () => provisional })) as any;
+    vi.mocked(calculatePrice).mockResolvedValue({
+      unit_price: 1500, total_price: 1500, material_cost: 1, machineTime_price: 1, support_cost: 0,
+      post_processing_cost: 0, margin_price: 0, marginPercent: 0,
+    } as any);
+    renderBuilder('?orderId=order-B');
+    await waitFor(() => expect(screen.getByText('bracket.stl')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: /save & send to customer/i })).toBeDisabled();
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^calculate$/i })); });
+    await waitFor(() => expect(calculatePrice).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole('button', { name: /save & send to customer/i })).toBeEnabled());
+  });
 });
 
 describe('quote builder: a part priced by hand in the summary (2026-10-26)', () => {
@@ -146,24 +167,53 @@ describe('quote builder: Calculate', () => {
   function offlineQuote() {
     const store = useInternalQuoteStore.getState();
     store.createQuote();
-    store.addItemsToQuote([file('p1', 'gear.stl', 5000), file('p2', 'hand.stl', 5000)], { price: false });
-    store.updateItemConfig('p1', { quantity: 3 });
+    store.addItemsToQuote([file('p1', 'gear.stl', 5000), file('p2', 'hand.stl', 5000), file('p4', 'big.stl', 5000)], { price: false });
+    store.updateItemConfig('p1', { quantity: 3, rotationXDeg: 90 });
     store.setItemAnalysis('p1', slice as any, pricing(90, 3) as any);
     store.setItemAnalysis('p2', slice as any, pricing(50) as any);
     store.overrideItemPrice('p2', 777);
+    store.setItemAnalysis('p4', slice as any, pricing(400) as any);
   }
+  const reprice = () => vi.mocked(calculatePrice).mockResolvedValue({
+    unit_price: 100, total_price: 300, material_cost: 1, machineTime_price: 1, support_cost: 0,
+    post_processing_cost: 0, margin_price: 0, marginPercent: 0,
+  } as any);
 
-  it('saves the unit price for a part ordered 3 times, not 3 × the unit price', async () => {
+  // 2026-10-26: Calculate re-sliced every part, minutes on large meshes, to
+  // get the same prices back.
+  it('re-prices nothing when no part changed, and shows the summary without it', async () => {
     offlineQuote();
-    vi.mocked(calculatePrice).mockResolvedValue({
-      unit_price: 100, total_price: 300, material_cost: 1, machineTime_price: 1, support_cost: 0,
-      post_processing_cost: 0, margin_price: 0, marginPercent: 0,
-    } as any);
+    reprice();
+    renderBuilder();
+    expect(screen.queryByText('Ready to quote.')).not.toBeInTheDocument();
+    expect(screen.getByText('Cost Breakdown')).toBeInTheDocument();
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^calculate$/i })); });
+    expect(calculatePrice).not.toHaveBeenCalled();
+  });
+
+  it('a changed part blocks Send until Calculate', async () => {
+    offlineQuote();
+    reprice();
+    act(() => { useInternalQuoteStore.getState().updateItemConfig('p1', { infillPercent: 40 }); });
+    renderBuilder();
+    expect(screen.getByRole('button', { name: /save & send to customer/i })).toBeDisabled();
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^calculate$/i })); });
+    await waitFor(() => expect(screen.getByRole('button', { name: /save & send to customer/i })).toBeEnabled());
+  });
+
+  it("saves the unit price for a part ordered 3 times, priced in the customer's orientation", async () => {
+    offlineQuote();
+    reprice();
+    act(() => { useInternalQuoteStore.getState().updateItemConfig('p1', { infillPercent: 40 }); });
     renderBuilder();
 
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /^calculate$/i })); });
 
     await waitFor(() => expect(calculatePrice).toHaveBeenCalledTimes(1));
+    // Only the changed part, sliced the way the customer turned it.
+    expect(vi.mocked(calculatePrice).mock.calls[0][0].config).toMatchObject({ infillPercent: 40, rotationXDeg: 90 });
     const items = useInternalQuoteStore.getState().currentInternalQuote!.items;
     expect(items.find((i) => i.id === 'p1')!.pricing.calculatedPrice).toBe(100);
     expect(items.find((i) => i.id === 'p1')!.pricing.finalPrice).toBe(300);
