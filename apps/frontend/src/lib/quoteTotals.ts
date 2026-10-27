@@ -15,6 +15,8 @@ export interface TotalsItem {
   finalPrice: number;
   /** Per-unit margin, as returned by /pricing/calculate */
   marginPerUnit: number;
+  /** A price staff typed: no cost split or margin is known for it */
+  pricedByHand?: boolean;
 }
 
 export interface QuoteTotals {
@@ -25,8 +27,10 @@ export interface QuoteTotals {
   total: number;
   /** What the shop keeps after the discount (can go negative) */
   margin: number;
-  /** margin as a markup on the parts' cost, like each part's own % */
+  /** margin as a markup on the automatically priced parts' cost */
   marginPercent: number;
+  /** Parts priced by hand, outside the cost breakdown and the margin */
+  handPricedTotal: number;
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -37,13 +41,16 @@ export function computeQuoteTotals(
   discountPercent: number,
 ): QuoteTotals {
   const partsTotal = items.reduce((s, i) => s + (i.finalPrice || 0), 0);
-  const partsMargin = items.reduce((s, i) => s + (i.marginPerUnit || 0) * (i.quantity || 1), 0);
+  const auto = items.filter((i) => !i.pricedByHand);
+  const autoTotal = auto.reduce((s, i) => s + (i.finalPrice || 0), 0);
+  const partsMargin = auto.reduce((s, i) => s + (i.marginPerUnit || 0) * (i.quantity || 1), 0);
   const subtotal = partsTotal + (customLineTotal || 0);
   const discount = subtotal * ((discountPercent || 0) / 100);
   const afterDiscount = subtotal - discount;
   const tax = afterDiscount * GST_RATE;
   const margin = partsMargin - discount;
-  const cost = partsTotal - partsMargin;
+  // A hand price is not cost: counting it as cost showed a 25% markup as 20%.
+  const cost = autoTotal - partsMargin;
   return {
     subtotal: round2(subtotal),
     discount: round2(discount),
@@ -51,5 +58,6 @@ export function computeQuoteTotals(
     total: round2(afterDiscount + tax),
     margin: round2(margin),
     marginPercent: cost > 0 ? (margin / cost) * 100 : 0,
+    handPricedTotal: round2(partsTotal - autoTotal),
   };
 }

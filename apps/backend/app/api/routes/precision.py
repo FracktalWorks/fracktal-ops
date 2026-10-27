@@ -127,12 +127,24 @@ async def update_precision_level(precision_id: str, body: PrecisionUpdate, curre
     - **multiplier** — new price multiplier
     - **isActive** — toggle active state
     """
-    raw = body.model_dump(exclude_unset=True, exclude_none=True)
+    raw = body.model_dump(exclude_unset=True)
 
     if not raw:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No fields provided to update.",
+        )
+
+    for req_field in ("name", "sizeInMm", "multiplier", "isActive"):
+        if req_field in raw and raw[req_field] is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Field '{req_field}' cannot be explicitly set to null.",
+            )
+    if "name" in raw and raw["name"] is not None and not str(raw["name"]).strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Field 'name' cannot be empty.",
         )
 
     # Map frontend field names → Prisma model field names

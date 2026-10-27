@@ -238,10 +238,7 @@ export interface paths {
         delete: operations["delete_machine_api_internal_machines__machine_id__delete"];
         options?: never;
         head?: never;
-        /**
-         * Update Machine
-         * @description Partially update an existing machine.
-         */
+        /** Update Machine */
         patch: operations["update_machine_api_internal_machines__machine_id__patch"];
         trace?: never;
     };

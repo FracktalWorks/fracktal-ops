@@ -143,14 +143,31 @@ async def create_machine(body: MachineCreate, current_user: dict = Depends(requi
 
 @router.patch("/{machine_id}")
 async def update_machine(machine_id: str, body: MachineUpdate, current_user: dict = Depends(require_role(["internal", "admin"]))):
-    """Partially update an existing machine."""
-    update_data = body.model_dump(exclude_unset=True, exclude_none=True)
+    raw_data = body.model_dump(exclude_unset=True)
 
-    if not update_data:
+    if not raw_data:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No fields provided to update.",
         )
+
+    required_fields = (
+        "name", "model", "buildVolumeX", "buildVolumeY", "buildVolumeZ",
+        "nozzleSizeMm", "costPerHour", "family", "processId", "isAvailable", "heatedChamber"
+    )
+    for req_field in required_fields:
+        if req_field in raw_data and raw_data[req_field] is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Field '{req_field}' cannot be explicitly set to null.",
+            )
+    if "name" in raw_data and raw_data["name"] is not None and not str(raw_data["name"]).strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Field 'name' cannot be empty.",
+        )
+
+    update_data = raw_data
 
     try:
         existing = await db.machine.find_unique(where={"id": machine_id})

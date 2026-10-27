@@ -48,10 +48,16 @@ class StaffDrafts(unittest.IsolatedAsyncioTestCase):
             "paymentMethod": "pay_later", "subtotal": 100.0, "taxAmount": 18.0, "totalAmount": 118.0,
             "customer": {"connect": {"id": self.customer.id}},
         }))
+        self.upload = await db.uploadedfile.create(data=cast(Any, {
+            "originalName": "part.stl", "fileUrl": FILE, "fileSizeBytes": 1, "fileType": "stl",
+            "geometryHash": "ab" * 32, "volumeMm3": 118300.0,
+            "boundingBoxX": 224.0, "boundingBoxY": 80.0, "boundingBoxZ": 35.0,
+        }))
         # The customer's own priced line, accepted when they placed the order.
         self.customer_line = await db.quotelineitem.create(data=cast(Any, {
             "calculatedPrice": 100.0, "quantity": 1, "status": "accepted", "folderPath": FILE,
             "order": {"connect": {"id": self.order_id}},
+            "uploadedFile": {"connect": {"id": self.upload.id}},
         }))
         self.item = await db.orderitem.create(data=cast(Any, {
             "quantity": 1, "unitPrice": 100.0, "totalPrice": 100.0, "fileName": "part.stl", "folderPath": FILE,
@@ -62,6 +68,7 @@ class StaffDrafts(unittest.IsolatedAsyncioTestCase):
         await db.orderitem.delete_many(where={"orderId": self.order_id})
         await db.quotelineitem.delete_many(where={"orderId": self.order_id})
         await db.order.delete(where={"id": self.order_id})
+        await db.uploadedfile.delete(where={"id": self.upload.id})
         await db.customer.delete(where={"id": self.customer.id})
         await db.user.delete(where={"id": self.staff.id})
         await db.disconnect()
@@ -73,6 +80,39 @@ class StaffDrafts(unittest.IsolatedAsyncioTestCase):
         }])
         self.assertEqual(r.status_code, 201, r.text)
         return r.json()["items"][0]
+
+    async def test_slice_figures_with_decimals_are_saved_not_refused(self):
+        # A print time of 10387.4 s made the server refuse the whole quote (422)
+        # on Save & Send (2026-10-26).
+        async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as c:
+            r = await c.post("/api/quotes/", headers=self.h, json=[{
+                "orderId": self.order_id, "quantity": 1, "folderPath": FILE, "calculatedPrice": 1994.87,
+                "printTimeSeconds": 10387.4, "layers": 539.0, "filamentGrams": 100.3,
+            }])
+        self.assertEqual(r.status_code, 201, r.text)
+        line = await db.quotelineitem.find_unique(where={"id": r.json()["items"][0]["id"]})
+        self.assertEqual((line.printTimeSeconds, line.layers), (10387, 539))
+
+    async def test_a_hand_price_is_saved_without_an_engine_snapshot(self):
+        # Kept from the part's earlier automatic price, the snapshot is what an
+        # order made from the quote would charge, not the price staff typed.
+        async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as c:
+            r = await c.post("/api/quotes/", headers=self.h, json=[
+                {"orderId": self.order_id, "quantity": 1, "folderPath": FILE, "calculatedPrice": 1233.0,
+                 "configJson": {"priceSource": "manual"}, "engineSnapshotJson": {"total_price": 1478.35}},
+                {"orderId": self.order_id, "quantity": 1, "folderPath": FILE, "calculatedPrice": 1478.35,
+                 "configJson": {"priceSource": "slice"}, "engineSnapshotJson": {"total_price": 1478.35}},
+            ])
+        self.assertEqual(r.status_code, 201, r.text)
+        hand, sliced = [await db.quotelineitem.find_unique(where={"id": i["id"]}) for i in r.json()["items"]]
+        self.assertIsNone(hand.engineSnapshotJson)
+        self.assertEqual(sliced.engineSnapshotJson, {"total_price": 1478.35})
+
+    async def test_the_order_carries_each_parts_measured_size(self):
+        async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as c:
+            order = (await c.get(f"/api/customers/orders/{self.order_id}", headers=self.h)).json()
+        upload = order["items"][0]["quoteLine"]["uploadedFile"]
+        self.assertEqual((upload["volumeMm3"], upload["boundingBoxX"]), (118300.0, 224.0))
 
     async def test_a_draft_leaves_the_customers_order_alone(self):
         async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as c:

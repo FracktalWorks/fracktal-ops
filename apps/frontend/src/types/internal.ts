@@ -96,6 +96,9 @@ export interface InternalQuoteItem {
   slicerOutput?: SlicerOutput;
   /** Why automatic pricing failed (e.g. too complex to slice): staff enter a price. */
   pricingError?: string;
+  /** The settings the current price was made with (pricingConfigKey): Calculate
+   *  re-prices a part only when they have changed. */
+  pricedConfigKey?: string;
   isDuplicate?: boolean;
   duplicateOf?: string;
   addedAt: Date;
@@ -156,6 +159,8 @@ export interface InternalQuote {
   total: number;
   margin: number;
   marginPercent: number;
+  /** Parts priced by hand: outside the cost breakdown and the margin */
+  handPricedTotal?: number;
   // Notes
   internalNotes?: string;
   customerNotes?: string;

@@ -30,6 +30,7 @@ from app.services.resolve import resolve_by_id_or_label
 from app.services import reference_cache
 from prisma.enums import ProcessFamily, AnalysisStatus
 from prisma.types import QuoteLineItemCreateInput
+from app.services.workflow_service import validate_upload_invariants
 from typing import Any, Literal, Optional, cast
 from app.api.routes.auth import get_current_user_optional
 from app.api.core.errors import server_error
@@ -932,23 +933,25 @@ async def calculate_price_endpoint(
         bbox = geometry_data.get("boundingBox", [])
         try:
             # We also pass the base properties as requested (originalName, fileUrl, etc.)
+            update_payload = {
+                "originalName": uploaded_file.originalName,
+                "fileUrl": uploaded_file.fileUrl,
+                "fileSizeBytes": uploaded_file.fileSizeBytes,
+                "fileType": uploaded_file.fileType,
+                "uploadedAt": uploaded_file.uploadedAt,
+                "volumeMm3": geometry_data.get("volumeMm3"),
+                "surfaceAreaMm2": geometry_data.get("surfaceAreaMm2"),
+                "boundingBoxX": bbox[0] if len(bbox) > 0 else None,
+                "boundingBoxY": bbox[1] if len(bbox) > 1 else None,
+                "boundingBoxZ": bbox[2] if len(bbox) > 2 else None,
+                "triangleCount": geometry_data.get("triangleCount"),
+                "isManifold": geometry_data.get("isManifold"),
+                "analysisStatus": AnalysisStatus.ready
+            }
+            validate_upload_invariants(update_payload, AnalysisStatus.ready)
             await db.uploadedfile.update(
                 where={"id": uploaded_file.id},
-                data={
-                    "originalName": uploaded_file.originalName,
-                    "fileUrl": uploaded_file.fileUrl,
-                    "fileSizeBytes": uploaded_file.fileSizeBytes,
-                    "fileType": uploaded_file.fileType,
-                    "uploadedAt": uploaded_file.uploadedAt,
-                    "volumeMm3": geometry_data.get("volumeMm3"),
-                    "surfaceAreaMm2": geometry_data.get("surfaceAreaMm2"),
-                    "boundingBoxX": bbox[0] if len(bbox) > 0 else None,
-                    "boundingBoxY": bbox[1] if len(bbox) > 1 else None,
-                    "boundingBoxZ": bbox[2] if len(bbox) > 2 else None,
-                    "triangleCount": geometry_data.get("triangleCount"),
-                    "isManifold": geometry_data.get("isManifold"),
-                    "analysisStatus": AnalysisStatus.ready
-                }
+                data=update_payload
             )
         except Exception as e:
             logger.error(f"Failed to persist geometry to UploadedFile {uploaded_file.id}: {str(e)}")

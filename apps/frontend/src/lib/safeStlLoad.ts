@@ -12,28 +12,34 @@ export const MAX_MODEL_TRIANGLES = 3_000_000;
 // ModelThumbnail and ModelViewer both request the same file simultaneously.
 const bufferPromiseCache = new Map<string, Promise<ArrayBuffer>>();
 
+/** Starts (or joins) the download of an STL; the bytes aren't kept after. */
+export function fetchStlBuffer(url: string): Promise<ArrayBuffer> {
+  let bufferPromise = bufferPromiseCache.get(url);
+  if (!bufferPromise) {
+    bufferPromise = fetch(url).then(async (res) => {
+      if (!res.ok) {
+        throw new Error(`Failed to fetch model (HTTP ${res.status})`);
+      }
+      return res.arrayBuffer();
+    }).finally(() => {
+      if (bufferPromiseCache.get(url) === bufferPromise) {
+        bufferPromiseCache.delete(url); // Don't retain the buffer in memory
+      }
+    });
+    bufferPromiseCache.set(url, bufferPromise);
+  }
+  return bufferPromise;
+}
+
 export async function loadStlSafely(
   url: string,
   onLoad: (geometry: BufferGeometry) => void,
-  onError: (error: unknown) => void
+  onError: (error: unknown) => void,
+  // A download the caller already started (fetchStlBuffer).
+  download?: Promise<ArrayBuffer>,
 ): Promise<void> {
   try {
-    let bufferPromise = bufferPromiseCache.get(url);
-    if (!bufferPromise) {
-      bufferPromise = fetch(url).then(async (res) => {
-        if (!res.ok) {
-          throw new Error(`Failed to fetch model (HTTP ${res.status})`);
-        }
-        return res.arrayBuffer();
-      }).finally(() => {
-        if (bufferPromiseCache.get(url) === bufferPromise) {
-          bufferPromiseCache.delete(url); // Don't retain the buffer in memory
-        }
-      });
-      bufferPromiseCache.set(url, bufferPromise);
-    }
-    
-    const buffer = await bufferPromise;
+    const buffer = await (download ?? fetchStlBuffer(url));
 
     const preflight = preflightStlBuffer(buffer, MAX_MODEL_TRIANGLES);
     if (!preflight.ok) {

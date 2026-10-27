@@ -9,7 +9,8 @@ from typing import List, Literal, Optional, Any
 from datetime import datetime
 import uuid
 from fastapi import APIRouter, HTTPException, status, Depends, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
+from app.services.email_claims import may_claim_by_email
 from app.services.file_links import StoredFileUrl, canonical_file_url
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
@@ -23,7 +24,7 @@ import typing
 from prisma import Json
 from prisma.enums import QuoteStatus
 import json
-from app.services.workflow_service import validate_quote_transition
+from app.services.workflow_service import validate_quote_transition, validate_quote_invariants
 from app.services.quote_rejection import validate_rejection, record_rejection
 from app.api.core.errors import server_error
 from app.services.review_stage import review_stage
@@ -67,6 +68,7 @@ def is_valid_uuid(val: str) -> bool:
 # email against the linked Customer's email at check time, rather than
 # through a stored relation.
 #
+# Email matches count only for quotes made since the account (email_claims.py).
 # [DATA GOVERNANCE RISK]: Quote ownership relies on email matching (no User FK) —
 # see schema.prisma's Customer model comment for the full explanation and
 # the residual risk this creates if email-change support is ever added.
@@ -93,7 +95,8 @@ async def _assert_quote_owner(item, current_user):
     if getattr(item, "customerId", None):
         customer = await db.customer.find_unique(where={"id": item.customerId})
         caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
-        if customer and customer.email and caller_email and customer.email.strip().lower() == caller_email:
+        if (customer and customer.email and caller_email and customer.email.strip().lower() == caller_email
+                and may_claim_by_email(current_user, item.createdAt)):
             return
 
     # If QuoteLineItem references a Project, check Project.userId or Project.customerEmail
@@ -103,7 +106,8 @@ async def _assert_quote_owner(item, current_user):
             if project.userId and str(project.userId) == jwt_sub:
                 return
             caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
-            if project.customerEmail and caller_email and project.customerEmail.strip().lower() == caller_email:
+            if (project.customerEmail and caller_email and project.customerEmail.strip().lower() == caller_email
+                    and may_claim_by_email(current_user, item.createdAt)):
                 return
 
     # If QuoteLineItem references an Order, check Order.userId or Order.customer.email
@@ -113,7 +117,9 @@ async def _assert_quote_owner(item, current_user):
             if order.userId and str(order.userId) == jwt_sub:
                 return
             caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
-            if order.customer and order.customer.email and caller_email and order.customer.email.strip().lower() == caller_email:
+            if (order.customer and order.customer.email and caller_email
+                    and order.customer.email.strip().lower() == caller_email
+                    and may_claim_by_email(current_user, item.createdAt)):
                 return
 
     # No owner mapping → deny
@@ -295,6 +301,15 @@ class CustomerContact(BaseModel):
     phone: Optional[str] = Field(default=None, max_length=50)
 
 
+# Slice figures arrive with decimals (a print time of 10387.4 s); the columns
+# hold whole numbers. A strict int refused the whole quote with a 422, so
+# Save & Send failed with nothing saved (2026-10-26).
+WholeNumber = typing.Annotated[
+    typing.Optional[int],
+    BeforeValidator(lambda v: round(v) if isinstance(v, float) else v),
+]
+
+
 class QuoteLineItemCreate(BaseModel):
     id: Optional[str] = None
     quoteGroupId: Optional[str] = None
@@ -315,9 +330,9 @@ class QuoteLineItemCreate(BaseModel):
     supportType: str = "none"
     supportDensity: Optional[float] = None
     
-    printTimeSeconds: Optional[int] = None
+    printTimeSeconds: WholeNumber = None
     filamentGrams: Optional[float] = None
-    layers: Optional[int] = None
+    layers: WholeNumber = None
     supportVolumeMm3: Optional[float] = None
     infillVolumeMm3: Optional[float] = None
     shellVolumeMm3: Optional[float] = None
@@ -384,9 +399,9 @@ class QuoteLineItemUpdate(BaseModel):
     quantity: Optional[int] = None
     supportType: Optional[str] = None
     supportDensity: Optional[float] = None
-    printTimeSeconds: Optional[int] = None
+    printTimeSeconds: WholeNumber = None
     filamentGrams: Optional[float] = None
-    layers: Optional[int] = None
+    layers: WholeNumber = None
     supportVolumeMm3: Optional[float] = None
     infillVolumeMm3: Optional[float] = None
     shellVolumeMm3: Optional[float] = None
@@ -421,9 +436,9 @@ class QuoteLineItemResponse(BaseModel):
     quantity: int
     supportType: str
     supportDensity: Optional[float] = None
-    printTimeSeconds: Optional[int] = None
+    printTimeSeconds: WholeNumber = None
     filamentGrams: Optional[float] = None
-    layers: Optional[int] = None
+    layers: WholeNumber = None
     supportVolumeMm3: Optional[float] = None
     infillVolumeMm3: Optional[float] = None
     shellVolumeMm3: Optional[float] = None
@@ -927,7 +942,12 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate], current_user:
                     tax_remaining -= item_tax
                 data["taxAmount"] = item_tax
 
-                if item.engineSnapshotJson is not None:
+                # A hand price has no engine result behind it. A snapshot kept
+                # from the part's earlier automatic price would be what an
+                # order made from this quote charges (orders.py reads its
+                # total_price first), not the price staff typed.
+                hand_priced = isinstance(item.configJson, dict) and item.configJson.get("priceSource") == "manual"
+                if item.engineSnapshotJson is not None and not hand_priced:
                     # The object itself, not json.dumps() of it: that stored a
                     # JSON *string*, which reads back as a str, not a dict (#369).
                     data["engineSnapshotJson"] = Json(item.engineSnapshotJson)
@@ -1096,6 +1116,16 @@ async def send_quote_line_item(
             update_data["statusActorId"] = actor_id
             update_data["sentById"] = actor_id
 
+        merged_quote_data = {
+            "id": item.id,
+            "calculatedPrice": getattr(item, "calculatedPrice", None),
+            **update_data,
+        }
+        try:
+            validate_quote_invariants(merged_quote_data, QuoteStatus.sent)
+        except ValueError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
         updated = await db.quotelineitem.update(
             where={"id": item_id},
             data=typing.cast(typing.Any, update_data),
@@ -1225,6 +1255,17 @@ async def send_quote_group(
                 if not getattr(item, "sentAt", None):
                     data["sentAt"] = now
                     data["sentById"] = actor_id
+
+                check_data = {
+                    "sentAt": data.get("sentAt") or getattr(item, "sentAt", None),
+                    "sentById": data.get("sentById") or getattr(item, "sentById", None) or actor_id,
+                    "calculatedPrice": getattr(item, "calculatedPrice", None),
+                }
+                try:
+                    validate_quote_invariants(check_data, QuoteStatus.sent)
+                except ValueError as e:
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
                 upd = await tx.quotelineitem.update(
                     where={"id": item.id},
                     data=typing.cast(typing.Any, data),
@@ -1343,6 +1384,15 @@ async def update_quote_group_status(
         rejection = validate_rejection(payload.reasonCode, payload.reason) if target_status == "rejected" else None
 
         if target_status == "accepted":
+            for itm in items:
+                try:
+                    validate_quote_invariants(
+                        {"calculatedPrice": getattr(itm, "calculatedPrice", None)},
+                        QuoteStatus.accepted
+                    )
+                except ValueError as e:
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
             # Check if any item has an order ID
             order_ids = set(item.orderId for item in items if item.orderId)
             
@@ -1461,6 +1511,14 @@ async def update_quote_status(
         # order-connect update, so it replaces the plain status patch
         # below for the accept path specifically.
         if target_status == "accepted":
+            try:
+                validate_quote_invariants(
+                    {"calculatedPrice": getattr(item, "calculatedPrice", None)},
+                    QuoteStatus.accepted
+                )
+            except ValueError as e:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
             if item.orderId:
                 # Quote was created against an existing order: accept quote, sync pricing, and confirm order
                 await db.quotelineitem.update(

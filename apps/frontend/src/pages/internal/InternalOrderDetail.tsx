@@ -29,6 +29,13 @@ import { useOrderDetailQuery, useInvalidateInternalData } from '@/hooks/useInter
 import type { OrderItem } from '@/types/internal';
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
+// Saved review reasons can carry a raw error page (the slicer's 403 HTML on
+// 12-13 Oct 2026): show its words, not its markup.
+function plainText(text: string): string {
+  const plain = text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  return plain.length > 300 ? `${plain.slice(0, 300)}…` : plain;
+}
+
 function resolveItemModelUrl(item: OrderItem): string | undefined {
   const urlCandidate = item.folderPath || item.jobItem?.file?.url;
   if (urlCandidate) {
@@ -145,6 +152,8 @@ export default function InternalOrderDetail() {
   const [updating, setUpdating] = useState(false);
   const [sending, setSending]   = useState(false);
   const [isApproveOpen, setIsApproveOpen] = useState(false);
+  const [isShipOpen, setIsShipOpen] = useState(false);
+  const [trackingDraft, setTrackingDraft] = useState('');
   const [viewingModel, setViewingModel] = useState<{ url: string; name: string; rotationDeg?: [number, number, number] } | null>(null);
   const { invalidateOrder, invalidateOrders } = useInvalidateInternalData();
 
@@ -167,14 +176,22 @@ export default function InternalOrderDetail() {
     refetchOrder();
   };
 
-  const handleStatusUpdate = async (newStatus: string) => {
+  const handleStatusUpdate = async (newStatus: string, trackingNumber?: string) => {
     if (!id) return;
+    // A delivery order is shipped with its courier tracking number (the
+    // server refuses "shipped" without one): ask for it first.
+    if (newStatus === 'shipped' && trackingNumber === undefined
+        && order?.deliveryMethod !== 'pickup' && !order?.trackingNumber?.trim()) {
+      setTrackingDraft('');
+      setIsShipOpen(true);
+      return;
+    }
     try {
       setUpdating(true);
       const res = await fetch(`${BACKEND}/api/customers/orders/${id}/status`, {
         method: 'PATCH',
         headers: getAuthHeaders(),
-        body: JSON.stringify({ status: newStatus }),
+        body: JSON.stringify(trackingNumber ? { status: newStatus, trackingNumber } : { status: newStatus }),
       });
       if (!res.ok) {
         const data = await res.json();
@@ -627,7 +644,7 @@ export default function InternalOrderDetail() {
                               DFM {verdict}{item.quoteLine?.dfmScore != null ? ` · ${item.quoteLine.dfmScore}` : ''}
                             </span>
                           )}
-                          {item.reviewReason && <span className="text-amber-600 dark:text-amber-400">{item.reviewReason}</span>}
+                          {item.reviewReason && <span className="text-amber-600 dark:text-amber-400">{plainText(item.reviewReason)}</span>}
                         </div>
                         {/* What the automatic check measured, worst first */}
                         {Array.isArray(item.dfmFindings) && item.dfmFindings.length > 0 && (
@@ -871,8 +888,40 @@ export default function InternalOrderDetail() {
         </AlertDialogContent>
       </AlertDialog>
 
+      <AlertDialog open={isShipOpen} onOpenChange={setIsShipOpen}>
+        <AlertDialogContent className="bg-card border-border text-foreground shadow-elevated rounded-2xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-foreground">Mark {order.orderNumber} as shipped</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-2 text-sm text-muted-foreground">
+                <label htmlFor="tracking-number" className="block">Courier tracking number</label>
+                <input
+                  id="tracking-number"
+                  data-testid="tracking-number"
+                  value={trackingDraft}
+                  onChange={(e) => setTrackingDraft(e.target.value)}
+                  maxLength={100}
+                  className="input-field w-full"
+                  placeholder="e.g. DTDC D12345678"
+                  autoFocus
+                />
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={!trackingDraft.trim()}
+              onClick={() => handleStatusUpdate('shipped', trackingDraft.trim())}
+            >
+              Mark shipped
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
       {viewingModel && (
-        <Dialog open={!!viewingModel} onOpenChange={(open) => !open && setViewingModel(null)}>
+        <Dialog open={!!viewingModel}onOpenChange={(open) => !open && setViewingModel(null)}>
           <DialogContent className="max-w-4xl bg-card border-border text-foreground p-0 overflow-hidden rounded-2xl shadow-elevated">
             <div className="flex flex-col h-[650px]">
               <div className="flex items-center justify-between p-4 border-b border-border bg-muted/40 pr-12">

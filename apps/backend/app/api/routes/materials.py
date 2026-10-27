@@ -252,6 +252,18 @@ async def update_material(material_id: str, body: MaterialUpdate, current_user: 
             detail="No fields provided to update.",
         )
 
+    for req_field in ("name", "pricePerGram", "family"):
+        if req_field in update_data and update_data[req_field] is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Field '{req_field}' cannot be explicitly set to null.",
+            )
+    if "name" in update_data and update_data["name"] is not None and not str(update_data["name"]).strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Field 'name' cannot be empty.",
+        )
+
     try:
         existing = await db.material.find_unique(where={"id": material_id})
         if not existing:
