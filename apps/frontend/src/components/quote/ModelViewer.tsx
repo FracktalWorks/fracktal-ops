@@ -319,6 +319,14 @@ function SceneContent({ geometry, resetTrigger, zoomInTrigger, zoomOutTrigger, r
       <OrbitControls
         makeDefault
         ref={controlsRef}
+        enableRotate
+        enablePan
+        enableZoom
+        mouseButtons={{
+          LEFT: THREE.MOUSE.ROTATE,
+          MIDDLE: THREE.MOUSE.DOLLY,
+          RIGHT: THREE.MOUSE.PAN,
+        }}
         enableDamping
         dampingFactor={0.05}
         minDistance={0.5}
@@ -692,7 +700,7 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
               </div>
             }
           >
-            <Canvas shadows style={{ width: '100%', height: '100%' }}>
+            <Canvas shadows style={{ width: '100%', height: '100%', touchAction: 'none' }}>
               <Suspense fallback={null}>
                 <SceneContent
                   geometry={geometry}

@@ -6,6 +6,7 @@ import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 
 interface QuoteItem {
   id: string;
+  status: string;
   customer: { name: string; company?: string; email: string } | null;
   order: { id: string; orderNumber: string } | null;
   // Present whenever this line item was built from a "Get Help"/needs_help
@@ -58,6 +59,11 @@ export default function InternalQuotesList() {
       key: 'material',
       header: 'Material',
       render: (q) => <span className="text-sm font-medium">{q.material?.name || '—'} (x{q.quantity})</span>,
+    },
+    {
+      key: 'status',
+      header: 'Status',
+      render: (q) => <span className="text-sm capitalize text-muted-foreground">{q.status.replaceAll('_', ' ')}</span>,
     },
     {
       // Surfaces the grouping that already exists in the data

@@ -383,7 +383,7 @@ async def list_quote_line_items(
         rows = await db.query_raw(
             f'''
             SELECT
-                q.id, q."orderId", q."calculatedPrice", q."taxAmount",
+                q.id, q."orderId", q.status, q."calculatedPrice", q."taxAmount",
                 q."shippingPrice", q."createdAt", q.quantity,
                 c.name as "customerName", c.company as "customerCompany", c.email as "customerEmail",
                 o.id as "orderIdJoined", o."orderNumber" as "orderNumber",
@@ -406,6 +406,7 @@ async def list_quote_line_items(
             result.append({
                 "id": r["id"],
                 "orderId": r["orderId"],
+                "status": r["status"],
                 "calculatedPrice": r["calculatedPrice"],
                 "taxAmount": r["taxAmount"],
                 "shippingPrice": r["shippingPrice"],

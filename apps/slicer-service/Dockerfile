@@ -76,7 +76,7 @@ COPY --from=cura-extractor /out/libs/ /app/bin/libs/
 ENV LD_LIBRARY_PATH="/app/bin/libs"
 
 # ── Python dependencies ──────────────────────────────────────────────────────
-COPY pyproject.toml uv.lock ./
+COPY pyproject.toml uv.lock .python-version ./
 RUN uv sync --frozen
 
 # ── Fracktal resources ───────────────────────────────────────────────────────

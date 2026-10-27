@@ -18,6 +18,7 @@ import type { OrderItem } from '@/types/internal';
 interface QuoteItem {
   id: string;
   orderId: string | null;
+  status: string;
   customer: { name: string; company?: string } | null;
   calculatedPrice: number;
   taxAmount: number;
@@ -39,11 +40,15 @@ interface Order {
 const orderStatusColors: Record<string, string> = {
   placed: 'bg-amber-500/10 text-amber-500',
   confirmed: 'bg-blue-500/10 text-blue-500',
+  pending_payment: 'bg-amber-500/10 text-amber-500',
+  paid: 'bg-emerald-500/10 text-emerald-500',
   in_production: 'bg-cyan-500/10 text-cyan-500',
   quality_check: 'bg-purple-500/10 text-purple-500',
   ready: 'bg-success/10 text-success',
   shipped: 'bg-indigo-500/10 text-indigo-500',
   delivered: 'bg-success/10 text-success',
+  cancelled: 'bg-muted text-muted-foreground',
+  refunded: 'bg-muted text-muted-foreground',
 };
 
 const quoteNumber = (q: QuoteItem) => `QI-${q.id.slice(0, 8).toUpperCase()}`;
@@ -58,15 +63,18 @@ export default function InternalDashboard() {
   const orders = (ordersData || []) as Order[];
   const loading = quotesLoading || ordersLoading;
 
-  // A quote line item not yet linked to an order is still "pending".
-  const pendingQuotes = quotes.filter((q) => !q.orderId);
+  // Only quotes sent to a customer are actionable pending sales work.
+  // Draft quote lines are also created by customer-side price calculations.
+  const pendingQuotes = quotes.filter((q) => q.status === 'sent' && !q.orderId);
   const pipelineValue = pendingQuotes.reduce(
     (sum, q) => sum + q.calculatedPrice + q.taxAmount + q.shippingPrice,
     0
   );
-  const activeOrders = orders.filter((o) => o.status !== 'delivered');
+  const activeOrders = orders.filter((o) => !['delivered', 'cancelled', 'refunded'].includes(o.status));
   const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
-  const quotesThisWeek = quotes.filter((q) => new Date(q.createdAt).getTime() >= weekAgo).length;
+  const quotesThisWeek = quotes.filter(
+    (q) => q.status === 'sent' && new Date(q.createdAt).getTime() >= weekAgo
+  ).length;
 
   return (
     <>
