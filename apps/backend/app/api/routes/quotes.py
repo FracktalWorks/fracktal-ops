@@ -10,6 +10,7 @@ from datetime import datetime
 import uuid
 from fastapi import APIRouter, HTTPException, status, Depends, Query
 from pydantic import BaseModel, BeforeValidator, Field
+from app.services.email_claims import may_claim_by_email
 from app.services.file_links import StoredFileUrl, canonical_file_url
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
@@ -67,6 +68,7 @@ def is_valid_uuid(val: str) -> bool:
 # email against the linked Customer's email at check time, rather than
 # through a stored relation.
 #
+# Email matches count only for quotes made since the account (email_claims.py).
 # [DATA GOVERNANCE RISK]: Quote ownership relies on email matching (no User FK) —
 # see schema.prisma's Customer model comment for the full explanation and
 # the residual risk this creates if email-change support is ever added.
@@ -93,7 +95,8 @@ async def _assert_quote_owner(item, current_user):
     if getattr(item, "customerId", None):
         customer = await db.customer.find_unique(where={"id": item.customerId})
         caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
-        if customer and customer.email and caller_email and customer.email.strip().lower() == caller_email:
+        if (customer and customer.email and caller_email and customer.email.strip().lower() == caller_email
+                and may_claim_by_email(current_user, item.createdAt)):
             return
 
     # If QuoteLineItem references a Project, check Project.userId or Project.customerEmail
@@ -103,7 +106,8 @@ async def _assert_quote_owner(item, current_user):
             if project.userId and str(project.userId) == jwt_sub:
                 return
             caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
-            if project.customerEmail and caller_email and project.customerEmail.strip().lower() == caller_email:
+            if (project.customerEmail and caller_email and project.customerEmail.strip().lower() == caller_email
+                    and may_claim_by_email(current_user, item.createdAt)):
                 return
 
     # If QuoteLineItem references an Order, check Order.userId or Order.customer.email
@@ -113,7 +117,9 @@ async def _assert_quote_owner(item, current_user):
             if order.userId and str(order.userId) == jwt_sub:
                 return
             caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
-            if order.customer and order.customer.email and caller_email and order.customer.email.strip().lower() == caller_email:
+            if (order.customer and order.customer.email and caller_email
+                    and order.customer.email.strip().lower() == caller_email
+                    and may_claim_by_email(current_user, item.createdAt)):
                 return
 
     # No owner mapping → deny
