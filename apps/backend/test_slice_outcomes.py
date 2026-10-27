@@ -98,5 +98,24 @@ class PricingRoute(unittest.IsolatedAsyncioTestCase):
         breaker.record_failure.assert_called_once()
 
 
+    async def test_support_complexity_422_routes_to_engineers_and_is_not_resliced(self):
+        support_complex = MagicMock(status_code=422)
+        support_complex.json.return_value = {
+            "detail": "This part takes too long to slice automatically with these settings, so it needs a manual review."
+        }
+        support_complex.headers = {"X-Slicer-Decision": "provisional", "X-Slicer-Reason": "support_complexity"}
+        mock_post = AsyncMock(return_value=support_complex)
+        breaker = MagicMock()
+        for _ in range(2):
+            with ExitStack() as stack:
+                stack.enter_context(patch("app.api.routes.pricing.SLICER_SERVICE_BREAKER", breaker))
+                with self.assertRaises(HTTPException) as e:
+                    await self._calculate(stack, mock_post)
+            self.assertEqual(e.exception.status_code, 422)
+            self.assertIn("needs a manual review", e.exception.detail)
+        self.assertEqual(mock_post.await_count, 1, "the second attempt must not slice again")
+        breaker.record_failure.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

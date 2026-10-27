@@ -806,6 +806,8 @@ async def calculate_price_endpoint(
                         f"(HTTP {slicer_response.status_code}): {detail}"
                     )
                     if slicer_response.status_code == 422:
+                        if "too long to slice" in str(detail).lower() or slicer_response.headers.get("x-slicer-reason") == "support_complexity":
+                            slice_outcomes.TOO_COMPLEX.remember(too_complex_key)
                         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail)
                     if slicer_response.status_code == 400:
                         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail)

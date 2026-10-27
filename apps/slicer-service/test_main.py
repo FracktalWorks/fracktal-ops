@@ -331,5 +331,131 @@ class TestStartupTempFileCleanup(unittest.TestCase):
             self.fail(f"_cleanup_stale_temp_files raised unexpectedly: {e}")
 
 
+class TestSupportComplexityIntegration(unittest.TestCase):
+    """
+    Integration tests for issue #232 support-complexity guard in main.py.
+    Verifies behavior in provisional, shadow, normal, timeout, and logging scenarios.
+    """
+
+    def setUp(self):
+        self.client = TestClient(main.app)
+
+    @classmethod
+    def setUpClass(cls):
+        import trimesh
+        import numpy as np
+        m = trimesh.creation.icosphere(subdivisions=6, radius=40)
+        np.random.seed(42)
+        m.vertices += np.random.normal(0, 1.0, m.vertices.shape)
+        cls.noisy_82k_bytes = m.export(file_type="stl")
+
+    def test_high_confidence_risky_geometry_in_provisional_mode_skips_cura_and_returns_422(self):
+        """1. High-confidence risky geometry in provisional mode: CuraEngine is not invoked, 422 returned."""
+        files = {"file": ("noisy_82k.stl", self.noisy_82k_bytes, "application/octet-stream")}
+        data = {"supportEnabled": "true"}
+
+        with patch.dict(os.environ, {"SUPPORT_COMPLEXITY_MODE": "provisional"}):
+            with patch("main.slice_object") as mock_slice:
+                resp = self.client.post("/analyze", files=files, data=data)
+
+        self.assertEqual(resp.status_code, 422)
+        self.assertEqual(resp.headers.get("X-Slicer-Decision"), "provisional")
+        self.assertEqual(resp.headers.get("X-Slicer-Reason"), "support_complexity")
+        self.assertIn("needs a manual review", resp.json()["detail"])
+        # CuraEngine must NOT be invoked
+        mock_slice.assert_not_called()
+
+    def test_shadow_mode_invokes_cura_and_logs_metrics(self):
+        """2. Shadow mode: CuraEngine is invoked, response is 200, telemetry is emitted."""
+        files = {"file": ("noisy_82k.stl", self.noisy_82k_bytes, "application/octet-stream")}
+        data = {"supportEnabled": "true"}
+
+        with patch.dict(os.environ, {"SUPPORT_COMPLEXITY_MODE": "shadow"}):
+            with patch("main.slice_object", return_value=_fake_slice_result(_HEALTHY_LOG_OUTPUT)) as mock_slice:
+                with self.assertLogs("uvicorn", level="INFO") as logs:
+                    resp = self.client.post(
+                        "/analyze", files=files, data=data, headers={"x-request-id": "req-shadow-test-1"}
+                    )
+
+        self.assertEqual(resp.status_code, 200)
+        mock_slice.assert_called_once()
+
+        # Telemetry assertions
+        shadow_lines = [m for m in logs.output if "support_complexity_shadow_metric" in m]
+        self.assertTrue(len(shadow_lines) > 0, "support_complexity_shadow_metric not logged")
+
+        eval_lines = [m for m in logs.output if "support_complexity_evaluation" in m]
+        self.assertTrue(len(eval_lines) > 0, "support_complexity_evaluation not logged")
+        self.assertIn("request_id=req-shadow-test-1", eval_lines[0])
+        self.assertIn("triangles=81920", eval_lines[0])
+        self.assertIn("decision=provisional", eval_lines[0])
+        self.assertIn("mode=shadow", eval_lines[0])
+
+        outcome_lines = [m for m in logs.output if "support_complexity_outcome" in m]
+        self.assertTrue(len(outcome_lines) > 0, "support_complexity_outcome not logged")
+        self.assertIn("outcome=exact_slice", outcome_lines[0])
+        self.assertIn("cura_invoked=True", outcome_lines[0])
+
+    def test_normal_geometry_invokes_cura_once(self):
+        """3. Normal geometry: CuraEngine invoked once and slices normally in provisional mode."""
+        with open(TEST_STL_PATH, "rb") as fh:
+            stl_bytes = fh.read()
+        files = {"file": ("test_box.stl", stl_bytes, "application/octet-stream")}
+        data = {"supportEnabled": "true"}
+
+        with patch.dict(os.environ, {"SUPPORT_COMPLEXITY_MODE": "provisional"}):
+            with patch("main.slice_object", return_value=_fake_slice_result(_HEALTHY_LOG_OUTPUT)) as mock_slice:
+                resp = self.client.post("/analyze", files=files, data=data)
+
+        self.assertEqual(resp.status_code, 200)
+        mock_slice.assert_called_once()
+
+    def test_cura_timeout_path_records_outcome_and_preserves_504(self):
+        """4. CuraEngine timeout: preserves 504 status and logs outcome=timeout."""
+        with open(TEST_STL_PATH, "rb") as fh:
+            stl_bytes = fh.read()
+        files = {"file": ("test_box.stl", stl_bytes, "application/octet-stream")}
+        data = {"supportEnabled": "true"}
+
+        from fastapi import HTTPException
+        timeout_exc = HTTPException(status_code=504, detail="CuraEngine did not finish within 180s")
+        with patch("main.slice_object", side_effect=timeout_exc):
+            with self.assertLogs("uvicorn", level="INFO") as logs:
+                resp = self.client.post(
+                    "/analyze", files=files, data=data, headers={"x-request-id": "req-timeout-test"}
+                )
+
+        self.assertEqual(resp.status_code, 504)
+        outcome_lines = [m for m in logs.output if "support_complexity_outcome" in m]
+        self.assertTrue(len(outcome_lines) > 0, "support_complexity_outcome not logged on timeout")
+        self.assertIn("outcome=timeout", outcome_lines[0])
+        self.assertIn("request_id=req-timeout-test", outcome_lines[0])
+
+    def test_logging_reaches_production_logger_with_all_core_metrics(self):
+        """5 & 6. Logging and API contract: structured values render in log string on uvicorn logger."""
+        self.assertEqual(main.logger.name, "uvicorn")
+        files = {"file": ("noisy_82k.stl", self.noisy_82k_bytes, "application/octet-stream")}
+        data = {"supportEnabled": "true"}
+
+        with patch.dict(os.environ, {"SUPPORT_COMPLEXITY_MODE": "provisional"}):
+            with self.assertLogs("uvicorn", level="INFO") as logs:
+                resp = self.client.post(
+                    "/analyze", files=files, data=data, headers={"x-request-id": "req-contract-test"}
+                )
+
+        self.assertEqual(resp.status_code, 422)
+        self.assertEqual(resp.headers.get("X-Slicer-Decision"), "provisional")
+        self.assertEqual(resp.headers.get("X-Slicer-Reason"), "support_complexity")
+
+        # Verify outcome log line format
+        outcome_line = [m for m in logs.output if "support_complexity_outcome" in m][0]
+        self.assertIn("request_id=req-contract-test", outcome_line)
+        self.assertIn("decision=provisional", outcome_line)
+        self.assertIn("outcome=provisional", outcome_line)
+        self.assertIn("cura_invoked=False", outcome_line)
+        self.assertIn("score=", outcome_line)
+        self.assertIn("triangles=81920", outcome_line)
+
+
 if __name__ == "__main__":
     unittest.main()

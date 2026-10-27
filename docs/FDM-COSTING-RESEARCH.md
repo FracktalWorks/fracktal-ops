@@ -219,6 +219,32 @@ timeouts already documented in `GCP-CLOUD-RUN-DEPLOY.md` §6: the cost tail
 is driven by mesh *quality*, not mesh *size*. A cheap pre-check
 (`boundary_edge_count`, which DFM already computes) predicts it.
 
+### 3.1.1 Finding 1b — Watertight Support Complexity (#232) **[measured]**
+
+The original mesh pre-gate assumed watertightness was sufficient to prevent slow slices.
+Production incident #232 disproved this: a valid, 100% watertight ~81,920-triangle noisy
+icosphere with supports enabled repeatedly timed out (>180s) on Cloud Run.
+
+The cause is not stitch repair, but tree support generation over a rough, heavily fragmented
+overhang surface. When surface noise breaks the overhang into thousands of tiny disconnected
+islands, CuraEngine must trace separate support branches layer by layer, consuming extreme CPU.
+
+Measured staging examples:
+
+| Mesh | Triangles | Overhang faces | Boundary edges | Result |
+|---|---:|---:|---:|---:|
+| Smooth sphere | 20,480 | 5,122 | 186 | ~10 s |
+| Noisy sphere | 20,480 | 5,158 | 7,922 | ~63 s |
+| Noisy sphere | 81,920 | 20,551 | 8,195 | ~114 s |
+| Noisy sphere | 81,920 | 20,565 | 19,143 | ~179 s |
+| Noisy sphere | 81,920 | 20,555 | 40,467 | timed out (>180 s) |
+
+#### Why Support Complexity Differs from Mesh Complexity
+- **Mesh complexity** concerns topological integrity (holes, open boundaries, non-manifold edges) and overall triangle volume. A clean watertight mesh bypasses mesh repair entirely.
+- **Support complexity** is driven by the spatial fragmentation of overhang boundaries when `supportEnabled=True`.
+- **Composite heuristic**: Raw boundary-edge count alone produces false positives on smooth surfaces with subtle noise. The pre-gate normalizes by overhang face count ($B / F_{ov}$ roughness $\ge 0.8$) and uses a composite score $(B \times F_{ov}) / 100,000 \ge 5000$ with triangle count $\ge 40,000$ and boundary edges $\ge 15,000$. Dense smooth meshes (e.g. 327k triangles) retain roughness $< 0.05$ and score $< 100$, slicing normally.
+- **Rollout & Fallback**: Guarded by `SUPPORT_COMPLEXITY_MODE=shadow|provisional|enforce`. In `provisional` mode, high-risk meshes bypass CuraEngine and return HTTP 422 for engineer review, cached in the backend `TOO_COMPLEX` memo to prevent repeated wasted slices.
+
 ### 3.2 What that costs on Cloud Run
 
 Rates from the repo's own billing-catalog pull (`GCP-CLOUD-RUN-COST-ANALYSIS.md`
