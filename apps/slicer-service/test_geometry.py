@@ -925,6 +925,17 @@ class TestSupportComplexityShadowMetric(unittest.TestCase):
         boundary_edges = int(line.split("boundary_edges=")[1].split()[0])
         self.assertGreater(boundary_edges, 10000)
 
+    def test_a_part_with_little_overhang_skips_the_adjacency_map(self):
+        # face_adjacency is costly on large meshes and ran for every
+        # support-enabled slice; a part this far below min_overhang_faces
+        # can't be flagged, so it is skipped (PR #460 review, 2026-10-27).
+        mesh = trimesh.creation.box(extents=[10, 10, 10])
+        with patch.object(type(mesh), "face_adjacency", new_callable=lambda: property(
+                lambda self: (_ for _ in ()).throw(AssertionError("face_adjacency computed")))):
+            analysis = analyze_support_complexity(mesh, support_enabled=True)
+        self.assertEqual(analysis["decision"], "allow")
+        self.assertEqual(analysis["overhang_boundary_edge_count"], 0)
+
     def test_geometry_logs_reach_the_configured_logger(self):
         import geometry
         self.assertEqual(geometry.logger.name, "uvicorn")

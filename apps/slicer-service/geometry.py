@@ -825,7 +825,13 @@ def analyze_support_complexity(
     # Overhang boundary edges between overhang and non-overhang faces
     boundary_edges = 0
     boundary_edge_ratio = 0.0
-    adj = getattr(mesh, "face_adjacency", None)
+    # face_adjacency costs seconds and a lot of memory on a large mesh, and it
+    # ran for every support-enabled slice. Below this many overhang faces a
+    # part can't be flagged (min_overhang_faces), so skip it; 1000 keeps the
+    # shadow telemetry the old check collected.
+    adj = None
+    if overhang_face_count >= min(1000, min_overhang_faces):
+        adj = getattr(mesh, "face_adjacency", None)
     total_adj_edges = len(adj) if adj is not None else 0
     if overhang_face_count > 0 and adj is not None and total_adj_edges > 0:
         boundary_mask = overhang_mask[adj[:, 0]] != overhang_mask[adj[:, 1]]
