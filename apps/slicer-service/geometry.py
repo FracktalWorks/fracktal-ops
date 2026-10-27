@@ -81,6 +81,91 @@ class MeshTooComplexError(ValueError):
     """
 
 
+TOO_COMPLEX_MESSAGE = (
+    "This part takes too long to slice automatically with these settings, "
+    "so it needs a manual review."
+)
+
+
+class SupportComplexityError(MeshTooComplexError):
+    """
+    Raised when support-generation complexity exceeds the safe slicing budget,
+    routing the part to manual review or provisional pricing rather than
+    burning the full CuraEngine timeout.
+    """
+
+    def __init__(self, message: Optional[str] = None, analysis: Optional[dict] = None):
+        self.analysis = analysis or {}
+        decision = self.analysis.get("decision", "provisional")
+        # For non-hard-rejections, present the consistent user-facing manual review message
+        if not message:
+            message = TOO_COMPLEX_MESSAGE if decision != "reject" else "Mesh exceeds support complexity limits."
+        elif decision != "reject" and "too long to slice" not in message:
+            # Keep technical details in self.reason / analysis, present safe message
+            self.technical_reason = message
+            message = TOO_COMPLEX_MESSAGE
+        super().__init__(message)
+
+
+# --- Support complexity pre-gate configuration (Issue #232) -----------------
+SUPPORT_COMPLEXITY_DEFAULT_MODE = "shadow"
+SUPPORT_COMPLEXITY_DEFAULT_SCORE_THRESHOLD = 5000.0
+SUPPORT_COMPLEXITY_DEFAULT_MIN_TRIANGLES = 40000
+SUPPORT_COMPLEXITY_DEFAULT_MIN_OVERHANG_FACES = 10000
+SUPPORT_COMPLEXITY_DEFAULT_MIN_BOUNDARY_EDGES = 15000
+SUPPORT_COMPLEXITY_DEFAULT_MIN_ROUGHNESS = 0.8
+SUPPORT_COMPLEXITY_DEFAULT_HARD_REJECT_THRESHOLD = 0.0
+
+
+def parse_support_complexity_mode(value: Optional[str] = None) -> str:
+    """Safely parses rollout mode: 'shadow', 'provisional', or 'enforce'."""
+    raw = value if value is not None else os.environ.get("SUPPORT_COMPLEXITY_MODE", SUPPORT_COMPLEXITY_DEFAULT_MODE)
+    raw = str(raw).lower().strip()
+    if raw in ("shadow", "provisional", "enforce"):
+        return raw
+    return SUPPORT_COMPLEXITY_DEFAULT_MODE
+
+
+def parse_support_complexity_config() -> dict:
+    """
+    Parses environment variables for support complexity thresholds with safe fallbacks.
+    Guarantees invalid or negative values do not disable safety.
+    """
+    def _float(name: str, default: float, min_val: Optional[float] = None) -> float:
+        raw = os.environ.get(name)
+        if raw is None:
+            return default
+        try:
+            v = float(raw)
+            if min_val is not None and v < min_val:
+                return default
+            return v
+        except (ValueError, TypeError):
+            return default
+
+    def _int(name: str, default: int, min_val: Optional[int] = None) -> int:
+        raw = os.environ.get(name)
+        if raw is None:
+            return default
+        try:
+            v = int(raw)
+            if min_val is not None and v < min_val:
+                return default
+            return v
+        except (ValueError, TypeError):
+            return default
+
+    return {
+        "mode": parse_support_complexity_mode(),
+        "score_threshold": _float("SUPPORT_COMPLEXITY_SCORE_THRESHOLD", SUPPORT_COMPLEXITY_DEFAULT_SCORE_THRESHOLD, min_val=0.0),
+        "min_triangles": _int("SUPPORT_COMPLEXITY_MIN_TRIANGLES", SUPPORT_COMPLEXITY_DEFAULT_MIN_TRIANGLES, min_val=0),
+        "min_overhang_faces": _int("SUPPORT_COMPLEXITY_MIN_OVERHANG_FACES", SUPPORT_COMPLEXITY_DEFAULT_MIN_OVERHANG_FACES, min_val=0),
+        "min_boundary_edges": _int("SUPPORT_COMPLEXITY_MIN_BOUNDARY_EDGES", SUPPORT_COMPLEXITY_DEFAULT_MIN_BOUNDARY_EDGES, min_val=0),
+        "min_roughness": _float("SUPPORT_COMPLEXITY_MIN_ROUGHNESS", SUPPORT_COMPLEXITY_DEFAULT_MIN_ROUGHNESS, min_val=0.0),
+        "hard_reject_threshold": _float("SUPPORT_COMPLEXITY_HARD_REJECT_THRESHOLD", SUPPORT_COMPLEXITY_DEFAULT_HARD_REJECT_THRESHOLD, min_val=0.0),
+    }
+
+
 def _scan_ascii_stream(stream: BinaryIO, max_triangles: int) -> int:
     """
     Stream line-by-line through an ASCII STL without reading the entire file
@@ -626,39 +711,293 @@ def check_slicing_feasibility(
             "re-upload, or contact support."
         )
 
-    # Overhang/support complexity check (Issue #232)
-    # Kept in shadow mode to collect telemetry on organic mesh slicing performance.
-    # We no longer reject the request based on this metric, but log it instead to 
-    # track predicted complexity vs. actual CuraEngine runtime.
-    if support_enabled and mesh is not None and getattr(mesh, "face_normals", None) is not None:
-        import numpy as np
+def analyze_support_complexity(
+    mesh: Optional["trimesh.Trimesh"],
+    support_enabled: bool = False,
+    rotation_x_deg: float = 0.0,
+    rotation_y_deg: float = 0.0,
+    rotation_z_deg: float = 0.0,
+    mode: Optional[str] = None,
+    config_overrides: Optional[dict] = None,
+) -> dict:
+    """
+    Analyzes support-generation complexity for an already-loaded trimesh.Trimesh.
+    Uses a composite geometric heuristic combining triangle count, overhang face count,
+    overhang surface area, boundary-edge count, and roughness/boundary density to predict
+    whether CuraEngine support generation will exceed the safe execution budget.
 
+    Returns a stable, deterministic, explainable dictionary:
+    {
+        "support_enabled": bool,
+        "triangle_count": int,
+        "overhang_face_count": int,
+        "overhang_face_ratio": float,
+        "overhang_area_mm2": float,
+        "overhang_area_ratio": float,
+        "overhang_boundary_edge_count": int,
+        "overhang_boundary_edge_ratio": float,
+        "roughness_or_boundary_density": float,
+        "rotation": [rx, ry, rz],
+        "complexity_score": float,
+        "decision": "allow" | "provisional" | "manual_review" | "reject",
+        "reason": str,
+        "mode": "shadow" | "provisional" | "enforce",
+    }
+    """
+    config = parse_support_complexity_config()
+    if config_overrides:
+        config.update(config_overrides)
+
+    effective_mode = parse_support_complexity_mode(mode) if mode is not None else config["mode"]
+    score_threshold = float(config["score_threshold"])
+    min_triangles = int(config["min_triangles"])
+    min_overhang_faces = int(config["min_overhang_faces"])
+    min_boundary_edges = int(config["min_boundary_edges"])
+    min_roughness = float(config["min_roughness"])
+    hard_reject_threshold = float(config["hard_reject_threshold"])
+
+    rot = [float(rotation_x_deg), float(rotation_y_deg), float(rotation_z_deg)]
+
+    if not support_enabled or mesh is None:
+        triangle_count = len(getattr(mesh, "faces", [])) if mesh is not None else 0
+        return {
+            "support_enabled": bool(support_enabled),
+            "triangle_count": triangle_count,
+            "overhang_face_count": 0,
+            "overhang_face_ratio": 0.0,
+            "overhang_area_mm2": 0.0,
+            "overhang_area_ratio": 0.0,
+            "overhang_boundary_edge_count": 0,
+            "overhang_boundary_edge_ratio": 0.0,
+            "roughness_or_boundary_density": 0.0,
+            "rotation": rot,
+            "complexity_score": 0.0,
+            "decision": "allow",
+            "reason": "Supports disabled; support complexity check bypassed." if not support_enabled else "Mesh has no geometry.",
+            "mode": effective_mode,
+        }
+
+    faces = getattr(mesh, "faces", None)
+    triangle_count = len(faces) if faces is not None else 0
+    if triangle_count == 0:
+        return {
+            "support_enabled": True,
+            "triangle_count": 0,
+            "overhang_face_count": 0,
+            "overhang_face_ratio": 0.0,
+            "overhang_area_mm2": 0.0,
+            "overhang_area_ratio": 0.0,
+            "overhang_boundary_edge_count": 0,
+            "overhang_boundary_edge_ratio": 0.0,
+            "roughness_or_boundary_density": 0.0,
+            "rotation": rot,
+            "complexity_score": 0.0,
+            "decision": "allow",
+            "reason": "Empty mesh has no overhangs.",
+            "mode": effective_mode,
+        }
+
+    normals = getattr(mesh, "face_normals", None)
+    if normals is None or len(normals) != triangle_count:
+        mesh.fix_normals()
         normals = mesh.face_normals
-        
-        # Orient normals to effective slice orientation
-        if rotation_x_deg or rotation_y_deg or rotation_z_deg:
-            matrix = rotation_matrix_3x3(rotation_x_deg, rotation_y_deg, rotation_z_deg)
-            normals = normals.dot(np.array(matrix).T)
 
-        # Z < -0.5 corresponds to >60 degrees from horizontal (30 deg from vertical)
-        overhang_mask = normals[:, 2] < -0.5
-        
-        overhang_face_count = int(np.count_nonzero(overhang_mask))
-        boundary_edges = 0
-        if overhang_face_count > 1000:
-            adj = mesh.face_adjacency
-            boundary_mask = overhang_mask[adj[:, 0]] != overhang_mask[adj[:, 1]]
-            boundary_edges = int(np.count_nonzero(boundary_mask))
-            
-        # Values go in the message: the service's plain log format drops
-        # `extra` fields, which would leave the telemetry empty in Cloud Run.
-        # Compare against the request's slice duration to judge the metric.
+    # Orient normals to effective slice orientation
+    if rotation_x_deg or rotation_y_deg or rotation_z_deg:
+        matrix = rotation_matrix_3x3(rotation_x_deg, rotation_y_deg, rotation_z_deg)
+        normals = normals.dot(np.array(matrix).T)
+
+    # Z < -0.5 corresponds to >60 degrees from horizontal (30 deg from vertical downward)
+    overhang_mask = normals[:, 2] < -0.5
+    overhang_face_count = int(np.count_nonzero(overhang_mask))
+    overhang_face_ratio = float(overhang_face_count / triangle_count) if triangle_count > 0 else 0.0
+
+    # Overhang surface area calculation
+    try:
+        face_areas = mesh.area_faces
+        total_area = float(mesh.area)
+        overhang_area_mm2 = float(np.sum(face_areas[overhang_mask])) if overhang_face_count > 0 else 0.0
+        overhang_area_ratio = float(overhang_area_mm2 / total_area) if total_area > 0 else 0.0
+    except Exception:
+        overhang_area_mm2 = 0.0
+        overhang_area_ratio = 0.0
+
+    # Overhang boundary edges between overhang and non-overhang faces
+    boundary_edges = 0
+    boundary_edge_ratio = 0.0
+    adj = getattr(mesh, "face_adjacency", None)
+    total_adj_edges = len(adj) if adj is not None else 0
+    if overhang_face_count > 0 and adj is not None and total_adj_edges > 0:
+        boundary_mask = overhang_mask[adj[:, 0]] != overhang_mask[adj[:, 1]]
+        boundary_edges = int(np.count_nonzero(boundary_mask))
+        boundary_edge_ratio = float(boundary_edges / total_adj_edges)
+
+    # Roughness / boundary density (boundary edges per overhang face)
+    roughness = float(boundary_edges / overhang_face_count) if overhang_face_count > 0 else 0.0
+
+    # Composite complexity score:
+    # High overhang face count combined with fragmented boundary edges scales the tree support tree search
+    complexity_score = float((boundary_edges * overhang_face_count) / 100000.0)
+
+    # Multi-signal composite evaluation:
+    # Requires high triangle count, high overhang count, fragmented boundary edges, high roughness, and score above threshold.
+    is_high_risk = (
+        triangle_count >= min_triangles
+        and overhang_face_count >= min_overhang_faces
+        and boundary_edges >= min_boundary_edges
+        and roughness >= min_roughness
+        and complexity_score >= score_threshold
+    )
+
+    hard_reject = (
+        hard_reject_threshold > 0.0
+        and complexity_score >= hard_reject_threshold
+    )
+
+    if hard_reject:
+        decision = "reject"
+        reason = (
+            f"Support complexity score {complexity_score:.1f} exceeds hard rejection threshold "
+            f"{hard_reject_threshold:.1f} (triangles={triangle_count}, boundary_edges={boundary_edges})."
+        )
+    elif is_high_risk:
+        decision = "provisional"
+        reason = (
+            f"High support complexity (score={complexity_score:.1f}, boundary_edges={boundary_edges}, "
+            f"overhang_faces={overhang_face_count}, roughness={roughness:.3f}) exceeds safe slicing budget."
+        )
+    else:
+        decision = "allow"
+        reason = "Mesh is within safe support complexity limits."
+
+    return {
+        "support_enabled": True,
+        "triangle_count": triangle_count,
+        "overhang_face_count": overhang_face_count,
+        "overhang_face_ratio": overhang_face_ratio,
+        "overhang_area_mm2": overhang_area_mm2,
+        "overhang_area_ratio": overhang_area_ratio,
+        "overhang_boundary_edge_count": boundary_edges,
+        "overhang_boundary_edge_ratio": boundary_edge_ratio,
+        "roughness_or_boundary_density": roughness,
+        "rotation": rot,
+        "complexity_score": complexity_score,
+        "decision": decision,
+        "reason": reason,
+        "mode": effective_mode,
+    }
+
+
+def check_slicing_feasibility(
+    geometry: dict,
+    support_enabled: bool = False,
+    mesh: Optional["trimesh.Trimesh"] = None,
+    rotation_x_deg: float = 0.0,
+    rotation_y_deg: float = 0.0,
+    rotation_z_deg: float = 0.0,
+    mode: Optional[str] = None,
+    request_id: Optional[str] = None,
+) -> Optional[dict]:
+    """
+    Pre-gate checked BEFORE the CuraEngine subprocess is ever invoked.
+    Takes the same dict analyze_geometry()/analyze_geometry_from_mesh()
+    already return (`triangleCount`, `isManifold` — see that function's
+    docstring: `isManifold` here is watertight-only) — no second mesh load,
+    no extra trimesh work.
+
+    Raises MeshTooComplexError or SupportComplexityError with a clear, actionable
+    message when the mesh is expected to hit CuraEngine's pathological non-watertight
+    contour-stitching path, exceeds the hard triangle ceiling, or contains support
+    complexity that would burn the full CuraEngine timeout.
+    """
+    triangle_count = geometry.get("triangleCount", 0)
+    is_watertight = geometry.get("isManifold", False)
+
+    if triangle_count > MAX_TRIANGLE_COUNT:
+        raise MeshTooComplexError(
+            f"This mesh has {triangle_count:,} triangles, above the "
+            f"{MAX_TRIANGLE_COUNT:,}-triangle limit this service can slice — "
+            "please simplify/decimate the mesh, or contact support if this "
+            "is a legitimate part that needs to be quoted."
+        )
+
+    if mesh is not None and not is_watertight:
+        diag = inspect_mesh_diagnostics(mesh)
+        logger.info(
+            "Mesh non-watertight diagnostics: triangles=%d, open_edges=%d (ratio=%.4f), "
+            "non_manifold_edges=%d, body_count=%d",
+            diag["triangleCount"],
+            diag["openEdgeCount"],
+            diag["openEdgeRatio"],
+            diag["nonManifoldEdgeCount"],
+            diag["bodyCount"],
+        )
+
+    if not is_watertight and triangle_count > NON_WATERTIGHT_TRIANGLE_LIMIT:
+        raise MeshTooComplexError(
+            f"This mesh is not watertight (has holes or gaps in its surface) "
+            f"and has {triangle_count:,} triangles, above the "
+            f"{NON_WATERTIGHT_TRIANGLE_LIMIT:,}-triangle limit for non-watertight "
+            "meshes — a mesh this size with gaps in it can take 50+ seconds "
+            "to slice or fail outright. Please repair the mesh (close the "
+            "holes/gaps in your CAD tool or a mesh-repair tool) and "
+            "re-upload, or contact support."
+        )
+
+    # Overhang/support complexity check (Issue #232)
+    if support_enabled and mesh is not None:
+        analysis = analyze_support_complexity(
+            mesh,
+            support_enabled=True,
+            rotation_x_deg=rotation_x_deg,
+            rotation_y_deg=rotation_y_deg,
+            rotation_z_deg=rotation_z_deg,
+            mode=mode,
+        )
+
+        # 1. Existing production telemetry line (must be preserved for Cloud Run log parsers)
         logger.info(
             "support_complexity_shadow_metric triangles=%d overhang_faces=%d "
             "boundary_edges=%d rotation=(%g,%g,%g)",
-            int(triangle_count), overhang_face_count, boundary_edges,
-            rotation_x_deg, rotation_y_deg, rotation_z_deg,
+            analysis["triangle_count"],
+            analysis["overhang_face_count"],
+            analysis["overhang_boundary_edge_count"],
+            rotation_x_deg,
+            rotation_y_deg,
+            rotation_z_deg,
         )
+
+        # 2. Structured evaluation log line with full signals and decision
+        logger.info(
+            "support_complexity_evaluation request_id=%s triangles=%d overhang_faces=%d "
+            "overhang_face_ratio=%.4f overhang_area_mm2=%.2f overhang_area_ratio=%.4f "
+            "boundary_edges=%d roughness=%.4f score=%.2f decision=%s mode=%s "
+            "reason=\"%s\" rotation=(%g,%g,%g)",
+            request_id or "-",
+            analysis["triangle_count"],
+            analysis["overhang_face_count"],
+            analysis["overhang_face_ratio"],
+            analysis["overhang_area_mm2"],
+            analysis["overhang_area_ratio"],
+            analysis["overhang_boundary_edge_count"],
+            analysis["roughness_or_boundary_density"],
+            analysis["complexity_score"],
+            analysis["decision"],
+            analysis["mode"],
+            analysis["reason"],
+            rotation_x_deg,
+            rotation_y_deg,
+            rotation_z_deg,
+        )
+
+        # Enforce or provisional routing if enabled
+        if analysis["mode"] in ("provisional", "enforce"):
+            if analysis["decision"] in ("provisional", "manual_review", "reject"):
+                raise SupportComplexityError(analysis["reason"], analysis=analysis)
+
+        return analysis
+
+    return None
 
 
 def parse_print_statistics(

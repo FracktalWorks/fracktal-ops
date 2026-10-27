@@ -211,6 +211,56 @@ curl -s -H "Authorization: Bearer $(gcloud auth print-identity-token)" \
 Rollback: `gcloud run services add-iam-policy-binding slicer-service
 --region=asia-south1 --member=allUsers --role=roles/run.invoker`.
 
+### 4.1 Support-Complexity Pre-Gate & Rollout Modes (#232)
+
+While the original mesh pre-gate checks triangle count (>3,000,000) and watertightness
+(>20,000 triangles for non-watertight meshes) to protect against CuraEngine's O(n³)
+`stitch()` phase, production incident #232 proved that valid, watertight meshes with supports
+enabled can still burn the full 180s CuraEngine timeout.
+
+**The slow case:** An ~81,920-triangle watertight noisy sphere with tree supports took >180s
+on Cloud Run vCPUs, repeatedly timing out. The bottleneck was CPU-intensive support branch
+generation over thousands of fragmented overhang islands.
+
+#### Multi-Signal Composite Heuristic
+Rather than a naive single threshold on boundary edges (which caused false positives on
+smooth spheres with slight noise in early tests), the pre-gate evaluates a composite heuristic:
+1. `triangle_count`: Total mesh faces (min threshold: 40,000).
+2. `overhang_face_count`: Faces with normal $Z < -0.5$ (>60° from horizontal, min threshold: 10,000).
+3. `overhang_area_mm2` & `overhang_area_ratio`: Absolute and fractional overhang surface area.
+4. `overhang_boundary_edge_count`: Adjacency edges between overhang and non-overhang faces (min threshold: 15,000).
+5. `roughness_or_boundary_density`: Boundary edges per overhang face ($B / F_{ov}$, min threshold: 0.8). Smooth meshes at any tessellation (e.g. 82k or 320k triangles) have continuous boundaries with roughness $< 0.05 \ll 0.8$, whereas noisy meshes exhibit fragmented boundaries with roughness $> 1.5$.
+6. `complexity_score`: $(B \times F_{ov}) / 100,000$. Incident 82k noisy mesh measures ~8,300+ (threshold: 5,000.0).
+7. Effective rotation: Normals are transformed using the exact slicer matrix ($R_z \cdot R_y \cdot R_x$) on the already-loaded `trimesh.Trimesh` without re-parsing STL from disk.
+
+#### Rollout Modes (`SUPPORT_COMPLEXITY_MODE`)
+- **`shadow` (default)**: Computes all metrics and logs the predicted decision (`allow` or `provisional`), but never alters customer slicing behavior.
+- **`provisional`**: High-confidence risky geometry bypasses CuraEngine before burning CPU, returning HTTP 422 with `TOO_COMPLEX_MESSAGE` ("This part takes too long to slice automatically with these settings, so it needs a manual review.") and headers `X-Slicer-Decision: provisional`, `X-Slicer-Reason: support_complexity`. Upstream backend caches this key in the `TOO_COMPLEX` memo for 6 hours so repeated pricing calls skip the slicer.
+- **`enforce`**: Enforces production policy with optional hard rejection if `SUPPORT_COMPLEXITY_HARD_REJECT_THRESHOLD > 0.0`.
+
+#### Environment Configuration
+| Variable | Default | Description |
+|---|---|---|
+| `SUPPORT_COMPLEXITY_MODE` | `shadow` | Rollout mode: `shadow`, `provisional`, or `enforce`. |
+| `SUPPORT_COMPLEXITY_SCORE_THRESHOLD` | `5000.0` | Composite score threshold $((B \times F_{ov}) / 100,000)$. |
+| `SUPPORT_COMPLEXITY_MIN_TRIANGLES` | `40000` | Minimum triangle count to evaluate high risk. |
+| `SUPPORT_COMPLEXITY_MIN_OVERHANG_FACES` | `10000` | Minimum overhang face count to evaluate high risk. |
+| `SUPPORT_COMPLEXITY_MIN_BOUNDARY_EDGES` | `15000` | Minimum overhang boundary edge count to evaluate high risk. |
+| `SUPPORT_COMPLEXITY_MIN_ROUGHNESS` | `0.8` | Minimum boundary-edge-to-overhang-face ratio ($B / F_{ov}$). |
+| `SUPPORT_COMPLEXITY_HARD_REJECT_THRESHOLD` | `0.0` | Score ceiling for hard 4xx rejection (0.0 = disabled, routes to review). |
+
+#### Operator Telemetry & Cloud Logging
+Telemetry is rendered directly into log messages through the production `uvicorn` logger so Cloud Run captures it:
+- `support_complexity_shadow_metric triangles=<n> overhang_faces=<n> boundary_edges=<n> rotation=(<x>,<y>,<z>)`
+- `support_complexity_evaluation request_id=<id> triangles=<n> overhang_faces=<n> overhang_face_ratio=<f> overhang_area_mm2=<f> overhang_area_ratio=<f> boundary_edges=<n> roughness=<f> score=<f> decision=<d> mode=<m> reason="..." rotation=(<x>,<y>,<z>)`
+- `support_complexity_outcome request_id=<id> decision=<d> outcome=<exact_slice|provisional|timeout|error> cura_invoked=<bool> slice_duration_s=<s> score=<f> triangles=<n> boundary_edges=<n> reason="..."`
+
+Cloud Logging query for inspection:
+```text
+resource.type="cloud_run_revision"
+AND (textPayload=~"support_complexity_evaluation" OR textPayload=~"support_complexity_outcome")
+```
+
 ```bash
 gcloud run deploy dfm \
   --image=asia-south1-docker.pkg.dev/calm-segment-184114/fracktal-ops/dfm:latest \

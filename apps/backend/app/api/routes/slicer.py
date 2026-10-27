@@ -19,6 +19,7 @@ logger = logging.getLogger("uvicorn")
 # services/slice_cache.py, shared with /pricing/calculate.
 from app.services import slice_cache
 from app.services.slice_cache import SLICER_CACHE_VERSION, build_slice_cache_key  # noqa: F401
+from app.services import slice_outcomes
 
 MAX_FILE_SIZE = 50 * 1000 * 1000  # 50MB
 
@@ -81,6 +82,9 @@ async def analyze_slicer(
                 headers=headers,
             )
             if resp.status_code != 200:
+                if slice_outcomes.is_part_timeout(resp.status_code):
+                    # Slicer timeout is part complexity, not a service outage
+                    raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, slice_outcomes.TOO_COMPLEX_MESSAGE)
                 if resp.status_code >= 500:
                     SLICER_SERVICE_BREAKER.record_failure()
                 logger.error(f"Slicer service error: {resp.status_code} {resp.text}")
