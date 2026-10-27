@@ -118,13 +118,27 @@ async def update_infill_option(infill_id: str, body: InfillUpdate, current_user:
     - **percent** — new percentage value
     - **isActive** — toggle active state
     """
-    update_data = body.model_dump(exclude_unset=True, exclude_none=True)
+    raw_data = body.model_dump(exclude_unset=True)
 
-    if not update_data:
+    if not raw_data:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No fields provided to update.",
         )
+
+    for req_field in ("label", "percent", "isActive"):
+        if req_field in raw_data and raw_data[req_field] is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Field '{req_field}' cannot be explicitly set to null.",
+            )
+    if "label" in raw_data and raw_data["label"] is not None and not str(raw_data["label"]).strip():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Field 'label' cannot be empty.",
+        )
+
+    update_data = raw_data
 
     try:
         existing = await db.infilloption.find_unique(where={"id": infill_id})

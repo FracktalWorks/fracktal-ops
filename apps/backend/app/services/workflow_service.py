@@ -105,3 +105,129 @@ def allowed_next_order_statuses(current, review_before_payment: bool = False) ->
     # status menu, which marked orders paid with no record (2026-10-23).
     allowed.discard(OrderStatus.paid)
     return [s.value for s in OrderStatus if s in allowed]
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Lifecycle Data Invariant Validators (Issue #320 Policy Enforcement)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def validate_upload_invariants(data: dict, target_status: str) -> None:
+    """Enforces Category B invariant on UploadedFile transitions.
+    When reaching 'ready', geometry metrics must be non-null and physically valid.
+    """
+    st = str(target_status).lower()
+    if st == "ready":
+        required_geometry = [
+            "volumeMm3",
+            "surfaceAreaMm2",
+            "boundingBoxX",
+            "boundingBoxY",
+            "boundingBoxZ",
+            "triangleCount",
+            "isManifold",
+        ]
+        missing = []
+        for field_name in required_geometry:
+            val = data.get(field_name)
+            if val is None:
+                missing.append(field_name)
+        if missing:
+            raise ValueError(
+                f"UploadedFile cannot transition to 'ready' with missing geometry metrics: {', '.join(missing)}"
+            )
+
+
+def validate_quote_invariants(data: dict, target_status: QuoteStatus | str) -> None:
+    """Enforces Category B invariant on QuoteLineItem transitions."""
+    st = getattr(target_status, "value", target_status)
+    if st == "sent":
+        if not data.get("sentAt"):
+            raise ValueError("QuoteLineItem cannot transition to 'sent' without 'sentAt' timestamp")
+        if not data.get("sentById"):
+            raise ValueError("QuoteLineItem cannot transition to 'sent' without 'sentById' actor")
+        calc_price = data.get("calculatedPrice")
+        if calc_price is None or calc_price < 0:
+            raise ValueError("QuoteLineItem cannot transition to 'sent' without a valid non-negative 'calculatedPrice'")
+    elif st == "accepted":
+        calc_price = data.get("calculatedPrice")
+        if calc_price is None or calc_price < 0:
+            raise ValueError("QuoteLineItem cannot transition to 'accepted' without a valid 'calculatedPrice'")
+
+
+def validate_order_invariants(
+    order_data: dict,
+    target_status: OrderStatus | str,
+    customer_data: dict | None = None,
+    items: list | None = None,
+) -> None:
+    """Enforces Category B invariants on Order transitions."""
+    st = getattr(target_status, "value", target_status)
+
+    # Orders progressing past initial configurator model confirmation require a customer identity
+    committed_statuses = {
+        "placed",
+        "confirmed",
+        "quote_approved",
+        "in_production",
+        "quality_check",
+        "ready",
+        "shipped",
+        "delivered",
+        "paid",
+    }
+
+    if st in committed_statuses:
+        customer_id = order_data.get("customerId")
+        if not customer_id and not customer_data:
+            raise ValueError(
+                f"Order cannot transition to '{st}' without an attached customerId or customer record"
+            )
+
+        if customer_data:
+            c_name = customer_data.get("name") or customer_data.get("fullName")
+            c_email = customer_data.get("email")
+            c_phone = customer_data.get("phone")
+            if not c_name or not str(c_name).strip():
+                raise ValueError(f"Order cannot transition to '{st}': customer name is required")
+            if not c_email or not str(c_email).strip():
+                raise ValueError(f"Order cannot transition to '{st}': customer email is required")
+            if not c_phone or not str(c_phone).strip():
+                raise ValueError(f"Order cannot transition to '{st}': customer phone is required")
+
+            delivery_method = order_data.get("deliveryMethod")
+            if delivery_method in ("standard", "express", "courier"):
+                for addr_field in ("address", "city", "state", "pincode"):
+                    val = customer_data.get(addr_field)
+                    if not val or not str(val).strip():
+                        raise ValueError(
+                            f"Order cannot transition to '{st}' with deliveryMethod='{delivery_method}': "
+                            f"customer '{addr_field}' is required"
+                        )
+
+    if st == "shipped":
+        delivery_method = order_data.get("deliveryMethod")
+        if delivery_method != "pickup":
+            tracking = order_data.get("trackingNumber")
+            if not tracking or not str(tracking).strip():
+                raise ValueError(
+                    "Order cannot transition to 'shipped' without a non-empty trackingNumber (unless pickup)"
+                )
+
+    if st == "delivered":
+        delivered_at = order_data.get("deliveredAt")
+        if not delivered_at:
+            raise ValueError("Order cannot transition to 'delivered' without a valid 'deliveredAt' timestamp")
+
+
+def validate_payment_invariants(payment_data: dict, target_status: str) -> None:
+    """Enforces Category A/B invariants on Payment transitions."""
+    st = str(target_status).lower()
+    if st == "succeeded":
+        for req_field in ("gateway", "intentId", "orderId"):
+            val = payment_data.get(req_field)
+            if not val or not str(val).strip():
+                raise ValueError(f"Payment cannot transition to 'succeeded' without '{req_field}'")
+        amount = payment_data.get("amount")
+        if amount is None or amount <= 0:
+            raise ValueError("Payment cannot transition to 'succeeded' with non-positive amount")
+

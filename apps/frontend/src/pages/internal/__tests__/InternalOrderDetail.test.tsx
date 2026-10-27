@@ -116,6 +116,26 @@ describe('InternalOrderDetail — Issue #338', () => {
     expect(options).toContain('confirmed');
   });
 
+  // #320: the server refuses "shipped" for a delivery order without one.
+  it('asks for the tracking number before marking a delivery order shipped', async () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: { ...mockOrder, status: 'ready', deliveryMethod: 'standard', allowedNextStatuses: ['shipped', 'cancelled'] },
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    } as any);
+    renderPage();
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'shipped' } });
+    expect(window.fetch).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByTestId('tracking-number'), { target: { value: 'DTDC123' } });
+    fireEvent.click(screen.getByRole('button', { name: /mark shipped/i }));
+    await waitFor(() => expect(window.fetch).toHaveBeenCalledWith(
+      expect.stringContaining('/api/customers/orders/ord_123/status'),
+      expect.objectContaining({ body: JSON.stringify({ status: 'shipped', trackingNumber: 'DTDC123' }) }),
+    ));
+  });
+
   it('offers only the moves the server allows (#377)', () => {
     vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
       data: { ...mockOrder, reviewBeforePayment: true, allowedNextStatuses: ['pending_payment', 'paid', 'cancelled'] },

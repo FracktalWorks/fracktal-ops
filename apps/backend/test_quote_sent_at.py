@@ -47,7 +47,7 @@ class SendRecordsSentAtTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_send_stamps_sent_at_and_sender(self):
         app.dependency_overrides[get_current_user] = lambda: STAFF
-        draft = SimpleNamespace(id="11111111-1111-1111-1111-111111111111", status="draft")
+        draft = SimpleNamespace(id="11111111-1111-1111-1111-111111111111", status="draft", calculatedPrice=100.0)
         db = MagicMock()
         db.quotelineitem.find_unique = AsyncMock(return_value=draft)
         db.quotelineitem.update = AsyncMock(side_effect=RuntimeError("stop after the write"))

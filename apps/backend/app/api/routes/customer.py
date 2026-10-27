@@ -473,6 +473,27 @@ async def place_order(
             if current_user and existing_order and not existing_order.userId:
                 update_data["userId"] = current_user["id"]
 
+            from app.services.workflow_service import validate_order_invariants
+            try:
+                validate_order_invariants(
+                    update_data,
+                    initial_order_status,
+                    customer_data={
+                        "name": customer.name,
+                        "email": customer.email,
+                        "phone": customer.phone,
+                        "address": customer.address,
+                        "city": customer.city,
+                        "state": customer.state,
+                        "pincode": customer.pincode,
+                    }
+                )
+            except ValueError as val_err:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=str(val_err),
+                )
+
             order = await db.order.update(
                 where={"id": body.orderId},
                 data=update_data,
@@ -1308,6 +1329,10 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
 
 class OrderStatusUpdate(BaseModel):
     status: str   # model_confirmed | placed | quote_approved | confirmed | in_production | quality_check | ready | shipped | delivered | pending_payment | paid | cancelled | refunded
+    # The courier's tracking number, given with "shipped": a delivery order
+    # can't be marked shipped without one (#320), and the staff page had no
+    # other way to enter it.
+    trackingNumber: Optional[str] = Field(default=None, max_length=100)
 
 
 @router.patch("/orders/{order_id}/status", dependencies=[Depends(require_role(["admin", "internal"]))])
@@ -1357,9 +1382,29 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
             )
 
         update_data = {"status": typing.cast(typing.Any, body.status)}
+        if body.trackingNumber and body.trackingNumber.strip():
+            update_data["trackingNumber"] = body.trackingNumber.strip()
         if body.status == "delivered" and getattr(existing, "deliveredAt", None) is None:
             from datetime import datetime, timezone
             update_data["deliveredAt"] = datetime.now(timezone.utc)
+
+        merged_order_data = {
+            "id": existing.id,
+            "status": existing.status,
+            "customerId": getattr(existing, "customerId", None) or (getattr(existing.customer, "id", None) if getattr(existing, "customer", None) else None) or ("cust_attached" if getattr(existing, "customer", None) else None),
+            "deliveryMethod": getattr(existing, "deliveryMethod", None),
+            "trackingNumber": getattr(existing, "trackingNumber", None),
+            "deliveredAt": getattr(existing, "deliveredAt", None),
+            **update_data,
+        }
+        from app.services.workflow_service import validate_order_invariants
+        try:
+            validate_order_invariants(merged_order_data, body.status)
+        except ValueError as e:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(e),
+            )
 
         order = await db.order.update(
             where={"id": order_id},
