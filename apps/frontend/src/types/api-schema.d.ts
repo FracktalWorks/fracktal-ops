@@ -2407,8 +2407,6 @@ export interface components {
         OrderStatusUpdate: {
             /** Status */
             status: string;
-            /** Trackingnumber */
-            trackingNumber?: string | null;
         };
         /** ParameterSetCreate */
         ParameterSetCreate: {

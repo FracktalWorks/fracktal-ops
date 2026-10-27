@@ -1379,7 +1379,6 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
 
 class OrderStatusUpdate(BaseModel):
     status: str   # model_confirmed | placed | quote_approved | confirmed | in_production | quality_check | ready | shipped | delivered | pending_payment | paid | cancelled | refunded
-    trackingNumber: Optional[str] = None
 
 
 @router.patch("/orders/{order_id}/status", dependencies=[Depends(require_role(["admin", "internal"]))])
@@ -1429,20 +1428,9 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
             )
 
         update_data = {"status": typing.cast(typing.Any, body.status)}
-        if body.trackingNumber is not None:
-            update_data["trackingNumber"] = body.trackingNumber.strip() if isinstance(body.trackingNumber, str) else body.trackingNumber
         if body.status == "delivered" and getattr(existing, "deliveredAt", None) is None:
             from datetime import datetime, timezone
             update_data["deliveredAt"] = datetime.now(timezone.utc)
-
-        # Enforce lifecycle data invariants (e.g. trackingNumber required for shipped unless pickup, deliveredAt required for delivered)
-        existing_dict = existing.model_dump() if hasattr(existing, "model_dump") else existing.dict()
-        combined_dict = {**existing_dict, **update_data}
-        try:
-            from app.services.workflow_service import validate_order_invariants
-            validate_order_invariants(combined_dict, body.status)
-        except ValueError as err:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(err))
 
         order = await db.order.update(
             where={"id": order_id},
@@ -1681,6 +1669,10 @@ async def _email_production_handoff(order: typing.Any, current_user: dict) -> bo
     # for from the handoff email alone. Gateway methods are now hard-gated
     # above; this line is purely informational for bank_transfer/pay_later,
     # which have no automated status to gate on.
+    payment_status_line = f"Payment status: {order.status.upper()}"
+    if order.status != "paid" and order.paymentMethod in ("bank_transfer", "pay_later"):
+        payment_status_line += f" (manual {order.paymentMethod.replace('_', ' ')} — confirm payment separately before assuming this is settled)"
+
     identity = resolve_order_customer_identity(order)
     cust_name = identity["name"] or "N/A"
     cust_email = identity["email"] or "N/A"
