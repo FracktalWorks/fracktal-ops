@@ -1329,6 +1329,10 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
 
 class OrderStatusUpdate(BaseModel):
     status: str   # model_confirmed | placed | quote_approved | confirmed | in_production | quality_check | ready | shipped | delivered | pending_payment | paid | cancelled | refunded
+    # The courier's tracking number, given with "shipped": a delivery order
+    # can't be marked shipped without one (#320), and the staff page had no
+    # other way to enter it.
+    trackingNumber: Optional[str] = Field(default=None, max_length=100)
 
 
 @router.patch("/orders/{order_id}/status", dependencies=[Depends(require_role(["admin", "internal"]))])
@@ -1378,6 +1382,8 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
             )
 
         update_data = {"status": typing.cast(typing.Any, body.status)}
+        if body.trackingNumber and body.trackingNumber.strip():
+            update_data["trackingNumber"] = body.trackingNumber.strip()
         if body.status == "delivered" and getattr(existing, "deliveredAt", None) is None:
             from datetime import datetime, timezone
             update_data["deliveredAt"] = datetime.now(timezone.utc)

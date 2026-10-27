@@ -40,7 +40,12 @@ class TestManualPayment(unittest.IsolatedAsyncioTestCase):
                                                 "role": "internal", "name": "Ravi"})
         self.h = {"Authorization": f"Bearer {create_access_token(data={'sub': self.staff.id, 'role': 'internal'})}"}
         self.order_id = str(uuid.uuid4())
+        # A placed order always has its customer (checkout attaches one).
+        self.customer = await db.customer.create(data={
+            "name": "Pavan", "email": f"cust_{tag}@example.com", "phone": "9000000000",
+            "address": "Peenya Phase 3", "city": "Bengaluru", "state": "Karnataka", "pincode": "560057"})
         await db.order.create(data=cast(Any, {
+            "customer": {"connect": {"id": self.customer.id}},
             "id": self.order_id, "orderNumber": f"FW-P-{tag}", "status": OrderStatus.quote_approved,
             "reviewBeforePayment": True, "deliveryMethod": "standard", "deliveryCost": 40.0, "estimatedDays": 7,
             "paymentMethod": "pay_later", "subtotal": 490.63, "taxAmount": 88.31, "totalAmount": 618.94,
@@ -52,6 +57,7 @@ class TestManualPayment(unittest.IsolatedAsyncioTestCase):
         await db.payment.delete_many(where={"orderId": self.order_id})
         await db.orderitem.delete_many(where={"orderId": self.order_id})
         await db.order.delete(where={"id": self.order_id})
+        await db.customer.delete(where={"id": self.customer.id})
         await db.user.delete(where={"id": self.staff.id})
         await db.disconnect()
 

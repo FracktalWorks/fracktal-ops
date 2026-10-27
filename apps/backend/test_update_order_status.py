@@ -92,3 +92,39 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestShippingNeedsTracking(unittest.IsolatedAsyncioTestCase):
+    """#320: a delivery order is shipped with its courier tracking number,
+    which staff give with the status change (2026-10-27)."""
+
+    def _order(self, delivery="standard", tracking=None):
+        o = DummyOrder(id="ord_1", status="ready", orderNumber="ORD-1",
+                       customer=DummyCustomer(email="a@example.com", name="A"))
+        o.deliveryMethod, o.trackingNumber, o.deliveredAt, o.customerId = delivery, tracking, None, "c1"
+        return o
+
+    @patch("app.api.routes.customer.db.order")
+    @patch("app.services.email.send_email_async", new_callable=AsyncMock)
+    async def test_shipped_with_a_tracking_number_saves_it(self, _send, db_order):
+        db_order.find_unique = AsyncMock(return_value=self._order())
+        db_order.update = AsyncMock(return_value=self._order())
+        await update_order_status(order_id="ord_1", body=OrderStatusUpdate(status="shipped", trackingNumber=" DTDC123 "))
+        self.assertEqual(db_order.update.await_args.kwargs["data"]["trackingNumber"], "DTDC123")
+
+    @patch("app.api.routes.customer.db.order")
+    async def test_shipped_without_one_is_refused(self, db_order):
+        db_order.find_unique = AsyncMock(return_value=self._order())
+        db_order.update = AsyncMock()
+        with self.assertRaises(HTTPException) as ctx:
+            await update_order_status(order_id="ord_1", body=OrderStatusUpdate(status="shipped"))
+        self.assertEqual(ctx.exception.status_code, 400)
+        db_order.update.assert_not_called()
+
+    @patch("app.api.routes.customer.db.order")
+    @patch("app.services.email.send_email_async", new_callable=AsyncMock)
+    async def test_pickup_needs_none(self, _send, db_order):
+        db_order.find_unique = AsyncMock(return_value=self._order(delivery="pickup"))
+        db_order.update = AsyncMock(return_value=self._order(delivery="pickup"))
+        await update_order_status(order_id="ord_1", body=OrderStatusUpdate(status="shipped"))
+        db_order.update.assert_awaited_once()
