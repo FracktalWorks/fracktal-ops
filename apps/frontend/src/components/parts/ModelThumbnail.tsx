@@ -3,7 +3,7 @@ import { Box, RotateCcw } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import * as THREE from 'three';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
-import { loadStlSafely } from '@/lib/safeStlLoad';
+import { fetchStlBuffer, loadStlSafely } from '@/lib/safeStlLoad';
 import { frameThumbnail } from './thumbnailFraming';
 
 interface ModelThumbnailProps {
@@ -50,8 +50,16 @@ async function processRenderQueue() {
 // Share a single WebGLRenderer across all thumbnails to prevent "Too many WebGL contexts" crash
 let sharedRenderer: THREE.WebGLRenderer | null = null;
 function getOrCreateRenderer(): THREE.WebGLRenderer {
+  // The browser can take the context away (GPU memory pressure, e.g. several
+  // half-million-triangle parts): a renderer that lost it draws nothing, and
+  // every thumbnail after it stayed on the spinner (2026-10-26). Start over.
+  if (sharedRenderer?.getContext().isContextLost()) {
+    sharedRenderer.dispose();
+    sharedRenderer = null;
+  }
   if (!sharedRenderer) {
     const canvas = document.createElement('canvas');
+    canvas.addEventListener('webglcontextlost', (event) => event.preventDefault());
     canvas.width = 256;
     canvas.height = 192;
     sharedRenderer = new THREE.WebGLRenderer({
@@ -110,6 +118,11 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
     const loadModel = async () => {
       setIsLoading(true);
       setHasError(false);
+
+      // Download now, in parallel with the other parts' downloads; only the
+      // GPU render waits its turn. The queue used to hold the download too,
+      // so one large file held up every thumbnail behind it.
+      const download = fetchStlBuffer(cleanUrl);
 
       const renderTask = () => loadStlSafely(
         cleanUrl,
@@ -186,6 +199,11 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
             // Render using shared renderer
             const r = getOrCreateRenderer();
             r.render(scene, camera);
+            if (r.getContext().isContextLost()) {
+              // Lost mid-render: the image is blank. Not cached, so the part
+              // gets a fresh try next time it is shown.
+              throw new Error('WebGL context lost while rendering the thumbnail');
+            }
 
             // Get image data
             const dataUrl = r.domElement.toDataURL('image/png');
@@ -217,11 +235,17 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
             setHasError(true);
             setIsLoading(false);
           }
-        }
+        },
+        download,
       );
 
-      renderQueue.push(renderTask);
-      processRenderQueue();
+      // Into the render queue once the file is here (or failed): the queue
+      // never waits on the network, so a stalled download holds up nothing.
+      const enqueue = () => {
+        renderQueue.push(renderTask);
+        processRenderQueue();
+      };
+      download.then(enqueue, enqueue);
     };
 
     loadModel();

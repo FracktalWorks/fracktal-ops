@@ -9,7 +9,7 @@ from typing import List, Literal, Optional, Any
 from datetime import datetime
 import uuid
 from fastapi import APIRouter, HTTPException, status, Depends, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 from app.services.file_links import StoredFileUrl, canonical_file_url
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
@@ -295,6 +295,15 @@ class CustomerContact(BaseModel):
     phone: Optional[str] = Field(default=None, max_length=50)
 
 
+# Slice figures arrive with decimals (a print time of 10387.4 s); the columns
+# hold whole numbers. A strict int refused the whole quote with a 422, so
+# Save & Send failed with nothing saved (2026-10-26).
+WholeNumber = typing.Annotated[
+    typing.Optional[int],
+    BeforeValidator(lambda v: round(v) if isinstance(v, float) else v),
+]
+
+
 class QuoteLineItemCreate(BaseModel):
     id: Optional[str] = None
     quoteGroupId: Optional[str] = None
@@ -315,9 +324,9 @@ class QuoteLineItemCreate(BaseModel):
     supportType: str = "none"
     supportDensity: Optional[float] = None
     
-    printTimeSeconds: Optional[int] = None
+    printTimeSeconds: WholeNumber = None
     filamentGrams: Optional[float] = None
-    layers: Optional[int] = None
+    layers: WholeNumber = None
     supportVolumeMm3: Optional[float] = None
     infillVolumeMm3: Optional[float] = None
     shellVolumeMm3: Optional[float] = None
@@ -384,9 +393,9 @@ class QuoteLineItemUpdate(BaseModel):
     quantity: Optional[int] = None
     supportType: Optional[str] = None
     supportDensity: Optional[float] = None
-    printTimeSeconds: Optional[int] = None
+    printTimeSeconds: WholeNumber = None
     filamentGrams: Optional[float] = None
-    layers: Optional[int] = None
+    layers: WholeNumber = None
     supportVolumeMm3: Optional[float] = None
     infillVolumeMm3: Optional[float] = None
     shellVolumeMm3: Optional[float] = None
@@ -421,9 +430,9 @@ class QuoteLineItemResponse(BaseModel):
     quantity: int
     supportType: str
     supportDensity: Optional[float] = None
-    printTimeSeconds: Optional[int] = None
+    printTimeSeconds: WholeNumber = None
     filamentGrams: Optional[float] = None
-    layers: Optional[int] = None
+    layers: WholeNumber = None
     supportVolumeMm3: Optional[float] = None
     infillVolumeMm3: Optional[float] = None
     shellVolumeMm3: Optional[float] = None

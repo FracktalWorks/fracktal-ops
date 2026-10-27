@@ -29,6 +29,13 @@ import { useOrderDetailQuery, useInvalidateInternalData } from '@/hooks/useInter
 import type { OrderItem } from '@/types/internal';
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
+// Saved review reasons can carry a raw error page (the slicer's 403 HTML on
+// 12-13 Oct 2026): show its words, not its markup.
+function plainText(text: string): string {
+  const plain = text.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+  return plain.length > 300 ? `${plain.slice(0, 300)}…` : plain;
+}
+
 function resolveItemModelUrl(item: OrderItem): string | undefined {
   const urlCandidate = item.folderPath || item.jobItem?.file?.url;
   if (urlCandidate) {
@@ -617,7 +624,7 @@ export default function InternalOrderDetail() {
                               DFM {verdict}{item.quoteLine?.dfmScore != null ? ` · ${item.quoteLine.dfmScore}` : ''}
                             </span>
                           )}
-                          {item.reviewReason && <span className="text-amber-600 dark:text-amber-400">{item.reviewReason}</span>}
+                          {item.reviewReason && <span className="text-amber-600 dark:text-amber-400">{plainText(item.reviewReason)}</span>}
                         </div>
                         {/* What the automatic check measured, worst first */}
                         {Array.isArray(item.dfmFindings) && item.dfmFindings.length > 0 && (

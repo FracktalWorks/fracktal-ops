@@ -51,8 +51,10 @@ interface InternalQuoteActions {
   updateItemFile: (itemId: string, fileUpdate: Partial<AnalyzedFile>) => void;
   updateItemSlicerOutput: (itemId: string, slicerOutput: SlicerOutput) => Promise<void>;
   calculateItemPricing: (itemId: string) => Promise<void>;
-  setItemAnalysis: (itemId: string, slicerOutput: SlicerOutput, pricing: InternalPricing) => void;
-  updateItemPricing: (itemId: string, pricing: InternalPricing) => void;
+  // provisional: priced by the retired estimator (12-14 Oct 2026), not a
+  // real slice; left out of date so Calculate slices it before it is sent.
+  setItemAnalysis: (itemId: string, slicerOutput: SlicerOutput, pricing: InternalPricing, options?: { provisional?: boolean }) => void;
+  updateItemPricing: (itemId: string, pricing: InternalPricing, pricedConfigKey?: string) => void;
   overrideItemPrice: (itemId: string, price: number) => void;
 
   // Custom line items
@@ -111,6 +113,24 @@ const generateMockSlicerOutput = (file: AnalyzedFile, config: InternalJobItemCon
   };
 };
 
+// Everything the price of a part depends on. A part whose settings still
+// match the ones it was priced with needs no new price: Calculate used to
+// re-slice every part, which took minutes on large meshes (2026-10-26).
+export const pricingConfigKey = (config: InternalJobItemConfig): string => JSON.stringify([
+  config.materialId ?? null, config.processId ?? null, config.machineId || null,
+  config.infillPercent ?? null, config.precisionId ?? null, config.quantity ?? 1,
+  config.supportMode ?? (config.supportType === 'none' ? 'off' : 'auto'), config.color ?? null,
+  config.rotationXDeg ?? 0, config.rotationYDeg ?? 0, config.rotationZDeg ?? 0,
+]);
+
+// The part's orientation, as the customer priced it: re-pricing without it
+// sliced the part as uploaded, a different price (and never a cached slice).
+export const rotationOf = (config: InternalJobItemConfig) => ({
+  rotationXDeg: config.rotationXDeg ?? 0,
+  rotationYDeg: config.rotationYDeg ?? 0,
+  rotationZDeg: config.rotationZDeg ?? 0,
+});
+
 // Placeholder shown synchronously the instant an item is added, before the real
 // backend price comes back (see addItemsToQuote / calculateItemPricing).
 const ZERO_PRICING: InternalPricing = {
@@ -144,6 +164,7 @@ const calculateRealInternalPricing = async (
       // re-slice never sent color, so it never reached the QuoteLineItem
       // an internal-flow order snapshots (issue #132).
       color: config.color,
+      ...rotationOf(config),
     },
   });
 
@@ -319,7 +340,9 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
       const updatedQuote = {
         ...latest,
         items: latest.items.map((i) =>
-          i.id === itemId ? { ...i, slicerOutput, pricing, pricingError: undefined } : i
+          i.id === itemId
+            ? { ...i, slicerOutput, pricing, pricingError: undefined, pricedConfigKey: pricingConfigKey(item.config) }
+            : i
         ),
         updatedAt: new Date(),
       };
@@ -374,7 +397,10 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
       try {
         pricing = await calculateRealInternalPricing(item.file, item.config, slicerOutput);
       } catch (err: any) {
-        console.error(`Failed to price "${item.file.name}":`, err);
+        // A 4xx is the server declining this part (e.g. too complex to slice):
+        // expected, staff price it by hand. Only other failures are errors.
+        const status = err?.response?.status;
+        (status >= 400 && status < 500 ? console.warn : console.error)(`Could not price "${item.file.name}" automatically:`, err?.response?.data?.detail ?? err);
         // Keep the reason on the part so staff see it and enter a price by
         // hand, instead of the part silently staying at ₹0.
         const detail = err?.response?.data?.detail;
@@ -392,7 +418,9 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
       const updatedQuote = {
         ...latest,
         items: latest.items.map((i) =>
-          i.id === itemId ? { ...i, slicerOutput, pricing, pricingError: undefined } : i
+          i.id === itemId
+            ? { ...i, slicerOutput, pricing, pricingError: undefined, pricedConfigKey: pricingConfigKey(item.config) }
+            : i
         ),
         updatedAt: new Date(),
       };
@@ -413,14 +441,19 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
     // set, which produced ~0g mass on real orders). The customer was
     // already charged a real, server-computed price; re-deriving it here
     // is redundant at best and wrong at worst if inputs drift.
-    setItemAnalysis: (itemId, slicerOutput, pricing) => {
+    setItemAnalysis: (itemId, slicerOutput, pricing, options) => {
       const { currentInternalQuote } = get();
       if (!currentInternalQuote) return;
 
       const updatedQuote = {
         ...currentInternalQuote,
         items: currentInternalQuote.items.map((i) =>
-          i.id === itemId ? { ...i, slicerOutput, pricing, pricingError: undefined } : i
+          i.id === itemId
+            ? {
+                ...i, slicerOutput, pricing, pricingError: undefined,
+                pricedConfigKey: options?.provisional ? undefined : pricingConfigKey(i.config),
+              }
+            : i
         ),
         updatedAt: new Date(),
       };
@@ -430,14 +463,14 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
       get().recalculateTotals();
     },
 
-    updateItemPricing: (itemId, pricing) => {
+    updateItemPricing: (itemId, pricing, pricedConfigKey) => {
       const { currentInternalQuote } = get();
       if (!currentInternalQuote) return;
 
       const updatedQuote = {
         ...currentInternalQuote,
         items: currentInternalQuote.items.map((i) =>
-          i.id === itemId ? { ...i, pricing } : i
+          i.id === itemId ? { ...i, pricing, ...(pricedConfigKey ? { pricedConfigKey } : {}) } : i
         ),
         updatedAt: new Date(),
       };
