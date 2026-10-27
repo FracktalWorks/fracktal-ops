@@ -584,7 +584,6 @@ export function InlinePartCard({
         file: rawFile, autoOrient: true, materialKey: selectedMaterial?.slicerMaterialKey ?? selectedMaterial?.name,
         rotationXDeg: appliedOrientation?.[0], rotationYDeg: appliedOrientation?.[1], rotationZDeg: appliedOrientation?.[2],
         processFamily: selectedProcessId || 'fdm',
-        viaBackend: true,
       });
       if (report.auto_orient) {
         const best = report.auto_orient.best_orientation;

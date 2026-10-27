@@ -1,20 +1,16 @@
 /**
- * Client for the standalone, public DFM Checker service (apps/dfm) — talks
- * to it directly for the raw report shape (score/checks/cavity/build_volume),
- * unlike lib/api.ts's analyzeDFM() which goes through apps/backend and gets
- * back the legacy-adapted shape instead. Deliberately separate from lib/api.ts
- * — this feature is isolated from the authenticated app on purpose (see
- * docs/TEAM-TASKS.md Workstream F), so it gets its own small client instead
- * of sharing the auth-interceptor-wired one.
+ * DFM report in the engine's raw shape (score/checks/cavity/build_volume),
+ * for the public /dfm-check tool and the customer part card. Separate from
+ * lib/api.ts's analyzeDFM(), which returns the legacy-adapted shape, and from
+ * its auth-interceptor-wired client: the public tool works without a login.
+ *
+ * Always through apps/backend (/api/dfm/analyze?raw=true), never the dfm
+ * service directly: the service is being made private (#456), so only the
+ * backend's service account can call it. The backend's DFM cache also lets
+ * /pricing/calculate reuse this exact report (#340).
  */
 import axios from 'axios';
 
-const DFM_BASE_URL = import.meta.env.VITE_DFM_API || '/dfm-api';
-
-const dfmClient = axios.create({ baseURL: DFM_BASE_URL });
-// The quote flow goes through apps/backend instead (viaBackend): its DFM cache
-// lets /pricing/calculate reuse this exact report rather than running the
-// engine a second time (#340). The public /dfm-check tool stays direct.
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
 export type Verdict = 'pass' | 'warn' | 'fail';
@@ -200,9 +196,6 @@ export interface AnalyzeParams {
   /** e.g. 'fdm', 'sla', 'sls', 'mjf' — routes to the correct per-process
    * DFM checks. Defaults to 'fdm' if omitted (backward-compatible). */
   processFamily?: string;
-  /** Route through apps/backend (/api/dfm/analyze, raw report) so the
-   * following /pricing/calculate reuses this run instead of repeating it. */
-  viaBackend?: boolean;
 }
 
 export const analyzeDfm = async (params: AnalyzeParams): Promise<DFMReport> => {
@@ -231,11 +224,7 @@ export const analyzeDfm = async (params: AnalyzeParams): Promise<DFMReport> => {
     headers: { 'Content-Type': 'multipart/form-data' },
     timeout: 120_000, // generous margin for large/complex meshes up to the 50MB cap
   };
-  if (params.viaBackend) {
-    formData.append('raw', 'true');
-    const response = await axios.post<DFMReport>(`${BACKEND_URL}/api/dfm/analyze`, formData, config);
-    return response.data;
-  }
-  const response = await dfmClient.post<DFMReport>('/analyze', formData, config);
+  formData.append('raw', 'true');
+  const response = await axios.post<DFMReport>(`${BACKEND_URL}/api/dfm/analyze`, formData, config);
   return response.data;
 };
