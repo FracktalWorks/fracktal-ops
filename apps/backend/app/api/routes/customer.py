@@ -1101,6 +1101,7 @@ async def list_orders(
                 })
                 ownership_conditions.append({
                     "userId": None,
+                    "createdAt": claim_window,
                     "contactEmail": {"equals": caller_email, "mode": "insensitive"},
                 })
             where["OR"] = ownership_conditions
@@ -1768,7 +1769,9 @@ async def _email_production_handoff(order: typing.Any, current_user: dict) -> bo
     if cust_phone:
         lines.append(f"Phone: {cust_phone}")
     lines.append(f"Delivery: {order.deliveryMethod}, {order.estimatedDays} day(s)")
-    if cust_address and order.deliveryMethod == "courier":
+    # Orders store standard/express/pickup ("courier" is only the checkout
+    # form's word for delivery), so this never matched.
+    if cust_address and order.deliveryMethod != "pickup":
         lines.append(f"Delivery Address: {cust_address}")
     lines.append(payment_status_line)
     lines.append("")

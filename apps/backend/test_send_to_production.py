@@ -215,6 +215,18 @@ class TheEmailCopy(unittest.IsolatedAsyncioTestCase):
         self.assertIn(good_url, h.email_body)
         self.assertNotIn("8a5c-legacy.stl", h.email_body)
 
+    async def test_a_delivery_order_gives_the_factory_the_address(self):
+        # Orders store standard/express/pickup; the line checked for "courier".
+        order = make_order(status="paid")
+        order.deliveryMethod = "standard"
+        order.billingName, order.contactEmail = "Pavan", "p@example.com"
+        order.deliveryLine1, order.deliveryCity, order.deliveryPincode = "Peenya Phase 3", "Bengaluru", "560057"
+        for field in ("billingCompany", "contactPhone", "deliveryLine2", "deliveryState", "deliveryCountry"):
+            setattr(order, field, None)
+        h = Handoff(order)
+        await h.send()
+        self.assertIn("Delivery Address: Peenya Phase 3", h.email_body)
+
     async def test_unpaid_manual_method_flags_it_explicitly_in_the_body(self):
         h = Handoff(make_order(status="pending_payment", payment_method="bank_transfer"))
         await h.send()
