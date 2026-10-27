@@ -43,7 +43,11 @@ tests. Never prefix `uv run` with `rtk`.
 
 1. **Every push to `main` deploys to production** (`.github/workflows/deploy.yml`:
    staging, then prod, including `prisma migrate deploy`). Branch, open a PR,
-   never push or merge to `main` yourself.
+   never push to `main`. An agent may merge a PR only when all of these hold:
+   it has been reviewed against the issue it fixes, every CI check passes, it
+   merges cleanly, and it touches none of `prisma/migrations/`,
+   `.github/workflows/`, `.claude/`, `scripts/{ops,ci,gcs}/` or `apps/dfm`
+   (those PRs are merged by a human). Use `gh pr merge <n> --merge`.
 2. **Never run anything against a real database.** If `apps/backend/.env`
    exists, check `DATABASE_URL` first; one has pointed at production before.
    Seed scripts, `prisma migrate deploy|dev|reset|resolve` and `prisma db push`
@@ -61,9 +65,10 @@ tests. Never prefix `uv run` with `rtk`.
    `uv run python export_openapi.py` in backend, then
    `npm run generate:api-types` in frontend).
 8. **Human-only**, enforced for agents by `.claude/plan-guard.config.json`:
-   `gcloud` mutations, `wrangler` deploys, `cloud-sql-proxy`, `gh pr merge` /
+   `gcloud` mutations, `wrangler` deploys, `cloud-sql-proxy`,
    `gh workflow run`, `scripts/{ops,ci,gcs}/*`, `prod-db-studio`, `.env` files,
-   `prisma/migrations/`, `.github/workflows/`.
+   `prisma/migrations/`, `.github/workflows/`. Merging is rule 1's: the gate
+   allows it, the conditions there are the agent's to keep.
 
 ## Code intelligence
 
