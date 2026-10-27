@@ -331,7 +331,11 @@ describe('Mixed project page: part lines and one Continue (#343)', () => {
       render(<CustomerHomePage />);
 
       fireEvent.click(screen.getByRole('button', { name: /^submit for review$/i }));
-      expect(await screen.findByText(/All 3 parts are checked by hand/)).toBeInTheDocument();
+      // A priced part keeps its price; only the flagged ones get an engineer's price.
+      const summary = await screen.findByTestId('review-summary');
+      expect(summary).toHaveTextContent(/1 part priced .*that price stays/);
+      expect(summary).toHaveTextContent("2 parts need an engineer's price");
+      expect(screen.queryByText(/All 3 parts are checked by hand/)).not.toBeInTheDocument();
       expect(screen.getByText(/You pay only after you accept the quote/)).toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: /^confirm$/i }));
 
