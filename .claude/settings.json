@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "agentic-harness-gate --host claude pre",
+            "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/hooks/harness-gate.sh\" pre",
             "timeout": 15
           }
         ]
@@ -39,7 +39,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "agentic-harness-gate --host claude stop",
+            "command": "bash \"${CLAUDE_PROJECT_DIR}/.claude/hooks/harness-gate.sh\" stop",
             "timeout": 120
           }
         ]

@@ -1,9 +1,11 @@
-name: Harness review (report-only)
+name: Harness review
 
 # agentic-harness review of a PR against main: security findings in added
 # lines (builtin rules + gitleaks), complexity increases and a risk level.
-# REPORT-ONLY: it never fails the PR. Once the findings look right on this
-# codebase, add `--fail-on high` and drop continue-on-error.
+# FAILS on a high-severity security finding (a committed secret, SQL built
+# from strings, ...). The risk level is a report only: `--fail-on high` was
+# not used because size, files touched and complexity alone reach "high", so
+# a large, clean PR (#453) would have failed with no finding at all.
 
 on:
   pull_request:
@@ -14,7 +16,6 @@ permissions:
 jobs:
   review:
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,4 +38,15 @@ jobs:
       - name: Review vs origin/main
         run: |
           agentic-harness-review --base origin/main | tee review.txt
-          { echo '### Harness review (report-only)'; echo '```'; cat review.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '### Harness review'; echo '```'; cat review.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fail on high-severity security findings
+        run: |
+          agentic-harness-review --base origin/main --json > review.json
+          high=$(jq '[.findings[]? | select(.severity == "high")] | length' review.json)
+          if [ "$high" -gt 0 ]; then
+            echo "::error::$high high-severity security finding(s) in this change:"
+            jq -r '.findings[] | select(.severity == "high") | "  \(.path):\(.line)  \(.rule): \(.message)"' review.json
+            exit 1
+          fi
+          echo "No high-severity security findings."
