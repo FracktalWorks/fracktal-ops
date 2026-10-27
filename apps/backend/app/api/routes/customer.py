@@ -30,6 +30,7 @@ from fastapi import APIRouter, HTTPException, status, Depends
 from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price
 from app.services.workflow_service import allowed_next_order_statuses
 from app.services.production_gate import has_succeeded_payment, production_block_reason
+from app.services.email_claims import email_claim_window
 from app.services.workflow_service import validate_order_transition
 from prisma import Json
 from prisma.enums import OrderStatus
@@ -866,15 +867,20 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
         if caller_id:
             ownership_conditions.append({"project": {"is": {"userId": str(caller_id)}}})
             ownership_conditions.append({"order": {"is": {"userId": str(caller_id)}}})
-        if caller_email:
+        # By email only for quotes made since the account (email_claims.py).
+        claim_window = email_claim_window(current_user)
+        if caller_email and claim_window:
             ownership_conditions.append({
-                "customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}}
+                "createdAt": claim_window,
+                "customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}},
             })
             ownership_conditions.append({
-                "order": {"is": {"customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}}}}
+                "createdAt": claim_window,
+                "order": {"is": {"customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}}}},
             })
             ownership_conditions.append({
-                "project": {"is": {"customerEmail": {"equals": caller_email, "mode": "insensitive"}}}
+                "createdAt": claim_window,
+                "project": {"is": {"customerEmail": {"equals": caller_email, "mode": "insensitive"}}},
             })
         if not ownership_conditions:
             return {"quotes": []}
@@ -1051,9 +1057,13 @@ async def list_orders(
         elif current_user:
             caller_email = (current_user.get("email") or "").strip().lower()
             ownership_conditions: typing.List[typing.Any] = [{"userId": current_user["id"]}]
-            if caller_email:
+            # A guest order by email only if placed since the account existed:
+            # a new account with someone else's address saw all their orders.
+            claim_window = email_claim_window(current_user)
+            if caller_email and claim_window:
                 ownership_conditions.append({
                     "userId": None,
+                    "createdAt": claim_window,
                     "customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}},
                 })
             where["OR"] = ownership_conditions
@@ -1249,6 +1259,15 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
             is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
             if not is_staff and (not current_user or current_user.get("id") != order.userId):
                 raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to modify this order.")
+        # Only while the customer is still at checkout (its one caller). Any
+        # stage was allowed: a part could be taken off a paid order, lowering
+        # its total below what was paid and dropping it from the factory's
+        # list (2026-10-26 audit).
+        if order.status != "model_confirmed":
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"Order {order.orderNumber} has been placed; parts can no longer be removed from it.",
+            )
 
         # Optional: Prevent modifying completed/shipped orders
         # For now, allow modifying if it's placed/confirmed/configuring
@@ -1271,9 +1290,9 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
             where={"orderId": order_id}
         )
         
-        new_subtotal = sum(item.totalPrice for item in remaining_items)
-        new_tax = new_subtotal * DEFAULT_GST_RATE
-        new_total = new_subtotal + order.deliveryCost + new_tax
+        new_subtotal = round(sum(item.totalPrice for item in remaining_items), 2)
+        new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
+        new_total = round(new_subtotal + order.deliveryCost + new_tax, 2)
 
         # Update order with new totals — including the integer-paise
         # counterparts, same formula create_order_from_quote_lines/

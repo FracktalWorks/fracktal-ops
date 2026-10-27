@@ -14,6 +14,7 @@ only this file; every caller goes through send_email().
 
 import logging
 import os
+import re
 import smtplib
 from email.message import EmailMessage
 from email.utils import formataddr
@@ -55,6 +56,9 @@ def send_email(
         # One line: Cloud Logging makes every stderr line its own entry, so a
         # multi-line body arrived as separate Subtotal/Tax/Total entries.
         one_line_body = " | ".join(line.strip() for line in body.splitlines() if line.strip())
+        # A logged link must not work: a resume link's token reopened the
+        # customer's project for 7 days to anyone who could read the logs.
+        one_line_body = re.sub(r"(token=)[^\s|&]+", r"\1<redacted>", one_line_body)
         logger.warning(
             "SMTP_HOST not configured — logging email instead of sending. "
             f"To: {to} | Subject: {subject} | {one_line_body} "
