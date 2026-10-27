@@ -432,7 +432,9 @@ export default function OrderPage() {
                     {((order as any).billingCompany || order.customer?.company) && (
                       <p className="text-muted-foreground">{(order as any).billingCompany || order.customer?.company}</p>
                     )}
-                    {order.deliveryMethod === 'courier' && ((order as any).deliveryLine1 || order.customer?.address) && (
+                    {/* Orders store standard/express/pickup; 'courier' is only the checkout
+                        form's word for delivery, so the address never showed. */}
+                    {order.deliveryMethod !== 'pickup' && ((order as any).deliveryLine1 || order.customer?.address) && (
                       <>
                         <p className="text-muted-foreground">
                           {(order as any).deliveryLine1 || order.customer?.address}

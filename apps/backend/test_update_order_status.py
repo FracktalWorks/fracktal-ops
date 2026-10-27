@@ -128,3 +128,24 @@ class TestShippingNeedsTracking(unittest.IsolatedAsyncioTestCase):
         db_order.update = AsyncMock(return_value=self._order(delivery="pickup"))
         await update_order_status(order_id="ord_1", body=OrderStatusUpdate(status="shipped"))
         db_order.update.assert_awaited_once()
+
+
+class TestStatusEmailUsesTheOrderCopy(unittest.IsolatedAsyncioTestCase):
+    """#448: the status email goes to the contact saved on the order, not
+    whatever the customer profile says today (2026-10-27 review of #453)."""
+
+    @patch("app.api.routes.customer.db.order")
+    @patch("app.services.email.send_email_async", new_callable=AsyncMock)
+    @patch("app.services.email_identity.support_identity", new_callable=AsyncMock)
+    async def test_status_email_greets_the_name_on_the_order(self, identity, send, db_order):
+        identity.return_value = ("s@example.com", "Support", "s@example.com")
+        existing = DummyOrder(id="o1", status="placed", orderNumber="ORD-9",
+                              customer=DummyCustomer(email="asha@example.com", name="Renamed Later"))
+        updated = DummyOrder(id="o1", status="confirmed", orderNumber="ORD-9", customer=existing.customer)
+        updated.billingName, updated.contactEmail = "Asha Rao", "asha@example.com"
+        db_order.find_unique = AsyncMock(return_value=existing)
+        db_order.update = AsyncMock(return_value=updated)
+        await update_order_status(order_id="o1", body=OrderStatusUpdate(status="confirmed"))
+        kw = send.call_args.kwargs
+        self.assertEqual(kw["to"], "asha@example.com")
+        self.assertIn("Hi Asha Rao,", kw["body"])

@@ -1513,7 +1513,9 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
                 detail=f"Order '{order_id}' not found.",
             )
 
-        if order.customer and order.customer.email:
+        # The order's own contact copy (#448), not today's profile.
+        identity = resolve_order_customer_identity(order)
+        if identity["email"]:
             try:
                 import os as _os
                 from app.services.email import send_email_async
@@ -1524,10 +1526,10 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
                 display_status = body.status.replace("_", " ").title()
                 
                 await send_email_async(
-                    to=order.customer.email,
+                    to=identity["email"],
                     subject=f"Order Update — {order.orderNumber} is now {display_status}",
                     body=(
-                        f"Hi {order.customer.name or 'there'},\n\n"
+                        f"Hi {identity['name'] or 'there'},\n\n"
                         f"The status of your order {order.orderNumber} has been updated to: {display_status}.\n\n"
                         f"Track your order here: {frontend_url}/order/{order.id}\n\n"
                         "— Fracktal Works"
