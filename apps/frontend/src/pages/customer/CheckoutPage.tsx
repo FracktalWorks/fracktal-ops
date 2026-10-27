@@ -840,7 +840,7 @@ export default function CheckoutPage() {
           </div>
           <p className="max-w-xl text-sm text-muted-foreground sm:ml-[56px]">
             {reviewBeforePayment
-              ? 'Every part is checked by hand and you get one quote in My Quotes, usually within 1 business day. You pay only after you accept it.'
+              ? 'Our team checks the whole order (parts already priced keep their price) and sends one quote to My Quotes, usually within 1 business day. You pay only after you accept it.'
               : 'Review your cart, choose delivery, and enter contact details in one clean step.'}
           </p>
         </div>

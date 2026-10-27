@@ -2097,11 +2097,28 @@ export default function CustomerHomePage() {
                             <div className="space-y-2 text-sm">
                               {reviewBeforePayment ? (
                                 <>
+                                  {/* Every order is reviewed before payment, but a part
+                                      already priced keeps its price: "All 2 parts are
+                                      checked by hand" read as if it would be re-priced. */}
+                                  <ul className="space-y-1" data-testid="review-summary">
+                                    {selectedReady.length > 0 && (
+                                      <li>
+                                        <span className="font-semibold text-foreground">
+                                          {selectedReady.length} part{plural(selectedReady.length)} priced
+                                        </span>{' '}
+                                        ({formatInr(selectedReadyTotal)}){selectedReview.length > 0 ? '; that price stays.' : '.'}
+                                      </li>
+                                    )}
+                                    {selectedReview.length > 0 && (
+                                      <li>
+                                        <span className="font-semibold text-foreground">
+                                          {selectedReview.length} part{plural(selectedReview.length)} need{selectedReview.length === 1 ? 's' : ''} an engineer's price.
+                                        </span>
+                                      </li>
+                                    )}
+                                  </ul>
                                   <p>
-                                    <span className="font-semibold text-foreground">
-                                      All {selectedReady.length + selectedReview.length} part{plural(selectedReady.length + selectedReview.length)} {selectedReady.length + selectedReview.length === 1 ? 'is' : 'are'} checked by hand
-                                    </span>{' '}
-                                    and you get one quote in My Quotes, usually within 1 business day.
+                                    Our team checks the whole order and sends one quote to My Quotes, usually within 1 business day.
                                   </p>
                                   <p>You pay only after you accept the quote. Next: your contact and delivery details.</p>
                                 </>
