@@ -317,6 +317,7 @@ async def create_order_from_quote_lines(
     for_review: bool = False,
     review_items: typing.Optional[typing.List[dict]] = None,
     customer_notes: typing.Optional[typing.Dict[str, str]] = None,
+    customer_snapshot: typing.Optional[dict] = None,
 ) -> dict:
     """
     Validates each QuoteLineItem (not expired, not already consumed by an
@@ -553,16 +554,20 @@ async def create_order_from_quote_lines(
             new_subtotal = bumped.subtotal
             new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
             new_total = round(new_subtotal + new_tax + (existing_order.deliveryCost or 0), 2)
+            update_fields: typing.Dict[str, typing.Any] = {
+                "subtotalPaise": to_paise(new_subtotal),
+                "taxAmount": new_tax,
+                "taxAmountPaise": to_paise(new_tax),
+                "totalAmount": new_total,
+                "totalAmountPaise": to_paise(new_total),
+                **({"reviewBeforePayment": True} if for_review else {}),
+            }
+            if customer_snapshot:
+                if getattr(existing_order, "billingName", None) is None and getattr(existing_order, "contactEmail", None) is None:
+                    update_fields.update(customer_snapshot)
             order = await transaction.order.update(
                 where={"id": existing_order.id},
-                data=typing.cast(typing.Any, {
-                    "subtotalPaise": to_paise(new_subtotal),
-                    "taxAmount": new_tax,
-                    "taxAmountPaise": to_paise(new_tax),
-                    "totalAmount": new_total,
-                    "totalAmountPaise": to_paise(new_total),
-                    **({"reviewBeforePayment": True} if for_review else {}),
-                }),
+                data=typing.cast(typing.Any, update_fields),
             )
         subtotal, tax_amount, total_amount = new_subtotal, new_tax, new_total
     else:
@@ -590,8 +595,10 @@ async def create_order_from_quote_lines(
             proj = await db.project.find_unique(where={"id": project_id})
             if proj:
                 order_data["projectId"] = project_id
+        resolved_customer = None
         if customer_id:
             order_data["customerId"] = customer_id
+            resolved_customer = await db.customer.find_unique(where={"id": customer_id})
         if user_id:
             user_exists = await db.user.find_unique(where={"id": user_id})
             if user_exists:
@@ -603,9 +610,18 @@ async def create_order_from_quote_lines(
                 # customer_id (checkout always knows its own upserted
                 # Customer row directly and that must win).
                 if not customer_id:
-                    customer = await db.customer.find_first(where={"email": user_exists.email})
-                    if customer:
-                        order_data["customerId"] = customer.id
+                    from app.services.customer_snapshot import normalize_customer_email
+                    resolved_customer = await db.customer.find_first(
+                        where={"email": {"equals": normalize_customer_email(user_exists.email), "mode": "insensitive"}}
+                    )
+                    if resolved_customer:
+                        order_data["customerId"] = resolved_customer.id
+
+        from app.services.customer_snapshot import build_order_customer_snapshot
+        if customer_snapshot:
+            order_data.update(customer_snapshot)
+        elif resolved_customer:
+            order_data.update(build_order_customer_snapshot(customer_input=resolved_customer))
 
         order = await db.order.create(data=order_data)
     if not order:

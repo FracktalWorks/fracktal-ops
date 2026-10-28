@@ -349,6 +349,11 @@ model User {
 // user has Customer-linked history, or (b) explicitly migrate/re-stamp
 // historical Customer records to the new email as part of the same
 // transaction.
+// Case-insensitive email uniqueness: PostgreSQL's exact unique constraint on
+// email is case-sensitive, so application code normalizes all emails via
+// normalize_customer_email() (strip().lower()), and a PostgreSQL expression index
+// "customers_email_lower_idx" ON "customers" (LOWER("email")) is enforced at the
+// database level (see migration 20261026140000_order_customer_snapshots_and_email_index).
 model Customer {
   id             String          @id @default(uuid()) @db.Uuid
   name           String
@@ -459,6 +464,19 @@ model Order {
   // Submitted for engineer review: staff quote it, the customer pays, then production.
   reviewBeforePayment Boolean   @default(false)
   payments          Payment[]
+
+  // Immutable customer and delivery snapshot captured at checkout (Issue #448).
+  billingName      String?
+  billingCompany   String?
+  contactEmail     String?
+  contactPhone     String?
+
+  deliveryLine1    String?
+  deliveryLine2    String?
+  deliveryCity     String?
+  deliveryState    String?
+  deliveryPincode  String?
+  deliveryCountry  String?
 
   // No @@index existed anywhere in this schema before 2026-08-24 — fine at
   // today's data volume, becomes real as tables grow. These three are the

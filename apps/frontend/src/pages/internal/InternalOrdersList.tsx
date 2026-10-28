@@ -30,6 +30,9 @@ interface Order {
     company?: string;
     phone?: string;
   } | null;
+  billingName?: string | null;
+  billingCompany?: string | null;
+  contactEmail?: string | null;
   items: OrderItem[];
 }
 
@@ -102,8 +105,8 @@ export default function InternalOrdersList() {
       header: 'Customer',
       render: (order) => (
         <>
-          <p className="text-sm font-medium text-foreground">{order.customer?.name || '—'}</p>
-          <p className="text-xs text-muted-foreground">{order.customer?.company || order.customer?.email || ''}</p>
+          <p className="text-sm font-medium text-foreground">{order.billingName || order.customer?.name || '—'}</p>
+          <p className="text-xs text-muted-foreground">{order.billingCompany || order.customer?.company || order.contactEmail || order.customer?.email || ''}</p>
         </>
       ),
     },
@@ -232,7 +235,7 @@ export default function InternalOrdersList() {
                 : `No ${STATUS_LABELS[statusFilter] || statusFilter} orders`
           }
           searchPlaceholder="Search orders..."
-          searchKeys={(o) => [o.orderNumber, o.customer?.name, o.customer?.company, o.status]}
+          searchKeys={(o) => [o.orderNumber, o.billingName, o.customer?.name, o.billingCompany, o.customer?.company, o.contactEmail, o.customer?.email, o.status]}
         />
       )}
     </div>

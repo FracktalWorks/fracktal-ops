@@ -25,6 +25,7 @@ interface Order {
   totalAmount: number;
   placedAt: string;
   customer: { name: string; company?: string } | null;
+  billingName?: string | null;
   items: OrderItem[];
 }
 
@@ -245,7 +246,7 @@ export default function InternalDashboard() {
                           </span>
                         </div>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                          {order.customer?.name || 'Unknown customer'} • {order.items?.length ?? 0} items
+                          {order.billingName || order.customer?.name || 'Unknown customer'} • {order.items?.length ?? 0} items
                         </p>
                       </div>
                       <p className="font-mono font-semibold text-foreground">₹{order.totalAmount.toLocaleString()}</p>

@@ -43,10 +43,12 @@ class EmailClaims(unittest.IsolatedAsyncioTestCase):
             "customer": {"connect": {"id": self.customer.id}}, "order": {"connect": {"id": self.order.id}},
         }))
         self.users: list = []
+        self.extra_orders: list = []
 
     async def asyncTearDown(self):
         await db.quotelineitem.delete_many(where={"customerId": self.customer.id})
         await db.order.delete_many(where={"customerId": self.customer.id})
+        await db.order.delete_many(where={"id": {"in": self.extra_orders}})
         await db.customer.delete(where={"id": self.customer.id})
         for u in self.users:
             await db.user.delete(where={"id": u.id})
@@ -79,6 +81,19 @@ class EmailClaims(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([o["id"] for o in orders], [])
         self.assertNotIn(self.quote.id, [q.get("id") for q in quotes])
         self.assertEqual(r.status_code, 403, r.text)
+
+    async def test_nor_a_guest_order_matched_only_by_its_contact_email(self):
+        # #448's order snapshot (contactEmail) is a second way to match by email.
+        snap = await db.order.create(data=cast(Any, {
+            "orderNumber": f"FW-EC-{uuid.uuid4().hex[:8]}", "status": "placed", "deliveryMethod": "standard",
+            "deliveryCost": 40.0, "estimatedDays": 7, "paymentMethod": "pay_later",
+            "subtotal": 100.0, "taxAmount": 18.0, "totalAmount": 158.0, "contactEmail": self.email,
+        }))
+        self.extra_orders.append(snap.id)
+        h = await self._account()
+        async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as c:
+            orders = (await c.get("/api/customers/orders/all", headers=h)).json()["orders"]
+        self.assertNotIn(snap.id, [o["id"] for o in orders])
 
     async def test_an_account_still_finds_an_order_placed_without_logging_in(self):
         # The account existed first; its owner checked out as a guest later.

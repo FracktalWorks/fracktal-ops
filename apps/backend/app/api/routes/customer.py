@@ -21,12 +21,16 @@ Additional CRUD:
 import logging
 import uuid
 import typing
+import inspect
 from app.services.checkout_mode import review_before_payment
 from app.services.file_links import StoredFileUrl
 from app.services.project_lifecycle import settle_project_after_order
 from app.services.project_names import project_display_name
 from typing import List, Optional
+from pydantic import BaseModel, EmailStr, Field
 from fastapi import APIRouter, HTTPException, status, Depends
+from app.api.core.db import db
+from app.api.routes.auth import get_current_user_optional, require_role, get_current_user
 from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price
 from app.services.workflow_service import allowed_next_order_statuses
 from app.services.production_gate import has_succeeded_payment, production_block_reason
@@ -38,10 +42,12 @@ from app.services.order_drafts import has_parts, prices_expired_at
 from app.services.review_stage import review_stage
 from app.services.dfm_findings import summarize as summarize_dfm
 from app.services.file_names import resolve_file_names
-from pydantic import BaseModel, EmailStr, Field
-from app.api.core.db import db
-from app.api.routes.auth import require_role, get_current_user_optional, get_current_user
 from app.api.core.errors import server_error
+from app.services.customer_snapshot import (
+    normalize_customer_email,
+    build_order_customer_snapshot,
+    resolve_order_customer_identity,
+)
 
 router = APIRouter()
 
@@ -312,40 +318,79 @@ async def place_order(
                 if current_user.get("role") == "customer" and existing_order.userId != current_user.get("id"):
                     raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to checkout this order.")
 
-        # ── 2. Upsert Customer ────────────────────────────────────────────────
-        existing_customer = await db.customer.find_unique(
-            where={"email": body.customer.email}
-        )
+        # ── 2. Safe Customer & Snapshot Handling (Issue #448) ─────────────────
+        normalized_email = normalize_customer_email(body.customer.email)
+
+        # Authenticated checkout protection: a logged-in customer may not submit
+        # a different email address to alter or claim another customer's profile.
+        is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
+        if current_user and not is_staff:
+            caller_email = normalize_customer_email(current_user.get("email") or "")
+            if caller_email and normalized_email != caller_email:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Logged-in users cannot check out under a different email address.",
+                )
+
+        existing_customer = None
+        if hasattr(db, "customer"):
+            find_res = None
+            if hasattr(db.customer, "find_first"):
+                res = db.customer.find_first(
+                    where={"email": {"equals": normalized_email, "mode": "insensitive"}}
+                )
+                if inspect.isawaitable(res):
+                    find_res = await res
+            if find_res is None and hasattr(db.customer, "find_unique"):
+                res_uniq = db.customer.find_unique(where={"email": normalized_email})
+                if inspect.isawaitable(res_uniq):
+                    find_res = await res_uniq
+            existing_customer = find_res
 
         if existing_customer:
-            customer = await db.customer.update(
-                where={"email": body.customer.email},
-                data={
-                    "name":    body.customer.fullName,
-                    "phone":   body.customer.phone,
-                    "company": body.customer.company,
-                    "address":  body.delivery.address.line1  if body.delivery.address else None,
-                    "city":     body.delivery.address.city   if body.delivery.address else None,
-                    "state":    body.delivery.address.state  if body.delivery.address else None,
-                    "pincode":  body.delivery.address.postalCode if body.delivery.address else None,
-                },
-            )
+            customer = existing_customer
+            if current_user:
+                # An authenticated user is checking out under their own email;
+                # they are authorized to update their own Customer profile.
+                customer = await db.customer.update(
+                    where={"id": existing_customer.id},
+                    data={
+                        "name":    body.customer.fullName.strip() if body.customer.fullName else existing_customer.name,
+                        "phone":   body.customer.phone.strip() if body.customer.phone else existing_customer.phone,
+                        "company": body.customer.company.strip() if body.customer.company else existing_customer.company,
+                        "address":  body.delivery.address.line1.strip() if body.delivery.address and body.delivery.address.line1 else existing_customer.address,
+                        "city":     body.delivery.address.city.strip() if body.delivery.address and body.delivery.address.city else existing_customer.city,
+                        "state":    body.delivery.address.state.strip() if body.delivery.address and body.delivery.address.state else existing_customer.state,
+                        "pincode":  body.delivery.address.postalCode.strip() if body.delivery.address and body.delivery.address.postalCode else existing_customer.pincode,
+                    },
+                )
+            else:
+                # Unauthenticated guest checkout: DO NOT overwrite existing Customer profile!
+                # The guest-submitted details will be stored exclusively on the immutable Order snapshot.
+                pass
         else:
             customer = await db.customer.create(
                 data=typing.cast(typing.Any, {
-                    "name":    body.customer.fullName,
-                    "email":   body.customer.email,
-                    "phone":   body.customer.phone,
-                    "company": body.customer.company,
-                    "address":  body.delivery.address.line1  if body.delivery.address else None,
-                    "city":     body.delivery.address.city   if body.delivery.address else None,
-                    "state":    body.delivery.address.state  if body.delivery.address else None,
-                    "pincode":  body.delivery.address.postalCode if body.delivery.address else None,
+                    "name":    body.customer.fullName.strip() if body.customer.fullName else "",
+                    "email":   normalized_email,
+                    "phone":   body.customer.phone.strip() if body.customer.phone else None,
+                    "company": body.customer.company.strip() if body.customer.company else None,
+                    "address":  body.delivery.address.line1.strip() if body.delivery.address and body.delivery.address.line1 else None,
+                    "city":     body.delivery.address.city.strip() if body.delivery.address and body.delivery.address.city else None,
+                    "state":    body.delivery.address.state.strip() if body.delivery.address and body.delivery.address.state else None,
+                    "pincode":  body.delivery.address.postalCode.strip() if body.delivery.address and body.delivery.address.postalCode else None,
                 })
             )
 
         if not customer:
             raise HTTPException(status_code=500, detail="Failed to create or update customer")
+
+        # Build immutable customer and delivery snapshot for the order
+        order_snapshot = build_order_customer_snapshot(
+            customer_input=body.customer,
+            delivery_input=body.delivery,
+            normalized_email=normalized_email,
+        )
 
         # ── 3. Map enums / shared delivery figures ──────────────────────────────
         # Real, weight-based delivery cost (money.py's compute_shipping_price,
@@ -462,6 +507,7 @@ async def place_order(
                 # The customer's order notes go to notes; trackingNumber is the
                 # shipment's (2026-10-16 DB review: notes were written there).
                 "notes": body.notes[:500] if body.notes else None,
+                **order_snapshot,
             }
             if body.projectName:
                 update_data["projectName"] = body.projectName
@@ -566,6 +612,7 @@ async def place_order(
                 # earlier, separate confirm-order step.
                 reuse_confirmed_order_for_project=False,
                 for_review=submit_for_review,
+                customer_snapshot=order_snapshot,
             )
             order        = result["order"]
             subtotal     = result["subtotal"]
@@ -662,30 +709,22 @@ async def place_order(
         # ready to use. Best-effort: an email failure must never roll back an
         # order that already succeeded — matches the project-status-update
         # pattern immediately above.
-        if customer.email:
+        identity = resolve_order_customer_identity(order)
+        order_recipient_email = identity["email"] or customer.email
+        order_recipient_name = identity["name"] or customer.name
+        if order_recipient_email:
             try:
                 import os as _os
                 from app.services.email import send_email_async
                 from app.services.email_identity import support_identity
                 _from_addr, _from_name, _reply_to = await support_identity()
-                # This was previously the ONLY thing a guest (no account) got
-                # after checkout with no way to find their order status
-                # again -- the email had no link at all, and the promised
-                # follow-up email ("once this is reviewed...") doesn't
-                # actually exist anywhere in the codebase, so removed that
-                # false claim too. GET /api/customers/orders/{id} is
-                # deliberately unauthenticated for a guest order (see this
-                # route's own docstring, CRIT-11), so this link works
-                # without login. Found live 2026-08-19.
                 frontend_url = _os.environ.get("FRONTEND_URL", "http://localhost:5173")
                 invoice_attachment = None
                 if submit_for_review:
-                    # Nothing is priced or payable yet: no totals and no
-                    # invoice. The invoice comes with the accepted, paid quote.
                     part_count = await db.orderitem.count(where={"orderId": order.id})
                     subject = f"Received for review — {order.orderNumber}"
                     body = (
-                        f"Hi {customer.name or 'there'},\n\n"
+                        f"Hi {order_recipient_name or 'there'},\n\n"
                         f"We've received your {part_count} part{'s' if part_count != 1 else ''} "
                         f"for review (reference {order.orderNumber}).\n\n"
                         "Each part is checked by hand and you will get one quote, usually "
@@ -701,21 +740,15 @@ async def place_order(
                         order_for_invoice = order if getattr(order, "items", None) is not None else (
                             await db.order.find_unique(where={"id": order.id}, include={"items": True})
                         )
-                        invoice_pdf_bytes = generate_invoice_pdf(
-                            order_for_invoice, customer_name=customer.name, customer_email=customer.email
-                        )
+                        invoice_pdf_bytes = generate_invoice_pdf(order_for_invoice)
                         invoice_attachment = [(f"invoice-{order.orderNumber}.pdf", invoice_pdf_bytes, "pdf")]
                     except Exception as invoice_err:
-                        # Best-effort, same spirit as the email send itself below --
-                        # a PDF-generation failure must never block order confirmation
-                        # or even the plain-text email; the customer still gets the
-                        # email, just without the attachment.
                         logger.error(
                             f"Order {order.orderNumber} placed, but invoice PDF generation failed: {invoice_err}"
                         )
                     subject = f"Order confirmed — {order.orderNumber}"
                     body = (
-                        f"Hi {customer.name or 'there'},\n\n"
+                        f"Hi {order_recipient_name or 'there'},\n\n"
                         f"Your order {order.orderNumber} has been placed.\n\n"
                         f"Subtotal: Rs.{subtotal:.2f}\n"
                         f"Tax: Rs.{tax_amount:.2f}\n"
@@ -727,7 +760,7 @@ async def place_order(
                     )
 
                 await send_email_async(
-                    to=customer.email,
+                    to=order_recipient_email,
                     subject=subject,
                     body=body,
                     attachments=invoice_attachment,
@@ -1055,7 +1088,7 @@ async def list_orders(
         if is_staff:
             pass
         elif current_user:
-            caller_email = (current_user.get("email") or "").strip().lower()
+            caller_email = normalize_customer_email(current_user.get("email") or "")
             ownership_conditions: typing.List[typing.Any] = [{"userId": current_user["id"]}]
             # A guest order by email only if placed since the account existed:
             # a new account with someone else's address saw all their orders.
@@ -1065,6 +1098,11 @@ async def list_orders(
                     "userId": None,
                     "createdAt": claim_window,
                     "customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}},
+                })
+                ownership_conditions.append({
+                    "userId": None,
+                    "createdAt": claim_window,
+                    "contactEmail": {"equals": caller_email, "mode": "insensitive"},
                 })
             where["OR"] = ownership_conditions
         else:
@@ -1109,6 +1147,34 @@ async def list_orders(
         orders_dicts = []
         for o in orders:
             o_dict = o.model_dump() if hasattr(o, "model_dump") else o.dict()
+            identity = resolve_order_customer_identity(o)
+            # Ensure snapshot fields are accessible on o_dict with legacy fallback
+            for k, v in {
+                "billingName": identity["name"],
+                "billingCompany": identity["company"],
+                "contactEmail": identity["email"],
+                "contactPhone": identity["phone"],
+                "deliveryLine1": identity["line1"],
+                "deliveryLine2": identity["line2"],
+                "deliveryCity": identity["city"],
+                "deliveryState": identity["state"],
+                "deliveryPincode": identity["pincode"],
+                "deliveryCountry": identity["country"],
+            }.items():
+                if o_dict.get(k) is None and v is not None:
+                    o_dict[k] = v
+            if o_dict.get("customer") is None and (identity["name"] or identity["email"]):
+                o_dict["customer"] = {
+                    "id": getattr(o, "customerId", None) or "",
+                    "name": identity["name"] or "",
+                    "email": identity["email"] or "",
+                    "phone": identity["phone"] or "",
+                    "company": identity["company"] or "",
+                    "address": identity["line1"] or "",
+                    "city": identity["city"] or "",
+                    "state": identity["state"] or "",
+                    "pincode": identity["pincode"] or "",
+                }
             o_dict["placedAt"] = o_dict.get("createdAt")
             o_dict["projectName"] = order_display_name(o)
             o_dict["reviewStage"] = review_stage(o, lines_by_order.get(o.id, []))
@@ -1159,6 +1225,33 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
             if not is_staff and (not current_user or current_user.get("id") != order.userId):
                 raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to view this order.")
         o_dict = order.model_dump() if hasattr(order, "model_dump") else order.dict()
+        identity = resolve_order_customer_identity(order)
+        for k, v in {
+            "billingName": identity["name"],
+            "billingCompany": identity["company"],
+            "contactEmail": identity["email"],
+            "contactPhone": identity["phone"],
+            "deliveryLine1": identity["line1"],
+            "deliveryLine2": identity["line2"],
+            "deliveryCity": identity["city"],
+            "deliveryState": identity["state"],
+            "deliveryPincode": identity["pincode"],
+            "deliveryCountry": identity["country"],
+        }.items():
+            if o_dict.get(k) is None and v is not None:
+                o_dict[k] = v
+        if o_dict.get("customer") is None and (identity["name"] or identity["email"]):
+            o_dict["customer"] = {
+                "id": getattr(order, "customerId", None) or "",
+                "name": identity["name"] or "",
+                "email": identity["email"] or "",
+                "phone": identity["phone"] or "",
+                "company": identity["company"] or "",
+                "address": identity["line1"] or "",
+                "city": identity["city"] or "",
+                "state": identity["state"] or "",
+                "pincode": identity["pincode"] or "",
+            }
         o_dict["placedAt"] = o_dict.get("createdAt")
         o_dict["projectName"] = order_display_name(order)
         # Surface the CUSTOMER's original orientation (from the linked
@@ -1420,7 +1513,9 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
                 detail=f"Order '{order_id}' not found.",
             )
 
-        if order.customer and order.customer.email:
+        # The order's own contact copy (#448), not today's profile.
+        identity = resolve_order_customer_identity(order)
+        if identity["email"]:
             try:
                 import os as _os
                 from app.services.email import send_email_async
@@ -1431,10 +1526,10 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
                 display_status = body.status.replace("_", " ").title()
                 
                 await send_email_async(
-                    to=order.customer.email,
+                    to=identity["email"],
                     subject=f"Order Update — {order.orderNumber} is now {display_status}",
                     body=(
-                        f"Hi {order.customer.name or 'there'},\n\n"
+                        f"Hi {identity['name'] or 'there'},\n\n"
                         f"The status of your order {order.orderNumber} has been updated to: {display_status}.\n\n"
                         f"Track your order here: {frontend_url}/order/{order.id}\n\n"
                         "— Fracktal Works"
@@ -1647,15 +1742,18 @@ async def _email_production_handoff(order: typing.Any, current_user: dict) -> bo
     if order.status != "paid" and order.paymentMethod in ("bank_transfer", "pay_later"):
         payment_status_line += f" (manual {order.paymentMethod.replace('_', ' ')} — confirm payment separately before assuming this is settled)"
 
+    identity = resolve_order_customer_identity(order)
+    cust_name = identity["name"] or "N/A"
+    cust_email = identity["email"] or "N/A"
+    cust_phone = identity["phone"]
+    cust_company = identity["company"]
+    cust_address = identity["formatted_address"]
+
     invoice_attachment = None
     try:
         from app.services.invoice import generate_invoice_pdf
 
-        invoice_pdf_bytes = generate_invoice_pdf(
-            order,
-            customer_name=order.customer.name if order.customer else None,
-            customer_email=order.customer.email if order.customer else None,
-        )
+        invoice_pdf_bytes = generate_invoice_pdf(order)
         invoice_attachment = [(f"invoice-{order.orderNumber}.pdf", invoice_pdf_bytes, "pdf")]
     except Exception as invoice_err:
         # Best-effort, same spirit as the order-confirmation email's own
@@ -1666,12 +1764,20 @@ async def _email_production_handoff(order: typing.Any, current_user: dict) -> bo
     lines = [
         f"Order {order.orderNumber} — {len(order.items)} part(s), ready for production.",
         "",
-        f"Customer: {order.customer.name if order.customer else 'N/A'} ({order.customer.email if order.customer else 'N/A'})",
-        f"Delivery: {order.deliveryMethod}, {order.estimatedDays} day(s)",
-        payment_status_line,
-        "",
-        "Parts:",
+        f"Customer: {cust_name} ({cust_email})",
     ]
+    if cust_company:
+        lines.append(f"Company: {cust_company}")
+    if cust_phone:
+        lines.append(f"Phone: {cust_phone}")
+    lines.append(f"Delivery: {order.deliveryMethod}, {order.estimatedDays} day(s)")
+    # Orders store standard/express/pickup ("courier" is only the checkout
+    # form's word for delivery), so this never matched.
+    if cust_address and order.deliveryMethod != "pickup":
+        lines.append(f"Delivery Address: {cust_address}")
+    lines.append(payment_status_line)
+    lines.append("")
+    lines.append("Parts:")
     for item in order.items:
         # OrderItem doesn't carry the real STL file directly — it's linked
         # via quoteLineId -> QuoteLineItem.geometryHash, resolved back to
