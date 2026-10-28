@@ -1282,7 +1282,7 @@ export default function CheckoutPage() {
               </button>
 
               {!isFormValid && (
-                <p className="mt-2 text-center text-xs text-amber-500/90 font-medium">
+                <p className="mt-2 text-center text-xs text-amber-800 dark:text-amber-500/90 font-medium">
                   Please complete all required customer &amp; delivery fields to enable Place Order.
                 </p>
               )}

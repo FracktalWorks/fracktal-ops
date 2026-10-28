@@ -27,13 +27,13 @@ import { PROCESS_FAMILIES } from '@/config/processFamilies';
 
 const VERDICT_STYLES: Record<Verdict, { icon: any; color: string; bg: string }> = {
   pass: { icon: CheckCircle2, color: 'text-success', bg: 'bg-success/10' },
-  warn: { icon: AlertTriangle, color: 'text-amber-500', bg: 'bg-amber-500/10' },
+  warn: { icon: AlertTriangle, color: 'text-amber-600 dark:text-amber-400', bg: 'bg-amber-500/10' },
   fail: { icon: XCircle, color: 'text-destructive', bg: 'bg-destructive/10' },
 };
 
 function scoreColor(score: number): string {
   if (score >= 80) return 'text-success';
-  if (score >= 30) return 'text-amber-500';
+  if (score >= 30) return 'text-amber-600 dark:text-amber-400';
   return 'text-destructive';
 }
 

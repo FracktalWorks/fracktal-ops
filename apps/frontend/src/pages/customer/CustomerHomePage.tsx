@@ -1654,7 +1654,7 @@ export default function CustomerHomePage() {
                                 ordered: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20',
                                 quoted: 'text-violet-400 bg-violet-500/10 border-violet-500/20',
                                 in_review: 'text-blue-400 bg-blue-500/10 border-blue-500/20',
-                                needs_help: 'text-amber-400 bg-amber-500/10 border-amber-500/20',
+                                needs_help: 'text-amber-700 dark:text-amber-400 bg-amber-500/10 border-amber-500/20',
                               }[activeProj.status]
                             )}>
                               {
@@ -1916,11 +1916,11 @@ export default function CustomerHomePage() {
                         />
                         {showReviewReasons && reasons.length > 0 && (
                           <div className="mt-2 p-3 bg-amber-500/10 border border-amber-500/20 rounded-xl text-xs">
-                            <div className="font-semibold flex items-center gap-1.5 text-amber-400 mb-1">
+                            <div className="font-semibold flex items-center gap-1.5 text-amber-800 dark:text-amber-400 mb-1">
                               <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                               <span>Why this part needs engineering review:</span>
                             </div>
-                            <ul className="list-disc list-inside space-y-0.5 text-amber-200/90 text-[11px]">
+                            <ul className="list-disc list-inside space-y-0.5 text-amber-950 dark:text-amber-200/90 text-[11px]">
                               {reasons.map((r, idx) => (
                                 <li key={idx}>{r}</li>
                               ))}
@@ -2006,13 +2006,13 @@ export default function CustomerHomePage() {
                         <div className="space-y-4">
                           <div className="flex items-center justify-between pb-2 border-b border-border/60">
                             <div className="flex items-center gap-2.5">
-                              <div className="flex h-6 w-6 items-center justify-center rounded-full bg-amber-500/10 text-amber-500 border border-amber-500/20">
+                              <div className="flex h-6 w-6 items-center justify-center rounded-full bg-amber-500/10 text-amber-700 dark:text-amber-500 border border-amber-500/20">
                                 <AlertTriangle className="w-3.5 h-3.5" />
                               </div>
                               <h3 className="font-semibold text-foreground text-base tracking-tight">
                                 Needs manual review
                               </h3>
-                              <span className="px-2 py-0.5 text-xs font-semibold rounded-full bg-amber-500/10 text-amber-500 border border-amber-500/20">
+                              <span className="px-2 py-0.5 text-xs font-semibold rounded-full bg-amber-500/10 text-amber-700 dark:text-amber-500 border border-amber-500/20">
                                 {reviewItems.length}
                               </span>
                             </div>
@@ -2071,7 +2071,7 @@ export default function CustomerHomePage() {
                             )}
                             {selectedReady.length > 0 && selectedReview.length > 0 && <span className="mx-2">·</span>}
                             {selectedReview.length > 0 && (
-                              <span className="text-amber-500">{selectedReview.length} for engineering review</span>
+                              <span className="text-amber-700 dark:text-amber-500">{selectedReview.length} for engineering review</span>
                             )}
                           </>
                         )}

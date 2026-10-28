@@ -197,7 +197,7 @@ function ProjectCard({ project, displayName }: { project: SavedProject; displayN
     ordered: { label: 'Ordered', className: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20' },
     quoted: { label: 'Quoted', className: 'text-violet-400 bg-violet-500/10 border-violet-500/20' },
     in_review: { label: 'In Review', className: 'text-blue-400 bg-blue-500/10 border-blue-500/20' },
-    needs_help: { label: 'Needs Help', className: 'text-amber-400 bg-amber-500/10 border-amber-500/20' },
+    needs_help: { label: 'Needs Help', className: 'text-amber-700 dark:text-amber-400 bg-amber-500/10 border-amber-500/20' },
   }[project.status || 'configuring'];
 
   return (
@@ -338,7 +338,7 @@ function ProjectCard({ project, displayName }: { project: SavedProject; displayN
                 return "bg-primary/10 text-primary cursor-default border-r border-border";
               }
               if (project.status === 'needs_help') {
-                return "bg-amber-500/10 text-amber-500 dark:text-amber-400 cursor-default border-r border-border";
+                return "bg-amber-500/10 text-amber-700 dark:text-amber-400 cursor-default border-r border-border";
               }
               if (project.status === 'in_review') {
                 return "bg-blue-500/10 text-blue-500 dark:text-blue-400 cursor-default border-r border-border";
@@ -370,7 +370,7 @@ function ProjectCard({ project, displayName }: { project: SavedProject; displayN
             if (project.status === 'needs_help') {
               return (
                 <>
-                  <Clock className="h-3.5 w-3.5 text-amber-400 animate-pulse shrink-0" />
+                  <Clock className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 animate-pulse shrink-0" />
                   Awaiting Help
                 </>
               );

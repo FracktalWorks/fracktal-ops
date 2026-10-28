@@ -34,8 +34,8 @@
     --success: 142 76% 40%;
     --success-foreground: 210 40% 98%;
 
-    --warning: 47 96% 48%;
-    --warning-foreground: 210 40% 98%;
+    --warning: 38 92% 38%;
+    --warning-foreground: 0 0% 100%;
 
     --border: 0 0% 90.2%; /* Match #e6e6e6 */
     --input: 0 0% 90.2%;
@@ -135,8 +135,8 @@
     --success: 142 76% 40%;
     --success-foreground: 210 40% 98%;
 
-    --warning: 47 96% 48%;
-    --warning-foreground: 210 40% 98%;
+    --warning: 38 92% 38%;
+    --warning-foreground: 0 0% 100%;
 
     --border: 0 0% 90.2%;
     --input: 0 0% 90.2%;

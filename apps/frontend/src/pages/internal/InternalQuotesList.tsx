@@ -8,7 +8,7 @@ import { ReviewStageBadge, NEEDS_QUOTE } from '@/components/internal/ReviewStage
 import { groupQuoteLines, needsStaffQuote, quoteLineName, REVIEW_STAGES, type QuoteLine, type QuoteRow } from '@/lib/quoteRows';
 
 const STATUS_BADGE: Record<string, string> = {
-  draft: 'bg-amber-500/10 text-amber-500',
+  draft: 'bg-amber-500/10 text-amber-700 dark:text-amber-500',
   sent: 'bg-blue-500/10 text-blue-500',
   accepted: 'bg-success/10 text-success',
   rejected: 'bg-destructive/10 text-destructive',
