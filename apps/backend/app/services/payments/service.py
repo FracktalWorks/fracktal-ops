@@ -8,6 +8,7 @@ means one new class implementing PaymentProvider and one new line in
 _PROVIDERS; this file does not change.
 """
 
+import logging
 import os
 import typing
 
@@ -15,6 +16,8 @@ from fastapi import HTTPException, status
 from starlette.datastructures import Headers
 
 from app.api.core.db import db
+
+logger = logging.getLogger("uvicorn")
 
 from .base import PaymentProvider
 from .pinelabs_provider import PineLabsProvider
@@ -190,3 +193,39 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
             where={"id": payment.orderId, "status": "pending_payment"},
             data={"status": "paid"},
         )
+
+    try:
+        from app.services.notifications import (
+            EVENT_PAYMENT_FAILED,
+            EVENT_PAYMENT_SUCCEEDED,
+            publish_payment_event,
+        )
+
+        event_type = EVENT_PAYMENT_SUCCEEDED if outcome.result == "captured" else EVENT_PAYMENT_FAILED
+        order = None
+        if hasattr(db, "order") and hasattr(db.order, "find_unique"):
+            try:
+                order_res = db.order.find_unique(where={"id": payment.orderId})
+                if typing.iscoroutine(order_res) or hasattr(order_res, "__await__"):
+                    order = await order_res
+                else:
+                    order = order_res
+            except Exception:
+                order = None
+
+        payload = {
+            "paymentId": payment.id,
+            "orderId": payment.orderId,
+            "orderNumber": getattr(order, "orderNumber", None) if order else None,
+            "amount": (payment.amount or 0) / 100,
+            "gateway": provider.name,
+            "reason": getattr(outcome, "reason", None) or ("Payment captured successfully" if outcome.result == "captured" else "Payment capture failed"),
+        }
+        await publish_payment_event(
+            payment_id=payment.id,
+            event_type=event_type,
+            provider_event_id=outcome.event_id,
+            payload=payload,
+        )
+    except Exception as notif_err:
+        logger.warning(f"Failed to publish payment notification event for payment {payment.id}: {notif_err}")

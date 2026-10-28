@@ -74,6 +74,7 @@ from app.api.routes import dfm
 from app.api.routes import slicer
 from app.api.routes import payments
 from app.api.routes import rotate
+from app.api.routes import notifications
 
 logger = logging.getLogger("uvicorn")
 install_request_id_logging()
@@ -156,6 +157,8 @@ app.include_router(slicer.router,         prefix="/api/slicer",          tags=["
 app.include_router(payments.intent_router,  prefix="/api/orders",         tags=["payments"])
 app.include_router(payments.webhook_router, prefix="/api/webhooks",       tags=["payments"])
 app.include_router(support.router,          prefix="/api/support-requests", tags=["support-requests"])
+app.include_router(notifications.router,          prefix="/api/notifications",      tags=["notifications"])
+app.include_router(notifications.internal_router, prefix="/internal/notifications", tags=["internal-notifications"])
 
 def main():
     print("Hello from Backend")

@@ -1179,29 +1179,29 @@ async def send_quote_line_item(
         email_sent = False
         if recipient_email:
             try:
-                import os
-                from app.services.email import send_email_async
-                from app.services.email_identity import support_identity
-                frontend_url = os.environ.get("FRONTEND_URL", "http://localhost:5173")
-                _from_addr, _from_name, _reply_to = await support_identity()
-                await send_email_async(
-                    to=recipient_email,
-                    subject="Your Fracktal Works quote is ready",
-                    body=(
-                        f"Hi {recipient_name},\n\n"
-                        f"{'Quote for ' + recipient_company + '.' + chr(10) + chr(10) if recipient_company else ''}"
-                        f"A new quote is ready for you: Rs.{updated.calculatedPrice:.2f}"
-                        f"{' for ' + updated.material.name if updated.material else ''}.\n\n"
-                        f"View it here: {frontend_url}/quote/{updated.id}\n\n"
-                        "— Fracktal Works"
-                    ),
-                    from_address=_from_addr,
-                    from_name=_from_name,
-                    reply_to=_reply_to,
+                from app.services.notifications import (
+                    EVENT_QUOTE_SENT,
+                    process_event,
+                    publish_quote_event,
+                )
+                import asyncio
+
+                send_gen = updated.sentAt.isoformat() if getattr(updated, "sentAt", None) else "1"
+                payload = {
+                    "quoteId": updated.id,
+                    "total": updated.calculatedPrice or 0.0,
+                    "material": updated.material.name if getattr(updated, "material", None) else None,
+                }
+                await publish_quote_event(
+                    quote_id=updated.id,
+                    event_type=EVENT_QUOTE_SENT,
+                    payload=payload,
+                    send_generation=send_gen,
+                    actor_user_id=current_user.get("id") if current_user else None,
                 )
                 email_sent = True
             except Exception as e:
-                logger.error(f"Quote {item_id} sent, but notification email failed: {e}")
+                logger.error(f"Quote {item_id} sent, but durable notification failed: {e}")
         else:
             # No customer/order/project had a usable email -- the status
             # flip still succeeds (a staff member may have a real reason to
@@ -1298,38 +1298,34 @@ async def send_quote_group(
         email_sent = False
         if recipient_email:
             try:
-                import os
-                from app.services.email import send_email_async
-                from app.services.email_identity import support_identity
-                frontend_url = os.environ.get("FRONTEND_URL", "http://localhost:5173")
-                _from_addr, _from_name, _reply_to = await support_identity()
-                
-                # We link the group ID in the email so the frontend can load the whole group
-                # If they visit /quote/<group_id>, the frontend will fetch it.
-                # What the customer will actually pay: unit price x quantity,
-                # plus GST, plus shipping once for the whole quote.
+                from app.services.notifications import (
+                    EVENT_QUOTE_SENT,
+                    process_event,
+                    publish_quote_event,
+                )
+                import asyncio
+
                 group_total = (
                     sum((i.calculatedPrice or 0.0) * (i.quantity or 1) for i in updated_items)
                     + sum(i.taxAmount or 0.0 for i in updated_items)
                     + max((i.shippingPrice or 0.0 for i in updated_items), default=0.0)
                 )
-                await send_email_async(
-                    to=recipient_email,
-                    subject="Your Fracktal Works quote is ready",
-                    body=(
-                        f"Hi {recipient_name},\n\n"
-                        f"{'Quote for ' + recipient_company + '.' + chr(10) + chr(10) if recipient_company else ''}"
-                        f"A new quote is ready for you: Rs.{group_total:.2f}.\n\n"
-                        f"View it here: {frontend_url}/quote/{group_id}\n\n"
-                        "— Fracktal Works"
-                    ),
-                    from_address=_from_addr,
-                    from_name=_from_name,
-                    reply_to=_reply_to,
-                )
+                for item in updated_items:
+                    send_gen = item.sentAt.isoformat() if getattr(item, "sentAt", None) else "1"
+                    notif_event = await publish_quote_event(
+                        quote_id=item.id,
+                        event_type=EVENT_QUOTE_SENT,
+                        payload={
+                            "quoteId": item.id,
+                            "quoteGroupId": group_id,
+                            "total": group_total,
+                        },
+                        send_generation=send_gen,
+                        actor_user_id=current_user.get("id") if current_user else None,
+                    )
                 email_sent = True
             except Exception as e:
-                logger.error(f"Quote group {group_id} sent, but notification email failed: {e}")
+                logger.error(f"Quote group {group_id} sent, but durable notification failed: {e}")
                 
         return {"items": [_serialize_line_item(item) for item in updated_items], "emailSent": email_sent}
     except HTTPException:
@@ -1452,6 +1448,26 @@ async def update_quote_group_status(
             code, label, text = rejection
             await record_rejection(items, reason_code=code, label=label, text=text, actor_id=actor_id,
                                    by_customer=(user_role == "customer"), group_id=group_id)
+
+        try:
+            from app.services.notifications import (
+                EVENT_QUOTE_ACCEPTED,
+                EVENT_QUOTE_REJECTED,
+                process_event,
+                publish_quote_event,
+            )
+            import asyncio
+            ev_type = EVENT_QUOTE_ACCEPTED if target_status == "accepted" else (EVENT_QUOTE_REJECTED if target_status == "rejected" else None)
+            if ev_type:
+                for itm in items:
+                    await publish_quote_event(
+                        quote_id=itm.id,
+                        event_type=ev_type,
+                        payload={"quoteId": itm.id, "quoteGroupId": group_id, "status": target_status},
+                        actor_user_id=actor_id,
+                    )
+        except Exception as q_notif_err:
+            logger.warning(f"Failed to publish quote group {group_id} {target_status} notification: {q_notif_err}")
 
         updated = await db.quotelineitem.find_many(
             where={"quoteGroupId": group_id},
@@ -1586,6 +1602,26 @@ async def update_quote_status(
                 "material": True, "machine": True, "process": True
             }
         )
+
+        try:
+            from app.services.notifications import (
+                EVENT_QUOTE_ACCEPTED,
+                EVENT_QUOTE_REJECTED,
+                process_event,
+                publish_quote_event,
+            )
+            import asyncio
+            ev_type = EVENT_QUOTE_ACCEPTED if target_status == "accepted" else (EVENT_QUOTE_REJECTED if target_status == "rejected" else None)
+            if ev_type and updated:
+                await publish_quote_event(
+                    quote_id=updated.id,
+                    event_type=ev_type,
+                    payload={"quoteId": updated.id, "status": target_status},
+                    actor_user_id=actor_id,
+                )
+        except Exception as q_notif_err:
+            logger.warning(f"Failed to publish quote {item_id} {target_status} notification: {q_notif_err}")
+
         return _serialize_line_item(updated, for_customer=(user_role == "customer"))
     except HTTPException:
         raise

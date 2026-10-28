@@ -1,0 +1,452 @@
+"""
+dispatcher.py — Durable notification event claim, resolution, delivery, retries, and dead-letter handling.
+Issue #307: Durable Notification Workflow
+"""
+
+import json
+import logging
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+
+from prisma.errors import UniqueViolationError
+
+from app.api.core.db import db
+from app.services.notifications.channels import (
+    deliver_email,
+    deliver_in_app,
+    deliver_slack,
+)
+from app.services.notifications.constants import (
+    CHANNEL_EMAIL,
+    CHANNEL_IN_APP,
+    CHANNEL_SLACK,
+    MAX_DELIVERY_ATTEMPTS,
+    STATUS_DEAD_LETTER,
+    STATUS_DELIVERED,
+    STATUS_FAILED,
+    STATUS_LOGGED_ONLY,
+    STATUS_PENDING,
+    STATUS_PROCESSING,
+    STATUS_SENT,
+    STATUS_SKIPPED,
+)
+from app.services.notifications.preferences import resolve_channels_for_recipient
+from app.services.notifications.recipients import ResolvedRecipient, resolve_recipients
+from app.services.notifications.retry import (
+    calculate_next_attempt_at,
+    is_retryable_error,
+)
+from app.services.notifications.templates import render_notification
+
+logger = logging.getLogger("uvicorn")
+
+
+async def claim_events(batch_size: int = 10, worker_id: Optional[str] = None) -> List[Any]:
+    """
+    Safely claims pending, unprocessed events using atomic database updates.
+    Handles stale locks (older than 5 minutes).
+    """
+    worker = worker_id or f"worker-{uuid.uuid4().hex[:8]}"
+    now = datetime.now(timezone.utc)
+    stale_cutoff = now - timedelta(minutes=5)
+
+    candidates = await db.notificationevent.find_many(
+        where={
+            "processedAt": None,
+            "OR": [
+                {"lockedAt": None},
+                {"lockedAt": {"lt": stale_cutoff}},
+            ],
+        },
+        order={"createdAt": "asc"},
+        take=batch_size,
+    )
+
+    claimed = []
+    for cand in candidates:
+        updated = await db.notificationevent.update_many(
+            where={
+                "id": cand.id,
+                "processedAt": None,
+                "OR": [
+                    {"lockedAt": None},
+                    {"lockedAt": {"lt": stale_cutoff}},
+                ],
+            },
+            data={
+                "lockedAt": now,
+                "lockedBy": worker,
+                "attemptCount": cand.attemptCount + 1,
+            },
+        )
+        if updated > 0:
+            # Re-fetch claimed record
+            ev = await db.notificationevent.find_unique(where={"id": cand.id})
+            if ev:
+                claimed.append(ev)
+
+    return claimed
+
+
+async def execute_single_delivery(
+    delivery: Any,
+    rendered: Dict[str, Any],
+    payload: Dict[str, Any],
+    event_type: str,
+    recipient: ResolvedRecipient,
+) -> str:
+    """
+    Executes a single delivery attempt across its specified channel.
+    Updates the delivery status with success, failure, retry scheduling, or dead_letter.
+    """
+    channel = delivery.channel
+    now = datetime.now(timezone.utc)
+
+    # Mark as processing
+    await db.notificationdelivery.update(
+        where={"id": delivery.id},
+        data={"status": STATUS_PROCESSING, "lockedAt": now},
+    )
+
+    try:
+        status_result: str = STATUS_FAILED
+        error_or_reason: Optional[str] = None
+
+        if channel == CHANNEL_EMAIL:
+            status_result, error_or_reason = await deliver_email(
+                to_email=delivery.destination,
+                subject=rendered["subject"],
+                body=rendered["body"],
+                event_type=event_type,
+                payload=payload,
+                is_customer_facing=rendered.get("is_customer_facing", True),
+            )
+        elif channel == CHANNEL_IN_APP:
+            status_result, error_or_reason = await deliver_in_app(
+                notification_id=delivery.notificationId,
+                user_id=delivery.destination,
+            )
+        elif channel == CHANNEL_SLACK:
+            status_result, error_or_reason = await deliver_slack(
+                title=rendered["title"],
+                body=rendered["body"],
+                action_url=rendered.get("action_url"),
+                event_type=event_type,
+            )
+        else:
+            status_result = STATUS_SKIPPED
+            error_or_reason = f"Unsupported channel: {channel}"
+
+        # Persist success / skip / logged_only
+        update_data: Dict[str, Any] = {
+            "status": status_result,
+            "lastError": error_or_reason,
+            "lockedAt": None,
+            "lockedBy": None,
+        }
+        if status_result in (STATUS_SENT, STATUS_LOGGED_ONLY):
+            update_data["sentAt"] = now
+        elif status_result == STATUS_DELIVERED:
+            update_data["deliveredAt"] = now
+
+        await db.notificationdelivery.update(where={"id": delivery.id}, data=update_data)
+        logger.info(f"Delivery {delivery.id} ({channel} to {delivery.destination}) -> {status_result}")
+        return status_result
+
+    except Exception as exc:
+        err_str = str(exc)
+        logger.warning(f"Delivery {delivery.id} failed on {channel}: {err_str}")
+        is_retry = is_retryable_error(exc)
+        current_attempts = delivery.attemptCount + 1
+
+        next_attempt = calculate_next_attempt_at(current_attempts, from_time=now) if is_retry else None
+        final_status = STATUS_PENDING if (is_retry and next_attempt is not None) else STATUS_DEAD_LETTER
+
+        if final_status == STATUS_DEAD_LETTER:
+            logger.error(f"Delivery {delivery.id} ({channel} to {delivery.destination}) DEAD LETTERED: {err_str}")
+
+        await db.notificationdelivery.update(
+            where={"id": delivery.id},
+            data={
+                "status": final_status,
+                "attemptCount": current_attempts,
+                "nextAttemptAt": next_attempt,
+                "lastError": err_str,
+                "lockedAt": None,
+                "lockedBy": None,
+            },
+        )
+        return final_status
+
+
+async def process_event(event_id: str, worker_id: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Processes a single notification event:
+    1. Loads event payload and metadata
+    2. Resolves recipients and channel preferences
+    3. Idempotently creates user-visible Notification records
+    4. Idempotently creates NotificationDelivery records
+    5. Marks event as processed
+    6. Dispatches deliveries independently
+    """
+    event = await db.notificationevent.find_unique(where={"id": event_id})
+    if not event:
+        raise ValueError(f"Notification event '{event_id}' not found")
+
+    payload = event.payloadJson if isinstance(event.payloadJson, dict) else json.loads(event.payloadJson or "{}")
+    event_type = event.eventType
+    entity_type = event.entityType
+    entity_id = event.entityId
+
+    logger.info(f"Processing event {event.id} ({event_type}) for {entity_type} {entity_id}")
+
+    # 1. Resolve recipients
+    recipients = await resolve_recipients(event_type, entity_type, entity_id, payload)
+    if not recipients:
+        logger.info(f"No recipients resolved for event {event.id} ({event_type})")
+        await db.notificationevent.update(
+            where={"id": event.id},
+            data={
+                "processedAt": datetime.now(timezone.utc),
+                "lockedAt": None,
+                "lockedBy": None,
+            },
+        )
+        return {"eventId": event.id, "recipientsCount": 0, "deliveriesCount": 0}
+
+    created_deliveries = []
+
+    # 2. For each recipient, render content and create Notification + Deliveries
+    for rec in recipients:
+        rendered = render_notification(event_type, payload, rec)
+
+        # Create or find existing Notification row
+        notification = None
+        # Check if already created for this user/email & event
+        existing_notifs = await db.notification.find_many(
+            where={
+                "eventType": event_type,
+                "entityType": entity_type,
+                "entityId": entity_id,
+                **({"recipientUserId": rec.user_id} if rec.user_id else {"recipientEmail": rec.email}),
+            },
+            take=1,
+        )
+        if existing_notifs:
+            notification = existing_notifs[0]
+        else:
+            try:
+                notification = await db.notification.create(
+                    data={
+                        "recipientUserId": rec.user_id,
+                        "recipientEmail": rec.email,
+                        "category": rendered["category"],
+                        "eventType": event_type,
+                        "title": rendered["title"],
+                        "body": rendered["body"],
+                        "actionUrl": rendered.get("action_url"),
+                        "entityType": entity_type,
+                        "entityId": entity_id,
+                    }
+                )
+            except Exception as e:
+                logger.error(f"Failed to create Notification record for recipient {rec.email or rec.user_id}: {e}")
+                continue
+
+        # Resolve channels for this recipient
+        channels = await resolve_channels_for_recipient(rec, event_type)
+
+        for ch in channels:
+            dest = rec.email if ch == CHANNEL_EMAIL else (rec.user_id if ch == CHANNEL_IN_APP else "internal-slack")
+            if not dest:
+                continue
+
+            # Idempotent delivery creation using unique constraint
+            delivery = await db.notificationdelivery.find_first(
+                where={"notificationId": notification.id, "channel": ch}
+            )
+            if not delivery:
+                try:
+                    delivery = await db.notificationdelivery.create(
+                        data={
+                            "notificationId": notification.id,
+                            "channel": ch,
+                            "destination": dest,
+                            "status": STATUS_PENDING,
+                        }
+                    )
+                except UniqueViolationError:
+                    delivery = await db.notificationdelivery.find_first(
+                        where={"notificationId": notification.id, "channel": ch}
+                    )
+
+            if delivery:
+                created_deliveries.append((delivery, rendered, rec))
+
+    # 3. Mark the event as processed (business event processing complete)
+    await db.notificationevent.update(
+        where={"id": event.id},
+        data={
+            "processedAt": datetime.now(timezone.utc),
+            "lockedAt": None,
+            "lockedBy": None,
+        },
+    )
+
+    # 4. Execute deliveries independently
+    delivery_results = {}
+    for deliv, rend, rec in created_deliveries:
+        res = await execute_single_delivery(deliv, rend, payload, event_type, rec)
+        delivery_results[deliv.id] = res
+
+    return {
+        "eventId": event.id,
+        "recipientsCount": len(recipients),
+        "deliveriesCount": len(created_deliveries),
+        "results": delivery_results,
+    }
+
+
+async def process_pending_events(batch_size: int = 10, worker_id: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Worker entrypoint to claim and process a batch of pending events.
+    """
+    claimed = await claim_events(batch_size=batch_size, worker_id=worker_id)
+    processed_count = 0
+    errors = []
+
+    for ev in claimed:
+        try:
+            await process_event(ev.id, worker_id=worker_id)
+            processed_count += 1
+        except Exception as err:
+            logger.error(f"Error processing event {ev.id}: {err}", exc_info=True)
+            errors.append({"eventId": ev.id, "error": str(err)})
+            await db.notificationevent.update(
+                where={"id": ev.id},
+                data={"lastError": str(err), "lockedAt": None, "lockedBy": None},
+            )
+
+    return {
+        "claimed": len(claimed),
+        "processed": processed_count,
+        "errors": errors,
+    }
+
+
+async def process_pending_deliveries(batch_size: int = 20, worker_id: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Worker entrypoint to retry deliveries in 'pending' status whose nextAttemptAt is due.
+    """
+    now = datetime.now(timezone.utc)
+    stale_cutoff = now - timedelta(minutes=5)
+
+    deliveries = await db.notificationdelivery.find_many(
+        where={
+            "status": STATUS_PENDING,
+            "attemptCount": {"lt": MAX_DELIVERY_ATTEMPTS},
+            "OR": [
+                {"nextAttemptAt": None},
+                {"nextAttemptAt": {"lte": now}},
+            ],
+            "AND": [
+                {
+                    "OR": [
+                        {"lockedAt": None},
+                        {"lockedAt": {"lt": stale_cutoff}},
+                    ]
+                }
+            ],
+        },
+        include={"notification": True},
+        take=batch_size,
+    )
+
+    attempted = 0
+    results = {}
+
+    for d in deliveries:
+        if not d.notification:
+            continue
+
+        # Claim delivery
+        claimed = await db.notificationdelivery.update_many(
+            where={
+                "id": d.id,
+                "status": STATUS_PENDING,
+                "OR": [
+                    {"lockedAt": None},
+                    {"lockedAt": {"lt": stale_cutoff}},
+                ],
+            },
+            data={"lockedAt": now, "lockedBy": worker_id or "retry-worker"},
+        )
+        if claimed == 0:
+            continue
+
+        # Build mock recipient and render content
+        rec = ResolvedRecipient(
+            email=d.notification.recipientEmail,
+            user_id=d.notification.recipientUserId,
+            name=None,
+            is_internal=not bool(d.notification.recipientEmail and "@" in d.notification.recipientEmail),
+        )
+        rendered = {
+            "title": d.notification.title,
+            "body": d.notification.body,
+            "subject": d.notification.title,
+            "action_url": d.notification.actionUrl,
+            "is_customer_facing": bool(d.notification.recipientEmail),
+        }
+
+        res = await execute_single_delivery(
+            d,
+            rendered,
+            payload={},
+            event_type=d.notification.eventType,
+            recipient=rec,
+        )
+        results[d.id] = res
+        attempted += 1
+
+    return {"attempted": attempted, "results": results}
+
+
+async def get_dead_letter_deliveries(limit: int = 50, offset: int = 0) -> Dict[str, Any]:
+    """
+    Internal query to retrieve dead-lettered notification deliveries for observability.
+    """
+    total = await db.notificationdelivery.count(where={"status": STATUS_DEAD_LETTER})
+    items = await db.notificationdelivery.find_many(
+        where={"status": STATUS_DEAD_LETTER},
+        include={"notification": True},
+        order={"updatedAt": "desc"},
+        take=limit,
+        skip=offset,
+    )
+
+    return {
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "items": [
+            {
+                "id": item.id,
+                "notificationId": item.notificationId,
+                "channel": item.channel,
+                "destination": item.destination,
+                "status": item.status,
+                "attemptCount": item.attemptCount,
+                "lastError": item.lastError,
+                "createdAt": item.createdAt.isoformat() if item.createdAt else None,
+                "updatedAt": item.updatedAt.isoformat() if item.updatedAt else None,
+                "notification": {
+                    "eventType": item.notification.eventType if item.notification else None,
+                    "title": item.notification.title if item.notification else None,
+                    "category": item.notification.category if item.notification else None,
+                } if item.notification else None,
+            }
+            for item in items
+        ],
+    }

@@ -39,10 +39,9 @@ class Recording(unittest.IsolatedAsyncioTestCase):
         db = MagicMock()
         db.quotelineitem.update = AsyncMock()
         db.activitylog.create = AsyncMock()
-        send = AsyncMock()
+        mock_publish = AsyncMock()
         with patch.object(quote_rejection, "db", db), \
-             patch("app.services.email.send_email_async", send), \
-             patch("app.services.email_identity.support_identity", AsyncMock(return_value=("support@x.in", "Support", "support@x.in"))):
+             patch("app.services.notifications.publish_quote_event", mock_publish):
             await quote_rejection.record_rejection(items, reason_code="price_too_high", label="Price too high",
                                                    text="cheaper elsewhere", actor_id="u1", by_customer=True, group_id="g1")
         notes = [c.kwargs["data"]["internalNotes"] for c in db.quotelineitem.update.await_args_list]
@@ -51,8 +50,9 @@ class Recording(unittest.IsolatedAsyncioTestCase):
         log = db.activitylog.create.await_args.kwargs["data"]
         self.assertEqual((log["action"], log["orderId"], log["userId"]), ("quote_rejected", "o1", "u1"))
         self.assertEqual(log["details"].data["reasonCode"], "price_too_high")
-        self.assertEqual(send.await_args.kwargs["to"], "support@x.in")
-        self.assertIn("Price too high", send.await_args.kwargs["subject"])
+        mock_publish.assert_called_once()
+        self.assertEqual(mock_publish.call_args.kwargs["event_type"], "quote.rejected")
+        self.assertEqual(mock_publish.call_args.kwargs["payload"]["reasonCode"], "price_too_high")
 
     async def test_a_recording_failure_never_raises(self):
         db = MagicMock()

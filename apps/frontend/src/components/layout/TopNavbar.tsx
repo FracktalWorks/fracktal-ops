@@ -6,6 +6,7 @@ import { dashboardRouteLabels } from "@/config/navigation";
 import { useCustomerAuthStore } from "@/store/authStore";
 import { useProjectStore } from "@/store/projectStore";
 import { SaveSessionModal } from "@/components/customer/SaveSessionModal";
+import { NotificationBell } from "@/components/notifications/NotificationBell";
 import { useState } from "react";
 
 interface TopNavbarProps {
@@ -118,14 +119,7 @@ export function TopNavbar({ className, onMenuClick }: TopNavbarProps) {
           </>
         )}
         {/* Notification bell */}
-        <button
-          className="relative flex h-8 w-8 items-center justify-center rounded-lg border border-border/60 bg-secondary/50 hover:bg-secondary/80 hover:border-primary/30 text-muted-foreground hover:text-foreground transition-all duration-200"
-          title="Notifications"
-        >
-          <Bell className="h-3.5 w-3.5" />
-          {/* Notification dot — hidden by default, show when there are unread */}
-          {/* <span className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-primary animate-pulse" /> */}
-        </button>
+        <NotificationBell />
 
         {/* Divider */}
         <div className="h-5 w-px bg-border/60" />

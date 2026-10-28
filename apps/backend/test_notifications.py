@@ -1,0 +1,578 @@
+"""
+test_notifications.py — Unit and integration tests for Durable Notification Workflow (Issue #307).
+Tests cover:
+- Event publishing, validation, idempotency, and payload sanitization
+- Recipient resolution (Order snapshot precedence, Customer fallback, Staff separation)
+- Template rendering (Customer-facing vs Internal, action URLs, sensitive data exclusion)
+- Channel delivery adapters (Email True/False/Exception handling, In-App, Slack)
+- Retry logic and error classification (transient vs permanent, backoff delays, dead letter)
+- Dispatcher orchestration (claiming, delivery creation, independent channel execution)
+- API security and role isolation (GET, unread-count, PATCH read, POST read-all, worker endpoints)
+"""
+
+from datetime import datetime, timezone
+import json
+import smtplib
+import socket
+import unittest
+from unittest.mock import AsyncMock, MagicMock, patch
+
+from httpx import AsyncClient, ASGITransport
+
+from app.api.routes.auth import create_access_token
+from app.services.notifications.constants import (
+    CHANNEL_EMAIL,
+    CHANNEL_IN_APP,
+    CHANNEL_SLACK,
+    EVENT_ORDER_CANCELLED,
+    EVENT_ORDER_CREATED,
+    EVENT_ORDER_DELIVERED,
+    EVENT_ORDER_REFUNDED,
+    EVENT_ORDER_SHIPPED,
+    EVENT_ORDER_STATUS_CHANGED,
+    EVENT_ORDER_SUBMITTED_FOR_REVIEW,
+    EVENT_PAYMENT_FAILED,
+    EVENT_PAYMENT_SUCCEEDED,
+    EVENT_PRODUCTION_HANDOFF_FAILED,
+    EVENT_PRODUCTION_HANDOFF_SENT,
+    EVENT_PROJECT_HELP_REQUESTED,
+    EVENT_QUOTE_ACCEPTED,
+    EVENT_QUOTE_REJECTED,
+    EVENT_QUOTE_SENT,
+    STATUS_DEAD_LETTER,
+    STATUS_DELIVERED,
+    STATUS_LOGGED_ONLY,
+    STATUS_PENDING,
+    STATUS_SENT,
+    STATUS_SKIPPED,
+)
+from app.services.notifications.channels import (
+    deliver_email,
+    deliver_in_app,
+    deliver_slack,
+)
+from app.services.notifications.dispatcher import (
+    execute_single_delivery,
+    get_dead_letter_deliveries,
+)
+from app.services.notifications.events import (
+    publish_event,
+    publish_order_event,
+    publish_payment_event,
+    publish_production_handoff_event,
+    publish_project_help_event,
+    publish_quote_event,
+    sanitize_payload,
+)
+from app.services.notifications.recipients import (
+    ResolvedRecipient,
+    resolve_order_customer_recipient,
+    resolve_recipients,
+)
+from app.services.notifications.retry import (
+    PermanentDeliveryError,
+    TransientDeliveryError,
+    calculate_next_attempt_at,
+    get_next_retry_delay,
+    is_retryable_error,
+)
+from app.services.notifications.templates import render_notification
+from main import app
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 1. Event Validation, Sanitization & Publishing Tests
+# ──────────────────────────────────────────────────────────────────────────────
+
+class TestNotificationEvents(unittest.IsolatedAsyncioTestCase):
+    def test_sanitize_payload_removes_sensitive_keys(self):
+        dirty = {
+            "orderNumber": "FW-100",
+            "password": "super-secret-password",
+            "passwordHash": "hashed-pass",
+            "webhook_secret": "whsec_12345",
+            "token": "bearer-token",
+            "nested": {
+                "safeField": "hello",
+                "private_key": "-----BEGIN PRIVATE KEY-----",
+                "staff_notes": "internal cost margin 40%",
+            },
+            "array": [
+                {"cvv": "123", "amount": 500},
+            ],
+        }
+        cleaned = sanitize_payload(dirty)
+
+        self.assertEqual(cleaned["orderNumber"], "FW-100")
+        self.assertNotIn("password", cleaned)
+        self.assertNotIn("passwordHash", cleaned)
+        self.assertNotIn("webhook_secret", cleaned)
+        self.assertNotIn("token", cleaned)
+        self.assertEqual(cleaned["nested"]["safeField"], "hello")
+        self.assertNotIn("private_key", cleaned["nested"])
+        self.assertNotIn("staff_notes", cleaned["nested"])
+        self.assertNotIn("cvv", cleaned["array"][0])
+        self.assertEqual(cleaned["array"][0]["amount"], 500)
+
+    async def test_publish_event_unsupported_type_raises(self):
+        with self.assertRaises(ValueError) as ctx:
+            await publish_event(
+                event_type="invalid.event.type",
+                entity_type="order",
+                entity_id="ord-1",
+                payload={"test": 1},
+                idempotency_key="key-1",
+            )
+        self.assertIn("Unsupported event type", str(ctx.exception))
+
+    async def test_publish_event_empty_idempotency_key_raises(self):
+        with self.assertRaises(ValueError):
+            await publish_event(
+                event_type=EVENT_ORDER_CREATED,
+                entity_type="order",
+                entity_id="ord-1",
+                payload={"test": 1},
+                idempotency_key="",
+            )
+
+    async def test_publish_event_duplicate_key_returns_existing(self):
+        mock_client = MagicMock()
+        existing_event = MagicMock()
+        existing_event.id = "ev-existing"
+        existing_event.idempotencyKey = "order.created:ord-100"
+
+        mock_client.notificationevent.find_unique = AsyncMock(return_value=existing_event)
+
+        result = await publish_event(
+            event_type=EVENT_ORDER_CREATED,
+            entity_type="order",
+            entity_id="ord-100",
+            payload={"orderNumber": "FW-100"},
+            idempotency_key="order.created:ord-100",
+            transaction=mock_client,
+        )
+
+        self.assertEqual(result.id, "ev-existing")
+        mock_client.notificationevent.create.assert_not_called()
+
+    async def test_publish_event_creates_record_with_payload_version(self):
+        mock_client = MagicMock()
+        mock_client.notificationevent.find_unique = AsyncMock(return_value=None)
+        created_event = MagicMock(id="ev-new")
+        mock_client.notificationevent.create = AsyncMock(return_value=created_event)
+
+        res = await publish_event(
+            event_type=EVENT_ORDER_CREATED,
+            entity_type="order",
+            entity_id="ord-101",
+            payload={"orderNumber": "FW-101"},
+            idempotency_key="order.created:ord-101",
+            transaction=mock_client,
+        )
+
+        self.assertEqual(res.id, "ev-new")
+        create_args = mock_client.notificationevent.create.call_args[1]["data"]
+        self.assertEqual(create_args["eventType"], EVENT_ORDER_CREATED)
+        self.assertEqual(create_args["idempotencyKey"], "order.created:ord-101")
+
+    async def test_order_event_helper_deterministic_keys(self):
+        with patch("app.services.notifications.events.publish_event", new_callable=AsyncMock) as mock_pub:
+            await publish_order_event(
+                order_id="ord-1",
+                event_type=EVENT_ORDER_CREATED,
+                payload={"orderNumber": "FW-1"},
+            )
+            self.assertEqual(mock_pub.call_args[1]["idempotency_key"], "order.created:ord-1")
+
+            await publish_order_event(
+                order_id="ord-2",
+                event_type=EVENT_ORDER_SUBMITTED_FOR_REVIEW,
+                payload={"orderNumber": "FW-2"},
+            )
+            self.assertEqual(mock_pub.call_args[1]["idempotency_key"], "order.submitted_for_review:ord-2")
+
+            await publish_order_event(
+                order_id="ord-3",
+                event_type=EVENT_ORDER_SHIPPED,
+                payload={"orderNumber": "FW-3"},
+                transition_id="trans-abc",
+            )
+            self.assertEqual(mock_pub.call_args[1]["idempotency_key"], "order.shipped:ord-3:trans-abc")
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 2. Recipient Resolution Tests (Issue #448 & Snapshot Precedence)
+# ──────────────────────────────────────────────────────────────────────────────
+
+class TestRecipientResolution(unittest.IsolatedAsyncioTestCase):
+    async def test_order_recipient_prefers_immutable_snapshot(self):
+        mock_order = MagicMock()
+        mock_order.id = "ord-snap"
+        mock_order.contactEmail = "snapshot@company.com"
+        mock_order.billingName = "Snapshot Enterprise"
+        mock_order.customer = MagicMock(email="mutable_customer@gmail.com", name="Mutable Name")
+        mock_order.user = MagicMock(email="old_user@fracktal.in", name="Old User")
+        mock_order.userId = "usr-123"
+
+        with patch("app.services.notifications.recipients.db") as mock_db:
+            mock_db.order.find_unique = AsyncMock(return_value=mock_order)
+            recipient = await resolve_order_customer_recipient("ord-snap")
+
+            self.assertIsNotNone(recipient)
+            # Order.contactEmail takes precedence over customer.email and user.email
+            self.assertEqual(recipient.email, "snapshot@company.com")
+            # Order.billingName takes precedence
+            self.assertEqual(recipient.name, "Snapshot Enterprise")
+            self.assertEqual(recipient.user_id, "usr-123")
+            self.assertFalse(recipient.is_internal)
+
+    async def test_legacy_order_falls_back_to_customer(self):
+        mock_order = MagicMock()
+        mock_order.id = "ord-legacy"
+        mock_order.contactEmail = None
+        mock_order.billingName = None
+        mock_customer = MagicMock()
+        mock_customer.email = "legacy_customer@example.com"
+        mock_customer.name = "Legacy Customer"
+        mock_order.customer = mock_customer
+        mock_order.user = None
+        mock_order.userId = None
+
+        with patch("app.services.notifications.recipients.db") as mock_db:
+            mock_db.order.find_unique = AsyncMock(return_value=mock_order)
+            recipient = await resolve_order_customer_recipient("ord-legacy")
+
+            self.assertIsNotNone(recipient)
+            self.assertEqual(recipient.email, "legacy_customer@example.com")
+            self.assertEqual(recipient.name, "Legacy Customer")
+            self.assertIsNone(recipient.user_id)
+
+    async def test_order_without_any_email_returns_none(self):
+        mock_order = MagicMock(contactEmail=None, customer=None, user=None, billingName=None, userId=None)
+        with patch("app.services.notifications.recipients.db") as mock_db:
+            mock_db.order.find_unique = AsyncMock(return_value=mock_order)
+            recipient = await resolve_order_customer_recipient("ord-empty")
+            self.assertIsNone(recipient)
+
+    async def test_resolve_recipients_separates_customer_and_staff(self):
+        mock_order = MagicMock(
+            id="ord-new",
+            contactEmail="buyer@example.com",
+            billingName="Buyer",
+            customer=None,
+            user=MagicMock(),
+            userId="usr-buyer",
+        )
+        mock_staff = [
+            MagicMock(id="staff-1", email="staff@fracktal.in", name="Staff Member", role="internal"),
+            MagicMock(id="admin-1", email="admin@fracktal.in", name="Admin User", role="admin"),
+        ]
+
+        with patch("app.services.notifications.recipients.db") as mock_db:
+            mock_db.order.find_unique = AsyncMock(return_value=mock_order)
+            mock_db.user.find_many = AsyncMock(return_value=mock_staff)
+
+            recipients = await resolve_recipients(
+                event_type=EVENT_ORDER_CREATED,
+                entity_type="order",
+                entity_id="ord-new",
+                payload={"orderNumber": "FW-NEW"},
+            )
+
+            emails = [r.email for r in recipients]
+            self.assertIn("buyer@example.com", emails)
+            self.assertIn("staff@fracktal.in", emails)
+            self.assertIn("admin@fracktal.in", emails)
+
+            buyer = next(r for r in recipients if r.email == "buyer@example.com")
+            self.assertFalse(buyer.is_internal)
+
+            staff = next(r for r in recipients if r.email == "staff@fracktal.in")
+            self.assertTrue(staff.is_internal)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 3. Template Rendering Tests
+# ──────────────────────────────────────────────────────────────────────────────
+
+class TestNotificationTemplates(unittest.TestCase):
+    def test_order_created_customer_template(self):
+        rec = ResolvedRecipient(email="customer@example.com", name="Alice", is_internal=False)
+        payload = {
+            "orderNumber": "FW-123",
+            "orderId": "123",
+            "subtotal": 100.0,
+            "tax": 18.0,
+            "shipping": 50.0,
+            "total": 168.0,
+            "deliveryMethod": "standard",
+        }
+        res = render_notification(EVENT_ORDER_CREATED, payload, rec)
+
+        self.assertTrue(res["is_customer_facing"])
+        self.assertEqual(res["category"], "order")
+        self.assertIn("FW-123", res["title"])
+        self.assertIn("FW-123", res["subject"])
+        self.assertIn("Rs.168.00", res["body"])
+        self.assertIn("/order/123", res["action_url"])
+
+    def test_review_before_payment_template_no_invoice_receipt(self):
+        rec = ResolvedRecipient(email="customer@example.com", name="Bob", is_internal=False)
+        payload = {
+            "orderNumber": "FW-REV-1",
+            "orderId": "rev-1",
+            "partCount": 2,
+        }
+        res = render_notification(EVENT_ORDER_SUBMITTED_FOR_REVIEW, payload, rec)
+
+        self.assertTrue(res["is_customer_facing"])
+        self.assertIn("review", res["title"].lower())
+        self.assertIn("checked by hand", res["body"])
+        self.assertNotIn("invoice", res["body"].lower())
+
+    def test_get_help_customer_acknowledgement_with_sla(self):
+        rec = ResolvedRecipient(email="lead@client.com", name="Charlie", is_internal=False)
+        payload = {
+            "projectId": "proj-help",
+            "projectName": "Bracket Prototype",
+        }
+        res = render_notification(EVENT_PROJECT_HELP_REQUESTED, payload, rec)
+
+        self.assertTrue(res["is_customer_facing"])
+        self.assertIn("1 business day", res["body"])
+        self.assertIn("Bracket Prototype", res["body"])
+        self.assertIn("/project/proj-help", res["action_url"])
+
+    def test_internal_template_for_staff(self):
+        rec = ResolvedRecipient(email="admin@fracktal.in", name="Admin", is_internal=True)
+        payload = {
+            "orderNumber": "FW-STAFF-1",
+            "orderId": "ord-staff",
+            "total": 5000.0,
+            "customerName": "Enterprise Corp",
+        }
+        res = render_notification(EVENT_ORDER_CREATED, payload, rec)
+
+        self.assertFalse(res["is_customer_facing"])
+        self.assertIn("[Internal]", res["subject"])
+        self.assertIn("/internal/orders/ord-staff", res["action_url"])
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 4. Channel Delivery Adapter & SMTP Tests
+# ──────────────────────────────────────────────────────────────────────────────
+
+class TestChannelAdapters(unittest.IsolatedAsyncioTestCase):
+    async def test_email_delivery_smtp_true_returns_sent(self):
+        with patch("app.services.notifications.channels.send_email_async", new_callable=AsyncMock) as mock_send, \
+             patch("app.services.notifications.channels.support_identity", new_callable=AsyncMock) as mock_ident:
+            mock_send.return_value = True
+            mock_ident.return_value = ("support@fracktal.in", "Support", "support@fracktal.in")
+
+            status_res, err = await deliver_email(
+                to_email="test@example.com",
+                subject="Test Subject",
+                body="Test Body",
+                event_type=EVENT_ORDER_CREATED,
+                payload={},
+                is_customer_facing=True,
+            )
+
+            self.assertEqual(status_res, STATUS_SENT)
+            self.assertIsNone(err)
+
+    async def test_email_delivery_smtp_false_returns_logged_only(self):
+        with patch("app.services.notifications.channels.send_email_async", new_callable=AsyncMock) as mock_send, \
+             patch("app.services.notifications.channels.support_identity", new_callable=AsyncMock) as mock_ident:
+            mock_send.return_value = False
+            mock_ident.return_value = (None, None, None)
+
+            status_res, err = await deliver_email(
+                to_email="test@example.com",
+                subject="Test Subject",
+                body="Test Body",
+                event_type=EVENT_ORDER_CREATED,
+                payload={},
+                is_customer_facing=True,
+            )
+
+            # CRITICAL: send_email_async returning False MUST result in logged_only, NOT sent!
+            self.assertEqual(status_res, STATUS_LOGGED_ONLY)
+            self.assertIsNotNone(err)
+
+    async def test_email_delivery_exception_propagates(self):
+        with patch("app.services.notifications.channels.send_email_async", new_callable=AsyncMock) as mock_send, \
+             patch("app.services.notifications.channels.support_identity", new_callable=AsyncMock) as mock_ident:
+            mock_send.side_effect = smtplib.SMTPServerDisconnected("Connection lost")
+            mock_ident.return_value = (None, None, None)
+
+            with self.assertRaises(smtplib.SMTPServerDisconnected):
+                await deliver_email(
+                    to_email="test@example.com",
+                    subject="Test Subject",
+                    body="Test Body",
+                    event_type=EVENT_ORDER_CREATED,
+                    payload={},
+                    is_customer_facing=True,
+                )
+
+    async def test_in_app_delivery(self):
+        status_res, err = await deliver_in_app(notification_id="n-1", user_id="u-1")
+        self.assertEqual(status_res, STATUS_DELIVERED)
+        self.assertIsNone(err)
+
+    async def test_slack_unconfigured_is_skipped(self):
+        with patch.dict("os.environ", {"SLACK_WEBHOOK_URL": ""}):
+            status_res, err = await deliver_slack(
+                title="Alert",
+                body="Message",
+            )
+            self.assertEqual(status_res, STATUS_SKIPPED)
+            self.assertIn("not configured", err)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 5. Retry Logic and Error Classification Tests
+# ──────────────────────────────────────────────────────────────────────────────
+
+class TestRetryPolicy(unittest.TestCase):
+    def test_transient_error_classification(self):
+        self.assertTrue(is_retryable_error(smtplib.SMTPConnectError(421, b"Try again later")))
+        self.assertTrue(is_retryable_error(smtplib.SMTPServerDisconnected("Disconnected")))
+        self.assertTrue(is_retryable_error(smtplib.SMTPResponseException(421, b"Service not available")))
+        self.assertTrue(is_retryable_error(TimeoutError("Read timeout")))
+        self.assertTrue(is_retryable_error(socket.timeout("Socket timed out")))
+        self.assertTrue(is_retryable_error(ConnectionError("Connection refused")))
+        self.assertTrue(is_retryable_error(TransientDeliveryError("Gateway rate limit")))
+
+    def test_permanent_error_classification(self):
+        self.assertFalse(is_retryable_error(ValueError("Invalid email format")))
+        self.assertFalse(is_retryable_error(KeyError("missing recipient")))
+        self.assertFalse(is_retryable_error(PermanentDeliveryError("Recipient does not exist")))
+
+    def test_retry_schedule_and_delays(self):
+        self.assertEqual(get_next_retry_delay(1), 60)
+        self.assertEqual(get_next_retry_delay(2), 300)
+        self.assertEqual(get_next_retry_delay(3), 1800)
+        self.assertIsNone(get_next_retry_delay(4))
+        self.assertIsNone(get_next_retry_delay(5))
+
+    def test_calculate_next_attempt_at(self):
+        base_time = datetime(2026, 10, 27, 12, 0, 0, tzinfo=timezone.utc)
+        next_dt = calculate_next_attempt_at(1, from_time=base_time)
+        self.assertEqual(next_dt, datetime(2026, 10, 27, 12, 1, 0, tzinfo=timezone.utc))
+
+        exhausted_dt = calculate_next_attempt_at(4, from_time=base_time)
+        self.assertIsNone(exhausted_dt)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 6. Dispatcher & Dead-Letter Tests
+# ──────────────────────────────────────────────────────────────────────────────
+
+class TestDispatcher(unittest.IsolatedAsyncioTestCase):
+    async def test_process_event_marks_dead_letter_on_exhaustion(self):
+        mock_delivery = MagicMock(
+            id="del-1",
+            channel=CHANNEL_EMAIL,
+            destination="user@example.com",
+            attemptCount=3,  # Next attempt is 4 (exhausted)
+            notificationId="notif-1",
+        )
+        rendered = {"title": "T", "body": "B", "subject": "S", "is_customer_facing": True}
+        rec = ResolvedRecipient(email="user@example.com", is_internal=False)
+
+        with patch("app.services.notifications.dispatcher.deliver_email", new_callable=AsyncMock) as mock_send, \
+             patch("app.services.notifications.dispatcher.db") as mock_db:
+            mock_db.notificationdelivery.update = AsyncMock()
+            mock_send.side_effect = smtplib.SMTPServerDisconnected("Fail")
+
+            status_result = await execute_single_delivery(
+                mock_delivery, rendered, payload={}, event_type=EVENT_ORDER_CREATED, recipient=rec
+            )
+
+            self.assertEqual(status_result, STATUS_DEAD_LETTER)
+            update_call = mock_db.notificationdelivery.update.call_args_list[-1][1]["data"]
+            self.assertEqual(update_call["status"], STATUS_DEAD_LETTER)
+            self.assertIsNone(update_call["nextAttemptAt"])
+
+    async def test_get_dead_letter_deliveries(self):
+        mock_dead_items = [
+            MagicMock(
+                id="dl-1",
+                notificationId="n-1",
+                channel="email",
+                destination="bad@domain.com",
+                status="dead_letter",
+                attemptCount=4,
+                lastError="SMTP timeout",
+                createdAt=datetime.now(timezone.utc),
+                updatedAt=datetime.now(timezone.utc),
+                notification=MagicMock(eventType="order.created", title="Order Confirmation", category="order"),
+            )
+        ]
+
+        with patch("app.services.notifications.dispatcher.db") as mock_db:
+            mock_db.notificationdelivery.count = AsyncMock(return_value=1)
+            mock_db.notificationdelivery.find_many = AsyncMock(return_value=mock_dead_items)
+
+            res = await get_dead_letter_deliveries(limit=10, offset=0)
+            self.assertEqual(res["total"], 1)
+            self.assertEqual(len(res["items"]), 1)
+            self.assertEqual(res["items"][0]["status"], "dead_letter")
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 7. Notification API & Tenant Security Tests
+# ──────────────────────────────────────────────────────────────────────────────
+
+class TestNotificationApi(unittest.IsolatedAsyncioTestCase):
+    async def test_unread_count_returns_zero_for_unauthenticated_caller(self):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.get("/api/notifications/unread-count")
+            self.assertEqual(resp.status_code, 200)
+            self.assertEqual(resp.json(), {"count": 0})
+
+    async def test_customer_cannot_mark_other_user_notification_as_read(self):
+        mock_notif = MagicMock(
+            id="notif-other",
+            recipientUserId="user-other-person",
+            recipientEmail="other@example.com",
+            readAt=None,
+        )
+
+        with patch("app.api.routes.auth.db") as mock_auth_db, \
+             patch("app.api.routes.notifications.db") as mock_notif_db:
+            caller = MagicMock(id="user-alice", email="alice@example.com", role="customer", createdAt=datetime.now(timezone.utc))
+            mock_auth_db.user.find_unique = AsyncMock(return_value=caller)
+            mock_notif_db.notification.find_unique = AsyncMock(return_value=mock_notif)
+
+            token = create_access_token(data={"sub": "user-alice", "role": "customer"})
+            headers = {"Authorization": f"Bearer {token}"}
+
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                resp = await client.patch("/api/notifications/notif-other/read", headers=headers)
+                # Must return 404 to avoid leaking existence of another user's notification
+                self.assertEqual(resp.status_code, 404)
+
+    async def test_worker_endpoints_reject_unauthenticated_access(self):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            resp = await client.post("/internal/notifications/process-pending")
+            self.assertEqual(resp.status_code, 403)
+
+    async def test_worker_endpoints_accept_valid_internal_service_token(self):
+        with patch.dict("os.environ", {"INTERNAL_SERVICE_TOKEN": "valid-secret-token-123"}), \
+             patch("app.api.routes.notifications.process_pending_events", new_callable=AsyncMock) as mock_ev, \
+             patch("app.api.routes.notifications.process_pending_deliveries", new_callable=AsyncMock) as mock_del:
+            mock_ev.return_value = {"claimed": 0, "processed": 0, "errors": []}
+            mock_del.return_value = {"attempted": 0, "results": {}}
+
+            headers = {"X-Internal-Service-Token": "valid-secret-token-123"}
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                resp = await client.post("/internal/notifications/process-pending", headers=headers)
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(resp.json()["status"], "ok")
+
+
+if __name__ == "__main__":
+    unittest.main()

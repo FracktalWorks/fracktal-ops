@@ -42,6 +42,19 @@ from pydantic import BaseModel, EmailStr, Field
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user_optional, get_current_user
 from app.api.core.errors import server_error
+from app.services.notifications import (
+    EVENT_ORDER_CANCELLED,
+    EVENT_ORDER_CREATED,
+    EVENT_ORDER_DELIVERED,
+    EVENT_ORDER_REFUNDED,
+    EVENT_ORDER_SHIPPED,
+    EVENT_ORDER_STATUS_CHANGED,
+    EVENT_ORDER_SUBMITTED_FOR_REVIEW,
+    EVENT_PAYMENT_SUCCEEDED,
+    publish_order_event,
+    publish_payment_event,
+    publish_production_handoff_event,
+)
 
 router = APIRouter()
 
@@ -664,79 +677,29 @@ async def place_order(
         # pattern immediately above.
         if customer.email:
             try:
-                import os as _os
-                from app.services.email import send_email_async
-                from app.services.email_identity import support_identity
-                _from_addr, _from_name, _reply_to = await support_identity()
-                # This was previously the ONLY thing a guest (no account) got
-                # after checkout with no way to find their order status
-                # again -- the email had no link at all, and the promised
-                # follow-up email ("once this is reviewed...") doesn't
-                # actually exist anywhere in the codebase, so removed that
-                # false claim too. GET /api/customers/orders/{id} is
-                # deliberately unauthenticated for a guest order (see this
-                # route's own docstring, CRIT-11), so this link works
-                # without login. Found live 2026-08-19.
-                frontend_url = _os.environ.get("FRONTEND_URL", "http://localhost:5173")
-                invoice_attachment = None
-                if submit_for_review:
-                    # Nothing is priced or payable yet: no totals and no
-                    # invoice. The invoice comes with the accepted, paid quote.
-                    part_count = await db.orderitem.count(where={"orderId": order.id})
-                    subject = f"Received for review — {order.orderNumber}"
-                    body = (
-                        f"Hi {customer.name or 'there'},\n\n"
-                        f"We've received your {part_count} part{'s' if part_count != 1 else ''} "
-                        f"for review (reference {order.orderNumber}).\n\n"
-                        "Each part is checked by hand and you will get one quote, usually "
-                        "within 1 business day. Nothing is charged now; you pay only after "
-                        "you accept the quote.\n\n"
-                        f"Follow your submission here: {frontend_url}/order/{order.id}\n\n"
-                        "— Fracktal Works"
-                    )
-                else:
-                    try:
-                        from app.services.invoice import generate_invoice_pdf
-
-                        order_for_invoice = order if getattr(order, "items", None) is not None else (
-                            await db.order.find_unique(where={"id": order.id}, include={"items": True})
-                        )
-                        invoice_pdf_bytes = generate_invoice_pdf(
-                            order_for_invoice, customer_name=customer.name, customer_email=customer.email
-                        )
-                        invoice_attachment = [(f"invoice-{order.orderNumber}.pdf", invoice_pdf_bytes, "pdf")]
-                    except Exception as invoice_err:
-                        # Best-effort, same spirit as the email send itself below --
-                        # a PDF-generation failure must never block order confirmation
-                        # or even the plain-text email; the customer still gets the
-                        # email, just without the attachment.
-                        logger.error(
-                            f"Order {order.orderNumber} placed, but invoice PDF generation failed: {invoice_err}"
-                        )
-                    subject = f"Order confirmed — {order.orderNumber}"
-                    body = (
-                        f"Hi {customer.name or 'there'},\n\n"
-                        f"Your order {order.orderNumber} has been placed.\n\n"
-                        f"Subtotal: Rs.{subtotal:.2f}\n"
-                        f"Tax: Rs.{tax_amount:.2f}\n"
-                        f"Delivery: Rs.{delivery_cost:.2f}\n"
-                        f"Total: Rs.{total_amount:.2f}\n\n"
-                        f"Delivery method: {delivery_method_enum}\n\n"
-                        f"Track your order here: {frontend_url}/order/{order.id}\n\n"
-                        "— Fracktal Works"
-                    )
-
-                await send_email_async(
-                    to=customer.email,
-                    subject=subject,
-                    body=body,
-                    attachments=invoice_attachment,
-                    from_address=_from_addr,
-                    from_name=_from_name,
-                    reply_to=_reply_to,
+                event_type = EVENT_ORDER_SUBMITTED_FOR_REVIEW if submit_for_review else EVENT_ORDER_CREATED
+                part_count = await db.orderitem.count(where={"orderId": order.id})
+                payload = {
+                    "orderId": order.id,
+                    "orderNumber": order.orderNumber,
+                    "customerName": customer.name,
+                    "customerEmail": customer.email,
+                    "subtotal": subtotal,
+                    "tax": tax_amount,
+                    "shipping": delivery_cost,
+                    "total": total_amount,
+                    "deliveryMethod": str(delivery_method_enum),
+                    "reviewBeforePayment": submit_for_review,
+                    "partCount": part_count,
+                }
+                await publish_order_event(
+                    order_id=order.id,
+                    event_type=event_type,
+                    payload=payload,
+                    actor_user_id=current_user.get("id") if current_user else None,
                 )
             except Exception as e:
-                logger.error(f"Order {order.orderNumber} placed, but confirmation email failed: {e}")
+                logger.error(f"Order {order.orderNumber} placed, but publishing notification event failed: {e}")
 
         return {
             "message":     "Order placed successfully",
@@ -1420,31 +1383,31 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
                 detail=f"Order '{order_id}' not found.",
             )
 
-        if order.customer and order.customer.email:
-            try:
-                import os as _os
-                from app.services.email import send_email_async
-                from app.services.email_identity import support_identity
-                _from_addr, _from_name, _reply_to = await support_identity()
-                
-                frontend_url = _os.environ.get("FRONTEND_URL", "http://localhost:5173")
-                display_status = body.status.replace("_", " ").title()
-                
-                await send_email_async(
-                    to=order.customer.email,
-                    subject=f"Order Update — {order.orderNumber} is now {display_status}",
-                    body=(
-                        f"Hi {order.customer.name or 'there'},\n\n"
-                        f"The status of your order {order.orderNumber} has been updated to: {display_status}.\n\n"
-                        f"Track your order here: {frontend_url}/order/{order.id}\n\n"
-                        "— Fracktal Works"
-                    ),
-                    from_address=_from_addr,
-                    from_name=_from_name,
-                    reply_to=_reply_to,
-                )
-            except Exception as email_err:
-                logger.error(f"Failed to send status update email for order {order.orderNumber}: {email_err}")
+        try:
+            status_map = {
+                "shipped": EVENT_ORDER_SHIPPED,
+                "delivered": EVENT_ORDER_DELIVERED,
+                "cancelled": EVENT_ORDER_CANCELLED,
+                "refunded": EVENT_ORDER_REFUNDED,
+            }
+            event_type = status_map.get(body.status, EVENT_ORDER_STATUS_CHANGED)
+            transition_id = uuid.uuid4().hex[:8]
+            payload = {
+                "orderId": order.id,
+                "orderNumber": order.orderNumber,
+                "oldStatus": str(getattr(existing, "status", "")),
+                "newStatus": body.status,
+                "trackingNumber": getattr(body, "trackingNumber", None),
+                "trackingUrl": getattr(body, "trackingUrl", None),
+            }
+            await publish_order_event(
+                order_id=order.id,
+                event_type=event_type,
+                payload=payload,
+                transition_id=transition_id,
+            )
+        except Exception as email_err:
+            logger.error(f"Failed to publish status update notification for order {order.orderNumber}: {email_err}")
 
         return {"message": f"Order status updated to '{body.status}'", "order": order}
     except HTTPException:
@@ -1522,6 +1485,20 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
                 "paymentId": payment.id, "by": current_user.get("name") or current_user.get("email"),
             }),
         }))
+        await publish_payment_event(
+            payment_id=payment.id,
+            event_type=EVENT_PAYMENT_SUCCEEDED,
+            provider_event_id=reference,
+            payload={
+                "paymentId": payment.id,
+                "orderId": order.id,
+                "orderNumber": order.orderNumber,
+                "amount": (received or 0) / 100,
+                "gateway": f"manual:{body.method}",
+            },
+            actor_user_id=current_user.get("id"),
+            transaction=tx,
+        )
     logger.info(f"Order {order.orderNumber}: {body.method} payment {reference} recorded by {current_user.get('email')}")
     return {"orderId": order.id, "status": "paid", "paymentId": payment.id}
 
@@ -1606,6 +1583,20 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
     if not sent:
         raise HTTPException(status.HTTP_409_CONFLICT, f"Order {order.orderNumber} was already sent to production.")
     logger.info(f"Order {order.orderNumber} sent to production by {current_user.get('email')}")
+
+    try:
+        await publish_production_handoff_event(
+            order_id=order.id,
+            sent_to_production_at=update_data["sentToProductionAt"],
+            payload={
+                "orderId": order.id,
+                "orderNumber": order.orderNumber,
+                "by": sender,
+            },
+            actor_user_id=current_user.get("id"),
+        )
+    except Exception as handoff_err:
+        logger.warning(f"Failed to publish production handoff notification event for order {order.orderNumber}: {handoff_err}")
 
     emailed = await _email_production_handoff(order, current_user)
     return {

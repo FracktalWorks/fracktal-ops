@@ -1,0 +1,292 @@
+"""
+notifications.py — Notification API endpoints and internal worker triggers.
+Issue #307: Durable Notification Workflow
+"""
+
+import logging
+import os
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from pydantic import BaseModel
+
+from app.api.core.db import db
+from app.api.routes.auth import get_current_user, get_current_user_optional
+from app.services.notifications.dispatcher import (
+    get_dead_letter_deliveries,
+    process_event,
+    process_pending_deliveries,
+    process_pending_events,
+)
+
+logger = logging.getLogger("uvicorn")
+
+router = APIRouter()
+internal_router = APIRouter()
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Pydantic Schemas
+# ──────────────────────────────────────────────────────────────────────────────
+
+class NotificationItemResponse(BaseModel):
+    id: str
+    eventType: str
+    category: str
+    title: str
+    body: str
+    actionUrl: Optional[str] = None
+    entityType: Optional[str] = None
+    entityId: Optional[str] = None
+    readAt: Optional[str] = None
+    createdAt: str
+    expiresAt: Optional[str] = None
+
+
+class NotificationListResponse(BaseModel):
+    items: List[NotificationItemResponse]
+    nextCursor: Optional[str] = None
+
+
+class UnreadCountResponse(BaseModel):
+    count: int
+
+
+class ReadAllResponse(BaseModel):
+    updated: int
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Helpers
+# ──────────────────────────────────────────────────────────────────────────────
+
+def _build_user_visibility_filter(current_user: dict) -> Dict[str, Any]:
+    """
+    Builds Prisma where filter ensuring strict server-side tenant isolation.
+    - Regular customers only see notifications addressed to their userId or verified email.
+    - Staff / admins see role-appropriate notifications (addressed to them or system alerts).
+    """
+    user_id = current_user.get("id")
+    email = current_user.get("email")
+    role = str(current_user.get("role", "customer"))
+
+    if role in ("admin", "internal"):
+        return {
+            "OR": [
+                {"recipientUserId": user_id},
+                {"recipientEmail": email},
+                {"AND": [{"recipientUserId": None}, {"recipientEmail": None}]},
+            ]
+        }
+    else:
+        # Customer isolation
+        conditions = []
+        if user_id:
+            conditions.append({"recipientUserId": user_id})
+        if email:
+            conditions.append({"recipientEmail": email})
+        return {"OR": conditions} if conditions else {"id": "none"}
+
+
+def _serialize_notification(notif: Any) -> NotificationItemResponse:
+    return NotificationItemResponse(
+        id=notif.id,
+        eventType=notif.eventType,
+        category=notif.category,
+        title=notif.title,
+        body=notif.body,
+        actionUrl=notif.actionUrl,
+        entityType=notif.entityType,
+        entityId=notif.entityId,
+        readAt=notif.readAt.isoformat() if getattr(notif, "readAt", None) else None,
+        createdAt=notif.createdAt.isoformat() if getattr(notif, "createdAt", None) else "",
+        expiresAt=notif.expiresAt.isoformat() if getattr(notif, "expiresAt", None) else None,
+    )
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Customer & In-App Notification Endpoints
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.get("", response_model=NotificationListResponse)
+async def list_notifications(
+    unread_only: bool = Query(False, description="Filter for unread notifications only"),
+    category: Optional[str] = Query(None, description="Optional category filter (order, quote, etc.)"),
+    limit: int = Query(20, ge=1, le=100),
+    cursor: Optional[str] = Query(None, description="Cursor for pagination (id of last item)"),
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    List durable notifications visible to the caller (newest first).
+    Role-isolated server-side.
+    """
+    base_filter = _build_user_visibility_filter(current_user)
+    where_clause: Dict[str, Any] = {**base_filter}
+
+    if unread_only:
+        where_clause["readAt"] = None
+
+    if category:
+        where_clause["category"] = category
+
+    # Handle cursor pagination if provided
+    cursor_clause = None
+    if cursor:
+        cursor_notif = await db.notification.find_unique(where={"id": cursor})
+        if cursor_notif:
+            where_clause["createdAt"] = {"lt": cursor_notif.createdAt}
+
+    # Fetch limit + 1 to detect nextCursor
+    notifications = await db.notification.find_many(
+        where=where_clause,
+        order={"createdAt": "desc"},
+        take=limit + 1,
+    )
+
+    has_more = len(notifications) > limit
+    items_to_return = notifications[:limit]
+    next_cursor = items_to_return[-1].id if has_more and items_to_return else None
+
+    return NotificationListResponse(
+        items=[_serialize_notification(n) for n in items_to_return],
+        nextCursor=next_cursor,
+    )
+
+
+@router.get("/unread-count", response_model=UnreadCountResponse)
+async def get_unread_count(
+    request: Request,
+    current_user: Optional[dict] = Depends(get_current_user_optional),
+):
+    """
+    Returns unread count using indexed queries. Returns 0 for guests.
+    """
+    if not current_user:
+        return UnreadCountResponse(count=0)
+
+    base_filter = _build_user_visibility_filter(current_user)
+    where_clause = {
+        **base_filter,
+        "readAt": None,
+    }
+
+    count = await db.notification.count(where=where_clause)
+    return UnreadCountResponse(count=count)
+
+
+@router.patch("/{notification_id}/read", response_model=NotificationItemResponse)
+async def mark_notification_as_read(
+    notification_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Marks a single notification as read.
+    Enforces ownership check: returns 404 if notification belongs to another user.
+    """
+    notif = await db.notification.find_unique(where={"id": notification_id})
+    if not notif:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
+
+    # Ownership check
+    role = str(current_user.get("role", "customer"))
+    user_id = current_user.get("id")
+    email = current_user.get("email")
+
+    if role not in ("admin", "internal"):
+        is_owner = (notif.recipientUserId and notif.recipientUserId == user_id) or (
+            notif.recipientEmail and notif.recipientEmail == email
+        )
+        if not is_owner:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
+
+    if not notif.readAt:
+        notif = await db.notification.update(
+            where={"id": notification_id},
+            data={"readAt": datetime.now(timezone.utc)},
+        )
+
+    return _serialize_notification(notif)
+
+
+@router.post("/read-all", response_model=ReadAllResponse)
+async def mark_all_notifications_as_read(
+    current_user: dict = Depends(get_current_user),
+):
+    """
+    Marks all visible unread notifications as read.
+    """
+    base_filter = _build_user_visibility_filter(current_user)
+    where_clause = {
+        **base_filter,
+        "readAt": None,
+    }
+
+    updated_count = await db.notification.update_many(
+        where=where_clause,
+        data={"readAt": datetime.now(timezone.utc)},
+    )
+
+    return ReadAllResponse(updated=updated_count)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Worker & Internal Ops Endpoints
+# ──────────────────────────────────────────────────────────────────────────────
+
+async def require_internal_worker_auth(
+    request: Request,
+    x_internal_service_token: Optional[str] = Header(None, alias="X-Internal-Service-Token"),
+    current_user: Optional[dict] = Depends(get_current_user_optional),
+) -> None:
+    """
+    Secures internal worker endpoints via:
+    1. Matching X-Internal-Service-Token header against INTERNAL_SERVICE_TOKEN env
+    2. OR authenticated User with role 'admin' or 'internal'
+    """
+    configured_token = os.environ.get("INTERNAL_SERVICE_TOKEN")
+    if configured_token and x_internal_service_token == configured_token:
+        return
+
+    # Check bearer auth if provided
+    auth_header = request.headers.get("Authorization", "")
+    if configured_token and auth_header.startswith("Bearer "):
+        token = auth_header[7:].strip()
+        if token == configured_token:
+            return
+
+    if current_user and str(current_user.get("role")) in ("admin", "internal"):
+        return
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Unauthorized access to internal notification worker endpoint",
+    )
+
+
+@internal_router.post("/process/{event_id}", dependencies=[Depends(require_internal_worker_auth)])
+async def trigger_process_event(event_id: str):
+    """Trigger processing of a specific notification event."""
+    result = await process_event(event_id)
+    return {"status": "ok", "result": result}
+
+
+@internal_router.post("/process-pending", dependencies=[Depends(require_internal_worker_auth)])
+async def trigger_process_pending():
+    """Trigger claiming and processing of pending notification events and retries."""
+    event_results = await process_pending_events(batch_size=20)
+    delivery_results = await process_pending_deliveries(batch_size=30)
+    return {
+        "status": "ok",
+        "events": event_results,
+        "deliveries": delivery_results,
+    }
+
+
+@internal_router.get("/dead-letters", dependencies=[Depends(require_internal_worker_auth)])
+async def list_dead_letters(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+):
+    """Internal query to view dead-lettered deliveries for observability."""
+    return await get_dead_letter_deliveries(limit=limit, offset=offset)
