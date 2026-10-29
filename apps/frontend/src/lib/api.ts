@@ -150,6 +150,47 @@ export const loginUser = async (data: ApiSchemas['LoginRequest']): Promise<ApiSc
   return response.data;
 };
 
+export const requestPasswordReset = async (email: string): Promise<ApiSchemas['MessageResponse']> =>
+  (await apiClient.post<ApiSchemas['MessageResponse']>('/auth/forgot-password', { email })).data;
+
+/** Sets the new password and logs the customer in (same response as login). */
+export const resetPassword = async (token: string, password: string): Promise<ApiSchemas['LoginResponse']> =>
+  (await apiClient.post<ApiSchemas['LoginResponse']>('/auth/reset-password', { token, password })).data;
+
+export const verifyEmail = async (token: string): Promise<ApiSchemas['VerifyEmailResponse']> =>
+  (await apiClient.post<ApiSchemas['VerifyEmailResponse']>('/auth/verify-email', { token })).data;
+
+// ── Account (the logged-in customer's own details) ─────────────────────────
+// Checkout fills itself from these, so a returning customer doesn't retype
+// their details or address (2026-10-29).
+export type Account = ApiSchemas['AccountOut'];
+export type SavedAddress = ApiSchemas['AddressOut'];
+export type AddressInput = ApiSchemas['AddressIn'];
+
+export const getAccount = async (): Promise<Account> => (await apiClient.get<Account>('/account')).data;
+
+export const updateProfile = async (data: ApiSchemas['ProfileUpdate']): Promise<Account> =>
+  (await apiClient.patch<Account>('/account', data)).data;
+
+export const changePassword = async (currentPassword: string, newPassword: string): Promise<ApiSchemas['MessageOut']> =>
+  (await apiClient.post<ApiSchemas['MessageOut']>('/account/password', { currentPassword, newPassword })).data;
+
+export const resendVerificationEmail = async (): Promise<ApiSchemas['MessageOut']> =>
+  (await apiClient.post<ApiSchemas['MessageOut']>('/account/verify-email/send')).data;
+
+export const addAddress = async (data: AddressInput): Promise<SavedAddress> =>
+  (await apiClient.post<SavedAddress>('/account/addresses', data)).data;
+
+export const updateAddress = async (id: string, data: AddressInput): Promise<SavedAddress> =>
+  (await apiClient.put<SavedAddress>(`/account/addresses/${id}`, data)).data;
+
+export const makeDefaultAddress = async (id: string): Promise<SavedAddress> =>
+  (await apiClient.post<SavedAddress>(`/account/addresses/${id}/default`)).data;
+
+export const deleteAddress = async (id: string): Promise<void> => {
+  await apiClient.delete(`/account/addresses/${id}`);
+};
+
 // ── Legacy upload types (kept for compatibility) ───────────────────────────
 
 export interface SlicerAnalysis {

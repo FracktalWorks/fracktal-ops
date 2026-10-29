@@ -42,13 +42,11 @@ describe('checkoutFormStore', () => {
     useCheckoutFormStore.getState().setCustomer({
       fullName: 'Jane Doe', company: '', email: 'jane@example.com', phone: '9876543210',
     });
-    useCheckoutFormStore.getState().setCreateAccount(true);
 
     useCheckoutFormStore.getState().reset();
 
     const state = useCheckoutFormStore.getState();
     expect(state.customer).toEqual({ fullName: '', company: '', email: '', phone: '' });
-    expect(state.createAccount).toBe(false);
   });
 
   it('never exposes a password field -- that stays local to CheckoutPage by design', () => {

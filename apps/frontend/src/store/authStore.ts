@@ -21,6 +21,9 @@ interface AuthState {
 
 interface AuthActions {
   setCredentials: (token: string, user: User) => void;
+  /** Same session, edited details (account page). Unlike setCredentials,
+   *  never moves or clears the customer's saved work. */
+  updateUser: (changes: Partial<User>) => void;
   logout: () => void;
   expireSession: () => void;
 }
@@ -110,6 +113,10 @@ function createAuthStore(storageKey: string) {
         setCredentials: (token, user) => {
           if (storageKey === CUSTOMER_KEY) adoptGuestWork(get().expiredUserId, user.id);
           set({ token, user, isAuthenticated: true, expiredUserId: null });
+        },
+        updateUser: (changes) => {
+          const { user } = get();
+          if (user) set({ user: { ...user, ...changes } });
         },
         logout: () => {
           set({ token: null, user: null, isAuthenticated: false, expiredUserId: null });

@@ -98,7 +98,8 @@ class ConfirmStatusTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sync.await_args.kwargs["new_status"], "quote_approved")
 
     async def test_customer_confirming_a_model_is_model_confirmed(self):
-        app.dependency_overrides[get_current_user_optional] = lambda: None
+        # Ordering needs an account (2026-10-29).
+        app.dependency_overrides[get_current_user_optional] = lambda: CUSTOMER
         result = {"order": SimpleNamespace(items=[]), "orderId": "o1", "orderNumber": "ORD-1",
                   "subtotal": 100.0, "taxAmount": 18.0, "totalAmount": 118.0}
         with patch("app.services.orders.create_order_from_quote_lines", AsyncMock(return_value=result)) as create:

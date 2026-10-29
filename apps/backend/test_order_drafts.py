@@ -44,6 +44,9 @@ class Checkout(unittest.IsolatedAsyncioTestCase):
         db.customer.find_unique = AsyncMock(return_value=None)
         db.customer.create = AsyncMock(return_value=MagicMock(id="c1", name="Jane", email="jane@example.com"))
         db.order.update = AsyncMock(return_value=MagicMock(id="o1", orderNumber="FW-1", projectId=None))
+        from app.api.routes.customer import get_ordering_user
+        app.dependency_overrides[get_ordering_user] = lambda: {"id": "u1", "role": "customer", "email": "jane@example.com"}
+        self.addCleanup(app.dependency_overrides.pop, get_ordering_user, None)
         with patch("app.api.routes.customer.db", db), \
              patch("app.api.routes.customer.review_before_payment", AsyncMock(return_value=review)):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:

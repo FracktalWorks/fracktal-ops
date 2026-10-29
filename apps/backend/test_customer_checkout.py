@@ -10,7 +10,8 @@ made 2026-08-20:
      handling as a result.
   3. remove_item_from_order recomputing the *Paise integer fields
      alongside the float ones.
-  6. optional create-password-at-checkout.
+  6. ordering needs an account (2026-10-29; replaced the optional
+     create-password-at-checkout for guests).
   7. pay-later admin-flag gating.
 
 All DB access is mocked (patching the `db` symbol imported into each
@@ -37,16 +38,18 @@ def _cart_payload():
     return [{"quoteLineId": str(uuid.uuid4()), "quantity": 1}]
 
 
-def _checkout_body(password=None, payment_method="bank_transfer", email="jane@example.com"):
-    body = {
+def _checkout_body(payment_method="bank_transfer", email="jane@example.com"):
+    return {
         "customer": {"fullName": "Jane", "email": email, "phone": "9990001111"},
         "delivery": {"method": "pickup"},
         "payment": {"method": payment_method},
         "cart": _cart_payload(),
     }
-    if password is not None:
-        body["password"] = password
-    return body
+
+
+# Ordering needs an account: checkouts here run as this logged-in customer.
+CUSTOMER = {"id": "user-jane", "role": "customer", "email": "jane@example.com",
+            "name": "Jane", "emailVerifiedAt": "2026-10-29T00:00:00Z"}
 
 
 
@@ -58,11 +61,15 @@ _instant_mode = None
 def setUpModule():
     global _instant_mode
     from unittest.mock import AsyncMock as _AsyncMock, patch as _patch
+    from app.api.routes.customer import get_ordering_user
     _instant_mode = _patch("app.api.routes.customer.review_before_payment", _AsyncMock(return_value=False))
     _instant_mode.start()
+    app.dependency_overrides[get_ordering_user] = lambda: CUSTOMER
 
 
 def tearDownModule():
+    from app.api.routes.customer import get_ordering_user
+    app.dependency_overrides.pop(get_ordering_user, None)
     if _instant_mode:
         _instant_mode.stop()
 
@@ -262,104 +269,39 @@ class TestRemoveItemPaiseRecompute(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["totalAmountPaise"], 16800)
 
 
-class TestCheckoutCreatePassword(unittest.IsolatedAsyncioTestCase):
-    """Task 6 -- optional create-password-at-checkout."""
+class TestOrderingNeedsAnAccount(unittest.IsolatedAsyncioTestCase):
+    """Task 6 -- placing an order needs a login (2026-10-29), and a confirmed
+    email once REQUIRE_EMAIL_VERIFICATION is on."""
 
-    async def asyncSetUp(self):
-        self.transport = ASGITransport(app=app)
-        self.base_url = "http://testserver"
+    async def test_a_guest_is_asked_to_log_in(self):
+        from app.api.routes.customer import get_ordering_user
+        app.dependency_overrides.pop(get_ordering_user, None)
+        self.addCleanup(app.dependency_overrides.__setitem__, get_ordering_user, lambda: CUSTOMER)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+            checkout = await client.post("/api/customers/checkout", json=_checkout_body())
+            confirm = await client.post("/api/customers/confirm-order", json={"items": [{"quoteLineId": str(uuid.uuid4())}]})
+        for res in (checkout, confirm):
+            self.assertEqual(res.status_code, 401, res.text)
+            self.assertIn("Log in or create an account", res.json()["detail"])
 
-    def _mock_common(self, mock_db, mock_create):
-        mock_customer = _customer_mock()
-        mock_db.customer.find_unique = AsyncMock(return_value=None)
-        mock_db.customer.create = AsyncMock(return_value=mock_customer)
-        mock_db.project.update = AsyncMock()
-        fake_order = MagicMock(id="order-1", orderNumber="FW-TEST", projectId=None)
-        mock_create.return_value = {
-            "order": fake_order, "orderId": "order-1", "orderNumber": "FW-TEST",
-            "subtotal": 100.0, "taxAmount": 18.0, "totalAmount": 118.0,
-        }
-        return mock_customer, fake_order
+    async def _who_may_order(self, user, required):
+        from app.api.routes.customer import get_ordering_user
+        with patch("app.api.routes.customer.email_verification_required", return_value=required):
+            return await get_ordering_user(current_user=user)
 
-    async def test_password_provided_creates_account_and_returns_token(self):
-        new_user = MagicMock(id="new-user-id", name="Test Customer", email="test@example.com", company=None)
-        with patch("app.api.routes.customer.db") as mock_db, \
-             patch("app.services.orders.create_order_from_quote_lines", new_callable=AsyncMock) as mock_create, \
-             patch("app.api.routes.auth.create_user_account", new_callable=AsyncMock) as mock_create_account:
-            mock_customer, fake_order = self._mock_common(mock_db, mock_create)
-            mock_db.user.find_unique = AsyncMock(return_value=None)  # no existing account
-            mock_db.order.update = AsyncMock(return_value=MagicMock(id=fake_order.id, orderNumber="FW-TEST"))
-            mock_create_account.return_value = (new_user, "fresh.jwt.token")
+    async def test_an_unconfirmed_email_is_stopped_only_when_confirmation_is_required(self):
+        unconfirmed = {**CUSTOMER, "emailVerifiedAt": None}
+        self.assertEqual(await self._who_may_order(unconfirmed, required=False), unconfirmed)
+        from fastapi import HTTPException
+        with self.assertRaises(HTTPException) as ctx:
+            await self._who_may_order(unconfirmed, required=True)
+        self.assertEqual(ctx.exception.status_code, 403)
+        self.assertIn("Confirm your email", ctx.exception.detail)
 
-            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
-                res = await client.post(
-                    "/api/customers/checkout",
-                    json=_checkout_body(password="a-strong-password"),
-                )
-
-        self.assertEqual(res.status_code, 201, res.text)
-        data = res.json()
-        self.assertTrue(data["accountCreated"])
-        self.assertFalse(data["accountExists"])
-        # snake_case, matching auth.py's register()/login() response shape --
-        # not "accessToken" -- see the comment at the response construction
-        # site for why (useCustomerAuthStore.setCredentials expects this).
-        self.assertEqual(data["access_token"], "fresh.jwt.token")
-        self.assertEqual(data["user"]["id"], "new-user-id")
-        self.assertEqual(data["user"]["email"], "test@example.com")
-        mock_create_account.assert_awaited_once()
-        # userId must be linked directly, not via the email-match lookup
-        # list_orders (Task 1) relies on for orders that were never linked
-        # at creation.
-        mock_db.order.update.assert_awaited_once_with(
-            where={"id": fake_order.id},
-            data={"user": {"connect": {"id": new_user.id}}},
-            include={"customer": True, "items": True},
-        )
-
-    async def test_password_provided_but_account_already_exists(self):
-        with patch("app.api.routes.customer.db") as mock_db, \
-             patch("app.services.orders.create_order_from_quote_lines", new_callable=AsyncMock) as mock_create, \
-             patch("app.api.routes.auth.create_user_account", new_callable=AsyncMock) as mock_create_account:
-            self._mock_common(mock_db, mock_create)
-            mock_db.user.find_unique = AsyncMock(return_value=MagicMock(id="existing-user-id"))
-            mock_db.order.update = AsyncMock()
-
-            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
-                res = await client.post(
-                    "/api/customers/checkout",
-                    json=_checkout_body(password="a-strong-password"),
-                )
-
-        self.assertEqual(res.status_code, 201, res.text)
-        data = res.json()
-        self.assertFalse(data["accountCreated"])
-        self.assertTrue(data["accountExists"])
-        self.assertIsNone(data["access_token"])
-        self.assertIsNone(data["user"])
-        mock_create_account.assert_not_awaited()
-        mock_db.order.update.assert_not_awaited()
-
-    async def test_password_omitted_is_byte_identical_to_plain_guest_checkout(self):
-        with patch("app.api.routes.customer.db") as mock_db, \
-             patch("app.services.orders.create_order_from_quote_lines", new_callable=AsyncMock) as mock_create, \
-             patch("app.api.routes.auth.create_user_account", new_callable=AsyncMock) as mock_create_account:
-            self._mock_common(mock_db, mock_create)
-            mock_db.user.find_unique = AsyncMock()
-            mock_db.order.update = AsyncMock()
-
-            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
-                res = await client.post("/api/customers/checkout", json=_checkout_body(password=None))
-
-        self.assertEqual(res.status_code, 201, res.text)
-        data = res.json()
-        self.assertFalse(data["accountCreated"])
-        self.assertFalse(data["accountExists"])
-        self.assertIsNone(data["access_token"])
-        self.assertIsNone(data["user"])
-        mock_db.user.find_unique.assert_not_awaited()
-        mock_create_account.assert_not_awaited()
-        mock_db.order.update.assert_not_awaited()
+    async def test_a_confirmed_customer_and_staff_may_order(self):
+        self.assertEqual(await self._who_may_order(CUSTOMER, required=True), CUSTOMER)
+        staff = {"id": "s1", "role": "internal", "email": "ops@fracktal.in", "emailVerifiedAt": None}
+        self.assertEqual(await self._who_may_order(staff, required=True), staff)
 
 
 class TestCheckoutPayLaterGate(unittest.IsolatedAsyncioTestCase):
@@ -481,6 +423,9 @@ class TestCustomerConfirmOrderAndCheckoutDfmGate(unittest.IsolatedAsyncioTestCas
         with patch("app.services.orders.db") as mock_orders_db, \
              patch("app.services.config.get_config", new=AsyncMock(return_value={"settings": {"DFM_MIN_SCORE": 30.0}})):
             mock_orders_db.quotelineitem.find_unique = AsyncMock(return_value=quote_mock)
+            # The order is linked to the logged-in customer's account.
+            mock_orders_db.user.find_unique = AsyncMock(return_value=MagicMock(id=CUSTOMER["id"], email=CUSTOMER["email"]))
+            mock_orders_db.customer.find_first = AsyncMock(return_value=None)  # no checkout yet
             mock_orders_db.uploadedfile.find_unique = AsyncMock(return_value=None)
             mock_orders_db.quotelineitem.find_first = AsyncMock(return_value=None)
             mock_orders_db.orderitem.find_first = AsyncMock(return_value=None)
@@ -573,6 +518,11 @@ class TestCustomerConfirmOrderAndCheckoutDfmGate(unittest.IsolatedAsyncioTestCas
             totalAmount=118.0,
         )
         staff_token = create_access_token(data={"sub": "staff-user-id", "role": "internal"})
+        # Staff log in with their own account: the real token, not the
+        # module's logged-in customer.
+        from app.api.routes.customer import get_ordering_user
+        app.dependency_overrides.pop(get_ordering_user, None)
+        self.addCleanup(app.dependency_overrides.__setitem__, get_ordering_user, lambda: CUSTOMER)
 
         with patch("app.services.orders.db") as mock_orders_db, \
              patch("app.api.routes.auth.db") as mock_auth_db, \

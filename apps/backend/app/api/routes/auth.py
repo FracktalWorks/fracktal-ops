@@ -3,7 +3,7 @@ from pydantic import BaseModel, EmailStr
 import bcrypt
 import time
 from collections import defaultdict, deque
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from threading import Lock
 import jwt
 import logging
@@ -104,6 +104,23 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 def get_password_hash(password: str) -> str:
     salt = bcrypt.gensalt()
     return bcrypt.hashpw(password.encode('utf-8'), salt).decode('utf-8')
+
+PASSWORD_MIN_LENGTH = 8
+
+
+def normalize_email(email: str) -> str:
+    return (email or "").strip().lower()
+
+
+async def find_user_by_email(email: str):
+    """The account for an email, ignoring case. Accounts were stored with the
+    case they were typed in, so an exact match is tried first: it's the one
+    to use if two accounts differ only by case."""
+    exact = await db.user.find_unique(where={"email": email.strip()})
+    if exact:
+        return exact
+    return await db.user.find_first(where={"email": {"equals": normalize_email(email), "mode": "insensitive"}})
+
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     to_encode = data.copy()
@@ -243,6 +260,8 @@ async def get_current_user(request: Request) -> dict:
         "role": user.role,
         # Email-matched guest records count only from here on (email_claims.py).
         "createdAt": user.createdAt,
+        # Ordering can require a verified email (account_mail.py).
+        "emailVerifiedAt": getattr(user, "emailVerifiedAt", None),
     }
 
 
@@ -384,8 +403,10 @@ async def register(body: RegisterRequest, request: Request):
             detail="Passwords do not match."
         )
 
-    existing_user = await db.user.find_unique(where={"email": str(body.email)})
-    if existing_user:
+    if len(body.password) < PASSWORD_MIN_LENGTH:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Use at least {PASSWORD_MIN_LENGTH} characters for your password.")
+    email = normalize_email(str(body.email))
+    if await find_user_by_email(email):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Email is already registered."
@@ -393,11 +414,13 @@ async def register(body: RegisterRequest, request: Request):
 
     new_user, access_token = await create_user_account(
         name=body.name,
-        email=str(body.email),
+        email=email,
         password=body.password,
         role="customer",
         company=body.company,
     )
+    from app.services.account_mail import send_verification_email
+    await send_verification_email(new_user)
 
     return {
         "message": "Registration successful",
@@ -420,7 +443,7 @@ async def register(body: RegisterRequest, request: Request):
 @router.post("/login", status_code=status.HTTP_200_OK, response_model=LoginResponse)
 async def login(body: LoginRequest, request: Request):
     _check_login_rate_limit(request, str(body.email))
-    user = await db.user.find_unique(where={"email": str(body.email)})
+    user = await find_user_by_email(str(body.email))
     
     if not user or not user.passwordHash:
         raise HTTPException(
@@ -523,3 +546,91 @@ async def staff_register(body: StaffRegisterRequest):
 @router.get("/me", status_code=status.HTTP_200_OK, response_model=CurrentUserOut)
 async def get_me(current_user: dict = Depends(get_current_user)):
     return current_user
+
+
+# ──────────────────────────────────────────────
+# Forgot / reset password, verify email (2026-10-29)
+# ──────────────────────────────────────────────
+# Ordering needs an account now, so an account must never be a dead end:
+# a forgotten password is recovered by email, and the email itself is
+# confirmed by a link (account_tokens.py, account_mail.py).
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+class ResetPasswordRequest(BaseModel):
+    token: str
+    password: str
+
+class VerifyEmailRequest(BaseModel):
+    token: str
+
+class MessageResponse(BaseModel):
+    message: str
+
+class VerifyEmailResponse(BaseModel):
+    message: str
+    email: str
+
+_RESET_LINK_SENT = "If an account uses that email, we've sent a link to reset its password."
+
+
+@router.post("/forgot-password", response_model=MessageResponse)
+async def forgot_password(body: ForgotPasswordRequest, request: Request):
+    # The same answer whether or not the account exists, so this can't be
+    # used to find out who has one. Rate-limited like login.
+    _check_login_rate_limit(request, f"<forgot>:{body.email}")
+    user = await find_user_by_email(str(body.email))
+    if user and user.passwordHash:
+        from app.services.account_mail import send_password_reset_email
+        await send_password_reset_email(user)
+    return {"message": _RESET_LINK_SENT}
+
+
+@router.post("/reset-password", response_model=LoginResponse)
+async def reset_password(body: ResetPasswordRequest, request: Request):
+    from app.services.account_tokens import password_reset_tokens
+
+    _check_login_rate_limit(request, "<reset>")
+    if len(body.password) < PASSWORD_MIN_LENGTH:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Use at least {PASSWORD_MIN_LENGTH} characters for your password.")
+    user_id = password_reset_tokens.user_id(body.token)
+    user = await db.user.find_unique(where={"id": user_id}) if user_id else None
+    if not user or not password_reset_tokens.verify(body.token, user):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "This reset link has expired or was already used. Ask for a new one.",
+        )
+    # Opening the emailed link proves the address, so it's verified too.
+    data: dict = {"passwordHash": get_password_hash(body.password)}
+    if not getattr(user, "emailVerifiedAt", None):
+        data["emailVerifiedAt"] = datetime.now(timezone.utc)
+    user = await db.user.update(where={"id": user.id}, data=data)
+
+    access_token = create_access_token(
+        data={"sub": user.id, "role": user.role}, expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    )
+    return {
+        "access_token": access_token,
+        "token_type": "bearer",
+        "user": {
+            "id": user.id, "name": user.name, "email": user.email,
+            "phone": user.phone, "company": user.company, "role": user.role,
+        },
+    }
+
+
+@router.post("/verify-email", response_model=VerifyEmailResponse)
+async def verify_email(body: VerifyEmailRequest):
+    from app.services.account_tokens import email_verification_tokens
+
+    user_id = email_verification_tokens.user_id(body.token)
+    user = await db.user.find_unique(where={"id": user_id}) if user_id else None
+    if not user or not email_verification_tokens.verify(body.token, user):
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "This confirmation link has expired or is for a different email. Send a new one from your account page.",
+        )
+    if not getattr(user, "emailVerifiedAt", None):
+        await db.user.update(where={"id": user.id}, data={"emailVerifiedAt": datetime.now(timezone.utc)})
+    return {"message": "Email confirmed.", "email": user.email}

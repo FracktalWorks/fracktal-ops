@@ -29,6 +29,7 @@ import {
   User,
   LogOut,
   LogIn,
+  UserCog,
 } from 'lucide-react';
 import {
   AlertDialog,
@@ -562,6 +563,36 @@ export function CustomerLayout() {
               )}
             </NavLink>
           </div>
+
+          {/* 4. My Account: details and saved addresses checkout fills in */}
+          {isAuthenticated && (
+            <div className="pt-2">
+              <NavLink
+                to="/account"
+                className={({ isActive }) =>
+                  cn(
+                    'nav-item group relative flex items-center justify-between',
+                    isActive && 'nav-item-active',
+                    collapsed && 'justify-center px-2'
+                  )
+                }
+              >
+                <div className="flex items-center">
+                  <UserCog className="h-5 w-5 shrink-0" />
+                  {!collapsed && (
+                    <span className="transition-all duration-300 whitespace-nowrap ml-3">
+                      My Account
+                    </span>
+                  )}
+                </div>
+                {collapsed && (
+                  <div className="absolute left-full ml-2 px-2 py-1 bg-popover text-popover-foreground text-sm rounded-md opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50 shadow-lg border border-border">
+                    My Account
+                  </div>
+                )}
+              </NavLink>
+            </div>
+          )}
         </nav>
 
         {/* Footer */}
@@ -569,13 +600,22 @@ export function CustomerLayout() {
           {collapsed ? (
             <div className="flex flex-col items-center gap-3 py-1">
               {isAuthenticated && user ? (
-                <button
-                  onClick={handleLogout}
-                  className="h-9 w-9 rounded-full bg-primary/20 flex items-center justify-center text-primary hover:bg-destructive/20 hover:text-destructive transition-colors"
-                  title={`Logout (${user.name})`}
-                >
-                  <User className="h-4 w-4" />
-                </button>
+                <>
+                  <button
+                    onClick={() => navigate('/account')}
+                    className="h-9 w-9 rounded-full bg-primary/20 flex items-center justify-center text-primary hover:bg-primary/30 transition-colors"
+                    title={`My account (${user.name})`}
+                  >
+                    <User className="h-4 w-4" />
+                  </button>
+                  <button
+                    onClick={handleLogout}
+                    className="p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-md transition-colors"
+                    title="Logout"
+                  >
+                    <LogOut className="h-4 w-4" />
+                  </button>
+                </>
               ) : (
                 <button
                   onClick={() => navigate('/login')}
@@ -591,7 +631,14 @@ export function CustomerLayout() {
               {/* Auth Section */}
               {isAuthenticated && user ? (
                 <div className="flex items-center justify-between border-b border-border/50 pb-4">
-                  <div className="flex items-center gap-2 overflow-hidden">
+                  <div
+                    role="link"
+                    tabIndex={0}
+                    onClick={() => navigate('/account')}
+                    onKeyDown={(e) => { if (e.key === 'Enter') navigate('/account'); }}
+                    title="My account"
+                    className="flex items-center gap-2 overflow-hidden cursor-pointer rounded-md hover:opacity-80"
+                  >
                     <div className="h-8 w-8 rounded-full bg-primary/20 flex items-center justify-center shrink-0">
                       <User className="h-4 w-4 text-primary" />
                     </div>

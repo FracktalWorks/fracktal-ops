@@ -210,6 +210,9 @@ test.describe('E2E Customer Journey Integration Suite', () => {
       }));
     }, token);
     await json(page, '**/api/auth/me', { id: 'cust-e2e', name: 'Jane Doe', email: 'jane.doe@example.com', role: 'customer' });
+    // Checkout fills itself from the account (2026-10-29).
+    await json(page, '**/api/account', { id: 'cust-e2e', name: 'Jane Doe', email: 'jane.doe@example.com',
+      phone: '9990001111', company: null, emailVerified: true, addresses: [] });
     await page.goto('/');
     await page.locator('input[type="file"]').setInputFiles({ name: 'test_box.stl', mimeType: 'model/stl', buffer: STL });
     const continueBtn = page.locator('button:has-text("Continue")');
@@ -224,10 +227,11 @@ test.describe('E2E Customer Journey Integration Suite', () => {
     await calculate.click();
   }
 
-  async function fillContact(page: Page) {
-    await page.locator('input[placeholder="Enter full name"]').fill('Jane Doe');
-    await page.locator('input[placeholder="name@company.com"]').fill('jane.doe@example.com');
-    await page.locator('input[placeholder="Phone number"]').fill('9990001111');
+  /** Nothing to type: checkout shows the account's own contact details. */
+  async function expectSavedContact(page: Page) {
+    await expect(page.getByText('jane.doe@example.com')).toBeVisible();
+    await expect(page.getByText('9990001111')).toBeVisible();
+    await expect(page.getByRole('button', { name: /edit for this order/i })).toBeVisible();
   }
 
   test('Review before payment: a flagged part joins the submission; Back and resubmit works (#398)', async ({ page }) => {
@@ -250,8 +254,7 @@ test.describe('E2E Customer Journey Integration Suite', () => {
     await page.route('**/api/customers/checkout', async (route) => {
       checkoutBody = route.request().postDataJSON();
       await route.fulfill({ status: 201, contentType: 'application/json',
-        body: JSON.stringify({ orderId: 'ord-review', orderNumber: 'FW-REVIEW', accountCreated: false,
-                               accountExists: false, access_token: null, user: null }) });
+        body: JSON.stringify({ orderId: 'ord-review', orderNumber: 'FW-REVIEW' }) });
     });
     await json(page, '**/api/customers/orders/all**', { orders: [] });
 
@@ -278,7 +281,7 @@ test.describe('E2E Customer Journey Integration Suite', () => {
     expect(confirmBodies[1].items.map((i: any) => i.quoteLineId)).toEqual(['quote-line-block']);
 
     // Submit: no payment is taken.
-    await fillContact(page);
+    await expectSavedContact(page);
     await page.getByRole('button', { name: /submit for review/i }).last().click();
     await expect(page).toHaveURL(/\/orders/);
     expect(checkoutBody.orderId).toBe('ord-review');
@@ -328,8 +331,7 @@ test.describe('E2E Customer Journey Integration Suite', () => {
       items: [{ id: 'oi-1', fileName: 'test_box.stl', quantity: 1, unitPrice: 115, totalPrice: 115,
                 materialName: 'PLA Standard', color: 'Black' }],
     });
-    await json(page, '**/api/customers/checkout', { orderId: 'order-guest-uuid-123', orderNumber: 'FW-GUEST-123',
-      accountCreated: false, accountExists: false, access_token: null, user: null }, 201);
+    await json(page, '**/api/customers/checkout', { orderId: 'order-guest-uuid-123', orderNumber: 'FW-GUEST-123' }, 201);
     const placed = { id: 'order-guest-uuid-123', orderNumber: 'FW-GUEST-123', status: 'placed', totalAmount: 136,
       placedAt: new Date().toISOString(), items: [{ id: 'oi-1', fileName: 'test_box', quantity: 1 }], projectName: 'test_box' };
     await page.route('**/api/customers/orders/all**', (route) => route.fulfill({
@@ -344,7 +346,7 @@ test.describe('E2E Customer Journey Integration Suite', () => {
     await page.locator('#btn-project-continue-confirm').click();
     await expect(page).toHaveURL(/\/checkout/);
 
-    await fillContact(page);
+    await expectSavedContact(page);
     await page.locator('button:has-text("Place Order")').click();
     await expect(page).toHaveURL(/\/orders/);
 

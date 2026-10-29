@@ -307,7 +307,7 @@ describe('Mixed project page: part lines and one Continue (#343)', () => {
     localStorage.clear();
     requestItemHelpSpy = vi.fn().mockResolvedValue({ id: projectId, status: 'needs_help' });
     syncToBackendSpy = vi.fn().mockResolvedValue(true);
-    useCustomerAuthStore.setState({ user: { id: 'cust-1', email: 'customer@example.com' } as any });
+    useCustomerAuthStore.setState({ user: { id: 'cust-1', email: 'customer@example.com' } as any, isAuthenticated: true });
     useProjectStore.setState({
       activeSessionProjectId: projectId,
       projects: [{ id: projectId, backendId: projectId, accessToken: 'proj-token-xyz', name: 'Mixed Batch Project', status: 'configuring', items: [], totalPrice: 500 } as any],

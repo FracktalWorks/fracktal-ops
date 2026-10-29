@@ -57,6 +57,7 @@ from app.api.routes import projects
 from app.api.routes import customer
 from app.api.routes import quotes
 from app.api.routes import auth
+from app.api.routes import account
 from app.api.routes import pricing
 from app.api.routes import support
 # engine_config.py was split 2026-09-12 (752-line "God router" flagged in
@@ -143,6 +144,7 @@ app.include_router(projects.router,         prefix="/api/projects",        tags=
 app.include_router(customer.router,         prefix="/api/customers",       tags=["customers"])
 app.include_router(quotes.router,           prefix="/api/quotes",          tags=["quotes"])
 app.include_router(auth.router,             prefix="/api/auth",            tags=["auth"])
+app.include_router(account.router,          prefix="/api/account",         tags=["account"])
 app.include_router(pricing.router,          prefix="/api/pricing",         tags=["pricing"])
 app.include_router(engine_settings.router,       prefix="/api/internal/engine",    tags=["engine-settings"])
 app.include_router(engine_pricing_rules.router,  prefix="/api/internal/engine",    tags=["engine-pricing-rules"])

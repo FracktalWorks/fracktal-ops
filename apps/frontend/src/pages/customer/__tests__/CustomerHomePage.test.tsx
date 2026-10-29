@@ -123,6 +123,7 @@ describe('CustomerHomePage — Single-Item Confirm Order Flow (PR #152)', () => 
 
     useCustomerAuthStore.setState({
       user: { id: 'cust-user-1', email: 'user@example.com' } as any,
+      isAuthenticated: true, // ordering needs an account (2026-10-29)
     });
 
     useProjectStore.setState({

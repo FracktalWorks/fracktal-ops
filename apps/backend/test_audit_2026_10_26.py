@@ -63,6 +63,7 @@ class RegistrationLimit(unittest.IsolatedAsyncioTestCase):
         with patch("app.api.routes.auth.db") as db, \
              patch("app.api.routes.auth.create_user_account", new=AsyncMock(return_value=(created, "tok"))):
             db.user.find_unique = AsyncMock(return_value=None)
+            db.user.find_first = AsyncMock(return_value=None)
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
                 for _ in range(6):
                     r = await c.post("/api/auth/register", json={

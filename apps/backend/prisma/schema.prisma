@@ -314,6 +314,9 @@ model User {
   phone        String?
   company      String?
   role         UserRole  @default(user)
+  // Set when the customer opens the link in the verification email. Null for
+  // accounts created before verification existed (2026-10-29) until they verify.
+  emailVerifiedAt DateTime?
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
   orders             Order[]
@@ -321,8 +324,36 @@ model User {
   engineConfigAudits EngineConfigAudit[]
   assignedProjects   Project[]           @relation("ProjectAssignee")
   activityLogs       ActivityLog[]
+  addresses          Address[]
 
   @@map("users")
+}
+
+// A customer's saved delivery addresses, so checkout doesn't ask for one
+// every time. Just the place: who to contact comes from the account, the
+// same way an order keeps one contact (Order.billingName/contactPhone) and
+// one delivery location (Order.delivery*, #448). At most one isDefault per
+// user (kept by the account routes; Prisma can't declare a partial unique
+// index). Orders keep their own copy, so editing or deleting an address
+// never changes an order already placed.
+model Address {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  label     String?
+  line1     String
+  line2     String?
+  city      String
+  state     String
+  pincode   String
+  country   String   @default("India")
+  isDefault Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("addresses")
 }
 
 // Deliberately decoupled from User -- no FK relation. Customer is a
