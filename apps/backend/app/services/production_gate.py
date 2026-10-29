@@ -15,24 +15,25 @@ payment both write one), not the order's status. The status says "paid" only
 until the order moves on: FW-1A16767E387, paid and sent, then read "Waiting
 for payment" at In Production (2026-10-26), and a paid order moved to
 Confirmed from the status menu could never be sent.
+
+Issue #449 (H2): payment must NEVER be inferred from order.status values
+(paid, confirmed, in_production, etc.). It requires a verified succeeded
+Payment record.
 """
 
 import typing
 
-from app.api.core.db import db
 from app.services.payments import is_gateway_method
-
-
-async def has_succeeded_payment(order_id: str) -> bool:
-    return await db.payment.find_first(where={"orderId": order_id, "status": "succeeded"}) is not None
+from app.services.payment_proof import has_succeeded_payment
 
 
 def production_block_reason(order: typing.Any, paid: bool = False) -> typing.Optional[str]:
     """Why this order can't go to production yet, or None if it can.
-    `paid`: the order has a succeeded payment (has_succeeded_payment)."""
-    # A later status alone proves nothing: staff can move an unpaid card
-    # order straight to confirmed/in_production.
-    if paid or order.status == "paid":
+    `paid`: the order has a verified succeeded payment (has_succeeded_payment)."""
+    # A fulfillment status alone (including 'paid', 'confirmed', 'in_production')
+    # proves nothing: payment state is separate from fulfillment state (Issue #449 H2).
+    # Only a genuine succeeded payment record (`paid=True`) clears the payment requirement.
+    if paid:
         return None
     if getattr(order, "reviewBeforePayment", False) is True:
         return (

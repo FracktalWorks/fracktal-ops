@@ -168,7 +168,7 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
     if outcome.event_id and payment.eventId == outcome.event_id:
         return
 
-    new_status = "succeeded" if outcome.result == "captured" else "failed"
+    new_status = "succeeded" if outcome.result == "captured" else ("refunded" if outcome.result == "refunded" else "failed")
     try:
         await db.payment.update(where={"id": payment.id}, data={"status": new_status, "eventId": outcome.event_id})
     except Exception as e:
@@ -190,3 +190,8 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
             where={"id": payment.orderId, "status": "pending_payment"},
             data={"status": "paid"},
         )
+        try:
+            from app.services.payment_proof import record_order_paid_at
+            await record_order_paid_at(payment.orderId)
+        except Exception:
+            pass

@@ -39,14 +39,14 @@ async def _load() -> dict:
     process_params: dict[str | None, list[dict]] = {}
     for r in param_rows:
         process_params.setdefault(r.processFamily, []).append({
-            "key": r.key, "value": r.value, "processId": r.processId,
+            "id": getattr(r, "id", None), "key": r.key, "value": r.value, "processId": r.processId,
             "updatedAt": r.updatedAt,
         })
 
     dfm_rules: dict[str, list] = {}
     for r in rule_rows:
         dfm_rules.setdefault(r.processFamily, []).append({
-            "check": r.check, "threshold": r.threshold,
+            "id": getattr(r, "id", None), "check": r.check, "threshold": r.threshold,
             "severity": r.severity, "action": r.action,
             "surchargeId": r.surchargeId,
             "materialId": r.materialId,
@@ -112,7 +112,7 @@ def dfm_rules_for(
     def _apply(rules: dict, rows: list):
         # Sort so that within an equal-specificity group, the most recently
         # updated row is applied last (and therefore wins).
-        for r in sorted(rows, key=lambda r: r.get("updatedAt") or 0):
+        for r in sorted(rows, key=lambda r: (r.get("updatedAt") or 0, str(r.get("id") or ""))):
             rules[r["check"]] = r
 
     rules: dict[str, dict] = {}
@@ -142,7 +142,7 @@ def process_params_for(config: dict, family: str, process_id: str | None = None)
     values: dict[str, float] = {}
 
     def _apply(rows: list):
-        for r in sorted(rows, key=lambda r: r.get("updatedAt") or 0):
+        for r in sorted(rows, key=lambda r: (r.get("updatedAt") or 0, str(r.get("id") or ""))):
             values[r["key"]] = r["value"]
 
     family_rows = config.get("processParams", {}).get(family, [])

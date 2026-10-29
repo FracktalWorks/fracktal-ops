@@ -53,6 +53,7 @@ def make_order(order_number="FW-TEST1", status="paid", payment_method="card", it
     order.customer = MagicMock(name="Jane", email="jane@example.com")
     order.items = items if items is not None else [make_order_item()]
     order.sentToProductionAt = None
+    order.paidAt = None
     return order
 
 
@@ -60,7 +61,9 @@ class Handoff:
     """The route with its database and email mocked; .send() calls it."""
 
     def __init__(self, order, recipient="ops@fracktal.in", email_result=True, already_sent_meanwhile=False,
-                 has_payment=False):
+                 has_payment=None):
+        if has_payment is None:
+            has_payment = getattr(order, "status", None) == "paid" or getattr(order, "paidAt", None) is not None
         self.has_payment = AsyncMock(return_value=has_payment)
         self.db = MagicMock()
         self.db.order.find_unique = AsyncMock(return_value=order)

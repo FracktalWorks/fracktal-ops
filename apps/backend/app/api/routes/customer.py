@@ -18,6 +18,7 @@ Additional CRUD:
    GET  /api/customers/orders/{id} — get a single order with its items
 """
 
+from datetime import datetime, timezone
 import logging
 import uuid
 import typing
@@ -34,6 +35,7 @@ from app.api.routes.auth import get_current_user_optional, require_role, get_cur
 from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price
 from app.services.workflow_service import allowed_next_order_statuses
 from app.services.production_gate import has_succeeded_payment, production_block_reason
+from app.services.payment_proof import check_reference_uniqueness
 from app.services.email_claims import email_claim_window
 from app.services.workflow_service import validate_order_transition
 from prisma import Json
@@ -1383,28 +1385,30 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
             where={"orderId": order_id}
         )
         
-        new_subtotal = round(sum(item.totalPrice for item in remaining_items), 2)
-        new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
-        new_total = round(new_subtotal + order.deliveryCost + new_tax, 2)
+        from app.services.money import calculate_order_totals_paise, from_paise
+        subtotal_p = sum(
+            it.totalPricePaise if isinstance(getattr(it, "totalPricePaise", None), int) else (to_paise(getattr(it, "totalPrice", 0.0)) or 0)
+            for it in remaining_items
+        )
+        del_p = getattr(order, "deliveryCostPaise", None)
+        if not isinstance(del_p, int):
+            del_p = to_paise(getattr(order, "deliveryCost", 0.0)) or 0
 
-        # Update order with new totals — including the integer-paise
-        # counterparts, same formula create_order_from_quote_lines/
-        # place_order use at order-creation time. payments.py's
-        # create_payment_intent reads totalAmountPaise FIRST (falling back
-        # to to_paise(totalAmount) only if it's unset) for the actual
-        # Razorpay charge amount -- leaving these stale after a removal
-        # meant a payment intent could be created for the pre-removal
-        # (higher) amount even though the displayed float total was
-        # already correct and lower. Found/fixed 2026-08-20.
+        subtotal_paise, tax_paise, total_paise = calculate_order_totals_paise(
+            subtotal_paise=subtotal_p,
+            delivery_cost_paise=del_p,
+            gst_rate=DEFAULT_GST_RATE,
+        )
+
         updated_order = await db.order.update(
             where={"id": order_id},
             data=typing.cast(typing.Any, {
-                "subtotal": new_subtotal,
-                "subtotalPaise": to_paise(new_subtotal),
-                "taxAmount": new_tax,
-                "taxAmountPaise": to_paise(new_tax),
-                "totalAmount": new_total,
-                "totalAmountPaise": to_paise(new_total),
+                "subtotal": from_paise(subtotal_paise),
+                "subtotalPaise": subtotal_paise,
+                "taxAmount": from_paise(tax_paise),
+                "taxAmountPaise": tax_paise,
+                "totalAmount": from_paise(total_paise),
+                "totalAmountPaise": total_paise,
             })
         )
         
@@ -1598,16 +1602,23 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
             f"Amount Rs {body.amount:,.2f} doesn't match the order total Rs {order.totalAmount:,.2f}. "
             "Record the full payment once it has all arrived.",
         )
+    method = body.method.strip().lower()
+    gateway = f"manual:{method}"
     reference = body.reference.strip()
+    await check_reference_uniqueness(gateway=gateway, reference=reference, order_id=order.id)
+
     async with db.tx() as tx:
         payment = await tx.payment.create(data=typing.cast(typing.Any, {
             "order": {"connect": {"id": order.id}},
-            "gateway": f"manual:{body.method}",
+            "gateway": gateway,
             "intentId": reference,
             "amount": received,
             "status": "succeeded",
         }))
-        await tx.order.update(where={"id": order.id}, data={"status": typing.cast(typing.Any, "paid")})
+        order_update: dict[str, typing.Any] = {"status": typing.cast(typing.Any, "paid")}
+        if not getattr(order, "paidAt", None):
+            order_update["paidAt"] = datetime.now(timezone.utc)
+        await tx.order.update(where={"id": order.id}, data=order_update)
         await tx.activitylog.create(data=typing.cast(typing.Any, {
             "action": "payment_recorded",
             "orderId": order.id,

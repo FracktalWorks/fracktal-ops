@@ -465,6 +465,10 @@ model Order {
   reviewBeforePayment Boolean   @default(false)
   payments          Payment[]
 
+  // Explicit payment timestamp (Issue #449 - H2). Set exactly once when
+  // the first valid successful payment (gateway or manual) is recorded.
+  paidAt            DateTime?
+
   // Immutable customer and delivery snapshot captured at checkout (Issue #448).
   billingName      String?
   billingCompany   String?
@@ -916,6 +920,7 @@ model Payment {
   // Order) -- no live call site does this lookup yet, but it's the
   // obvious next admin/support need once more than a handful of Payment
   // rows exist, and there's no reason to defer it to a second migration.
+  @@unique([gateway, intentId])
   @@index([orderId])
   @@map("payments")
 }
