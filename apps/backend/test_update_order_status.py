@@ -15,7 +15,10 @@ def status_change_tx(db_order, publish=None):
     cm = MagicMock()
     cm.__aenter__ = AsyncMock(return_value=tx)
     cm.__aexit__ = AsyncMock(return_value=False)
-    with patch("app.api.routes.customer.db.tx", return_value=cm):
+    fake_db = MagicMock()
+    fake_db.order = db_order
+    fake_db.tx.return_value = cm
+    with patch("app.api.routes.customer.db", fake_db):
         if publish is not None:
             yield publish
         else:
