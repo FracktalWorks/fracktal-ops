@@ -49,6 +49,7 @@ import httpx
 from app.services.dfm_adapter import adapt_dfm_response_to_legacy_shape
 from app.services.circuit_breaker import DFM_SERVICE_BREAKER, CircuitOpenError
 from app.api.core.request_context import outbound_request_id_header
+from app.api.core.gcp_auth import get_cloud_run_identity_token
 
 # DFM's own triangle cap, not the slicer's 3M (app/core/mesh_limits.py): DFM
 # needs ~4.6 KB of RAM per triangle, and one legal 996k-triangle upload
@@ -228,6 +229,12 @@ async def analyze_raw_with_dfm_engine(
         "X-Internal-Key": os.environ.get("DFM_INTERNAL_KEY", ""),
         **outbound_request_id_header(),
     }
+    # Cloud Run identity token, as for the slicer: once the dfm service is
+    # private (#456) only this backend's service account may call it. None
+    # off Cloud Run (local dev, tests), where no token is needed.
+    token = get_cloud_run_identity_token(dfm_url)
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
 
     from app.core.mesh_limits import check_mesh_complexity_preload, MeshTooComplexError
     try:

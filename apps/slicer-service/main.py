@@ -18,6 +18,8 @@ from geometry import (
     attempt_bounded_repair,
     ENABLE_MESH_BOUNDED_REPAIR,
     MeshTooComplexError,
+    SupportComplexityError,
+    TOO_COMPLEX_MESSAGE,
 )
 from materials import load_material
 from profiles import resolve_printer_profile
@@ -227,15 +229,39 @@ async def analyze_file(
         # triangle ceiling, BEFORE the CuraEngine subprocess runs -- a fast,
         # clear 4xx instead of a stall on this shared --concurrency=2 container.
         # With supports on it also logs an overhang-complexity metric (#232,
-        # shadow mode: never rejects -- see check_slicing_feasibility).
+        request_id = request.headers.get("x-request-id", "")
+        support_analysis = None
         try:
-            check_slicing_feasibility(
+            support_analysis = check_slicing_feasibility(
                 geometry_data,
                 support_enabled=supportEnabled,
                 mesh=mesh,
                 rotation_x_deg=float(rotationXDeg or 0.0),
                 rotation_y_deg=float(rotationYDeg or 0.0),
                 rotation_z_deg=float(rotationZDeg or 0.0),
+                request_id=request_id,
+            )
+        except SupportComplexityError as e:
+            analysis = getattr(e, "analysis", {})
+            decision = analysis.get("decision", "provisional")
+            logger.info(
+                "support_complexity_outcome request_id=%s decision=%s outcome=provisional "
+                "cura_invoked=False slice_duration_s=0.00 score=%.2f triangles=%d "
+                "boundary_edges=%d reason=\"%s\"",
+                request_id or "-",
+                decision,
+                analysis.get("complexity_score", 0.0),
+                analysis.get("triangle_count", geometry_data.get("triangleCount", 0)),
+                analysis.get("overhang_boundary_edge_count", 0),
+                analysis.get("reason", str(e)),
+            )
+            raise HTTPException(
+                status_code=422,
+                detail=str(e),
+                headers={
+                    "X-Slicer-Decision": decision,
+                    "X-Slicer-Reason": "support_complexity",
+                },
             )
         except MeshTooComplexError as e:
             raise HTTPException(status_code=422, detail=str(e))
@@ -270,21 +296,72 @@ async def analyze_file(
         # bound instead (see docs/GCP-CLOUD-RUN-COST-ANALYSIS.md) — it only
         # stops one slice from starving requests that don't need CuraEngine
         # at all.
-        slice_result = await asyncio.to_thread(slice_object, temp_path, config, mesh)
-        gcode_path = slice_result["gcodePath"]
-
+        slice_start_time = time.time()
         try:
-            # Parse print statistics from logs and generated G-code using auto-resolved material density
-            slicer_data = parse_print_statistics(
-                slice_result["logOutput"],
-                gcode_path,
-                material_density_g_cm3=effective_density,
-                filament_diameter_mm=1.75,
-            )
-        finally:
-            # Clean up the temporary G-code file
-            if os.path.exists(gcode_path):
-                os.remove(gcode_path)
+            slice_result = await asyncio.to_thread(slice_object, temp_path, config, mesh)
+            slice_duration = time.time() - slice_start_time
+            gcode_path = slice_result["gcodePath"]
+
+            try:
+                # Parse print statistics from logs and generated G-code using auto-resolved material density
+                slicer_data = parse_print_statistics(
+                    slice_result["logOutput"],
+                    gcode_path,
+                    material_density_g_cm3=effective_density,
+                    filament_diameter_mm=1.75,
+                )
+            finally:
+                # Clean up the temporary G-code file
+                if os.path.exists(gcode_path):
+                    os.remove(gcode_path)
+
+            if supportEnabled and support_analysis:
+                logger.info(
+                    "support_complexity_outcome request_id=%s decision=%s outcome=exact_slice "
+                    "cura_invoked=True slice_duration_s=%.2f score=%.2f triangles=%d "
+                    "boundary_edges=%d reason=\"%s\"",
+                    request_id or "-",
+                    support_analysis.get("decision", "allow"),
+                    slice_duration,
+                    support_analysis.get("complexity_score", 0.0),
+                    support_analysis.get("triangle_count", 0),
+                    support_analysis.get("overhang_boundary_edge_count", 0),
+                    support_analysis.get("reason", "Exact slice completed."),
+                )
+        except HTTPException as e:
+            slice_duration = time.time() - slice_start_time
+            if supportEnabled and support_analysis:
+                outcome = "timeout" if e.status_code == 504 else "error"
+                logger.info(
+                    "support_complexity_outcome request_id=%s decision=%s outcome=%s "
+                    "cura_invoked=True slice_duration_s=%.2f score=%.2f triangles=%d "
+                    "boundary_edges=%d reason=\"%s\"",
+                    request_id or "-",
+                    support_analysis.get("decision", "allow"),
+                    outcome,
+                    slice_duration,
+                    support_analysis.get("complexity_score", 0.0),
+                    support_analysis.get("triangle_count", 0),
+                    support_analysis.get("overhang_boundary_edge_count", 0),
+                    str(e.detail)[:200],
+                )
+            raise
+        except Exception as e:
+            slice_duration = time.time() - slice_start_time
+            if supportEnabled and support_analysis:
+                logger.info(
+                    "support_complexity_outcome request_id=%s decision=%s outcome=error "
+                    "cura_invoked=True slice_duration_s=%.2f score=%.2f triangles=%d "
+                    "boundary_edges=%d reason=\"%s\"",
+                    request_id or "-",
+                    support_analysis.get("decision", "allow"),
+                    slice_duration,
+                    support_analysis.get("complexity_score", 0.0),
+                    support_analysis.get("triangle_count", 0),
+                    support_analysis.get("overhang_boundary_edge_count", 0),
+                    str(e)[:200],
+                )
+            raise
 
         # General post-slice sanity check: a "successful" (exit 0) slice
         # with near-zero print time/filament is not actually a valid quote

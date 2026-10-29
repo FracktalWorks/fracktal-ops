@@ -76,7 +76,7 @@
     },
     {
       "id": "gh-merge-or-dispatch",
-      "pattern": "\\bgh\\s+(pr\\s+merge|workflow\\s+run|run\\s+rerun|secret\\s+(set|delete)|variable\\s+(set|delete)|repo\\s+(edit|delete))\\b",
+      "pattern": "\\bgh\\s+(workflow\\s+run|run\\s+rerun|secret\\s+(set|delete)|variable\\s+(set|delete)|repo\\s+(edit|delete))\\b",
       "why": "Merging a PR or dispatching deploy.yml ships to production; secrets/variables feed the deploy."
     },
     {

@@ -92,6 +92,16 @@ interface Order {
     state?: string;
     pincode?: string;
   } | null;
+  billingName?: string | null;
+  billingCompany?: string | null;
+  contactEmail?: string | null;
+  contactPhone?: string | null;
+  deliveryLine1?: string | null;
+  deliveryLine2?: string | null;
+  deliveryCity?: string | null;
+  deliveryState?: string | null;
+  deliveryPincode?: string | null;
+  deliveryCountry?: string | null;
   items: OrderItem[];
   // Present on the raw API response (customer.py's get_order includes it
   // to derive reviewedByStaff) but wasn't previously in this type at all —
@@ -772,6 +782,65 @@ export default function InternalOrderDetail() {
                         : order.trackingNumber}
                     </p>
                     <p className="text-xs text-muted-foreground">Tracking / Notes</p>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Customer & Contact Details */}
+          <div className="card-industrial p-5 space-y-4">
+            <h2 className="font-semibold text-foreground">Customer & Contact</h2>
+            <div className="space-y-3 text-sm">
+              <div className="flex items-start gap-3">
+                <User className="h-4 w-4 text-muted-foreground shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-medium text-foreground">
+                    {order.billingName || order.customer?.name || '—'}
+                  </p>
+                  {(order.billingCompany || order.customer?.company) && (
+                    <p className="text-xs text-muted-foreground">
+                      {order.billingCompany || order.customer?.company}
+                    </p>
+                  )}
+                </div>
+              </div>
+              {(order.contactEmail || order.customer?.email) && (
+                <div className="flex items-center gap-3">
+                  <Mail className="h-4 w-4 text-muted-foreground shrink-0" />
+                  <a
+                    href={`mailto:${order.contactEmail || order.customer?.email}`}
+                    className="text-primary hover:underline truncate"
+                  >
+                    {order.contactEmail || order.customer?.email}
+                  </a>
+                </div>
+              )}
+              {(order.contactPhone || order.customer?.phone) && (
+                <div className="flex items-center gap-3">
+                  <Phone className="h-4 w-4 text-muted-foreground shrink-0" />
+                  <a
+                    href={`tel:${order.contactPhone || order.customer?.phone}`}
+                    className="text-foreground hover:text-primary transition-colors"
+                  >
+                    {order.contactPhone || order.customer?.phone}
+                  </a>
+                </div>
+              )}
+              {(order.deliveryLine1 || order.customer?.address) && (
+                <div className="flex items-start gap-3 pt-2 border-t border-border">
+                  <MapPin className="h-4 w-4 text-muted-foreground shrink-0 mt-0.5" />
+                  <div className="text-xs text-muted-foreground leading-relaxed">
+                    <p className="text-foreground">{order.deliveryLine1 || order.customer?.address}</p>
+                    {order.deliveryLine2 && <p>{order.deliveryLine2}</p>}
+                    <p>
+                      {[
+                        order.deliveryCity || order.customer?.city,
+                        order.deliveryState || order.customer?.state,
+                        order.deliveryPincode || order.customer?.pincode,
+                        order.deliveryCountry,
+                      ].filter(Boolean).join(', ')}
+                    </p>
                   </div>
                 </div>
               )}

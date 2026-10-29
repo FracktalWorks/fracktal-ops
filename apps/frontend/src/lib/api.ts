@@ -34,7 +34,6 @@ function _activeAuthToken(): string | null {
 // Backend: use env var or relative /api (proxied by Vite or same origin in prod)
 const BACKEND_BASE_URL = import.meta.env.VITE_API_URL || '/api';
 const SLICER_BASE_URL = import.meta.env.VITE_SLICER_API || '/slicer-api';
-const DFM_BASE_URL = import.meta.env.VITE_DFM_API || '/dfm-api';
 
 // Slicer & Pricing: use Vite proxy paths so the browser makes same-origin
 // requests (no CORS). The proxy rewrites /slicer-api → :8003 and
@@ -61,7 +60,6 @@ export const apiClient = axios.create({
   timeout: DEFAULT_API_TIMEOUT_MS,
 });
 const slicerClient = axios.create({ baseURL: SLICER_BASE_URL });
-const dfmClient = axios.create({ baseURL: DFM_BASE_URL });
 
 // ── Interceptors ───────────────────────────────────────────────────────────
 apiClient.interceptors.request.use((config) => {

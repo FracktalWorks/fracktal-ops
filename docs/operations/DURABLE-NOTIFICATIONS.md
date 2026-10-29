@@ -90,7 +90,7 @@ The dispatcher can be executed via authenticated HTTP endpoints triggered by Clo
   - Query parameters:
     - `limit`: Max events to claim (default: 20)
     - `lock_owner`: Worker identifier (default: `worker-<pid>`)
-  - Authentication: Requires `X-Service-Token` header matching `INTERNAL_SERVICE_TOKEN`, or an authenticated user with `admin` or `internal` role.
+  - Authentication: Requires `X-Internal-Service-Token` header matching `INTERNAL_SERVICE_TOKEN`, or an authenticated user with `admin` or `internal` role.
 
 - `POST /internal/notifications/process/{event_id}`
   - Processes a specific notification event immediately.
@@ -107,7 +107,7 @@ gcloud scheduler jobs create http process-notifications \
   --schedule="* * * * *" \
   --uri="https://backend-service-url/internal/notifications/process-pending" \
   --http-method=POST \
-  --headers="X-Service-Token=YOUR_INTERNAL_SERVICE_TOKEN"
+  --headers="X-Internal-Service-Token=YOUR_INTERNAL_SERVICE_TOKEN"
 ```
 
 ---

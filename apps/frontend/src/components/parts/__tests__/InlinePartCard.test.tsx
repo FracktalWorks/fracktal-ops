@@ -401,13 +401,12 @@ describe('InlinePartCard — material-aware DFM recheck (Task 2)', () => {
     fireEvent.click(screen.getByText('Next')); // process -> material
     fireEvent.click(screen.getByText('Next')); // material -> color: steps OFF 'material'
 
-    // One run, carrying the customer's material, routed through the backend
-    // so /pricing/calculate reuses it instead of running the engine again.
+    // One run, carrying the customer's material. analyzeDfm always goes
+    // through the backend now (#456; dfmCheckerApi.test.ts checks that).
     await waitFor(() => {
       expect(mockAnalyzeDfm).toHaveBeenCalledTimes(1);
     });
     expect(mockAnalyzeDfm.mock.calls[0][0].materialKey).toBe(fdmMaterial.name);
-    expect(mockAnalyzeDfm.mock.calls[0][0].viaBackend).toBe(true);
   });
 });
 

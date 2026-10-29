@@ -156,5 +156,28 @@ class DfmRouteForTheCardTests(unittest.TestCase):
         self.assertEqual((args[3], args[4]), (45.0, 2.0))
 
 
+
+class DfmServiceAuth(unittest.IsolatedAsyncioTestCase):
+    """#456: the dfm service is being made private, like the slicer, so the
+    backend sends its Cloud Run identity token with every call."""
+
+    def setUp(self):
+        clear_dfm_cache()
+
+    async def test_sends_the_identity_token_for_the_dfm_service(self):
+        with patch.dict(os.environ, {"DFM_SERVICE_URL": "https://dfm.example.run.app"}), \
+             patch("app.services.dfm_engine.get_cloud_run_identity_token", return_value="id-token") as token, \
+             patch("httpx.AsyncClient.post", new=AsyncMock(return_value=_ok())) as post:
+            await analyze_raw_with_dfm_engine(STL, "part.stl", material_key="pla")
+        token.assert_called_with("https://dfm.example.run.app")
+        self.assertEqual(post.await_args.kwargs["headers"]["Authorization"], "Bearer id-token")
+
+    async def test_no_token_off_cloud_run(self):
+        with patch("app.services.dfm_engine.get_cloud_run_identity_token", return_value=None), \
+             patch("httpx.AsyncClient.post", new=AsyncMock(return_value=_ok())) as post:
+            await analyze_raw_with_dfm_engine(STL, "part.stl", material_key="abs")
+        self.assertNotIn("Authorization", post.await_args.kwargs["headers"])
+
+
 if __name__ == "__main__":
     unittest.main()

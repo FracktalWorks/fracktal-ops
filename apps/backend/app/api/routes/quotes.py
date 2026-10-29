@@ -11,6 +11,7 @@ import uuid
 from fastapi import APIRouter, HTTPException, status, Depends, Query
 from pydantic import BaseModel, BeforeValidator, Field
 from app.services.email_claims import may_claim_by_email
+from app.services.customer_snapshot import resolve_order_customer_identity
 from app.services.file_links import StoredFileUrl, canonical_file_url
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
@@ -1169,10 +1170,12 @@ async def send_quote_line_item(
             recipient_email = updated.customer.email
             recipient_name = updated.customer.name or recipient_name
             recipient_company = getattr(updated.customer, "company", None)
-        elif updated.order and updated.order.customer and updated.order.customer.email:
-            recipient_email = updated.order.customer.email
-            recipient_name = updated.order.customer.name or recipient_name
-            recipient_company = getattr(updated.order.customer, "company", None)
+        elif updated.order and resolve_order_customer_identity(updated.order)["email"]:
+            # The order's own contact copy (#448), not today's profile.
+            order_contact = resolve_order_customer_identity(updated.order)
+            recipient_email = order_contact["email"]
+            recipient_name = order_contact["name"] or recipient_name
+            recipient_company = order_contact["company"]
         elif updated.project and updated.project.customerEmail:
             recipient_email = updated.project.customerEmail
             recipient_name = updated.project.customerName or recipient_name
@@ -1287,10 +1290,12 @@ async def send_quote_group(
             recipient_email = first_item.customer.email
             recipient_name = first_item.customer.name or recipient_name
             recipient_company = getattr(first_item.customer, "company", None)
-        elif first_item.order and first_item.order.customer and first_item.order.customer.email:
-            recipient_email = first_item.order.customer.email
-            recipient_name = first_item.order.customer.name or recipient_name
-            recipient_company = getattr(first_item.order.customer, "company", None)
+        elif first_item.order and resolve_order_customer_identity(first_item.order)["email"]:
+            # The order's own contact copy (#448), not today's profile.
+            order_contact = resolve_order_customer_identity(first_item.order)
+            recipient_email = order_contact["email"]
+            recipient_name = order_contact["name"] or recipient_name
+            recipient_company = order_contact["company"]
         elif first_item.project and first_item.project.customerEmail:
             recipient_email = first_item.project.customerEmail
             recipient_name = first_item.project.customerName or recipient_name

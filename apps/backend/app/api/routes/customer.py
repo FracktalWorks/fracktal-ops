@@ -21,12 +21,17 @@ Additional CRUD:
 import logging
 import uuid
 import typing
+import inspect
 from app.services.checkout_mode import review_before_payment
-from app.services.file_links import StoredFileUrl
+from app.services.file_links import StoredFileUrl, sign_file_url
+from urllib.parse import quote_plus
 from app.services.project_lifecycle import settle_project_after_order
 from app.services.project_names import project_display_name
 from typing import List, Optional
+from pydantic import BaseModel, EmailStr, Field
 from fastapi import APIRouter, HTTPException, status, Depends
+from app.api.core.db import db
+from app.api.routes.auth import get_current_user_optional, require_role, get_current_user
 from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price
 from app.services.workflow_service import allowed_next_order_statuses
 from app.services.production_gate import has_succeeded_payment, production_block_reason
@@ -38,9 +43,6 @@ from app.services.order_drafts import has_parts, prices_expired_at
 from app.services.review_stage import review_stage
 from app.services.dfm_findings import summarize as summarize_dfm
 from app.services.file_names import resolve_file_names
-from pydantic import BaseModel, EmailStr, Field
-from app.api.core.db import db
-from app.api.routes.auth import require_role, get_current_user_optional, get_current_user
 from app.api.core.errors import server_error
 from app.services.notifications import (
     EVENT_ORDER_CANCELLED,
@@ -54,6 +56,11 @@ from app.services.notifications import (
     publish_order_event,
     publish_payment_event,
     publish_production_handoff_event,
+)
+from app.services.customer_snapshot import (
+    normalize_customer_email,
+    build_order_customer_snapshot,
+    resolve_order_customer_identity,
 )
 
 router = APIRouter()
@@ -325,40 +332,79 @@ async def place_order(
                 if current_user.get("role") == "customer" and existing_order.userId != current_user.get("id"):
                     raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to checkout this order.")
 
-        # ── 2. Upsert Customer ────────────────────────────────────────────────
-        existing_customer = await db.customer.find_unique(
-            where={"email": body.customer.email}
-        )
+        # ── 2. Safe Customer & Snapshot Handling (Issue #448) ─────────────────
+        normalized_email = normalize_customer_email(body.customer.email)
+
+        # Authenticated checkout protection: a logged-in customer may not submit
+        # a different email address to alter or claim another customer's profile.
+        is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
+        if current_user and not is_staff:
+            caller_email = normalize_customer_email(current_user.get("email") or "")
+            if caller_email and normalized_email != caller_email:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Logged-in users cannot check out under a different email address.",
+                )
+
+        existing_customer = None
+        if hasattr(db, "customer"):
+            find_res = None
+            if hasattr(db.customer, "find_first"):
+                res = db.customer.find_first(
+                    where={"email": {"equals": normalized_email, "mode": "insensitive"}}
+                )
+                if inspect.isawaitable(res):
+                    find_res = await res
+            if find_res is None and hasattr(db.customer, "find_unique"):
+                res_uniq = db.customer.find_unique(where={"email": normalized_email})
+                if inspect.isawaitable(res_uniq):
+                    find_res = await res_uniq
+            existing_customer = find_res
 
         if existing_customer:
-            customer = await db.customer.update(
-                where={"email": body.customer.email},
-                data={
-                    "name":    body.customer.fullName,
-                    "phone":   body.customer.phone,
-                    "company": body.customer.company,
-                    "address":  body.delivery.address.line1  if body.delivery.address else None,
-                    "city":     body.delivery.address.city   if body.delivery.address else None,
-                    "state":    body.delivery.address.state  if body.delivery.address else None,
-                    "pincode":  body.delivery.address.postalCode if body.delivery.address else None,
-                },
-            )
+            customer = existing_customer
+            if current_user:
+                # An authenticated user is checking out under their own email;
+                # they are authorized to update their own Customer profile.
+                customer = await db.customer.update(
+                    where={"id": existing_customer.id},
+                    data={
+                        "name":    body.customer.fullName.strip() if body.customer.fullName else existing_customer.name,
+                        "phone":   body.customer.phone.strip() if body.customer.phone else existing_customer.phone,
+                        "company": body.customer.company.strip() if body.customer.company else existing_customer.company,
+                        "address":  body.delivery.address.line1.strip() if body.delivery.address and body.delivery.address.line1 else existing_customer.address,
+                        "city":     body.delivery.address.city.strip() if body.delivery.address and body.delivery.address.city else existing_customer.city,
+                        "state":    body.delivery.address.state.strip() if body.delivery.address and body.delivery.address.state else existing_customer.state,
+                        "pincode":  body.delivery.address.postalCode.strip() if body.delivery.address and body.delivery.address.postalCode else existing_customer.pincode,
+                    },
+                )
+            else:
+                # Unauthenticated guest checkout: DO NOT overwrite existing Customer profile!
+                # The guest-submitted details will be stored exclusively on the immutable Order snapshot.
+                pass
         else:
             customer = await db.customer.create(
                 data=typing.cast(typing.Any, {
-                    "name":    body.customer.fullName,
-                    "email":   body.customer.email,
-                    "phone":   body.customer.phone,
-                    "company": body.customer.company,
-                    "address":  body.delivery.address.line1  if body.delivery.address else None,
-                    "city":     body.delivery.address.city   if body.delivery.address else None,
-                    "state":    body.delivery.address.state  if body.delivery.address else None,
-                    "pincode":  body.delivery.address.postalCode if body.delivery.address else None,
+                    "name":    body.customer.fullName.strip() if body.customer.fullName else "",
+                    "email":   normalized_email,
+                    "phone":   body.customer.phone.strip() if body.customer.phone else None,
+                    "company": body.customer.company.strip() if body.customer.company else None,
+                    "address":  body.delivery.address.line1.strip() if body.delivery.address and body.delivery.address.line1 else None,
+                    "city":     body.delivery.address.city.strip() if body.delivery.address and body.delivery.address.city else None,
+                    "state":    body.delivery.address.state.strip() if body.delivery.address and body.delivery.address.state else None,
+                    "pincode":  body.delivery.address.postalCode.strip() if body.delivery.address and body.delivery.address.postalCode else None,
                 })
             )
 
         if not customer:
             raise HTTPException(status_code=500, detail="Failed to create or update customer")
+
+        # Build immutable customer and delivery snapshot for the order
+        order_snapshot = build_order_customer_snapshot(
+            customer_input=body.customer,
+            delivery_input=body.delivery,
+            normalized_email=normalized_email,
+        )
 
         # ── 3. Map enums / shared delivery figures ──────────────────────────────
         # Real, weight-based delivery cost (money.py's compute_shipping_price,
@@ -475,6 +521,7 @@ async def place_order(
                 # The customer's order notes go to notes; trackingNumber is the
                 # shipment's (2026-10-16 DB review: notes were written there).
                 "notes": body.notes[:500] if body.notes else None,
+                **order_snapshot,
             }
             if body.projectName:
                 update_data["projectName"] = body.projectName
@@ -579,6 +626,7 @@ async def place_order(
                 # earlier, separate confirm-order step.
                 reuse_confirmed_order_for_project=False,
                 for_review=submit_for_review,
+                customer_snapshot=order_snapshot,
             )
             order        = result["order"]
             subtotal     = result["subtotal"]
@@ -675,15 +723,18 @@ async def place_order(
         # ready to use. Best-effort: an email failure must never roll back an
         # order that already succeeded — matches the project-status-update
         # pattern immediately above.
-        if customer.email:
+        identity = resolve_order_customer_identity(order)
+        order_recipient_email = identity["email"] or customer.email
+        order_recipient_name = identity["name"] or customer.name
+        if order_recipient_email:
             try:
                 event_type = EVENT_ORDER_SUBMITTED_FOR_REVIEW if submit_for_review else EVENT_ORDER_CREATED
                 part_count = await db.orderitem.count(where={"orderId": order.id})
                 payload = {
                     "orderId": order.id,
                     "orderNumber": order.orderNumber,
-                    "customerName": customer.name,
-                    "customerEmail": customer.email,
+                    "customerName": order_recipient_name,
+                    "customerEmail": order_recipient_email,
                     "subtotal": subtotal,
                     "tax": tax_amount,
                     "shipping": delivery_cost,
@@ -1018,7 +1069,7 @@ async def list_orders(
         if is_staff:
             pass
         elif current_user:
-            caller_email = (current_user.get("email") or "").strip().lower()
+            caller_email = normalize_customer_email(current_user.get("email") or "")
             ownership_conditions: typing.List[typing.Any] = [{"userId": current_user["id"]}]
             # A guest order by email only if placed since the account existed:
             # a new account with someone else's address saw all their orders.
@@ -1028,6 +1079,11 @@ async def list_orders(
                     "userId": None,
                     "createdAt": claim_window,
                     "customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}},
+                })
+                ownership_conditions.append({
+                    "userId": None,
+                    "createdAt": claim_window,
+                    "contactEmail": {"equals": caller_email, "mode": "insensitive"},
                 })
             where["OR"] = ownership_conditions
         else:
@@ -1072,6 +1128,34 @@ async def list_orders(
         orders_dicts = []
         for o in orders:
             o_dict = o.model_dump() if hasattr(o, "model_dump") else o.dict()
+            identity = resolve_order_customer_identity(o)
+            # Ensure snapshot fields are accessible on o_dict with legacy fallback
+            for k, v in {
+                "billingName": identity["name"],
+                "billingCompany": identity["company"],
+                "contactEmail": identity["email"],
+                "contactPhone": identity["phone"],
+                "deliveryLine1": identity["line1"],
+                "deliveryLine2": identity["line2"],
+                "deliveryCity": identity["city"],
+                "deliveryState": identity["state"],
+                "deliveryPincode": identity["pincode"],
+                "deliveryCountry": identity["country"],
+            }.items():
+                if o_dict.get(k) is None and v is not None:
+                    o_dict[k] = v
+            if o_dict.get("customer") is None and (identity["name"] or identity["email"]):
+                o_dict["customer"] = {
+                    "id": getattr(o, "customerId", None) or "",
+                    "name": identity["name"] or "",
+                    "email": identity["email"] or "",
+                    "phone": identity["phone"] or "",
+                    "company": identity["company"] or "",
+                    "address": identity["line1"] or "",
+                    "city": identity["city"] or "",
+                    "state": identity["state"] or "",
+                    "pincode": identity["pincode"] or "",
+                }
             o_dict["placedAt"] = o_dict.get("createdAt")
             o_dict["projectName"] = order_display_name(o)
             o_dict["reviewStage"] = review_stage(o, lines_by_order.get(o.id, []))
@@ -1122,6 +1206,33 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
             if not is_staff and (not current_user or current_user.get("id") != order.userId):
                 raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to view this order.")
         o_dict = order.model_dump() if hasattr(order, "model_dump") else order.dict()
+        identity = resolve_order_customer_identity(order)
+        for k, v in {
+            "billingName": identity["name"],
+            "billingCompany": identity["company"],
+            "contactEmail": identity["email"],
+            "contactPhone": identity["phone"],
+            "deliveryLine1": identity["line1"],
+            "deliveryLine2": identity["line2"],
+            "deliveryCity": identity["city"],
+            "deliveryState": identity["state"],
+            "deliveryPincode": identity["pincode"],
+            "deliveryCountry": identity["country"],
+        }.items():
+            if o_dict.get(k) is None and v is not None:
+                o_dict[k] = v
+        if o_dict.get("customer") is None and (identity["name"] or identity["email"]):
+            o_dict["customer"] = {
+                "id": getattr(order, "customerId", None) or "",
+                "name": identity["name"] or "",
+                "email": identity["email"] or "",
+                "phone": identity["phone"] or "",
+                "company": identity["company"] or "",
+                "address": identity["line1"] or "",
+                "city": identity["city"] or "",
+                "state": identity["state"] or "",
+                "pincode": identity["pincode"] or "",
+            }
         o_dict["placedAt"] = o_dict.get("createdAt")
         o_dict["projectName"] = order_display_name(order)
         # Surface the CUSTOMER's original orientation (from the linked
@@ -1369,45 +1480,41 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
                 detail=str(e),
             )
 
-        order = await db.order.update(
-            where={"id": order_id},
-            data=update_data,
-            include={"customer": True},
-        )
-        # db.order.update() is typed Optional[Order]; guard here so every
-        # subsequent use of order.orderNumber / order.id / order.customer
-        # is seen as non-None by the type checker (Pyrefly CRIT fix).
-        if not order:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Order '{order_id}' not found.",
+        status_map = {
+            "shipped": EVENT_ORDER_SHIPPED,
+            "delivered": EVENT_ORDER_DELIVERED,
+            "cancelled": EVENT_ORDER_CANCELLED,
+            "refunded": EVENT_ORDER_REFUNDED,
+        }
+        # The status change and its notification commit together (outbox):
+        # a status can't change without the customer hearing about it.
+        async with db.tx() as tx:
+            order = await tx.order.update(
+                where={"id": order_id},
+                data=update_data,
+                include={"customer": True},
             )
-
-        try:
-            status_map = {
-                "shipped": EVENT_ORDER_SHIPPED,
-                "delivered": EVENT_ORDER_DELIVERED,
-                "cancelled": EVENT_ORDER_CANCELLED,
-                "refunded": EVENT_ORDER_REFUNDED,
-            }
-            event_type = status_map.get(body.status, EVENT_ORDER_STATUS_CHANGED)
-            transition_id = uuid.uuid4().hex[:8]
-            payload = {
-                "orderId": order.id,
-                "orderNumber": order.orderNumber,
-                "oldStatus": str(getattr(existing, "status", "")),
-                "newStatus": body.status,
-                "trackingNumber": getattr(body, "trackingNumber", None),
-                "trackingUrl": getattr(body, "trackingUrl", None),
-            }
+            # db.order.update() is typed Optional[Order]; guard here so every
+            # subsequent use of order.orderNumber / order.id / order.customer
+            # is seen as non-None by the type checker (Pyrefly CRIT fix).
+            if not order:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Order '{order_id}' not found.",
+                )
             await publish_order_event(
                 order_id=order.id,
-                event_type=event_type,
-                payload=payload,
-                transition_id=transition_id,
+                event_type=status_map.get(body.status, EVENT_ORDER_STATUS_CHANGED),
+                payload={
+                    "orderId": order.id,
+                    "orderNumber": order.orderNumber,
+                    "oldStatus": str(getattr(existing, "status", "")),
+                    "newStatus": body.status,
+                    "trackingNumber": update_data.get("trackingNumber") or getattr(existing, "trackingNumber", None),
+                },
+                transition_id=uuid.uuid4().hex[:8],
+                transaction=tx,
             )
-        except Exception as email_err:
-            logger.error(f"Failed to publish status update notification for order {order.orderNumber}: {email_err}")
 
         return {"message": f"Order status updated to '{body.status}'", "order": order}
     except HTTPException:
@@ -1610,6 +1717,10 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
 _NOT_SENDABLE = ("in_production", "quality_check", "ready", "shipped", "delivered", "cancelled", "refunded")
 
 
+# Production reads the handoff email and prints from it over days, not minutes.
+PRODUCTION_LINK_TTL_SECONDS = 14 * 24 * 3600
+
+
 async def _email_production_handoff(order: typing.Any, current_user: dict) -> bool:
     """The optional email copy of a handoff: True only if it really went out.
     Never raises: the order is already in production by now."""
@@ -1638,15 +1749,18 @@ async def _email_production_handoff(order: typing.Any, current_user: dict) -> bo
     if order.status != "paid" and order.paymentMethod in ("bank_transfer", "pay_later"):
         payment_status_line += f" (manual {order.paymentMethod.replace('_', ' ')} — confirm payment separately before assuming this is settled)"
 
+    identity = resolve_order_customer_identity(order)
+    cust_name = identity["name"] or "N/A"
+    cust_email = identity["email"] or "N/A"
+    cust_phone = identity["phone"]
+    cust_company = identity["company"]
+    cust_address = identity["formatted_address"]
+
     invoice_attachment = None
     try:
         from app.services.invoice import generate_invoice_pdf
 
-        invoice_pdf_bytes = generate_invoice_pdf(
-            order,
-            customer_name=order.customer.name if order.customer else None,
-            customer_email=order.customer.email if order.customer else None,
-        )
+        invoice_pdf_bytes = generate_invoice_pdf(order)
         invoice_attachment = [(f"invoice-{order.orderNumber}.pdf", invoice_pdf_bytes, "pdf")]
     except Exception as invoice_err:
         # Best-effort, same spirit as the order-confirmation email's own
@@ -1657,12 +1771,20 @@ async def _email_production_handoff(order: typing.Any, current_user: dict) -> bo
     lines = [
         f"Order {order.orderNumber} — {len(order.items)} part(s), ready for production.",
         "",
-        f"Customer: {order.customer.name if order.customer else 'N/A'} ({order.customer.email if order.customer else 'N/A'})",
-        f"Delivery: {order.deliveryMethod}, {order.estimatedDays} day(s)",
-        payment_status_line,
-        "",
-        "Parts:",
+        f"Customer: {cust_name} ({cust_email})",
     ]
+    if cust_company:
+        lines.append(f"Company: {cust_company}")
+    if cust_phone:
+        lines.append(f"Phone: {cust_phone}")
+    lines.append(f"Delivery: {order.deliveryMethod}, {order.estimatedDays} day(s)")
+    # Orders store standard/express/pickup ("courier" is only the checkout
+    # form's word for delivery), so this never matched.
+    if cust_address and order.deliveryMethod != "pickup":
+        lines.append(f"Delivery Address: {cust_address}")
+    lines.append(payment_status_line)
+    lines.append("")
+    lines.append("Parts:")
     for item in order.items:
         # OrderItem doesn't carry the real STL file directly — it's linked
         # via quoteLineId -> QuoteLineItem.geometryHash, resolved back to
@@ -1682,6 +1804,14 @@ async def _email_production_handoff(order: typing.Any, current_user: dict) -> bo
                 uploaded = await db.uploadedfile.find_unique(where={"id": quote.uploadedFileId})
                 if uploaded:
                     file_url = uploaded.fileUrl
+        if file_url:
+            # Stored links are unsigned, and an unsigned link only opens with
+            # a staff login header, which a click in an email never sends:
+            # production got a 403 on every part. Signed for long enough to
+            # be read and printed, saved under the customer's file name.
+            file_url = sign_file_url(file_url, ttl_seconds=PRODUCTION_LINK_TTL_SECONDS)
+            if item.fileName and "/api/files/" in file_url:
+                file_url += "&name=" + quote_plus(item.fileName)
 
         lines.append(
             f"  - {item.fileName or 'unnamed part'} | material: {item.materialName or 'N/A'} | "

@@ -742,9 +742,12 @@ have to source, not more code:
   (up to +49 / +65 %), because infill and skin were stuck at stock values —
   founder decision on rollout (see the CSV; the `delta` rows); (c) tree supports cost ~3× the slice wall
   time of normal supports (82k-triangle organic mesh: 59 s tree vs 20 s
-  normal, locally) — #232 not fully reproduced (Cloud Run is slower than
-  the test machine) but the 180 s support timeout is a guess to validate on
-  Cloud Run; (d) `support_angle` only affects `normal` supports (tree uses
+  normal, locally) — #232 addressed by support-complexity pre-gate in
+  `geometry.py` / `main.py` using composite heuristics (triangles, overhang
+  faces, boundary edges, roughness, area, score) with configurable rollout
+  (`SUPPORT_COMPLEXITY_MODE=shadow|provisional|enforce`), bypassing CuraEngine
+  for predictable slow cases and routing to manual review (HTTP 422 `TOO_COMPLEX_MESSAGE`)
+  while keeping 180s support timeout as a backstop; (d) `support_angle` only affects `normal` supports (tree uses
   `support_tree_angle`, not in the record), `brim_width` from the vendored
   breakaway quality file is inert (the engine reads `brim_line_count`, which
   the material XML pins to 6), the unset `material_flow` (profile intends

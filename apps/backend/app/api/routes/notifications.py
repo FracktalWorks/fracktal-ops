@@ -4,6 +4,7 @@ Issue #307: Durable Notification Workflow
 """
 
 import logging
+import hmac
 import os
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -245,14 +246,14 @@ async def require_internal_worker_auth(
     2. OR authenticated User with role 'admin' or 'internal'
     """
     configured_token = os.environ.get("INTERNAL_SERVICE_TOKEN")
-    if configured_token and x_internal_service_token == configured_token:
+    if configured_token and x_internal_service_token and hmac.compare_digest(x_internal_service_token, configured_token):
         return
 
     # Check bearer auth if provided
     auth_header = request.headers.get("Authorization", "")
     if configured_token and auth_header.startswith("Bearer "):
         token = auth_header[7:].strip()
-        if token == configured_token:
+        if hmac.compare_digest(token, configured_token):
             return
 
     if current_user and str(current_user.get("role")) in ("admin", "internal"):

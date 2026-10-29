@@ -33,6 +33,11 @@ from geometry import (
     MeshTooComplexError,
     NON_WATERTIGHT_TRIANGLE_LIMIT,
     MAX_TRIANGLE_COUNT,
+    SupportComplexityError,
+    analyze_support_complexity,
+    parse_support_complexity_mode,
+    parse_support_complexity_config,
+    TOO_COMPLEX_MESSAGE,
 )
 from materials import load_material, normalize_key
 from slicer import slice_object, _rotate_stl
@@ -920,6 +925,17 @@ class TestSupportComplexityShadowMetric(unittest.TestCase):
         boundary_edges = int(line.split("boundary_edges=")[1].split()[0])
         self.assertGreater(boundary_edges, 10000)
 
+    def test_a_part_with_little_overhang_skips_the_adjacency_map(self):
+        # face_adjacency is costly on large meshes and ran for every
+        # support-enabled slice; a part this far below min_overhang_faces
+        # can't be flagged, so it is skipped (PR #460 review, 2026-10-27).
+        mesh = trimesh.creation.box(extents=[10, 10, 10])
+        with patch.object(type(mesh), "face_adjacency", new_callable=lambda: property(
+                lambda self: (_ for _ in ()).throw(AssertionError("face_adjacency computed")))):
+            analysis = analyze_support_complexity(mesh, support_enabled=True)
+        self.assertEqual(analysis["decision"], "allow")
+        self.assertEqual(analysis["overhang_boundary_edge_count"], 0)
+
     def test_geometry_logs_reach_the_configured_logger(self):
         import geometry
         self.assertEqual(geometry.logger.name, "uvicorn")
@@ -1052,6 +1068,194 @@ class TestBoundedRepair(unittest.TestCase):
         two = trimesh.util.concatenate([b1, b2])
         two.faces = two.faces[:-1]  # make open
         self.assertIsNone(attempt_bounded_repair(two, force=True))
+
+
+class TestSupportComplexityPreGate(unittest.TestCase):
+    """
+    Issue #232 unit tests: support-complexity guard and feasibility checks.
+    Covers all 11 required geometry signals, decision policies, and configuration paths.
+    """
+
+    def test_supports_disabled_allows_complex_mesh(self):
+        """1. Supports disabled: no support complexity rejection, no misleading decision."""
+        import numpy as np
+        mesh = trimesh.creation.icosphere(subdivisions=6, radius=40)
+        np.random.seed(42)
+        mesh.vertices += np.random.normal(0, 1.0, mesh.vertices.shape)
+        geometry = {"triangleCount": len(mesh.faces), "isManifold": True}
+
+        # analyze_support_complexity returns decision='allow' and score 0.0 when support_enabled=False
+        analysis = analyze_support_complexity(mesh, support_enabled=False, mode="enforce")
+        self.assertEqual(analysis["decision"], "allow")
+        self.assertEqual(analysis["complexity_score"], 0.0)
+        self.assertIn("bypassed", analysis["reason"])
+
+        # Feasibility check passes even in enforce mode
+        check_slicing_feasibility(geometry, support_enabled=False, mesh=mesh, mode="enforce")
+
+    def test_smooth_low_complexity_mesh_allowed(self):
+        """2. Smooth low-complexity mesh: allowed."""
+        mesh = trimesh.creation.icosphere(subdivisions=3, radius=40)
+        geometry = {"triangleCount": len(mesh.faces), "isManifold": True}
+        analysis = analyze_support_complexity(mesh, support_enabled=True, mode="enforce")
+        self.assertEqual(analysis["decision"], "allow")
+        self.assertLess(analysis["complexity_score"], 10.0)
+        check_slicing_feasibility(geometry, support_enabled=True, mesh=mesh, mode="enforce")
+
+    def test_watertight_ordinary_mesh_with_supports_allowed(self):
+        """3. Watertight ordinary mesh with supports: allowed."""
+        mesh = trimesh.creation.icosphere(subdivisions=5, radius=40)
+        geometry = {"triangleCount": len(mesh.faces), "isManifold": True}
+        analysis = analyze_support_complexity(mesh, support_enabled=True, mode="enforce")
+        self.assertEqual(analysis["decision"], "allow")
+        self.assertLess(analysis["complexity_score"], 100.0)
+        check_slicing_feasibility(geometry, support_enabled=True, mesh=mesh, mode="enforce")
+
+    def test_non_watertight_mesh_above_limit_still_rejects(self):
+        """4. Non-watertight mesh above limit: existing rejection behavior preserved."""
+        geometry = {"triangleCount": NON_WATERTIGHT_TRIANGLE_LIMIT + 1, "isManifold": False}
+        with self.assertRaises(MeshTooComplexError) as ctx:
+            check_slicing_feasibility(geometry)
+        self.assertIn("not watertight", str(ctx.exception))
+
+    def test_hard_triangle_ceiling_still_rejects(self):
+        """5. Hard triangle ceiling: existing rejection behavior preserved."""
+        geometry = {"triangleCount": MAX_TRIANGLE_COUNT + 1, "isManifold": True}
+        with self.assertRaises(MeshTooComplexError) as ctx:
+            check_slicing_feasibility(geometry)
+        self.assertIn("3,000,000", str(ctx.exception))
+
+    def test_noisy_organic_support_heavy_mesh_produces_high_confidence_risky_decision(self):
+        """6. Noisy/organic support-heavy mesh (the incident mesh): metrics and high-confidence decision."""
+        import numpy as np
+        mesh = trimesh.creation.icosphere(subdivisions=6, radius=40)
+        np.random.seed(42)
+        mesh.vertices += np.random.normal(0, 1.0, mesh.vertices.shape)
+        geometry = {"triangleCount": len(mesh.faces), "isManifold": True}
+
+        # In shadow mode, analysis flags risky decision but check_slicing_feasibility does not raise
+        analysis_shadow = analyze_support_complexity(mesh, support_enabled=True, mode="shadow")
+        self.assertEqual(analysis_shadow["decision"], "provisional")
+        self.assertGreaterEqual(analysis_shadow["complexity_score"], 5000.0)
+        self.assertGreaterEqual(analysis_shadow["overhang_face_count"], 10000)
+        self.assertGreaterEqual(analysis_shadow["overhang_boundary_edge_count"], 15000)
+        self.assertGreaterEqual(analysis_shadow["roughness_or_boundary_density"], 0.8)
+        self.assertGreater(analysis_shadow["overhang_area_mm2"], 0.0)
+        self.assertGreater(analysis_shadow["overhang_area_ratio"], 0.0)
+
+        # Shadow mode does not raise
+        result = check_slicing_feasibility(geometry, support_enabled=True, mesh=mesh, mode="shadow")
+        self.assertIsNotNone(result)
+
+        # Provisional mode raises SupportComplexityError with TOO_COMPLEX_MESSAGE
+        with self.assertRaises(SupportComplexityError) as ctx:
+            check_slicing_feasibility(geometry, support_enabled=True, mesh=mesh, mode="provisional")
+        self.assertIn("needs a manual review", str(ctx.exception))
+        self.assertEqual(ctx.exception.analysis["decision"], "provisional")
+
+        # Enforce mode also raises SupportComplexityError
+        with self.assertRaises(SupportComplexityError) as ctx_enforce:
+            check_slicing_feasibility(geometry, support_enabled=True, mesh=mesh, mode="enforce")
+        self.assertEqual(ctx_enforce.exception.analysis["decision"], "provisional")
+
+    def test_rotation_changes_overhang_metrics(self):
+        """7. Rotation: effective rotation changes overhang metrics using slicer convention."""
+        import numpy as np
+        # Half-sphere or cylinder oriented along Z: bottom has overhang, top does not
+        cylinder = trimesh.creation.cylinder(radius=20, height=40, sections=64)
+        # Unrotated cylinder has flat bottom facing -Z
+        analysis_base = analyze_support_complexity(cylinder, support_enabled=True, rotation_x_deg=0.0)
+        # Rotated 90 degrees puts curved side down
+        analysis_rot = analyze_support_complexity(cylinder, support_enabled=True, rotation_x_deg=90.0)
+
+        self.assertNotEqual(analysis_base["overhang_face_count"], analysis_rot["overhang_face_count"])
+        self.assertEqual(analysis_rot["rotation"], [90.0, 0.0, 0.0])
+
+    def test_tessellation_normalization_does_not_falsely_reject_dense_smooth_mesh(self):
+        """8. Tessellation normalization: increasing triangle density on a smooth shape does not reject."""
+        # 81,920-triangle smooth sphere
+        mesh = trimesh.creation.icosphere(subdivisions=6, radius=40)
+        geometry = {"triangleCount": len(mesh.faces), "isManifold": True}
+        analysis = analyze_support_complexity(mesh, support_enabled=True, mode="enforce")
+
+        # Smooth sphere has very low boundary roughness (< 0.05) and low score (< 100), far below 5000
+        self.assertEqual(analysis["decision"], "allow")
+        self.assertLess(analysis["roughness_or_boundary_density"], 0.1)
+        self.assertLess(analysis["complexity_score"], 100.0)
+        check_slicing_feasibility(geometry, support_enabled=True, mesh=mesh, mode="enforce")
+
+    def test_legitimate_complex_geometry_allowed(self):
+        """9. Legitimate complex geometry: large multi-face planar overhangs are allowed."""
+        # A 20k-triangle smooth mesh with planar features has contiguous overhang patches with low roughness
+        mesh = trimesh.creation.icosphere(subdivisions=5, radius=40)
+        geometry = {"triangleCount": len(mesh.faces), "isManifold": True}
+        analysis = analyze_support_complexity(mesh, support_enabled=True, mode="enforce")
+        self.assertEqual(analysis["decision"], "allow")
+        self.assertLess(analysis["roughness_or_boundary_density"], 0.2)
+
+    def test_degenerate_or_empty_mesh_handling(self):
+        """10. Degenerate/empty mesh: handled safely without crashing."""
+        # None mesh
+        analysis_none = analyze_support_complexity(None, support_enabled=True)
+        self.assertEqual(analysis_none["decision"], "allow")
+        self.assertEqual(analysis_none["triangle_count"], 0)
+
+        # Empty Trimesh
+        empty_mesh = trimesh.Trimesh()
+        analysis_empty = analyze_support_complexity(empty_mesh, support_enabled=True)
+        self.assertEqual(analysis_empty["decision"], "allow")
+        self.assertEqual(analysis_empty["triangle_count"], 0)
+
+        # load_mesh rejects empty file
+        fd, empty_stl = tempfile.mkstemp(suffix=".stl")
+        os.close(fd)
+        try:
+            with self.assertRaises(ValueError):
+                load_mesh(empty_stl)
+        finally:
+            if os.path.exists(empty_stl):
+                os.remove(empty_stl)
+
+    def test_environment_configuration_parsing(self):
+        """11. Environment configuration: safely parses overrides and handles invalid inputs."""
+        # Mode parsing
+        self.assertEqual(parse_support_complexity_mode("shadow"), "shadow")
+        self.assertEqual(parse_support_complexity_mode("PROVISIONAL"), "provisional")
+        self.assertEqual(parse_support_complexity_mode("enforce"), "enforce")
+        self.assertEqual(parse_support_complexity_mode("invalid_mode"), "shadow")
+        self.assertEqual(parse_support_complexity_mode(""), "shadow")
+
+        # Threshold parsing with defaults and fallbacks
+        with patch.dict(os.environ, {
+            "SUPPORT_COMPLEXITY_MODE": "provisional",
+            "SUPPORT_COMPLEXITY_SCORE_THRESHOLD": "6000.5",
+            "SUPPORT_COMPLEXITY_MIN_TRIANGLES": "50000",
+            "SUPPORT_COMPLEXITY_MIN_OVERHANG_FACES": "12000",
+            "SUPPORT_COMPLEXITY_MIN_BOUNDARY_EDGES": "18000",
+            "SUPPORT_COMPLEXITY_MIN_ROUGHNESS": "0.95",
+            "SUPPORT_COMPLEXITY_HARD_REJECT_THRESHOLD": "15000.0",
+        }):
+            cfg = parse_support_complexity_config()
+            self.assertEqual(cfg["mode"], "provisional")
+            self.assertEqual(cfg["score_threshold"], 6000.5)
+            self.assertEqual(cfg["min_triangles"], 50000)
+            self.assertEqual(cfg["min_overhang_faces"], 12000)
+            self.assertEqual(cfg["min_boundary_edges"], 18000)
+            self.assertEqual(cfg["min_roughness"], 0.95)
+            self.assertEqual(cfg["hard_reject_threshold"], 15000.0)
+
+        # Invalid/negative environment values safely fall back to defaults
+        with patch.dict(os.environ, {
+            "SUPPORT_COMPLEXITY_MODE": "bad_mode",
+            "SUPPORT_COMPLEXITY_SCORE_THRESHOLD": "not_a_number",
+            "SUPPORT_COMPLEXITY_MIN_TRIANGLES": "-100",
+            "SUPPORT_COMPLEXITY_MIN_ROUGHNESS": "invalid",
+        }):
+            cfg_fallback = parse_support_complexity_config()
+            self.assertEqual(cfg_fallback["mode"], "shadow")
+            self.assertEqual(cfg_fallback["score_threshold"], 5000.0)
+            self.assertEqual(cfg_fallback["min_triangles"], 40000)
+            self.assertEqual(cfg_fallback["min_roughness"], 0.8)
 
 
 if __name__ == "__main__":

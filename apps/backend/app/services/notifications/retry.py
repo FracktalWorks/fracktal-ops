@@ -8,6 +8,8 @@ import smtplib
 import socket
 from typing import Optional
 
+from app.services.email import EmailDeliveryUnavailable
+
 from app.services.notifications.constants import (
     MAX_DELIVERY_ATTEMPTS,
     RETRY_DELAYS_SECONDS,
@@ -42,7 +44,7 @@ def is_retryable_error(exc: Exception) -> bool:
     if isinstance(exc, PermanentDeliveryError):
         return False
 
-    if isinstance(exc, TransientDeliveryError):
+    if isinstance(exc, (TransientDeliveryError, EmailDeliveryUnavailable)):
         return True
 
     # Check for HTTP status codes on response-like exceptions
