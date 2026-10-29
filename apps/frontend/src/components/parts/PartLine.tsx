@@ -28,7 +28,7 @@ export function PartLine({
   helpRequested = false, onToggle, onEdit, onAskEngineer,
 }: PartLineProps) {
   const scoreTone =
-    dfmScore === undefined ? 'text-muted-foreground' : dfmScore >= 80 ? 'text-emerald-600 dark:text-emerald-500' : dfmScore >= 30 ? 'text-amber-600 dark:text-amber-500' : 'text-red-600 dark:text-red-500';
+    dfmScore === undefined ? 'text-muted-foreground' : dfmScore >= 80 ? 'text-emerald-700 dark:text-emerald-500' : dfmScore >= 30 ? 'text-amber-700 dark:text-amber-500' : 'text-red-600 dark:text-red-500';
 
   return (
     <div
@@ -41,7 +41,7 @@ export function PartLine({
       <div className="flex items-center gap-3 min-w-0">
         {helpRequested ? (
           <span className="flex h-4 w-4 items-center justify-center" aria-hidden>
-            <Check className="h-3.5 w-3.5 text-amber-600 dark:text-amber-500" />
+            <Check className="h-3.5 w-3.5 text-amber-700 dark:text-amber-500" />
           </span>
         ) : (
           <Checkbox

@@ -355,7 +355,7 @@ export default function QuoteDetailPage() {
       {/* Expiry Alerts */}
       {status === 'sent' && !isExpired && daysRemaining !== null && daysRemaining <= 7 && (
         <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center gap-3">
-          <Clock className="h-5 w-5 text-amber-600 dark:text-amber-500 shrink-0" />
+          <Clock className="h-5 w-5 text-amber-700 dark:text-amber-500 shrink-0" />
           <div>
             <p className="text-sm font-semibold text-amber-800 dark:text-amber-500">Quote expires soon</p>
             <p className="text-xs text-amber-900 dark:text-amber-500/80 mt-0.5">

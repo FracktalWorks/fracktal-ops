@@ -1189,7 +1189,7 @@ export function InlinePartCard({
                   className={cn(
                     'px-2 py-1 rounded text-[10px] font-bold tracking-wider shadow-sm flex items-center gap-1.5 cursor-pointer backdrop-blur-sm transition-colors border',
                     (dfmScore ?? 0) >= 80
-                      ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20 hover:bg-emerald-500/20'
+                      ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20 hover:bg-emerald-500/20'
                       : (dfmScore ?? 0) >= 30
                       ? 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20 hover:bg-amber-500/20'
                       : 'bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/20 hover:bg-red-500/20'
@@ -1447,21 +1447,21 @@ export function InlinePartCard({
                           <div className="flex items-center gap-2">
                             <span className={cn(
                               "font-semibold uppercase tracking-wider text-[11px]",
-                              dfmV2Report.checks.filter(c => c.verdict !== 'pass').length > 2 ? "text-red-600 dark:text-red-400" : dfmV2Report.checks.some(c => c.verdict !== 'pass') ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400"
+                              dfmV2Report.checks.filter(c => c.verdict !== 'pass').length > 2 ? "text-red-600 dark:text-red-400" : dfmV2Report.checks.some(c => c.verdict !== 'pass') ? "text-amber-700 dark:text-amber-400" : "text-emerald-700 dark:text-emerald-400"
                             )}>
                               DFM Analysis
 
                             </span>
                             {dfmV2Report.checks.some(c => c.verdict !== 'pass') ? (
-                              <AlertCircle className={cn("h-4 w-4 animate-blink-fast", dfmV2Report.checks.filter(c => c.verdict !== 'pass').length > 2 ? "text-red-600 dark:text-red-400" : "text-amber-600 dark:text-amber-400")} />
+                              <AlertCircle className={cn("h-4 w-4 animate-blink-fast", dfmV2Report.checks.filter(c => c.verdict !== 'pass').length > 2 ? "text-red-600 dark:text-red-400" : "text-amber-700 dark:text-amber-400")} />
                             ) : (
-                              <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400 animate-blink-fast" />
+                              <Check className="h-4 w-4 text-emerald-700 dark:text-emerald-400 animate-blink-fast" />
                             )}
                           </div>
                           <div className="flex items-center gap-2">
                             <span className={cn(
                               'font-mono font-bold text-xs mr-1',
-                              dfmV2Report.score >= 80 ? 'text-emerald-600 dark:text-emerald-400' : dfmV2Report.score >= 30 ? 'text-amber-600 dark:text-amber-400' : 'text-red-600 dark:text-red-400',
+                              dfmV2Report.score >= 80 ? 'text-emerald-700 dark:text-emerald-400' : dfmV2Report.score >= 30 ? 'text-amber-700 dark:text-amber-400' : 'text-red-600 dark:text-red-400',
                             )}>
                               {dfmV2Report.score}/100
                             </span>
@@ -1497,7 +1497,7 @@ export function InlinePartCard({
                                       )}
                                     </span>
                                     <span className={cn(
-                                      c.verdict === 'pass' ? 'text-emerald-500 dark:text-emerald-400' : c.verdict === 'warn' ? 'text-amber-600 dark:text-amber-400' : 'text-red-500 dark:text-red-400',
+                                      c.verdict === 'pass' ? 'text-emerald-500 dark:text-emerald-400' : c.verdict === 'warn' ? 'text-amber-700 dark:text-amber-400' : 'text-red-500 dark:text-red-400',
                                     )}>
                                       {c.verdict === 'pass' ? '✓' : c.verdict === 'warn' ? '⚠' : '✗'}
                                     </span>
@@ -2061,7 +2061,7 @@ export function InlinePartCard({
                     <>
                       {status === 'needs_recalculation' && (
                         <div className="mb-3 w-full flex flex-col items-center justify-center gap-2 rounded-lg px-4 py-3 bg-amber-500/10 border border-amber-500/20 text-xs">
-                          <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                          <AlertTriangle className="h-4 w-4 text-amber-700 dark:text-amber-400" />
                           <p className="text-amber-800 dark:text-amber-400 text-center leading-relaxed">
                             This part's geometry data is missing. <br />
                             Please click Recalculate to restore it, or re-upload the file.
@@ -2268,7 +2268,7 @@ export function InlinePartCard({
               {/* Stale price: kept visible, never presented as current (#343) */}
               {!calcResult && !propTotalPrice && previousTotalPrice ? (
                 <div className="px-4 py-2.5 bg-amber-500/5 border-t border-amber-500/20 flex items-center justify-between" data-testid="previous-price">
-                  <span className="text-[11px] text-amber-600 dark:text-amber-400">
+                  <span className="text-[11px] text-amber-700 dark:text-amber-400">
                     Settings changed · recalculate for the new price
                   </span>
                   <span className="font-mono text-xs text-muted-foreground line-through">
@@ -2353,7 +2353,7 @@ export function InlinePartCard({
                   {/* Consult Banner */}
                   {calcResult.dfmVerdict === 'consult' && (
                     <div className="px-4 py-2 bg-amber-500/10 border-t border-amber-500/20 flex items-start gap-2">
-                      <HelpCircle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                      <HelpCircle className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
                       <div className="text-xs text-amber-900 dark:text-amber-400 flex-1">
                         <p className="font-semibold text-amber-950 dark:text-amber-300">
                           {calcResult.fitReport?.some(v => v.code === 'DFM_TRIANGLE_LIMIT')
@@ -2375,7 +2375,7 @@ export function InlinePartCard({
                   {/* Warn / Surcharge Banner */}
                   {(calcResult.dfmVerdict === 'warn' || calcResult.dfmVerdict === 'surcharge') && (
                     <div className="px-4 py-2 bg-amber-500/10 border-t border-amber-500/20 flex items-start gap-2">
-                      <AlertCircle className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                      <AlertCircle className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
                       <div className="text-xs text-amber-900 dark:text-amber-400 flex-1">
                         <p className="font-semibold text-amber-950 dark:text-amber-300">DFM Warnings Present</p>
                         <p>This design has minor issues but can be printed.</p>
@@ -2473,12 +2473,12 @@ export function InlinePartCard({
                     >
                       {isHelpLoading ? (
                         <>
-                          <Loader2 className="h-4 w-4 animate-spin text-amber-600 dark:text-amber-500" />
+                          <Loader2 className="h-4 w-4 animate-spin text-amber-700 dark:text-amber-500" />
                           Submitting...
                         </>
                       ) : isItemHelpRequested ? (
                         <>
-                          <Check className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+                          <Check className="h-4 w-4 text-amber-700 dark:text-amber-400" />
                           Help Requested
                         </>
                       ) : (

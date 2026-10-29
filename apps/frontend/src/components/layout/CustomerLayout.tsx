@@ -330,12 +330,12 @@ export function CustomerLayout() {
                   const isExpanded = expandedProjects[project.id] ?? false;
                   const folderColor =
                     project.status === 'ordered'
-                      ? 'text-emerald-600 dark:text-emerald-400'
+                      ? 'text-emerald-700 dark:text-emerald-400'
                       : project.status === 'quoted'
                         ? 'text-violet-600 dark:text-violet-400'
                         : project.status === 'in_review'
                           ? 'text-blue-600 dark:text-blue-400'
-                          : 'text-amber-600 dark:text-amber-400';
+                          : 'text-amber-700 dark:text-amber-400';
 
                   return (
                     <div key={project.id} className="space-y-0.5">

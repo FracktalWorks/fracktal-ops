@@ -62,7 +62,7 @@ export function GetHelpModal({
       <DialogContent className="bg-card border-border text-foreground max-w-lg rounded-2xl shadow-elevated p-6">
         <DialogHeader className="space-y-2">
           <DialogTitle className="text-xl font-bold text-foreground tracking-tight flex items-center gap-2">
-            <HelpCircle className="h-5 w-5 text-amber-600 dark:text-amber-400" />
+            <HelpCircle className="h-5 w-5 text-amber-700 dark:text-amber-400" />
             <span>Request Support for Part</span>
           </DialogTitle>
           <DialogDescription className="text-muted-foreground text-xs">
@@ -116,7 +116,7 @@ export function GetHelpModal({
               {partDetails.dfmScore !== undefined && (
                 <div>
                   <span className="block text-[10px] uppercase font-semibold text-muted-foreground/70">DFM Score</span>
-                  <span className={cn('font-mono font-bold', partDetails.dfmScore >= 80 ? 'text-emerald-600 dark:text-emerald-400' : partDetails.dfmScore >= 30 ? 'text-amber-600 dark:text-amber-400' : 'text-red-600 dark:text-red-400')}>
+                  <span className={cn('font-mono font-bold', partDetails.dfmScore >= 80 ? 'text-emerald-700 dark:text-emerald-400' : partDetails.dfmScore >= 30 ? 'text-amber-700 dark:text-amber-400' : 'text-red-600 dark:text-red-400')}>
                     {partDetails.dfmScore}/100
                   </span>
                 </div>
@@ -132,7 +132,7 @@ export function GetHelpModal({
 
             {partDetails.complexityReason === 'DFM_TRIANGLE_LIMIT' && (
               <div className="flex items-center gap-2 p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-800 dark:text-amber-400 text-xs mt-2">
-                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
                 <span>
                   High-complexity model {partDetails.triangleCount ? `(${partDetails.triangleCount.toLocaleString()} triangles)` : ''} requiring engineering review.
                 </span>

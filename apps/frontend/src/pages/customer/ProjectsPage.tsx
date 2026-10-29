@@ -370,7 +370,7 @@ function ProjectCard({ project, displayName }: { project: SavedProject; displayN
             if (project.status === 'needs_help') {
               return (
                 <>
-                  <Clock className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 animate-pulse shrink-0" />
+                  <Clock className="h-3.5 w-3.5 text-amber-700 dark:text-amber-400 animate-pulse shrink-0" />
                   Awaiting Help
                 </>
               );

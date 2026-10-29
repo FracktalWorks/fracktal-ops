@@ -125,7 +125,7 @@ export default function InternalDashboard() {
               <div className="card-industrial p-5 animate-fade-in bg-gradient-to-br from-card via-card to-amber-500/5 relative overflow-hidden">
                 <div className="absolute -right-4 -top-4 w-24 h-24 bg-amber-500/10 rounded-full blur-2xl pointer-events-none"></div>
                 <div className="flex items-start justify-between">
-                  <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-500">
+                  <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-500">
                     <Clock className="h-5 w-5" />
                   </div>
                 </div>

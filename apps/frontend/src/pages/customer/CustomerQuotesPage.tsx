@@ -95,7 +95,7 @@ export default function CustomerQuotesPage() {
       {/* Only when a quote actually waits on the customer (it showed over "0 awaiting"). */}
       {pendingCount > 0 && (
         <div className="flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4">
-          <Info className="h-5 w-5 text-amber-600 dark:text-amber-500 shrink-0 mt-0.5" />
+          <Info className="h-5 w-5 text-amber-700 dark:text-amber-500 shrink-0 mt-0.5" />
           <div>
             <p className="text-sm font-semibold text-amber-800 dark:text-amber-500">Review required</p>
             <p className="text-xs text-amber-900 dark:text-amber-500/80 mt-0.5">
@@ -111,7 +111,7 @@ export default function CustomerQuotesPage() {
         <div className="rounded-2xl bg-card border border-border p-5 shadow-sm hover:border-primary/60 transition-colors duration-300">
           <div className="flex items-center gap-4">
             <div className="h-12 w-12 rounded-xl bg-amber-500/15 flex items-center justify-center shrink-0 border border-amber-500/20">
-              <Clock className="h-6 w-6 text-amber-600 dark:text-amber-500" />
+              <Clock className="h-6 w-6 text-amber-700 dark:text-amber-500" />
             </div>
             <div>
               <p className="text-2xl font-bold text-foreground tracking-tight">{pendingCount}</p>

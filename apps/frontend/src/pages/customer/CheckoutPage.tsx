@@ -897,7 +897,7 @@ export default function CheckoutPage() {
 
                 <div className="absolute right-4 top-1/2 flex -translate-y-1/2 flex-col items-end gap-2">
                   {inReview(item) ? (
-                    <p className="text-right text-xs font-medium text-amber-600 dark:text-amber-400" title={item.reviewReason ?? undefined}>
+                    <p className="text-right text-xs font-medium text-amber-700 dark:text-amber-400" title={item.reviewReason ?? undefined}>
                       Manual review
                       <span className="block font-normal text-muted-foreground">Priced in our quote</span>
                     </p>
