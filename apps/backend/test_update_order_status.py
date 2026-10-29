@@ -2,6 +2,25 @@ import unittest
 from unittest.mock import patch, AsyncMock
 from app.api.routes.customer import update_order_status, OrderStatusUpdate
 from fastapi import HTTPException
+import contextlib
+from unittest.mock import MagicMock
+
+
+@contextlib.contextmanager
+def status_change_tx(db_order, publish=None):
+    """The status change runs in db.tx() with its notification event (#307):
+    point the transaction at the same mocked db.order, and catch the event."""
+    tx = MagicMock()
+    tx.order = db_order
+    cm = MagicMock()
+    cm.__aenter__ = AsyncMock(return_value=tx)
+    cm.__aexit__ = AsyncMock(return_value=False)
+    with patch("app.api.routes.customer.db.tx", return_value=cm):
+        if publish is not None:
+            yield publish
+        else:
+            with patch("app.api.routes.customer.publish_order_event", new_callable=AsyncMock) as pub:
+                yield pub
 
 class DummyCustomer:
     def __init__(self, email, name):
@@ -27,13 +46,15 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
         mock_db_order.update = AsyncMock(return_value=updated_order)
         
         body = OrderStatusUpdate(status="in_production")
-        res = await update_order_status(order_id="ord_123", body=body)
+        with status_change_tx(mock_db_order, mock_publish_event):
+            res = await update_order_status(order_id="ord_123", body=body)
         
         self.assertEqual(res["message"], "Order status updated to 'in_production'")
         mock_publish_event.assert_called_once()
         call_kwargs = mock_publish_event.call_args[1]
         self.assertEqual(call_kwargs["order_id"], "ord_123")
         self.assertEqual(call_kwargs["payload"]["newStatus"], "in_production")
+        self.assertIsNotNone(call_kwargs["transaction"], "the event commits with the status change")
         
     @patch("app.api.routes.customer.db.order")
     @patch("app.api.routes.customer.publish_order_event", new_callable=AsyncMock)
@@ -105,8 +126,10 @@ class TestShippingNeedsTracking(unittest.IsolatedAsyncioTestCase):
     async def test_shipped_with_a_tracking_number_saves_it(self, _send, db_order):
         db_order.find_unique = AsyncMock(return_value=self._order())
         db_order.update = AsyncMock(return_value=self._order())
-        await update_order_status(order_id="ord_1", body=OrderStatusUpdate(status="shipped", trackingNumber=" DTDC123 "))
+        with status_change_tx(db_order) as publish:
+            await update_order_status(order_id="ord_1", body=OrderStatusUpdate(status="shipped", trackingNumber=" DTDC123 "))
         self.assertEqual(db_order.update.await_args.kwargs["data"]["trackingNumber"], "DTDC123")
+        self.assertEqual(publish.await_args.kwargs["payload"]["trackingNumber"], "DTDC123")
 
     @patch("app.api.routes.customer.db.order")
     async def test_shipped_without_one_is_refused(self, db_order):
@@ -122,26 +145,34 @@ class TestShippingNeedsTracking(unittest.IsolatedAsyncioTestCase):
     async def test_pickup_needs_none(self, _send, db_order):
         db_order.find_unique = AsyncMock(return_value=self._order(delivery="pickup"))
         db_order.update = AsyncMock(return_value=self._order(delivery="pickup"))
-        await update_order_status(order_id="ord_1", body=OrderStatusUpdate(status="shipped"))
+        with status_change_tx(db_order):
+            await update_order_status(order_id="ord_1", body=OrderStatusUpdate(status="shipped"))
         db_order.update.assert_awaited_once()
 
 
 class TestStatusEmailUsesTheOrderCopy(unittest.IsolatedAsyncioTestCase):
-    """#448: the status email goes to the contact saved on the order, not
-    whatever the customer profile says today (2026-10-27 review of #453)."""
+    """#448: status emails go to the contact saved on the order, not whatever
+    the customer profile says today. Since #307 the worker sends them, and
+    picks the recipient with resolve_order_customer_recipient."""
 
-    @patch("app.api.routes.customer.db.order")
-    @patch("app.services.email.send_email_async", new_callable=AsyncMock)
-    @patch("app.services.email_identity.support_identity", new_callable=AsyncMock)
-    async def test_status_email_greets_the_name_on_the_order(self, identity, send, db_order):
-        identity.return_value = ("s@example.com", "Support", "s@example.com")
-        existing = DummyOrder(id="o1", status="placed", orderNumber="ORD-9",
-                              customer=DummyCustomer(email="asha@example.com", name="Renamed Later"))
-        updated = DummyOrder(id="o1", status="confirmed", orderNumber="ORD-9", customer=existing.customer)
-        updated.billingName, updated.contactEmail = "Asha Rao", "asha@example.com"
-        db_order.find_unique = AsyncMock(return_value=existing)
-        db_order.update = AsyncMock(return_value=updated)
-        await update_order_status(order_id="o1", body=OrderStatusUpdate(status="confirmed"))
-        kw = send.call_args.kwargs
-        self.assertEqual(kw["to"], "asha@example.com")
-        self.assertIn("Hi Asha Rao,", kw["body"])
+    @patch("app.services.notifications.recipients.db")
+    async def test_status_email_greets_the_name_on_the_order(self, db):
+        from app.services.notifications.recipients import resolve_order_customer_recipient
+        order = DummyOrder(id="o1", status="confirmed", orderNumber="ORD-9",
+                           customer=DummyCustomer(email="renamed@example.com", name="Renamed Later"))
+        order.billingName, order.contactEmail, order.userId, order.user = "Asha Rao", "asha@example.com", None, None
+        db.order.find_unique = AsyncMock(return_value=order)
+        recipient = await resolve_order_customer_recipient("o1")
+        self.assertEqual(recipient.email, "asha@example.com")
+        self.assertEqual(recipient.name, "Asha Rao")
+
+    @patch("app.services.notifications.recipients.db")
+    async def test_an_order_from_before_the_copy_uses_the_customer_record(self, db):
+        from app.services.notifications.recipients import resolve_order_customer_recipient
+        order = DummyOrder(id="o2", status="confirmed", orderNumber="ORD-8",
+                           customer=DummyCustomer(email="Old@Example.com", name="Old Customer"))
+        order.billingName = order.contactEmail = order.userId = order.user = None
+        db.order.find_unique = AsyncMock(return_value=order)
+        recipient = await resolve_order_customer_recipient("o2")
+        self.assertEqual(recipient.email, "old@example.com")
+        self.assertEqual(recipient.name, "Old Customer")

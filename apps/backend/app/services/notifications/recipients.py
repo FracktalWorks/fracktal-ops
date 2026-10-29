@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any, List, Optional
 
 from app.api.core.db import db
+from app.services.customer_snapshot import resolve_order_customer_identity
 from app.services.notifications.constants import (
     CUSTOMER_FACING_EVENTS,
     EVENT_ORDER_CANCELLED,
@@ -104,22 +105,18 @@ async def resolve_order_customer_recipient(order_id: str) -> Optional[ResolvedRe
             logger.warning(f"Order '{order_id}' not found when resolving recipients.")
             return None
 
-        # Snapshot precedence for email
-        contact_email = getattr(order, "contactEmail", None)
-        customer_email = order.customer.email if getattr(order, "customer", None) and order.customer.email else None
+        # The order's own contact copy first, then the customer record
+        # (customer_snapshot.py, #448), then the account.
+        identity = resolve_order_customer_identity(order)
         user_email = order.user.email if getattr(order, "user", None) and order.user.email else None
+        user_name = order.user.name if getattr(order, "user", None) and order.user.name else None
 
-        resolved_email = (contact_email or customer_email or user_email or "").strip()
+        resolved_email = (identity["email"] or user_email or "").strip()
         if not resolved_email:
             logger.warning(f"Order '{order_id}' has no resolvable email address.")
             return None
 
-        # Snapshot precedence for display name
-        billing_name = getattr(order, "billingName", None)
-        customer_name = order.customer.name if getattr(order, "customer", None) and order.customer.name else None
-        user_name = order.user.name if getattr(order, "user", None) and order.user.name else None
-
-        resolved_name = (billing_name or customer_name or user_name or "Valued Customer").strip()
+        resolved_name = (identity["name"] or user_name or "Valued Customer").strip()
 
         # Only link recipientUserId if an authentic User record exists
         user_id = order.userId if getattr(order, "user", None) is not None else None
