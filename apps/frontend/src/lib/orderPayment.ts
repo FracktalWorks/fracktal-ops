@@ -60,7 +60,8 @@ export async function retryOrderPayment(
         { headers: getAuthHeaders() },
       );
       if (latestOrder && latestOrder.status !== 'pending_payment') {
-        const isPaid = latestOrder.status === 'paid';
+        // paidAt stays set after the status moves on from 'paid' (#449 H2).
+        const isPaid = latestOrder.status === 'paid' || !!latestOrder.paidAt;
         if (onToast) {
           onToast({
             title: isPaid ? 'Order Already Paid' : 'Order Status Changed',

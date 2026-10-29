@@ -447,6 +447,10 @@ model Order {
   // production side"). Null = not sent yet; lets the UI show real state
   // and stops a double-send from staff clicking twice.
   sentToProductionAt DateTime?
+  // When a payment succeeded (gateway webhook or a payment staff recorded),
+  // written with that Payment row. The proof of payment: `status` says
+  // "paid" only until the order moves on (#449 H2).
+  paidAt            DateTime?
   deliveredAt       DateTime?
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt
