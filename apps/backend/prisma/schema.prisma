@@ -451,6 +451,10 @@ model Order {
   // production side"). Null = not sent yet; lets the UI show real state
   // and stops a double-send from staff clicking twice.
   sentToProductionAt DateTime?
+  // When a payment succeeded (gateway webhook or a payment staff recorded),
+  // written with that Payment row. The proof of payment: `status` says
+  // "paid" only until the order moves on (#449 H2).
+  paidAt            DateTime?
   deliveredAt       DateTime?
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt
@@ -917,6 +921,10 @@ model Payment {
   // obvious next admin/support need once more than a handful of Payment
   // rows exist, and there's no reason to defer it to a second migration.
   @@index([orderId])
+  // One gateway intent, or one bank/UPI reference recorded by hand, belongs
+  // to one payment only (#449 M5). Per gateway; record_manual_payment also
+  // refuses a reference already used under another manual method.
+  @@unique([gateway, intentId])
   @@map("payments")
 }
 
