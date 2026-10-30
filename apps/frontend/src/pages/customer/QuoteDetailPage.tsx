@@ -276,7 +276,7 @@ export default function QuoteDetailPage() {
   const statusConfig = {
     draft: { label: 'Draft', color: 'bg-muted text-muted-foreground', icon: Clock },
     sent: { label: 'Pending Review', color: 'bg-amber-500/10 text-amber-700 dark:text-amber-500', icon: Clock },
-    accepted: { label: 'Approved', color: 'bg-emerald-500/10 text-emerald-500', icon: CheckCircle },
+    accepted: { label: 'Approved', color: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-500', icon: CheckCircle },
     rejected: { label: 'Rejected', color: 'bg-destructive/10 text-destructive', icon: XCircle },
     expired: { label: 'Expired', color: 'bg-muted text-muted-foreground', icon: Clock },
   };
@@ -794,9 +794,9 @@ export default function QuoteDetailPage() {
 
             {status === 'accepted' && quote.order && PAID_ORDER_STATUSES.has(quote.order.status) && (
               <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-center">
-                <CheckCircle className="h-6 w-6 text-emerald-500 mx-auto mb-1.5" />
-                <p className="text-sm font-semibold text-emerald-500">Payment Received</p>
-                <p className="text-xs text-emerald-500/80 mt-1">
+                <CheckCircle className="h-6 w-6 text-emerald-700 dark:text-emerald-500 mx-auto mb-1.5" />
+                <p className="text-sm font-semibold text-emerald-800 dark:text-emerald-400">Payment Received</p>
+                <p className="text-xs text-emerald-900 dark:text-emerald-400/80 mt-1">
                   Order <span className="font-mono font-semibold">{quote.order.orderNumber}</span> is paid. We'll update its status here as it goes into production.
                 </p>
               </div>
@@ -822,9 +822,9 @@ export default function QuoteDetailPage() {
 
             {status === 'accepted' && !quote.order?.id && (
               <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-center">
-                <CheckCircle className="h-6 w-6 text-emerald-500 mx-auto mb-1.5" />
-                <p className="text-sm font-semibold text-emerald-500">Quote Approved</p>
-                <p className="text-xs text-emerald-500/80 mt-1">Our production team will contact you shortly</p>
+                <CheckCircle className="h-6 w-6 text-emerald-700 dark:text-emerald-500 mx-auto mb-1.5" />
+                <p className="text-sm font-semibold text-emerald-800 dark:text-emerald-400">Quote Approved</p>
+                <p className="text-xs text-emerald-900 dark:text-emerald-400/80 mt-1">Our production team will contact you shortly</p>
               </div>
             )}
 

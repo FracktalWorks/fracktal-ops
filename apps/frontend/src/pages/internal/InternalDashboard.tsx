@@ -40,7 +40,7 @@ const orderStatusColors: Record<string, string> = {
   shipped: 'bg-indigo-500/10 text-indigo-500',
   delivered: 'bg-success/10 text-success',
   pending_payment: 'bg-amber-500/10 text-amber-700 dark:text-amber-500',
-  paid: 'bg-emerald-500/10 text-emerald-500',
+  paid: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-500',
   cancelled: 'bg-muted text-muted-foreground',
   refunded: 'bg-muted text-muted-foreground',
 };

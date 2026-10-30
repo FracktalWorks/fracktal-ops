@@ -1497,7 +1497,7 @@ export function InlinePartCard({
                                       )}
                                     </span>
                                     <span className={cn(
-                                      c.verdict === 'pass' ? 'text-emerald-500 dark:text-emerald-400' : c.verdict === 'warn' ? 'text-amber-700 dark:text-amber-400' : 'text-red-500 dark:text-red-400',
+                                      c.verdict === 'pass' ? 'text-emerald-700 dark:text-emerald-400' : c.verdict === 'warn' ? 'text-amber-700 dark:text-amber-400' : 'text-red-600 dark:text-red-400',
                                     )}>
                                       {c.verdict === 'pass' ? '✓' : c.verdict === 'warn' ? '⚠' : '✗'}
                                     </span>
@@ -2257,7 +2257,7 @@ export function InlinePartCard({
                           <span className="font-mono text-foreground">₹{charge.amount.toFixed(2)}</span>
                         </div>
                       ))}
-                      <div className="flex justify-between text-emerald-500 dark:text-emerald-400 font-semibold pt-1 border-t border-border/50">
+                      <div className="flex justify-between text-emerald-700 dark:text-emerald-400 font-semibold pt-1 border-t border-border/50">
                         <span>Unit Price</span>
                         <span className="font-mono">₹{calcResult.unit_price.toFixed(2)}</span>
                       </div>
@@ -2287,7 +2287,7 @@ export function InlinePartCard({
                   )}
                 >
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] uppercase tracking-wide text-emerald-500 dark:text-emerald-400 font-bold">Calculated Price</span>
+                    <span className="text-[10px] uppercase tracking-wide text-emerald-700 dark:text-emerald-400 font-bold">Calculated Price</span>
                     {slicerResult ? (
                       slicerResult.cached ? (
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1">

@@ -534,7 +534,7 @@ export default function DfmCheckPage() {
                     <div className="card-industrial p-4 space-y-2.5 border-amber-500/30 bg-amber-500/5">
                       <div className="flex items-center justify-between gap-3">
                         <p className="text-sm font-semibold text-foreground">Print Orientation</p>
-                        <span className="text-xs font-medium text-amber-600">
+                        <span className="text-xs font-medium text-amber-700">
                           {report!.auto_orient!.improvement_percent.toFixed(0)}% less overhang if rotated
                         </span>
                       </div>

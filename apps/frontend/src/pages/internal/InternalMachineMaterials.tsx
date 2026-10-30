@@ -100,7 +100,7 @@ export default function InternalMachineMaterials() {
       key: 'status',
       header: 'Status',
       render: (row) => (
-        <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${row.isActive ? 'bg-emerald-500/10 text-emerald-500' : 'bg-destructive/10 text-destructive'}`}>
+        <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${row.isActive ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400' : 'bg-destructive/10 text-destructive'}`}>
           {row.isActive ? 'Active' : 'Inactive'}
         </span>
       ),

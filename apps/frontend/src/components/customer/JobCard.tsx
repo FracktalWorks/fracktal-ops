@@ -86,7 +86,7 @@ export function JobCard({
             'absolute top-3 left-3 px-2 py-1 rounded-full text-[10px] font-medium flex items-center gap-1',
             hasPricing
               ? 'bg-success/10 text-success'
-              : 'bg-amber-500/10 text-amber-500'
+              : 'bg-amber-500/10 text-amber-700 dark:text-amber-400'
           )}
         >
           {hasPricing ? (

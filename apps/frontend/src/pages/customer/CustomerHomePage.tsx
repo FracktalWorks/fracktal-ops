@@ -1981,13 +1981,13 @@ export default function CustomerHomePage() {
                         <div className="space-y-4">
                           <div className="flex items-center justify-between pb-2 border-b border-border/60">
                             <div className="flex items-center gap-2.5">
-                              <div className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
+                              <div className="flex h-6 w-6 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-500 border border-emerald-500/20">
                                 <Check className="w-3.5 h-3.5" />
                               </div>
                               <h3 className="font-semibold text-foreground text-base tracking-tight">
                                 Ready to Order
                               </h3>
-                              <span className="px-2 py-0.5 text-xs font-semibold rounded-full bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
+                              <span className="px-2 py-0.5 text-xs font-semibold rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-500 border border-emerald-500/20">
                                 {readyItems.length}
                               </span>
                             </div>
