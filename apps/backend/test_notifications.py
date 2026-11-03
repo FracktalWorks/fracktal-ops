@@ -94,7 +94,7 @@ class TestNotificationEvents(unittest.IsolatedAsyncioTestCase):
             "token": "bearer-token",
             "nested": {
                 "safeField": "hello",
-                "private_key": "-----BEGIN PRIVATE KEY-----",
+                "private_key": "mock-private-key-test-value",
                 "staff_notes": "internal cost margin 40%",
             },
             "array": [
