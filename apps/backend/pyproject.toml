@@ -30,3 +30,12 @@ dependencies = [
 snapshot = [
     "psycopg[binary]>=3.2",
 ]
+
+# Prisma's CLI needs Node. The Docker image has none, so `prisma generate`
+# installs one with nodeenv, which picks the newest Node unless told otherwise.
+# On 2026-11-03 the newest was v27.0.0-alpha, nodeenv 1.10.0 couldn't parse that
+# version, and every backend image build failed (#470). Pin a Node 22 LTS so the
+# build no longer depends on what nodejs.org released last. CI runners have Node
+# installed and use it, so this only affects the image.
+[tool.prisma]
+nodeenv_extra_args = ["--node=22.23.4"]
