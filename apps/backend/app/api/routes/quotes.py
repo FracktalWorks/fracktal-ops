@@ -1180,14 +1180,16 @@ async def send_quote_line_item(
             recipient_email = updated.project.customerEmail
             recipient_name = updated.project.customerName or recipient_name
         email_sent = False
+        email_queued = False
         if recipient_email:
             try:
                 from app.services.notifications import (
                     EVENT_QUOTE_SENT,
+                    STATUS_DELIVERED,
+                    STATUS_SENT,
                     process_event,
                     publish_quote_event,
                 )
-                import asyncio
 
                 send_gen = updated.sentAt.isoformat() if getattr(updated, "sentAt", None) else "1"
                 payload = {
@@ -1195,14 +1197,18 @@ async def send_quote_line_item(
                     "total": updated.calculatedPrice or 0.0,
                     "material": updated.material.name if getattr(updated, "material", None) else None,
                 }
-                await publish_quote_event(
+                event = await publish_quote_event(
                     quote_id=updated.id,
                     event_type=EVENT_QUOTE_SENT,
                     payload=payload,
                     send_generation=send_gen,
                     actor_user_id=current_user.get("id") if current_user else None,
                 )
-                email_sent = True
+                if event:
+                    email_queued = True
+                    dispatch_res = await process_event(event.id)
+                    results = dispatch_res.get("results", {}) if isinstance(dispatch_res, dict) else {}
+                    email_sent = any(r in (STATUS_SENT, STATUS_DELIVERED) for r in results.values())
             except Exception as e:
                 logger.error(f"Quote {item_id} sent, but durable notification failed: {e}")
         else:
@@ -1216,6 +1222,7 @@ async def send_quote_line_item(
             )
 
         result = _serialize_line_item_required(updated)
+        result["emailQueued"] = email_queued
         result["emailSent"] = email_sent
         result["recipientEmail"] = recipient_email
         return result
@@ -1301,20 +1308,24 @@ async def send_quote_group(
             recipient_name = first_item.project.customerName or recipient_name
             
         email_sent = False
+        email_queued = False
         if recipient_email:
             try:
                 from app.services.notifications import (
                     EVENT_QUOTE_SENT,
+                    STATUS_DELIVERED,
+                    STATUS_SENT,
                     process_event,
                     publish_quote_event,
                 )
-                import asyncio
 
                 group_total = (
                     sum((i.calculatedPrice or 0.0) * (i.quantity or 1) for i in updated_items)
                     + sum(i.taxAmount or 0.0 for i in updated_items)
                     + max((i.shippingPrice or 0.0 for i in updated_items), default=0.0)
                 )
+                sent_any = False
+                queued_any = False
                 for item in updated_items:
                     send_gen = item.sentAt.isoformat() if getattr(item, "sentAt", None) else "1"
                     notif_event = await publish_quote_event(
@@ -1328,11 +1339,22 @@ async def send_quote_group(
                         send_generation=send_gen,
                         actor_user_id=current_user.get("id") if current_user else None,
                     )
-                email_sent = True
+                    if notif_event:
+                        queued_any = True
+                        dispatch_res = await process_event(notif_event.id)
+                        results = dispatch_res.get("results", {}) if isinstance(dispatch_res, dict) else {}
+                        if any(r in (STATUS_SENT, STATUS_DELIVERED) for r in results.values()):
+                            sent_any = True
+                email_queued = queued_any
+                email_sent = sent_any
             except Exception as e:
                 logger.error(f"Quote group {group_id} sent, but durable notification failed: {e}")
                 
-        return {"items": [_serialize_line_item(item) for item in updated_items], "emailSent": email_sent}
+        return {
+            "items": [_serialize_line_item(item) for item in updated_items],
+            "emailQueued": email_queued,
+            "emailSent": email_sent,
+        }
     except HTTPException:
         raise
     except Exception:
@@ -1461,18 +1483,19 @@ async def update_quote_group_status(
                 process_event,
                 publish_quote_event,
             )
-            import asyncio
             ev_type = EVENT_QUOTE_ACCEPTED if target_status == "accepted" else (EVENT_QUOTE_REJECTED if target_status == "rejected" else None)
             if ev_type:
                 for itm in items:
-                    await publish_quote_event(
+                    q_event = await publish_quote_event(
                         quote_id=itm.id,
                         event_type=ev_type,
                         payload={"quoteId": itm.id, "quoteGroupId": group_id, "status": target_status},
                         actor_user_id=actor_id,
                     )
+                    if q_event:
+                        await process_event(q_event.id)
         except Exception as q_notif_err:
-            logger.warning(f"Failed to publish quote group {group_id} {target_status} notification: {q_notif_err}")
+            logger.warning(f"Failed to process quote group {group_id} {target_status} notification: {q_notif_err}")
 
         updated = await db.quotelineitem.find_many(
             where={"quoteGroupId": group_id},
@@ -1615,17 +1638,18 @@ async def update_quote_status(
                 process_event,
                 publish_quote_event,
             )
-            import asyncio
             ev_type = EVENT_QUOTE_ACCEPTED if target_status == "accepted" else (EVENT_QUOTE_REJECTED if target_status == "rejected" else None)
             if ev_type and updated:
-                await publish_quote_event(
+                q_evt = await publish_quote_event(
                     quote_id=updated.id,
                     event_type=ev_type,
                     payload={"quoteId": updated.id, "status": target_status},
                     actor_user_id=actor_id,
                 )
+                if q_evt:
+                    await process_event(q_evt.id)
         except Exception as q_notif_err:
-            logger.warning(f"Failed to publish quote {item_id} {target_status} notification: {q_notif_err}")
+            logger.warning(f"Failed to process quote {item_id} {target_status} notification: {q_notif_err}")
 
         return _serialize_line_item(updated, for_customer=(user_role == "customer"))
     except HTTPException:

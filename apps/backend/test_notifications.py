@@ -573,6 +573,131 @@ class TestNotificationApi(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(resp.status_code, 200)
                 self.assertEqual(resp.json()["status"], "ok")
 
+    async def test_customer_cannot_claim_guest_notification_created_before_account(self):
+        account_time = datetime(2026, 11, 1, 12, 0, 0, tzinfo=timezone.utc)
+        pre_account_notif = MagicMock(
+            id="notif-pre",
+            recipientUserId=None,
+            recipientEmail="alice@example.com",
+            createdAt=datetime(2026, 10, 25, 12, 0, 0, tzinfo=timezone.utc),
+            readAt=None,
+        )
+
+        with patch("app.api.routes.auth.db") as mock_auth_db, \
+             patch("app.api.routes.notifications.db") as mock_notif_db:
+            caller = MagicMock(id="user-alice", email="alice@example.com", role="customer", createdAt=account_time)
+            mock_auth_db.user.find_unique = AsyncMock(return_value=caller)
+            mock_notif_db.notification.find_unique = AsyncMock(return_value=pre_account_notif)
+
+            token = create_access_token(data={"sub": "user-alice", "role": "customer"})
+            headers = {"Authorization": f"Bearer {token}"}
+
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                resp = await client.patch("/api/notifications/notif-pre/read", headers=headers)
+                self.assertEqual(resp.status_code, 404)
+
+    async def test_customer_can_claim_guest_notification_created_after_account(self):
+        account_time = datetime(2026, 11, 1, 12, 0, 0, tzinfo=timezone.utc)
+        post_account_notif = MagicMock(
+            id="notif-post",
+            recipientUserId=None,
+            recipientEmail="alice@example.com",
+            createdAt=datetime(2026, 11, 2, 12, 0, 0, tzinfo=timezone.utc),
+            readAt=None,
+            eventType="order.created",
+            category="order",
+            title="Order Placed",
+            body="Thank you for your order",
+            actionUrl=None,
+            entityType="order",
+            entityId="ord-1",
+            expiresAt=None,
+        )
+
+        with patch("app.api.routes.auth.db") as mock_auth_db, \
+             patch("app.api.routes.notifications.db") as mock_notif_db:
+            caller = MagicMock(id="user-alice", email="alice@example.com", role="customer", createdAt=account_time)
+            mock_auth_db.user.find_unique = AsyncMock(return_value=caller)
+            mock_notif_db.notification.find_unique = AsyncMock(return_value=post_account_notif)
+            mock_notif_db.notification.update = AsyncMock(return_value=post_account_notif)
+
+            token = create_access_token(data={"sub": "user-alice", "role": "customer"})
+            headers = {"Authorization": f"Bearer {token}"}
+
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                resp = await client.patch("/api/notifications/notif-post/read", headers=headers)
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(resp.json()["id"], "notif-post")
+
+    async def test_case_insensitive_email_matching_in_visibility_and_read(self):
+        from app.api.routes.notifications import _build_user_visibility_filter
+
+        account_time = datetime(2026, 11, 1, 12, 0, 0, tzinfo=timezone.utc)
+        user_mixed = {"id": "user-bob", "email": "Bob.Builder@Example.COM", "role": "customer", "createdAt": account_time}
+        filt = _build_user_visibility_filter(user_mixed)
+        email_condition = filt["OR"][1]
+        self.assertEqual(email_condition["recipientEmail"]["equals"], "bob.builder@example.com")
+        self.assertEqual(email_condition["recipientEmail"]["mode"], "insensitive")
+        self.assertIsNone(email_condition["recipientUserId"])
+        self.assertEqual(email_condition["createdAt"], {"gte": account_time})
+
+    async def test_customer_cannot_claim_another_users_notification_with_same_email(self):
+        account_time = datetime(2026, 11, 1, 12, 0, 0, tzinfo=timezone.utc)
+        user_two_notif = MagicMock(
+            id="notif-two",
+            recipientUserId="user-other-account",
+            recipientEmail="shared@example.com",
+            createdAt=datetime(2026, 11, 2, 12, 0, 0, tzinfo=timezone.utc),
+            readAt=None,
+        )
+
+        with patch("app.api.routes.auth.db") as mock_auth_db, \
+             patch("app.api.routes.notifications.db") as mock_notif_db:
+            caller = MagicMock(id="user-me", email="shared@example.com", role="customer", createdAt=account_time)
+            mock_auth_db.user.find_unique = AsyncMock(return_value=caller)
+            mock_notif_db.notification.find_unique = AsyncMock(return_value=user_two_notif)
+
+            token = create_access_token(data={"sub": "user-me", "role": "customer"})
+            headers = {"Authorization": f"Bearer {token}"}
+
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                resp = await client.patch("/api/notifications/notif-two/read", headers=headers)
+                self.assertEqual(resp.status_code, 404)
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 8. Immediate Processing & Quote API Response Contracts Tests
+# ──────────────────────────────────────────────────────────────────────────────
+
+class TestImmediateProcessingAndContracts(unittest.IsolatedAsyncioTestCase):
+    async def test_email_claims_safe_iso_string_parsing(self):
+        from app.services.email_claims import account_created_at, email_claim_window, may_claim_by_email
+
+        user_iso = {"createdAt": "2026-11-01T12:00:00Z"}
+        parsed = account_created_at(user_iso)
+        self.assertIsInstance(parsed, datetime)
+        self.assertEqual(parsed.tzinfo, timezone.utc)
+
+        window = email_claim_window(user_iso)
+        self.assertEqual(window, {"gte": parsed})
+
+        record_before = datetime(2026, 10, 31, 12, 0, 0, tzinfo=timezone.utc)
+        record_after = datetime(2026, 11, 2, 12, 0, 0, tzinfo=timezone.utc)
+
+        self.assertFalse(may_claim_by_email(user_iso, record_before))
+        self.assertTrue(may_claim_by_email(user_iso, record_after))
+
+    async def test_email_claims_naive_and_aware_datetime_compatibility(self):
+        from app.services.email_claims import may_claim_by_email
+
+        user = {"createdAt": datetime(2026, 11, 1, 12, 0, 0)}  # naive
+        record_aware = datetime(2026, 11, 2, 12, 0, 0, tzinfo=timezone.utc)
+        self.assertTrue(may_claim_by_email(user, record_aware))
+
+        user_aware = {"createdAt": datetime(2026, 11, 1, 12, 0, 0, tzinfo=timezone.utc)}
+        record_naive = datetime(2026, 11, 2, 12, 0, 0)
+        self.assertTrue(may_claim_by_email(user_aware, record_naive))
+
 
 if __name__ == "__main__":
     unittest.main()

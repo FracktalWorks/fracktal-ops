@@ -2,37 +2,80 @@
 
 ## Overview
 
-The notification subsystem in `Fracktal-ops` implements a reliable, PostgreSQL-backed **transactional outbox** pattern.
+The notification subsystem in `Fracktal-ops` implements a reliable, PostgreSQL-backed **transactional outbox** pattern with post-commit immediate execution.
 
-Instead of performing ad-hoc network I/O (SMTP email delivery, Slack webhooks) synchronously inside business routes or using unpersisted `asyncio.create_task()` calls, business state transitions atomically commit a `NotificationEvent` record within the same PostgreSQL transaction. An asynchronous worker claims pending events, resolves recipients, generates rendered channel templates, and tracks per-channel delivery attempts independently with bounded exponential backoff and dead-letter queueing.
+Instead of performing ad-hoc network I/O (SMTP email delivery, Slack webhooks) synchronously inside business routes or using unpersisted `asyncio.create_task()` calls:
+1. Business state transitions atomically commit a `NotificationEvent` record within the same PostgreSQL transaction (`async with db.tx() as tx:`).
+2. Once the business transaction safely commits, the endpoint immediately attempts `await process_event(event.id)` in a non-fatal `try...except` block.
+3. If immediate execution succeeds, email and in-app notifications are delivered within the same HTTP request cycle (no worker delay).
+4. If immediate execution encounters transient network issues or timeouts, the event remains durable in PostgreSQL and is claimed and retried by the background worker with exponential backoff and dead-letter queueing.
 
 ```text
-Business Transaction
+Business Transaction (PostgreSQL)
        ↓
 Domain Record Updated (e.g. Order, Quote, Payment)
        ↓
 NotificationEvent Created in Same Transaction
        ↓
-Transaction Committed
+Transaction Successfully Committed
        ↓
-Dispatcher/Worker Claims Event (Row Locking / LockedBy)
+Immediate Post-Commit Dispatch (`await process_event(event.id)`)
        ↓
-Recipients & Preferences Resolved
+[Success] Deliveries Dispatched Immediately (sent / delivered)
        ↓
-Notification Records Created (In-App durable notifications)
+[Transient Failure / Timeout]
        ↓
-NotificationDelivery Records Created (Per Channel: Email, In-App, Slack)
+Background Worker / Cloud Scheduler (`POST /internal/notifications/process-pending`)
        ↓
-Independent Channel Delivery Attempted
-       ↓
-Result Persisted (sent / logged_only / skipped / failed)
-       ↓
-Transient Failures Retried (1m, 5m, 30m) -> Exhausted -> Dead-letter
+Row Claiming & Bounded Retries (1m, 5m, 30m) -> Exhausted -> Dead-letter
 ```
 
 ---
 
-## 1. Event Catalog
+## 1. Post-Commit Immediate Execution & API Response Contracts
+
+### Post-Commit Dispatch Pattern
+
+To ensure business operations never roll back due to email/notification delivery issues:
+- Events must be published *inside* the transaction if one exists (`transaction=tx`).
+- `await process_event(event.id)` must occur *after* the transaction block exits:
+  ```python
+  async with db.tx() as tx:
+      order = await tx.order.update(...)
+      status_event = await publish_order_event(..., transaction=tx)
+
+  # Outside db.tx() post-commit:
+  if status_event:
+      try:
+          await process_event(status_event.id)
+      except Exception as e:
+          logger.error(f"Immediate dispatch for order event {status_event.id} failed: {e}")
+  ```
+
+### Quote API Response Contract
+
+Endpoints returning quote email delivery status (`POST /api/quotes/{id}/send` and `POST /api/quotes/groups/{id}/send`) return explicit, unambiguous status fields:
+- `emailQueued: bool`: Set to `true` when the event was successfully recorded in the durable outbox.
+- `emailSent: bool`: Set to `true` **only** if the immediate delivery attempt succeeded with `STATUS_SENT` or `STATUS_DELIVERED`. If SMTP is unconfigured (`STATUS_LOGGED_ONLY`), transiently failing, or queued for retry (`STATUS_PENDING`), `emailSent` returns `false`.
+- `recipientEmail: Optional[str]`: The resolved recipient email address.
+
+---
+
+## 2. Email Account Claim Boundaries & Tenant Isolation
+
+### Preventing Notification Leakage to New Accounts
+
+When guest users place orders or request quotes without an authenticated account, notifications are recorded with `recipientEmail` and `recipientUserId: None`.
+
+To prevent attackers from registering an account with a victim's email and viewing historical guest notifications:
+1. **Creation Time Boundary**: Customers can only view email-only notifications created *at or after* their account's `createdAt` timestamp (`createdAt >= account_created_at(current_user)`).
+2. **Strict User Ownership**: Direct notifications (`recipientUserId` matching `current_user.id`) are always visible to the owning user. Notifications belonging to another `recipientUserId` can never be viewed or claimed.
+3. **Case-Insensitive Normalization**: All email lookups and filters (`_build_user_visibility_filter`, `mark_notification_as_read`, `mark_all_notifications_as_read`) trim whitespace and match emails case-insensitively (`mode: "insensitive"`).
+4. **Ownership Enforcement on Read**: Calling `PATCH /api/notifications/{id}/read` on a notification not owned by the caller returns `404 Not Found` (avoiding disclosure of other users' notification IDs).
+
+---
+
+## 3. Event Catalog
 
 The event catalog defines 21 typed events:
 
@@ -62,7 +105,7 @@ The event catalog defines 21 typed events:
 
 ---
 
-## 2. Recipient Resolution Precedence
+## 4. Recipient Resolution Precedence
 
 For orders, immutable order snapshot fields **strictly take precedence** over mutable customer records:
 
@@ -79,7 +122,7 @@ Staff recipients for internal events are resolved by querying users with `role I
 
 ---
 
-## 3. Worker Operation & Endpoints
+## 5. Worker Operation & Cloud Scheduler Setup
 
 The dispatcher can be executed via authenticated HTTP endpoints triggered by Cloud Tasks, Google Cloud Scheduler, or an internal cron:
 
@@ -90,7 +133,7 @@ The dispatcher can be executed via authenticated HTTP endpoints triggered by Clo
   - Query parameters:
     - `limit`: Max events to claim (default: 20)
     - `lock_owner`: Worker identifier (default: `worker-<pid>`)
-  - Authentication: Requires `X-Internal-Service-Token` header matching `INTERNAL_SERVICE_TOKEN`, or an authenticated user with `admin` or `internal` role.
+  - Authentication: Requires `X-Internal-Service-Token` header matching `INTERNAL_SERVICE_TOKEN`, or an authenticated user with `admin` or `internal` role. Constant-time comparison (`hmac.compare_digest`) prevents timing attacks.
 
 - `POST /internal/notifications/process/{event_id}`
   - Processes a specific notification event immediately.
@@ -112,7 +155,7 @@ gcloud scheduler jobs create http process-notifications \
 
 ---
 
-## 4. Retry Schedule & Error Classification
+## 6. Retry Schedule & Error Classification
 
 Deliveries follow bounded exponential backoff:
 
@@ -145,7 +188,7 @@ The email channel wraps `send_email_async`:
 
 ---
 
-## 5. Environment Variables
+## 7. Environment Variables
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
@@ -159,7 +202,7 @@ The email channel wraps `send_email_async`:
 
 ---
 
-## 6. Migration Rollout Plan
+## 8. Migration Rollout Plan
 
 1. **Deploy Migration**:
    ```bash

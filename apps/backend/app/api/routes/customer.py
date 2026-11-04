@@ -53,6 +53,7 @@ from app.services.notifications import (
     EVENT_ORDER_STATUS_CHANGED,
     EVENT_ORDER_SUBMITTED_FOR_REVIEW,
     EVENT_PAYMENT_SUCCEEDED,
+    process_event,
     publish_order_event,
     publish_payment_event,
     publish_production_handoff_event,
@@ -743,14 +744,16 @@ async def place_order(
                     "reviewBeforePayment": submit_for_review,
                     "partCount": part_count,
                 }
-                await publish_order_event(
+                order_evt = await publish_order_event(
                     order_id=order.id,
                     event_type=event_type,
                     payload=payload,
                     actor_user_id=current_user.get("id") if current_user else None,
                 )
+                if order_evt:
+                    await process_event(order_evt.id)
             except Exception as e:
-                logger.error(f"Order {order.orderNumber} placed, but publishing notification event failed: {e}")
+                logger.error(f"Order {order.orderNumber} placed, but processing notification event failed: {e}")
 
         return {
             "message":     "Order placed successfully",
@@ -1502,7 +1505,7 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
                     status_code=status.HTTP_404_NOT_FOUND,
                     detail=f"Order '{order_id}' not found.",
                 )
-            await publish_order_event(
+            status_event = await publish_order_event(
                 order_id=order.id,
                 event_type=status_map.get(body.status, EVENT_ORDER_STATUS_CHANGED),
                 payload={
@@ -1515,6 +1518,12 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
                 transition_id=uuid.uuid4().hex[:8],
                 transaction=tx,
             )
+
+        if status_event:
+            try:
+                await process_event(status_event.id)
+            except Exception as e:
+                logger.error(f"Immediate dispatch for order status event {status_event.id} failed: {e}")
 
         return {"message": f"Order status updated to '{body.status}'", "order": order}
     except HTTPException:
@@ -1592,7 +1601,7 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
                 "paymentId": payment.id, "by": current_user.get("name") or current_user.get("email"),
             }),
         }))
-        await publish_payment_event(
+        pay_event = await publish_payment_event(
             payment_id=payment.id,
             event_type=EVENT_PAYMENT_SUCCEEDED,
             provider_event_id=reference,
@@ -1607,6 +1616,13 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
             transaction=tx,
         )
     logger.info(f"Order {order.orderNumber}: {body.method} payment {reference} recorded by {current_user.get('email')}")
+
+    if pay_event:
+        try:
+            await process_event(pay_event.id)
+        except Exception as e:
+            logger.error(f"Immediate dispatch for manual payment event {pay_event.id} failed: {e}")
+
     return {"orderId": order.id, "status": "paid", "paymentId": payment.id}
 
 
@@ -1692,7 +1708,7 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
     logger.info(f"Order {order.orderNumber} sent to production by {current_user.get('email')}")
 
     try:
-        await publish_production_handoff_event(
+        handoff_evt = await publish_production_handoff_event(
             order_id=order.id,
             sent_to_production_at=update_data["sentToProductionAt"],
             payload={
@@ -1702,8 +1718,10 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
             },
             actor_user_id=current_user.get("id"),
         )
+        if handoff_evt:
+            await process_event(handoff_evt.id)
     except Exception as handoff_err:
-        logger.warning(f"Failed to publish production handoff notification event for order {order.orderNumber}: {handoff_err}")
+        logger.warning(f"Failed to process production handoff notification event for order {order.orderNumber}: {handoff_err}")
 
     emailed = await _email_production_handoff(order, current_user)
     return {

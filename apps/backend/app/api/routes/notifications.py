@@ -65,28 +65,38 @@ class ReadAllResponse(BaseModel):
 def _build_user_visibility_filter(current_user: dict) -> Dict[str, Any]:
     """
     Builds Prisma where filter ensuring strict server-side tenant isolation.
-    - Regular customers only see notifications addressed to their userId or verified email.
+    - Regular customers only see notifications addressed to their userId, or email-only
+      guest notifications created AFTER the customer account was created (prevents email leakage).
     - Staff / admins see role-appropriate notifications (addressed to them or system alerts).
     """
+    from app.services.email_claims import email_claim_window
+
     user_id = current_user.get("id")
-    email = current_user.get("email")
+    raw_email = current_user.get("email")
+    email = raw_email.strip().lower() if raw_email else None
     role = str(current_user.get("role", "customer"))
 
     if role in ("admin", "internal"):
-        return {
-            "OR": [
-                {"recipientUserId": user_id},
-                {"recipientEmail": email},
-                {"AND": [{"recipientUserId": None}, {"recipientEmail": None}]},
-            ]
-        }
+        conditions = []
+        if user_id:
+            conditions.append({"recipientUserId": user_id})
+        if email:
+            conditions.append({"recipientEmail": {"equals": email, "mode": "insensitive"}})
+        conditions.append({"AND": [{"recipientUserId": None}, {"recipientEmail": None}]})
+        return {"OR": conditions}
     else:
         # Customer isolation
         conditions = []
         if user_id:
             conditions.append({"recipientUserId": user_id})
         if email:
-            conditions.append({"recipientEmail": email})
+            window = email_claim_window(current_user)
+            if window:
+                conditions.append({
+                    "recipientUserId": None,
+                    "recipientEmail": {"equals": email, "mode": "insensitive"},
+                    "createdAt": window,
+                })
         return {"OR": conditions} if conditions else {"id": "none"}
 
 
@@ -190,15 +200,24 @@ async def mark_notification_as_read(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
 
     # Ownership check
+    from app.services.email_claims import may_claim_by_email
+
     role = str(current_user.get("role", "customer"))
     user_id = current_user.get("id")
-    email = current_user.get("email")
+    raw_email = current_user.get("email")
+    email = raw_email.strip().lower() if raw_email else None
 
     if role not in ("admin", "internal"):
-        is_owner = (notif.recipientUserId and notif.recipientUserId == user_id) or (
-            notif.recipientEmail and notif.recipientEmail == email
+        is_user_owner = bool(notif.recipientUserId and user_id and notif.recipientUserId == user_id)
+        notif_email = notif.recipientEmail.strip().lower() if notif.recipientEmail else None
+        is_email_owner = bool(
+            not notif.recipientUserId
+            and notif_email
+            and email
+            and notif_email == email
+            and may_claim_by_email(current_user, notif.createdAt)
         )
-        if not is_owner:
+        if not (is_user_owner or is_email_owner):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
 
     if not notif.readAt:

@@ -90,9 +90,13 @@ async def record_rejection(
         logger.error(f"Quote {group_id or first.id} rejected, but recording the reason failed: {e}")
 
     try:
-        from app.services.notifications import EVENT_QUOTE_REJECTED, publish_quote_event
+        from app.services.notifications import (
+            EVENT_QUOTE_REJECTED,
+            process_event,
+            publish_quote_event,
+        )
 
-        await publish_quote_event(
+        rej_event = await publish_quote_event(
             quote_id=first.id,
             event_type=EVENT_QUOTE_REJECTED,
             payload={
@@ -107,5 +111,7 @@ async def record_rejection(
             },
             actor_user_id=actor_id,
         )
+        if rej_event:
+            await process_event(rej_event.id)
     except Exception as e:
-        logger.error(f"Quote {group_id or first.id} rejected, but publishing notification event failed: {e}")
+        logger.error(f"Quote {group_id or first.id} rejected, but processing notification event failed: {e}")

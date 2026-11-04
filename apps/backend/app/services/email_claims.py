@@ -15,11 +15,21 @@ is not built yet.
 """
 
 import typing
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 def account_created_at(current_user: typing.Optional[dict]) -> typing.Optional[datetime]:
-    return (current_user or {}).get("createdAt")
+    raw = (current_user or {}).get("createdAt")
+    if not raw:
+        return None
+    if isinstance(raw, datetime):
+        return raw
+    if isinstance(raw, str):
+        try:
+            return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except Exception:
+            return None
+    return None
 
 
 def email_claim_window(current_user: typing.Optional[dict]) -> typing.Optional[dict]:
@@ -29,6 +39,20 @@ def email_claim_window(current_user: typing.Optional[dict]) -> typing.Optional[d
     return {"gte": since} if since else None
 
 
-def may_claim_by_email(current_user: typing.Optional[dict], record_created_at: typing.Optional[datetime]) -> bool:
+def may_claim_by_email(
+    current_user: typing.Optional[dict],
+    record_created_at: typing.Optional[typing.Union[datetime, str]],
+) -> bool:
     since = account_created_at(current_user)
-    return bool(since and record_created_at and record_created_at >= since)
+    if not since or not record_created_at:
+        return False
+    if isinstance(record_created_at, str):
+        try:
+            record_created_at = datetime.fromisoformat(record_created_at.replace("Z", "+00:00"))
+        except Exception:
+            return False
+    if since.tzinfo is not None and record_created_at.tzinfo is None:
+        record_created_at = record_created_at.replace(tzinfo=timezone.utc)
+    elif since.tzinfo is None and record_created_at.tzinfo is not None:
+        since = since.replace(tzinfo=timezone.utc)
+    return record_created_at >= since

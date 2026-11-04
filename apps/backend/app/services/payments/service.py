@@ -221,11 +221,14 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
             "gateway": provider.name,
             "reason": getattr(outcome, "reason", None) or ("Payment captured successfully" if outcome.result == "captured" else "Payment capture failed"),
         }
-        await publish_payment_event(
+        pay_evt = await publish_payment_event(
             payment_id=payment.id,
             event_type=event_type,
             provider_event_id=outcome.event_id,
             payload=payload,
         )
+        if pay_evt:
+            from app.services.notifications import process_event
+            await process_event(pay_evt.id)
     except Exception as notif_err:
-        logger.warning(f"Failed to publish payment notification event for payment {payment.id}: {notif_err}")
+        logger.warning(f"Failed to process payment notification event for payment {payment.id}: {notif_err}")

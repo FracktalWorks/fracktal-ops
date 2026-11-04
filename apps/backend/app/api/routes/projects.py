@@ -783,7 +783,6 @@ async def request_project_help(
         # with status="needs_help" and customer contact fields serves as the lead/request record.
         try:
             from app.services.notifications import process_event, publish_project_help_event
-            import asyncio
 
             request_key = (target_item.id if target_item else body.itemId) or "project"
             payload = {
@@ -794,14 +793,16 @@ async def request_project_help(
                 "description": body.description,
                 "itemId": target_item.id if target_item else body.itemId,
             }
-            await publish_project_help_event(
+            help_evt = await publish_project_help_event(
                 project_id=project_id,
                 request_id=request_key,
                 payload=payload,
                 actor_user_id=user_id,
             )
+            if help_evt:
+                await process_event(help_evt.id)
         except Exception as notif_err:
-            logger.warning(f"Failed to publish project help requested notification event: {notif_err}")
+            logger.warning(f"Failed to process project help requested notification event: {notif_err}")
 
         return {
             "message": "Help request recorded successfully. Our team will review this part.",
