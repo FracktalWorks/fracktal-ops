@@ -29,7 +29,7 @@ interface QuoteLineItem {
 }
 
 const STATUS_CONFIG = {
-  sent: { label: 'Pending Review', color: 'bg-amber-500/10 text-amber-500', icon: Clock },
+  sent: { label: 'Pending Review', color: 'bg-amber-500/10 text-amber-700 dark:text-amber-500', icon: Clock },
   accepted: { label: 'Approved', color: 'bg-success/10 text-success', icon: CheckCircle },
   rejected: { label: 'Rejected', color: 'bg-destructive/10 text-destructive', icon: XCircle },
   expired: { label: 'Expired', color: 'bg-muted text-muted-foreground', icon: Clock },
@@ -94,11 +94,11 @@ export default function CustomerQuotesPage() {
 
       {/* Only when a quote actually waits on the customer (it showed over "0 awaiting"). */}
       {pendingCount > 0 && (
-        <div className="flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/5 p-4">
-          <Info className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
+        <div className="flex items-start gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4">
+          <Info className="h-5 w-5 text-amber-700 dark:text-amber-500 shrink-0 mt-0.5" />
           <div>
-            <p className="text-sm font-medium text-amber-500">Review required</p>
-            <p className="text-xs text-amber-500/80 mt-0.5">
+            <p className="text-sm font-semibold text-amber-800 dark:text-amber-500">Review required</p>
+            <p className="text-xs text-amber-900 dark:text-amber-500/80 mt-0.5">
               A quote below needs your approval before it becomes an order. Approving one creates
               an order and takes you to payment; rejecting one closes it out.
             </p>
@@ -111,7 +111,7 @@ export default function CustomerQuotesPage() {
         <div className="rounded-2xl bg-card border border-border p-5 shadow-sm hover:border-primary/60 transition-colors duration-300">
           <div className="flex items-center gap-4">
             <div className="h-12 w-12 rounded-xl bg-amber-500/15 flex items-center justify-center shrink-0 border border-amber-500/20">
-              <Clock className="h-6 w-6 text-amber-500" />
+              <Clock className="h-6 w-6 text-amber-700 dark:text-amber-500" />
             </div>
             <div>
               <p className="text-2xl font-bold text-foreground tracking-tight">{pendingCount}</p>

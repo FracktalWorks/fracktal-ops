@@ -636,15 +636,15 @@ export default function InternalOrderDetail() {
                               data-testid={`dfm-${item.id}`}
                               className={cn(
                                 'rounded-full px-2 py-0.5 font-semibold uppercase',
-                                verdict === 'pass' && 'bg-emerald-500/10 text-emerald-600',
-                                (verdict === 'warn' || verdict === 'surcharge') && 'bg-amber-500/10 text-amber-600',
+                                verdict === 'pass' && 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
+                                (verdict === 'warn' || verdict === 'surcharge') && 'bg-amber-500/10 text-amber-700 dark:text-amber-400',
                                 (verdict === 'consult' || verdict === 'block') && 'bg-destructive/10 text-destructive',
                               )}
                             >
                               DFM {verdict}{item.quoteLine?.dfmScore != null ? ` · ${item.quoteLine.dfmScore}` : ''}
                             </span>
                           )}
-                          {item.reviewReason && <span className="text-amber-600 dark:text-amber-400">{plainText(item.reviewReason)}</span>}
+                          {item.reviewReason && <span className="text-amber-700 dark:text-amber-400">{plainText(item.reviewReason)}</span>}
                         </div>
                         {/* What the automatic check measured, worst first */}
                         {Array.isArray(item.dfmFindings) && item.dfmFindings.length > 0 && (
@@ -668,7 +668,7 @@ export default function InternalOrderDetail() {
                       </div>
                       <div className="text-right shrink-0">
                         {needsQuote ? (
-                          <p className="text-xs font-semibold text-amber-600 dark:text-amber-400">Needs a quote</p>
+                          <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">Needs a quote</p>
                         ) : (
                           <p className="font-mono font-semibold text-foreground">
                             {formatINR((item.totalPrice || 0), false)}
@@ -713,7 +713,7 @@ export default function InternalOrderDetail() {
                 the total reads as the whole order (found 2026-10-23,
                 FW-1A139B59292: 4 parts, total of 3). */}
             {unpricedItems.length > 0 && (
-              <p className="text-xs text-amber-600 dark:text-amber-400" data-testid="unpriced-parts-note">
+              <p className="text-xs text-amber-700 dark:text-amber-400" data-testid="unpriced-parts-note">
                 {order.items.length - unpricedItems.length} of {order.items.length} parts priced.{' '}
                 {unpricedItems.map((i) => i.fileName || 'A part').join(', ')}{' '}
                 {unpricedItems.length === 1 ? 'needs' : 'need'} a price in the quote and {unpricedItems.length === 1 ? 'is' : 'are'} not in the total below.
@@ -870,7 +870,7 @@ export default function InternalOrderDetail() {
                   <dd className="font-mono text-foreground" data-testid="approve-total">{formatINR((order.totalAmount || 0), false)}</dd>
                 </dl>
                 {existingStaffQuotes > 0 && (
-                  <p role="alert" className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-amber-600 dark:text-amber-400">
+                  <p role="alert" className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-amber-700 dark:text-amber-400">
                     This order already has {existingStaffQuotes} staff-created quote{existingStaffQuotes > 1 ? 's' : ''}.
                     Building a new one creates another quote instead of editing it. Check "All Quotes" first if you
                     only need to resend or adjust the price.

@@ -1189,10 +1189,10 @@ export function InlinePartCard({
                   className={cn(
                     'px-2 py-1 rounded text-[10px] font-bold tracking-wider shadow-sm flex items-center gap-1.5 cursor-pointer backdrop-blur-sm transition-colors border',
                     (dfmScore ?? 0) >= 80
-                      ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20 hover:bg-emerald-500/20'
+                      ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/20 hover:bg-emerald-500/20'
                       : (dfmScore ?? 0) >= 30
-                      ? 'bg-amber-500/10 text-amber-400 border-amber-500/20 hover:bg-amber-500/20'
-                      : 'bg-red-500/10 text-red-400 border-red-500/20 hover:bg-red-500/20'
+                      ? 'bg-amber-500/10 text-amber-700 dark:text-amber-400 border-amber-500/20 hover:bg-amber-500/20'
+                      : 'bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/20 hover:bg-red-500/20'
                   )}
                   onClick={() => setActiveSection(activeSection === 'dfm' ? 'process' : 'dfm')}
                 >
@@ -1441,27 +1441,27 @@ export function InlinePartCard({
                     ) : dfmV2Report ? (
                       <div className="space-y-2">
                         <div
-                          className="flex items-center justify-between cursor-pointer p-2 -mx-2 rounded-md hover:bg-white/5 transition-colors select-none"
+                          className="flex items-center justify-between cursor-pointer p-2 -mx-2 rounded-md hover:bg-muted/50 dark:hover:bg-white/5 transition-colors select-none"
                           onClick={() => setIsDfmReportExpanded(!isDfmReportExpanded)}
                         >
                           <div className="flex items-center gap-2">
                             <span className={cn(
                               "font-semibold uppercase tracking-wider text-[11px]",
-                              dfmV2Report.checks.filter(c => c.verdict !== 'pass').length > 2 ? "text-red-400" : dfmV2Report.checks.some(c => c.verdict !== 'pass') ? "text-amber-400" : "text-emerald-400"
+                              dfmV2Report.checks.filter(c => c.verdict !== 'pass').length > 2 ? "text-red-600 dark:text-red-400" : dfmV2Report.checks.some(c => c.verdict !== 'pass') ? "text-amber-700 dark:text-amber-400" : "text-emerald-700 dark:text-emerald-400"
                             )}>
                               DFM Analysis
 
                             </span>
                             {dfmV2Report.checks.some(c => c.verdict !== 'pass') ? (
-                              <AlertCircle className={cn("h-4 w-4 animate-blink-fast", dfmV2Report.checks.filter(c => c.verdict !== 'pass').length > 2 ? "text-red-400" : "text-amber-400")} />
+                              <AlertCircle className={cn("h-4 w-4 animate-blink-fast", dfmV2Report.checks.filter(c => c.verdict !== 'pass').length > 2 ? "text-red-600 dark:text-red-400" : "text-amber-700 dark:text-amber-400")} />
                             ) : (
-                              <Check className="h-4 w-4 text-emerald-400 animate-blink-fast" />
+                              <Check className="h-4 w-4 text-emerald-700 dark:text-emerald-400 animate-blink-fast" />
                             )}
                           </div>
                           <div className="flex items-center gap-2">
                             <span className={cn(
                               'font-mono font-bold text-xs mr-1',
-                              dfmV2Report.score >= 80 ? 'text-emerald-400' : dfmV2Report.score >= 30 ? 'text-amber-400' : 'text-red-400',
+                              dfmV2Report.score >= 80 ? 'text-emerald-700 dark:text-emerald-400' : dfmV2Report.score >= 30 ? 'text-amber-700 dark:text-amber-400' : 'text-red-600 dark:text-red-400',
                             )}>
                               {dfmV2Report.score}/100
                             </span>
@@ -1469,7 +1469,7 @@ export function InlinePartCard({
                           </div>
                         </div>
                         {isDfmReportExpanded && (
-                          <div className="space-y-1 border-t border-white/5 pt-2">
+                          <div className="space-y-1 border-t border-border/40 dark:border-white/5 pt-2">
                             {dfmV2Report.checks.map((c) => {
                               const isExpanded = c.verdict !== 'pass' && !collapsedChecks[c.name];
                               return (
@@ -1477,7 +1477,7 @@ export function InlinePartCard({
                                   <div
                                     className={cn(
                                       "flex items-center justify-between",
-                                      c.verdict !== 'pass' && "cursor-pointer hover:bg-white/5 p-1 -mx-1 rounded transition-colors"
+                                      c.verdict !== 'pass' && "cursor-pointer hover:bg-muted/50 dark:hover:bg-white/5 p-1 -mx-1 rounded transition-colors"
                                     )}
                                     onClick={() => {
                                       if (c.verdict !== 'pass') {
@@ -1497,7 +1497,7 @@ export function InlinePartCard({
                                       )}
                                     </span>
                                     <span className={cn(
-                                      c.verdict === 'pass' ? 'text-emerald-400' : c.verdict === 'warn' ? 'text-amber-400' : 'text-red-400',
+                                      c.verdict === 'pass' ? 'text-emerald-700 dark:text-emerald-400' : c.verdict === 'warn' ? 'text-amber-700 dark:text-amber-400' : 'text-red-600 dark:text-red-400',
                                     )}>
                                       {c.verdict === 'pass' ? '✓' : c.verdict === 'warn' ? '⚠' : '✗'}
                                     </span>
@@ -1505,7 +1505,7 @@ export function InlinePartCard({
                                   {isExpanded && (
                                     <div className={cn(
                                       "text-[10px] mt-1 p-2 rounded border whitespace-pre-wrap leading-relaxed animate-in fade-in slide-in-from-top-1",
-                                      c.verdict === 'warn' ? "bg-amber-500/10 text-amber-300/90 border-amber-500/20" : "bg-red-500/10 text-red-300/90 border-red-500/20"
+                                      c.verdict === 'warn' ? "bg-amber-500/10 text-amber-900 dark:text-amber-300/90 border-amber-500/30 dark:border-amber-500/20" : "bg-red-500/10 text-red-900 dark:text-red-300/90 border-red-500/30 dark:border-red-500/20"
                                     )}>
                                       {c.detail}
                                       {c.name === 'Auto Orientation' && dfmV2Report.auto_orient && dfmV2Report.auto_orient.improvement_percent > 0 && thumbnailUrl && (
@@ -2061,8 +2061,8 @@ export function InlinePartCard({
                     <>
                       {status === 'needs_recalculation' && (
                         <div className="mb-3 w-full flex flex-col items-center justify-center gap-2 rounded-lg px-4 py-3 bg-amber-500/10 border border-amber-500/20 text-xs">
-                          <AlertTriangle className="h-4 w-4 text-amber-400" />
-                          <p className="text-amber-400 text-center leading-relaxed">
+                          <AlertTriangle className="h-4 w-4 text-amber-700 dark:text-amber-400" />
+                          <p className="text-amber-800 dark:text-amber-400 text-center leading-relaxed">
                             This part's geometry data is missing. <br />
                             Please click Recalculate to restore it, or re-upload the file.
                           </p>
@@ -2257,7 +2257,7 @@ export function InlinePartCard({
                           <span className="font-mono text-foreground">₹{charge.amount.toFixed(2)}</span>
                         </div>
                       ))}
-                      <div className="flex justify-between text-emerald-500 dark:text-emerald-400 font-semibold pt-1 border-t border-border/50">
+                      <div className="flex justify-between text-emerald-700 dark:text-emerald-400 font-semibold pt-1 border-t border-border/50">
                         <span>Unit Price</span>
                         <span className="font-mono">₹{calcResult.unit_price.toFixed(2)}</span>
                       </div>
@@ -2268,7 +2268,7 @@ export function InlinePartCard({
               {/* Stale price: kept visible, never presented as current (#343) */}
               {!calcResult && !propTotalPrice && previousTotalPrice ? (
                 <div className="px-4 py-2.5 bg-amber-500/5 border-t border-amber-500/20 flex items-center justify-between" data-testid="previous-price">
-                  <span className="text-[11px] text-amber-600 dark:text-amber-400">
+                  <span className="text-[11px] text-amber-700 dark:text-amber-400">
                     Settings changed · recalculate for the new price
                   </span>
                   <span className="font-mono text-xs text-muted-foreground line-through">
@@ -2287,7 +2287,7 @@ export function InlinePartCard({
                   )}
                 >
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] uppercase tracking-wide text-emerald-500 dark:text-emerald-400 font-bold">Calculated Price</span>
+                    <span className="text-[10px] uppercase tracking-wide text-emerald-700 dark:text-emerald-400 font-bold">Calculated Price</span>
                     {slicerResult ? (
                       slicerResult.cached ? (
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1">
@@ -2301,7 +2301,7 @@ export function InlinePartCard({
                         </span>
                       )
                     ) : (
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
                         Instant Estimate
                       </span>
                     )}
@@ -2320,8 +2320,8 @@ export function InlinePartCard({
               {/* DFM Verdict Banners */}
               {isDfmPreCalcFail && (
                 <div className="px-4 py-2 bg-red-500/10 border-t border-red-500/20 flex items-center gap-2">
-                  <AlertTriangle className="h-3.5 w-3.5 text-red-400 shrink-0" />
-                  <p className="text-xs text-red-400">
+                  <AlertTriangle className="h-3.5 w-3.5 text-red-500 dark:text-red-400 shrink-0" />
+                  <p className="text-xs text-red-600 dark:text-red-400">
                     DFM score {dfmScore}/100 — too low to auto-quote. Use <span className="font-semibold">Get Help</span> for manual review.
                   </p>
                 </div>
@@ -2339,9 +2339,9 @@ export function InlinePartCard({
                       See Confirm's `disabled` condition for the matching fix. */}
                   {calcResult.dfmVerdict === 'block' && (
                     <div className="px-4 py-2 bg-red-500/10 border-t border-red-500/20 flex items-start gap-2">
-                      <AlertTriangle className="h-4 w-4 text-red-400 shrink-0 mt-0.5" />
-                      <div className="text-xs text-red-400 flex-1">
-                        <p className="font-semibold">DFM Auto-Quote Blocked</p>
+                      <AlertTriangle className="h-4 w-4 text-red-500 dark:text-red-400 shrink-0 mt-0.5" />
+                      <div className="text-xs text-red-600 dark:text-red-400 flex-1">
+                        <p className="font-semibold text-red-700 dark:text-red-300">DFM Auto-Quote Blocked</p>
                         <p>This design violates manufacturing rules and cannot be auto-quoted.</p>
                         {calcResult.fitReport && calcResult.fitReport.filter(v => v.action === 'block').map((v, idx) => (
                           <p key={idx} className="mt-0.5 text-[10px] opacity-90">• Check '{v.check}' violated (action: block)</p>
@@ -2353,9 +2353,9 @@ export function InlinePartCard({
                   {/* Consult Banner */}
                   {calcResult.dfmVerdict === 'consult' && (
                     <div className="px-4 py-2 bg-amber-500/10 border-t border-amber-500/20 flex items-start gap-2">
-                      <HelpCircle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
-                      <div className="text-xs text-amber-400 flex-1">
-                        <p className="font-semibold">
+                      <HelpCircle className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                      <div className="text-xs text-amber-900 dark:text-amber-400 flex-1">
+                        <p className="font-semibold text-amber-950 dark:text-amber-300">
                           {calcResult.fitReport?.some(v => v.code === 'DFM_TRIANGLE_LIMIT')
                             ? 'Complex Model — Engineering Review Required'
                             : 'Manual Review Required'}
@@ -2375,9 +2375,9 @@ export function InlinePartCard({
                   {/* Warn / Surcharge Banner */}
                   {(calcResult.dfmVerdict === 'warn' || calcResult.dfmVerdict === 'surcharge') && (
                     <div className="px-4 py-2 bg-amber-500/10 border-t border-amber-500/20 flex items-start gap-2">
-                      <AlertCircle className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
-                      <div className="text-xs text-amber-400 flex-1">
-                        <p className="font-semibold">DFM Warnings Present</p>
+                      <AlertCircle className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+                      <div className="text-xs text-amber-900 dark:text-amber-400 flex-1">
+                        <p className="font-semibold text-amber-950 dark:text-amber-300">DFM Warnings Present</p>
                         <p>This design has minor issues but can be printed.</p>
                         {calcResult.fitReport && calcResult.fitReport.filter(v => v.action === 'warn' || v.action === 'surcharge').map((v, idx) => (
                           <p key={idx} className="mt-0.5 text-[10px] opacity-90">• Check '{v.check}' warning triggered{v.action === 'surcharge' ? ' (surcharge applied)' : ''}</p>
@@ -2467,18 +2467,18 @@ export function InlinePartCard({
                         isHelpLoading
                           ? 'bg-amber-600/10 text-amber-500/50 cursor-not-allowed border-amber-600/10'
                           : isItemHelpRequested
-                            ? 'bg-amber-500/10 border-amber-500/20 text-amber-400 cursor-default font-medium'
-                            : 'bg-amber-600/20 hover:bg-amber-600/30 text-amber-400 border-amber-600/20 hover:shadow-[0_0_12px_rgba(217,119,6,0.2)]'
+                            ? 'bg-amber-500/10 border-amber-500/20 text-amber-700 dark:text-amber-400 cursor-default font-medium'
+                            : 'bg-amber-600/20 hover:bg-amber-600/30 text-amber-800 dark:text-amber-400 border-amber-600/20 hover:shadow-[0_0_12px_rgba(217,119,6,0.2)]'
                       )}
                     >
                       {isHelpLoading ? (
                         <>
-                          <Loader2 className="h-4 w-4 animate-spin text-amber-500" />
+                          <Loader2 className="h-4 w-4 animate-spin text-amber-700 dark:text-amber-500" />
                           Submitting...
                         </>
                       ) : isItemHelpRequested ? (
                         <>
-                          <Check className="h-4 w-4 text-amber-400" />
+                          <Check className="h-4 w-4 text-amber-700 dark:text-amber-400" />
                           Help Requested
                         </>
                       ) : (

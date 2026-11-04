@@ -1188,7 +1188,7 @@ export default function InternalQuoteBuilder() {
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="card-industrial p-5 space-y-3">
               <h3 className="font-medium text-foreground flex items-center gap-2">
-                <MessageSquare className="h-4 w-4 text-amber-500" />
+                <MessageSquare className="h-4 w-4 text-amber-700 dark:text-amber-500" />
                 Internal Notes
               </h3>
               <textarea
@@ -1222,8 +1222,8 @@ export default function InternalQuoteBuilder() {
             {/* A part priced by hand has no geometry (it couldn't be sliced),
                 so "no geometry" kept this up after every part had a price. */}
             {!everyPartPriced ? (
-              <div className="p-4 text-center text-amber-500 bg-amber-500/10 rounded-lg text-sm flex flex-col items-center">
-                <AlertCircle className="h-6 w-6 mb-2" />
+              <div className="p-4 text-center text-amber-800 dark:text-amber-500 bg-amber-500/10 rounded-lg text-sm flex flex-col items-center">
+                <AlertCircle className="h-6 w-6 mb-2 text-amber-700 dark:text-amber-500" />
                 <p>Some parts don't have a price yet.</p>
                 <p className="text-xs opacity-80 mt-1">Price every part to see the full summary.</p>
               </div>

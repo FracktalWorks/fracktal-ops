@@ -74,7 +74,7 @@ export function InternalJobCard({
     >
       {/* Duplicate warning */}
       {isDuplicate && (
-        <div className="px-4 py-2 bg-amber-500/10 border-b border-amber-500/20 flex items-center gap-2 text-amber-500 text-xs">
+        <div className="px-4 py-2 bg-amber-500/10 border-b border-amber-500/20 flex items-center gap-2 text-amber-700 dark:text-amber-400 text-xs">
           <AlertTriangle className="h-3 w-3" />
           <span>Possible duplicate of {duplicateOf}</span>
         </div>
@@ -230,7 +230,7 @@ export function InternalJobCard({
             priced automatically must get one before the quote is sent). */}
         <div className="mt-3 pt-3 border-t border-border space-y-1.5" data-testid={`part-price-${item.id}`}>
           {item.pricingError && (
-            <p className="text-xs text-amber-600 dark:text-amber-400">
+            <p className="text-xs text-amber-700 dark:text-amber-400">
               Couldn't be priced automatically: {item.pricingError}. Enter a price.
             </p>
           )}
@@ -255,7 +255,7 @@ export function InternalJobCard({
             <span className="font-mono font-semibold text-foreground">
               {unitPrice > 0
                 ? `× ${item.config.quantity || 1} = ₹${(item.pricing.finalPrice || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-                : <span className="text-amber-600 dark:text-amber-400 text-xs font-sans font-medium">Needs a price</span>}
+                : <span className="text-amber-700 dark:text-amber-400 text-xs font-sans font-medium">Needs a price</span>}
             </span>
           </div>
         </div>
