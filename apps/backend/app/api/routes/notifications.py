@@ -133,25 +133,36 @@ async def list_notifications(
     Role-isolated server-side.
     """
     base_filter = _build_user_visibility_filter(current_user)
-    where_clause: Dict[str, Any] = {**base_filter}
+    where_conditions: List[Dict[str, Any]] = [base_filter]
 
     if unread_only:
-        where_clause["readAt"] = None
+        where_conditions.append({"readAt": None})
 
     if category:
-        where_clause["category"] = category
+        where_conditions.append({"category": category})
 
-    # Handle cursor pagination if provided
-    cursor_clause = None
+    # Stable cursor pagination (deterministic tie-breaking when timestamps are equal)
     if cursor:
         cursor_notif = await db.notification.find_unique(where={"id": cursor})
         if cursor_notif:
-            where_clause["createdAt"] = {"lt": cursor_notif.createdAt}
+            where_conditions.append({
+                "OR": [
+                    {"createdAt": {"lt": cursor_notif.createdAt}},
+                    {
+                        "AND": [
+                            {"createdAt": cursor_notif.createdAt},
+                            {"id": {"lt": cursor_notif.id}},
+                        ]
+                    },
+                ]
+            })
+
+    where_clause: Dict[str, Any] = {"AND": where_conditions} if len(where_conditions) > 1 else where_conditions[0]
 
     # Fetch limit + 1 to detect nextCursor
     notifications = await db.notification.find_many(
         where=where_clause,
-        order={"createdAt": "desc"},
+        order=[{"createdAt": "desc"}, {"id": "desc"}],
         take=limit + 1,
     )
 

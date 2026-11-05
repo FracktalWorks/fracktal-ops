@@ -1,12 +1,12 @@
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
-import { 
-  Package, 
-  FileText, 
-  CreditCard, 
-  HelpCircle, 
-  Factory, 
-  AlertTriangle, 
+import {
+  Package,
+  FileText,
+  CreditCard,
+  HelpCircle,
+  Factory,
+  AlertTriangle,
   Info,
   Check
 } from 'lucide-react';
@@ -102,8 +102,8 @@ export function NotificationItem({
       {/* Category Icon Badge */}
       <div className={cn(
         'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border shadow-sm transition-transform duration-200 group-hover:scale-105',
-        isUnread 
-          ? 'bg-background border-primary/30 shadow-primary/10' 
+        isUnread
+          ? 'bg-background border-primary/30 shadow-primary/10'
           : 'bg-secondary/70 border-border/60'
       )}>
         {getCategoryIcon(notification.category, notification.eventType)}

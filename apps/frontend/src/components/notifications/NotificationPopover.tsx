@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import { 
-  Bell, 
-  CheckCheck, 
-  RefreshCw, 
+import {
+  Bell,
+  CheckCheck,
+  RefreshCw,
   Sparkles,
   Inbox,
   AlertCircle

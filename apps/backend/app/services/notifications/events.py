@@ -275,3 +275,27 @@ async def publish_production_handoff_event(
         actor_user_id=actor_user_id,
         transaction=transaction,
     )
+
+
+async def publish_review_event(
+    *,
+    event_type: str,
+    entity_type: str,
+    entity_id: str,
+    payload: Dict[str, Any],
+    review_id: Optional[str] = None,
+    actor_user_id: Optional[str] = None,
+    transaction: Optional[Any] = None,
+) -> Any:
+    """Helper to publish manual review, DFM failure, and slicer review events."""
+    rid = str(review_id) if review_id else "1"
+    key = f"{event_type}:{entity_id}:{rid}"
+    return await publish_event(
+        event_type=event_type,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        payload=payload,
+        idempotency_key=key,
+        actor_user_id=actor_user_id,
+        transaction=transaction,
+    )

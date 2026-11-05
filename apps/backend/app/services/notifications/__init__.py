@@ -51,6 +51,7 @@ from app.services.notifications.events import (
     publish_production_handoff_event,
     publish_project_help_event,
     publish_quote_event,
+    publish_review_event,
 )
 
 __all__ = [
@@ -60,6 +61,7 @@ __all__ = [
     "publish_quote_event",
     "publish_project_help_event",
     "publish_production_handoff_event",
+    "publish_review_event",
     "process_event",
     "process_pending_events",
     "process_pending_deliveries",

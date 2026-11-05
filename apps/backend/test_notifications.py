@@ -39,6 +39,11 @@ from app.services.notifications.constants import (
     EVENT_QUOTE_ACCEPTED,
     EVENT_QUOTE_REJECTED,
     EVENT_QUOTE_SENT,
+    EVENT_DFM_FAILED,
+    EVENT_DFM_MANUAL_REVIEW,
+    EVENT_MANUAL_REVIEW_REQUIRED,
+    EVENT_SLICER_FAILED,
+    EVENT_SLICER_MANUAL_REVIEW,
     STATUS_DEAD_LETTER,
     STATUS_DELIVERED,
     STATUS_LOGGED_ONLY,
@@ -62,6 +67,7 @@ from app.services.notifications.events import (
     publish_production_handoff_event,
     publish_project_help_event,
     publish_quote_event,
+    publish_review_event,
     sanitize_payload,
 )
 from app.services.notifications.recipients import (
@@ -198,6 +204,25 @@ class TestNotificationEvents(unittest.IsolatedAsyncioTestCase):
                 transition_id="trans-abc",
             )
             self.assertEqual(mock_pub.call_args[1]["idempotency_key"], "order.shipped:ord-3:trans-abc")
+
+    async def test_publish_review_event_deterministic_keys(self):
+        with patch("app.services.notifications.events.publish_event", new_callable=AsyncMock) as mock_pub:
+            await publish_review_event(
+                event_type=EVENT_DFM_FAILED,
+                entity_type="part",
+                entity_id="part-101",
+                payload={"fileName": "bracket.stl", "error": "Geometry self-intersecting"},
+                review_id="rev-1",
+            )
+            self.assertEqual(mock_pub.call_args[1]["idempotency_key"], "dfm.failed:part-101:rev-1")
+
+            await publish_review_event(
+                event_type=EVENT_SLICER_MANUAL_REVIEW,
+                entity_type="quote",
+                entity_id="quote-202",
+                payload={"fileName": "gear.stl", "reason": "Timeout after 120s"},
+            )
+            self.assertEqual(mock_pub.call_args[1]["idempotency_key"], "slicer.manual_review:quote-202:1")
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -663,6 +688,40 @@ class TestNotificationApi(unittest.IsolatedAsyncioTestCase):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
                 resp = await client.patch("/api/notifications/notif-two/read", headers=headers)
                 self.assertEqual(resp.status_code, 404)
+
+    async def test_cursor_pagination_tie_breaks_when_timestamps_are_equal(self):
+        cursor_time = datetime(2026, 11, 2, 12, 0, 0, tzinfo=timezone.utc)
+        cursor_notif = MagicMock(
+            id="notif-cursor-1",
+            createdAt=cursor_time,
+        )
+
+        with patch("app.api.routes.auth.db") as mock_auth_db, \
+             patch("app.api.routes.notifications.db") as mock_notif_db:
+            caller = MagicMock(id="user-alice", email="alice@example.com", role="customer", createdAt=datetime(2026, 11, 1, 12, 0, 0, tzinfo=timezone.utc))
+            mock_auth_db.user.find_unique = AsyncMock(return_value=caller)
+            mock_notif_db.notification.find_unique = AsyncMock(return_value=cursor_notif)
+            mock_notif_db.notification.find_many = AsyncMock(return_value=[])
+
+            token = create_access_token(data={"sub": "user-alice", "role": "customer"})
+            headers = {"Authorization": f"Bearer {token}"}
+
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                resp = await client.get("/api/notifications?cursor=notif-cursor-1", headers=headers)
+                self.assertEqual(resp.status_code, 200)
+
+            # Check that find_many was called with compound (createdAt, id) ordering and tie-breaking where clause
+            find_call = mock_notif_db.notification.find_many.call_args[1]
+            self.assertEqual(find_call["order"], [{"createdAt": "desc"}, {"id": "desc"}])
+            where = find_call["where"]
+            self.assertIn("AND", where)
+            cursor_condition = None
+            for cond in where["AND"]:
+                if "OR" in cond and any("createdAt" in c for c in cond["OR"]):
+                    cursor_condition = cond
+                    break
+            self.assertIsNotNone(cursor_condition)
+            self.assertEqual(len(cursor_condition["OR"]), 2)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
