@@ -5,8 +5,9 @@ import os
 import re
 import struct
 from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO, Optional, Union
+from typing import BinaryIO, Dict, Optional, Union, Any
 
 import numpy as np
 import trimesh
@@ -37,77 +38,26 @@ _RELATIVE_EXTRUSION_RE = re.compile(r'^M83(\s|;|$)', re.IGNORECASE)
 # triangle sphere sliced in 5.9s). So triangle count alone doesn't predict
 # the pathological case — non-watertightness does, and only above a
 # nontrivial size (a small non-watertight mesh stitches in the same
-# split-second as anything else). Both thresholds below are named constants
-# specifically so someone tuning them later doesn't have to go spelunking
-# in this function's body — see docs/TEAM-TASKS.md's FC-2 row / GitHub
-# issue #219 and issue #203 for the research this is based on.
+# split-second as anything else).
+#
+# Production incident #232 also proved that watertight meshes with heavy
+# support structures (e.g. an ~81,920-triangle noisy sphere with tree supports)
+# can stall CuraEngine (>180s timeout on Cloud Run) during support generation.
+#
+# FC-2 Mesh Gate Configuration & Typed Defaults:
+# - max_triangles: 3,000,000 (env: SLICER_MAX_TRIANGLES / MAX_TRIANGLES)
+# - max_file_size_bytes: 50,000,000 (50MB, env: SLICER_MAX_FILE_SIZE_BYTES / MAX_UPLOAD_BYTES)
+# - max_vertices: 1,500,000 (env: SLICER_MAX_VERTICES / MAX_VERTICES)
+# - non_watertight_triangle_limit: 20,000 (env: SLICER_NON_WATERTIGHT_TRIANGLES / NON_WATERTIGHT_TRIANGLE_LIMIT)
+# - slice_timeout_s: 60 (env: SLICER_TIMEOUT_S / SLICE_TIMEOUT_S)
+# - slice_timeout_support_s: 180 (env: SLICE_TIMEOUT_SUPPORT_S)
 
-# Above this many triangles, a NON-watertight mesh is rejected outright
-# rather than risking CuraEngine's O(n^3) stitch phase. Set well below the
-# 43,368-triangle dirty mesh that measured 50-83s in the research corpus —
-# a non-watertight mesh gets no benefit of the doubt once it's in the
-# "this could genuinely stitch slowly" range, since a legitimate use case
-# has no reason to upload a large non-watertight mesh anyway (a real part
-# should be watertight; a large *and* leaky STL is generally either a
-# corrupted export or something that needs mesh repair first).
-NON_WATERTIGHT_TRIANGLE_LIMIT = 20_000
+COMPLEXITY_NORMAL = "normal"
+COMPLEXITY_HIGH = "high"
+COMPLEXITY_REJECTED = "rejected"
+COMPLEXITY_CRITICAL = "rejected"  # Alias for critical rejections
 
-# Hard ceiling regardless of watertightness. docs/FDM-COSTING-RESEARCH.md /
-# docs/SCALING-AND-COMPLEXITY-ANALYSIS.md's own worst-case analysis: a
-# legitimate sub-50MB STL can plausibly reach ~1,000,000 triangles. This is
-# set a few times above that measured legitimate ceiling so genuinely
-# complex (but valid) parts aren't rejected, while still bounding worst-case
-# parent-process memory during trimesh.load() and CuraEngine child-process
-# memory/CPU time on the shared --concurrency=2 container (issue #203's OOM
-# concern) for the pathological tail beyond what any real part should need.
-MAX_TRIANGLE_COUNT = 3_000_000
-
-# Mesh bounded repair configuration (Issue #350)
-ENABLE_MESH_BOUNDED_REPAIR = os.environ.get("ENABLE_MESH_BOUNDED_REPAIR", "true").lower() == "true"
-MAX_REPAIRABLE_OPEN_EDGE_RATIO = float(os.environ.get("MESH_REPAIR_MAX_OPEN_EDGE_RATIO", "0.001"))
-MAX_REPAIRABLE_COMPONENTS = int(os.environ.get("MESH_REPAIR_MAX_COMPONENTS", "1"))
-MAX_BBOX_DELTA_RATIO = float(os.environ.get("MESH_REPAIR_MAX_BBOX_DELTA_RATIO", "0.001"))
-MAX_VOLUME_DELTA_RATIO = float(os.environ.get("MESH_REPAIR_MAX_VOLUME_DELTA_RATIO", "0.005"))
-
-
-class MeshTooComplexError(ValueError):
-    """
-    Raised when a mesh should be rejected due to excessive complexity —
-    either at the pre-load stage (to prevent parent-process OOM during
-    trimesh.load), or before CuraEngine invocation because it is non-watertight
-    and large enough to risk the O(n^3) contour-stitch phase.
-    Subclasses ValueError so callers treating ValueError as a 4xx client error
-    remain compatible, while allowing distinct 422 mapping.
-    """
-
-
-TOO_COMPLEX_MESSAGE = (
-    "This part takes too long to slice automatically with these settings, "
-    "so it needs a manual review."
-)
-
-
-class SupportComplexityError(MeshTooComplexError):
-    """
-    Raised when support-generation complexity exceeds the safe slicing budget,
-    routing the part to manual review or provisional pricing rather than
-    burning the full CuraEngine timeout.
-    """
-
-    def __init__(self, message: Optional[str] = None, analysis: Optional[dict] = None):
-        self.analysis = analysis or {}
-        decision = self.analysis.get("decision", "provisional")
-        # For non-hard-rejections, present the consistent user-facing manual review message
-        if not message:
-            message = TOO_COMPLEX_MESSAGE if decision != "reject" else "Mesh exceeds support complexity limits."
-        elif decision != "reject" and "too long to slice" not in message:
-            # Keep technical details in self.reason / analysis, present safe message
-            self.technical_reason = message
-            message = TOO_COMPLEX_MESSAGE
-        super().__init__(message)
-
-
-# --- Support complexity pre-gate configuration (Issue #232) -----------------
+# Support complexity defaults (Issue #232 / PR #460)
 SUPPORT_COMPLEXITY_DEFAULT_MODE = "shadow"
 SUPPORT_COMPLEXITY_DEFAULT_SCORE_THRESHOLD = 5000.0
 SUPPORT_COMPLEXITY_DEFAULT_MIN_TRIANGLES = 40000
@@ -127,6 +77,215 @@ def parse_support_complexity_mode(value: Optional[str] = None) -> str:
 
 
 def parse_support_complexity_config() -> dict:
+    """
+    Parses environment variables for support complexity thresholds with safe fallbacks.
+    Guarantees invalid or negative values do not disable safety.
+    """
+    def _float(name: str, default: float, min_val: Optional[float] = None) -> float:
+        raw = os.environ.get(name)
+        if raw is None:
+            return default
+        try:
+            v = float(raw)
+            if min_val is not None and v < min_val:
+                return default
+            return v
+        except (ValueError, TypeError):
+            return default
+
+    def _int(name: str, default: int, min_val: Optional[int] = None) -> int:
+        raw = os.environ.get(name)
+        if raw is None:
+            return default
+        try:
+            v = int(raw)
+            if min_val is not None and v < min_val:
+                return default
+            return v
+        except (ValueError, TypeError):
+            return default
+
+    return {
+        "mode": parse_support_complexity_mode(),
+        "score_threshold": _float("SUPPORT_COMPLEXITY_SCORE_THRESHOLD", SUPPORT_COMPLEXITY_DEFAULT_SCORE_THRESHOLD, min_val=0.0),
+        "min_triangles": _int("SUPPORT_COMPLEXITY_MIN_TRIANGLES", SUPPORT_COMPLEXITY_DEFAULT_MIN_TRIANGLES, min_val=0),
+        "min_overhang_faces": _int("SUPPORT_COMPLEXITY_MIN_OVERHANG_FACES", SUPPORT_COMPLEXITY_DEFAULT_MIN_OVERHANG_FACES, min_val=0),
+        "min_boundary_edges": _int("SUPPORT_COMPLEXITY_MIN_BOUNDARY_EDGES", SUPPORT_COMPLEXITY_DEFAULT_MIN_BOUNDARY_EDGES, min_val=0),
+        "min_roughness": _float("SUPPORT_COMPLEXITY_MIN_ROUGHNESS", SUPPORT_COMPLEXITY_DEFAULT_MIN_ROUGHNESS, min_val=0.0),
+        "hard_reject_threshold": _float("SUPPORT_COMPLEXITY_HARD_REJECT_THRESHOLD", SUPPORT_COMPLEXITY_DEFAULT_HARD_REJECT_THRESHOLD, min_val=0.0),
+    }
+
+
+@dataclass(frozen=True)
+class MeshGateConfig:
+    """
+    Typed pre-gate configuration governing mesh limits and CuraEngine execution safety.
+    All defaults are backed by empirical corpus research and production incident data.
+    """
+    max_triangles: int = 3_000_000
+    max_file_size_bytes: int = 50 * 1000 * 1000
+    max_vertices: int = 1_500_000
+    non_watertight_triangle_limit: int = 20_000
+    slice_timeout_s: int = 60
+    slice_timeout_support_s: int = 180
+    support_complexity_mode: str = "shadow"
+    support_complexity_score_threshold: float = 5000.0
+    support_complexity_min_triangles: int = 40_000
+    support_complexity_min_overhang_faces: int = 10_000
+    support_complexity_min_boundary_edges: int = 15_000
+    support_complexity_min_roughness: float = 0.8
+    support_complexity_hard_reject_threshold: float = 0.0
+
+
+def get_mesh_gate_config() -> MeshGateConfig:
+    """
+    Resolves the active MeshGateConfig from environment variables with conservative defaults.
+    """
+    def _env_int(keys: list[str], default: int, min_val: Optional[int] = None) -> int:
+        for k in keys:
+            raw = os.environ.get(k)
+            if raw is not None:
+                try:
+                    v = int(raw)
+                    if min_val is None or v >= min_val:
+                        return v
+                except (ValueError, TypeError):
+                    pass
+        return default
+
+    support_cfg = parse_support_complexity_config()
+
+    return MeshGateConfig(
+        max_triangles=_env_int(["SLICER_MAX_TRIANGLES", "MAX_TRIANGLES"], 3_000_000, min_val=1),
+        max_file_size_bytes=_env_int(["SLICER_MAX_FILE_SIZE_BYTES", "MAX_FILE_SIZE_BYTES", "MAX_UPLOAD_BYTES"], 50 * 1000 * 1000, min_val=1),
+        max_vertices=_env_int(["SLICER_MAX_VERTICES", "MAX_VERTICES"], 1_500_000, min_val=1),
+        non_watertight_triangle_limit=_env_int(["SLICER_NON_WATERTIGHT_TRIANGLES", "NON_WATERTIGHT_TRIANGLE_LIMIT"], 20_000, min_val=1),
+        slice_timeout_s=_env_int(["SLICER_TIMEOUT_S", "SLICE_TIMEOUT_S"], 60, min_val=1),
+        slice_timeout_support_s=_env_int(["SLICE_TIMEOUT_SUPPORT_S"], 180, min_val=1),
+        support_complexity_mode=support_cfg["mode"],
+        support_complexity_score_threshold=support_cfg["score_threshold"],
+        support_complexity_min_triangles=support_cfg["min_triangles"],
+        support_complexity_min_overhang_faces=support_cfg["min_overhang_faces"],
+        support_complexity_min_boundary_edges=support_cfg["min_boundary_edges"],
+        support_complexity_min_roughness=support_cfg["min_roughness"],
+        support_complexity_hard_reject_threshold=support_cfg["hard_reject_threshold"],
+    )
+
+
+# Module-level aliases for backward compatibility with existing tests and scripts
+NON_WATERTIGHT_TRIANGLE_LIMIT = 20_000
+MAX_TRIANGLE_COUNT = 3_000_000
+MAX_FILE_SIZE_BYTES = 50 * 1000 * 1000
+MAX_VERTEX_COUNT = 1_500_000
+
+# Mesh bounded repair configuration (Issue #350)
+ENABLE_MESH_BOUNDED_REPAIR = os.environ.get("ENABLE_MESH_BOUNDED_REPAIR", "true").lower() == "true"
+MAX_REPAIRABLE_OPEN_EDGE_RATIO = float(os.environ.get("MESH_REPAIR_MAX_OPEN_EDGE_RATIO", "0.001"))
+MAX_REPAIRABLE_COMPONENTS = int(os.environ.get("MESH_REPAIR_MAX_COMPONENTS", "1"))
+MAX_BBOX_DELTA_RATIO = float(os.environ.get("MESH_REPAIR_MAX_BBOX_DELTA_RATIO", "0.001"))
+MAX_VOLUME_DELTA_RATIO = float(os.environ.get("MESH_REPAIR_MAX_VOLUME_DELTA_RATIO", "0.005"))
+
+
+class MeshTooComplexError(ValueError):
+    """
+    Raised when a mesh is rejected by the pre-gate due to excessive complexity —
+    either at the pre-load stage (to prevent parent-process OOM), or before CuraEngine
+    invocation because it is non-watertight and large, or exceeds vertex/triangle limits.
+    Subclasses ValueError so callers treating ValueError as a 4xx client error
+    remain compatible, while carrying structured payload details.
+    """
+    def __init__(
+        self,
+        message: str,
+        payload: Optional[dict] = None,
+        error_code: str = "MESH_COMPLEXITY_LIMIT_EXCEEDED",
+    ):
+        super().__init__(message)
+        self.message = message
+        self.payload = payload or {}
+        self.error_code = error_code
+
+
+TOO_COMPLEX_MESSAGE = (
+    "This part takes too long to slice automatically with these settings, "
+    "so it needs a manual review."
+)
+
+
+class SupportComplexityError(MeshTooComplexError):
+    """
+    Raised when support-generation complexity exceeds the safe slicing budget,
+    routing the part to manual review or provisional pricing rather than
+    burning the full CuraEngine timeout.
+    """
+
+    def __init__(
+        self,
+        message: Optional[str] = None,
+        analysis: Optional[dict] = None,
+        payload: Optional[dict] = None,
+        error_code: str = "SUPPORT_COMPLEXITY_EXCEEDED",
+    ):
+        self.analysis = analysis or {}
+        decision = self.analysis.get("decision", "provisional")
+        if not message:
+            message = TOO_COMPLEX_MESSAGE if decision != "reject" else "Mesh exceeds support complexity limits."
+        elif decision != "reject" and "too long to slice" not in message:
+            self.technical_reason = message
+            message = TOO_COMPLEX_MESSAGE
+        super().__init__(message, payload=payload, error_code=error_code)
+        self.decision = decision
+
+
+def classify_mesh_complexity(
+    geometry: dict,
+    support_analysis: Optional[dict] = None,
+    file_size_bytes: Optional[int] = None,
+    config: Optional[MeshGateConfig] = None,
+) -> str:
+    """
+    Deterministic classification of mesh complexity into:
+    - 'normal': well within safe slicing performance envelope
+    - 'high': elevated risk, complex overhangs or elevated triangle count
+    - 'rejected': exceeds hard FC-2 ceiling or non-watertight/support limits
+    """
+    cfg = config or get_mesh_gate_config()
+    triangle_count = geometry.get("triangleCount", 0)
+    vertex_count = geometry.get("vertexCount")
+    is_watertight = geometry.get("isManifold", False)
+    fsize = file_size_bytes if file_size_bytes is not None else geometry.get("fileSizeBytes")
+
+    # Hard rejection criteria
+    if triangle_count > cfg.max_triangles:
+        return COMPLEXITY_REJECTED
+    if vertex_count is not None and vertex_count > cfg.max_vertices:
+        return COMPLEXITY_REJECTED
+    if fsize is not None and fsize > cfg.max_file_size_bytes:
+        return COMPLEXITY_REJECTED
+    if not is_watertight and triangle_count > cfg.non_watertight_triangle_limit:
+        return COMPLEXITY_REJECTED
+
+    if support_analysis:
+        mode = support_analysis.get("mode") or cfg.support_complexity_mode
+        decision = support_analysis.get("decision", "allow")
+        if mode in ("provisional", "enforce") and decision in ("provisional", "manual_review", "reject"):
+            return COMPLEXITY_REJECTED
+
+    # High complexity criteria (warning / elevated risk)
+    if triangle_count > cfg.support_complexity_min_triangles:
+        return COMPLEXITY_HIGH
+    if not is_watertight:
+        return COMPLEXITY_HIGH
+    if support_analysis:
+        score = support_analysis.get("complexity_score", 0.0)
+        if score > cfg.support_complexity_score_threshold:
+            return COMPLEXITY_HIGH
+        if support_analysis.get("roughness_or_boundary_density", 0.0) > cfg.support_complexity_min_roughness:
+            return COMPLEXITY_HIGH
+    if fsize is not None and fsize > (cfg.max_file_size_bytes // 2):
+        return COMPLEXITY_HIGH
+
+    return COMPLEXITY_NORMAL
     """
     Parses environment variables for support complexity thresholds with safe fallbacks.
     Guarantees invalid or negative values do not disable safety.
@@ -350,14 +509,16 @@ def load_mesh(stl_path: str) -> "trimesh.Trimesh":
 
 
 
-def analyze_geometry_from_mesh(mesh: "trimesh.Trimesh") -> dict:
+def analyze_geometry_from_mesh(mesh: "trimesh.Trimesh", file_size_bytes: Optional[int] = None) -> dict:
     """
     Same output as analyze_geometry(), but for a mesh that's already been
     loaded (and validated) via load_mesh() — avoids a second trimesh.load()
     of the same file.
+    Includes face/triangle count, vertex count, bounding box, surface area,
+    watertight/manifold status, and volume when available.
     """
     try:
-        volume = float(mesh.volume)
+        volume = abs(float(mesh.volume)) if mesh.is_watertight else 0.0
     except Exception:
         volume = 0.0
 
@@ -365,8 +526,10 @@ def analyze_geometry_from_mesh(mesh: "trimesh.Trimesh") -> dict:
         "volumeMm3": volume,
         "surfaceAreaMm2": float(mesh.area),
         "boundingBox": mesh.extents.tolist(),
-        "triangleCount": len(mesh.faces),
-        "isManifold": bool(mesh.is_watertight) #
+        "triangleCount": int(len(mesh.faces)),
+        "vertexCount": int(len(mesh.vertices)),
+        "isManifold": bool(mesh.is_watertight),
+        "fileSizeBytes": file_size_bytes,
     }
 
 
@@ -375,7 +538,8 @@ def analyze_geometry(stl_path: str) -> dict:
     Analyzes an STL mesh and returns geometric properties.
     """
     mesh = load_mesh(stl_path)
-    return analyze_geometry_from_mesh(mesh)
+    file_size = os.path.getsize(stl_path) if os.path.exists(stl_path) else None
+    return analyze_geometry_from_mesh(mesh, file_size_bytes=file_size)
 
 
 def _count_mesh_bodies(mesh: "trimesh.Trimesh") -> int:
@@ -655,62 +819,6 @@ def attempt_bounded_repair(
     return repaired
 
 
-def check_slicing_feasibility(
-    geometry: dict,
-    support_enabled: bool = False,
-    mesh: Optional["trimesh.Trimesh"] = None,
-    rotation_x_deg: float = 0.0,
-    rotation_y_deg: float = 0.0,
-    rotation_z_deg: float = 0.0,
-) -> None:
-    """
-    Pre-gate checked BEFORE the CuraEngine subprocess is ever invoked.
-    Takes the same dict analyze_geometry()/analyze_geometry_from_mesh()
-    already return (`triangleCount`, `isManifold` — see that function's
-    docstring: `isManifold` here is watertight-only) — no second mesh load,
-    no extra trimesh work.
-
-    Raises MeshTooComplexError with a clear, actionable message when the
-    mesh is expected to hit CuraEngine's pathological non-watertight
-    contour-stitching path, or simply exceeds the hard triangle ceiling.
-    Callers should catch this and return a 4xx (see main.py), not let it
-    propagate as a generic 500 — this is an expected, well-understood
-    rejection case, not a service bug.
-    """
-    triangle_count = geometry.get("triangleCount", 0)
-    is_watertight = geometry.get("isManifold", False)
-
-    if triangle_count > MAX_TRIANGLE_COUNT:
-        raise MeshTooComplexError(
-            f"This mesh has {triangle_count:,} triangles, above the "
-            f"{MAX_TRIANGLE_COUNT:,}-triangle limit this service can slice — "
-            "please simplify/decimate the mesh, or contact support if this "
-            "is a legitimate part that needs to be quoted."
-        )
-
-    if mesh is not None and not is_watertight:
-        diag = inspect_mesh_diagnostics(mesh)
-        logger.info(
-            "Mesh non-watertight diagnostics: triangles=%d, open_edges=%d (ratio=%.4f), "
-            "non_manifold_edges=%d, body_count=%d",
-            diag["triangleCount"],
-            diag["openEdgeCount"],
-            diag["openEdgeRatio"],
-            diag["nonManifoldEdgeCount"],
-            diag["bodyCount"],
-        )
-
-    if not is_watertight and triangle_count > NON_WATERTIGHT_TRIANGLE_LIMIT:
-        raise MeshTooComplexError(
-            f"This mesh is not watertight (has holes or gaps in its surface) "
-            f"and has {triangle_count:,} triangles, above the "
-            f"{NON_WATERTIGHT_TRIANGLE_LIMIT:,}-triangle limit for non-watertight "
-            "meshes — a mesh this size with gaps in it can take 50+ seconds "
-            "to slice or fail outright. Please repair the mesh (close the "
-            "holes/gaps in your CAD tool or a mesh-repair tool) and "
-            "re-upload, or contact support."
-        )
-
 def analyze_support_complexity(
     mesh: Optional["trimesh.Trimesh"],
     support_enabled: bool = False,
@@ -903,6 +1011,7 @@ def check_slicing_feasibility(
     rotation_z_deg: float = 0.0,
     mode: Optional[str] = None,
     request_id: Optional[str] = None,
+    config: Optional[MeshGateConfig] = None,
 ) -> Optional[dict]:
     """
     Pre-gate checked BEFORE the CuraEngine subprocess is ever invoked.
@@ -912,21 +1021,85 @@ def check_slicing_feasibility(
     no extra trimesh work.
 
     Raises MeshTooComplexError or SupportComplexityError with a clear, actionable
-    message when the mesh is expected to hit CuraEngine's pathological non-watertight
-    contour-stitching path, exceeds the hard triangle ceiling, or contains support
-    complexity that would burn the full CuraEngine timeout.
+    message and structured machine-readable payload when the mesh is expected to
+    hit CuraEngine's pathological non-watertight contour-stitching path, exceeds the
+    hard triangle or vertex ceiling, or contains support complexity that would burn
+    the full CuraEngine timeout.
     """
+    cfg = config or get_mesh_gate_config()
     triangle_count = geometry.get("triangleCount", 0)
+    vertex_count = geometry.get("vertexCount")
+    if vertex_count is None and mesh is not None:
+        try:
+            vertex_count = len(mesh.vertices)
+        except Exception:
+            vertex_count = None
     is_watertight = geometry.get("isManifold", False)
+    file_size_bytes = geometry.get("fileSizeBytes")
 
-    if triangle_count > MAX_TRIANGLE_COUNT:
-        raise MeshTooComplexError(
+    # 1. Hard triangle ceiling check
+    if triangle_count > cfg.max_triangles:
+        msg = (
             f"This mesh has {triangle_count:,} triangles, above the "
-            f"{MAX_TRIANGLE_COUNT:,}-triangle limit this service can slice — "
+            f"{cfg.max_triangles:,}-triangle limit this service can slice — "
             "please simplify/decimate the mesh, or contact support if this "
             "is a legitimate part that needs to be quoted."
         )
+        payload = {
+            "error_code": "MESH_COMPLEXITY_LIMIT_EXCEEDED",
+            "message": msg,
+            "detail": msg,
+            "measured_values": {
+                "triangle_count": triangle_count,
+                "vertex_count": vertex_count,
+                "file_size_bytes": file_size_bytes,
+                "is_watertight": is_watertight,
+            },
+            "configured_limits": {
+                "max_triangles": cfg.max_triangles,
+                "max_vertices": cfg.max_vertices,
+                "max_file_size_bytes": cfg.max_file_size_bytes,
+                "non_watertight_triangle_limit": cfg.non_watertight_triangle_limit,
+            },
+            "complexity_classification": COMPLEXITY_REJECTED,
+            "remediation": "Please decimate or simplify the mesh in your CAD or 3D modeling tool.",
+            "triangles": triangle_count,
+            "not watertight": not is_watertight,
+        }
+        raise MeshTooComplexError(msg, payload=payload, error_code="MESH_COMPLEXITY_LIMIT_EXCEEDED")
 
+    # 2. Hard vertex limit check
+    if vertex_count is not None and vertex_count > cfg.max_vertices:
+        msg = (
+            f"This mesh has {vertex_count:,} vertices, above the "
+            f"{cfg.max_vertices:,}-vertex limit this service can slice — "
+            "please simplify/decimate the mesh, or contact support if this "
+            "is a legitimate part that needs to be quoted."
+        )
+        payload = {
+            "error_code": "MESH_VERTEX_LIMIT_EXCEEDED",
+            "message": msg,
+            "detail": msg,
+            "measured_values": {
+                "triangle_count": triangle_count,
+                "vertex_count": vertex_count,
+                "file_size_bytes": file_size_bytes,
+                "is_watertight": is_watertight,
+            },
+            "configured_limits": {
+                "max_triangles": cfg.max_triangles,
+                "max_vertices": cfg.max_vertices,
+                "max_file_size_bytes": cfg.max_file_size_bytes,
+                "non_watertight_triangle_limit": cfg.non_watertight_triangle_limit,
+            },
+            "complexity_classification": COMPLEXITY_REJECTED,
+            "remediation": "Please decimate or simplify the mesh vertices in your CAD or 3D tool.",
+            "triangles": triangle_count,
+            "not watertight": not is_watertight,
+        }
+        raise MeshTooComplexError(msg, payload=payload, error_code="MESH_VERTEX_LIMIT_EXCEEDED")
+
+    # 3. Non-watertight diagnostics and limit check
     if mesh is not None and not is_watertight:
         diag = inspect_mesh_diagnostics(mesh)
         logger.info(
@@ -939,18 +1112,40 @@ def check_slicing_feasibility(
             diag["bodyCount"],
         )
 
-    if not is_watertight and triangle_count > NON_WATERTIGHT_TRIANGLE_LIMIT:
-        raise MeshTooComplexError(
+    if not is_watertight and triangle_count > cfg.non_watertight_triangle_limit:
+        msg = (
             f"This mesh is not watertight (has holes or gaps in its surface) "
             f"and has {triangle_count:,} triangles, above the "
-            f"{NON_WATERTIGHT_TRIANGLE_LIMIT:,}-triangle limit for non-watertight "
+            f"{cfg.non_watertight_triangle_limit:,}-triangle limit for non-watertight "
             "meshes — a mesh this size with gaps in it can take 50+ seconds "
             "to slice or fail outright. Please repair the mesh (close the "
             "holes/gaps in your CAD tool or a mesh-repair tool) and "
             "re-upload, or contact support."
         )
+        payload = {
+            "error_code": "MESH_NON_WATERTIGHT_LIMIT_EXCEEDED",
+            "message": msg,
+            "detail": msg,
+            "measured_values": {
+                "triangle_count": triangle_count,
+                "vertex_count": vertex_count,
+                "file_size_bytes": file_size_bytes,
+                "is_watertight": is_watertight,
+            },
+            "configured_limits": {
+                "max_triangles": cfg.max_triangles,
+                "max_vertices": cfg.max_vertices,
+                "max_file_size_bytes": cfg.max_file_size_bytes,
+                "non_watertight_triangle_limit": cfg.non_watertight_triangle_limit,
+            },
+            "complexity_classification": COMPLEXITY_REJECTED,
+            "remediation": "Please repair the mesh (close holes/gaps to make it watertight) in your CAD tool or mesh-repair software.",
+            "triangles": triangle_count,
+            "not watertight": True,
+        }
+        raise MeshTooComplexError(msg, payload=payload, error_code="MESH_NON_WATERTIGHT_LIMIT_EXCEEDED")
 
-    # Overhang/support complexity check (Issue #232)
+    # 4. Overhang/support complexity check (Issue #232)
     if support_enabled and mesh is not None:
         analysis = analyze_support_complexity(
             mesh,
@@ -999,7 +1194,34 @@ def check_slicing_feasibility(
         # Enforce or provisional routing if enabled
         if analysis["mode"] in ("provisional", "enforce"):
             if analysis["decision"] in ("provisional", "manual_review", "reject"):
-                raise SupportComplexityError(analysis["reason"], analysis=analysis)
+                final_msg = TOO_COMPLEX_MESSAGE if analysis["decision"] != "reject" else analysis["reason"]
+                payload = {
+                    "error_code": "SUPPORT_COMPLEXITY_EXCEEDED",
+                    "message": final_msg,
+                    "detail": final_msg,
+                    "measured_values": {
+                        "triangle_count": analysis["triangle_count"],
+                        "overhang_face_count": analysis["overhang_face_count"],
+                        "overhang_boundary_edge_count": analysis["overhang_boundary_edge_count"],
+                        "roughness": analysis["roughness_or_boundary_density"],
+                        "complexity_score": analysis["complexity_score"],
+                        "file_size_bytes": file_size_bytes,
+                        "is_watertight": is_watertight,
+                    },
+                    "configured_limits": {
+                        "max_triangles": cfg.max_triangles,
+                        "support_complexity_score_threshold": cfg.support_complexity_score_threshold,
+                        "support_complexity_min_triangles": cfg.support_complexity_min_triangles,
+                        "support_complexity_min_overhang_faces": cfg.support_complexity_min_overhang_faces,
+                        "support_complexity_min_boundary_edges": cfg.support_complexity_min_boundary_edges,
+                        "support_complexity_min_roughness": cfg.support_complexity_min_roughness,
+                    },
+                    "complexity_classification": COMPLEXITY_REJECTED,
+                    "remediation": "This part has complex overhang regions that take too long to slice automatically. Consider re-orienting the model or contacting support for manual review.",
+                    "triangles": triangle_count,
+                    "not watertight": not is_watertight,
+                }
+                raise SupportComplexityError(analysis["reason"], analysis=analysis, payload=payload)
 
         return analysis
 
