@@ -461,20 +461,26 @@ async def analyze_file(
                     str(e.detail)[:200],
                 )
             if e.status_code == 504:
-                content = e.detail if isinstance(e.detail, dict) else {
-                    "error_code": "SLICER_TIMEOUT",
-                    "message": str(e.detail),
-                    "detail": str(e.detail),
-                    "measured_values": {
-                        "slice_duration_s": slice_duration,
-                        "triangle_count": geometry_data.get("triangleCount", 0),
-                    },
-                    "configured_limits": {
-                        "slice_timeout_s": cfg.slice_timeout_support_s if supportEnabled else cfg.slice_timeout_s,
-                    },
-                    "complexity_classification": COMPLEXITY_HIGH,
-                    "remediation": "Try disabling support structures or simplifying intricate features that cause slow slicing.",
-                }
+                clean_msg = "This model took too long to process. Our engineers will review it."
+                if isinstance(e.detail, dict):
+                    content = dict(e.detail)
+                    content["message"] = clean_msg
+                    content["detail"] = clean_msg
+                else:
+                    content = {
+                        "error_code": "SLICER_TIMEOUT",
+                        "message": clean_msg,
+                        "detail": clean_msg,
+                        "measured_values": {
+                            "slice_duration_s": slice_duration,
+                            "triangle_count": geometry_data.get("triangleCount", 0),
+                        },
+                        "configured_limits": {
+                            "slice_timeout_s": cfg.slice_timeout_support_s if supportEnabled else cfg.slice_timeout_s,
+                        },
+                        "complexity_classification": COMPLEXITY_HIGH,
+                        "remediation": "Try disabling support structures or simplifying intricate features that cause slow slicing.",
+                    }
                 return JSONResponse(status_code=504, content=content)
             raise
         except Exception as e:

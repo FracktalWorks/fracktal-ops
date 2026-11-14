@@ -378,9 +378,8 @@ def slice_object(stl_path: str, config: dict[str, Any], mesh: Optional[Any] = No
                     pass
             detail_payload = {
                 "error_code": "SLICER_TIMEOUT",
-                "message": f"CuraEngine did not finish within {timeout_s}s -- the model is likely too complex or the geometry has a problem.",
-                "detail": f"CuraEngine did not finish within {timeout_s}s -- the model is likely too complex or the geometry has a "
-                       f"problem (e.g. degenerate faces from format conversion). Command: {generated.command_line}",
+                "message": "This model took too long to process. Our engineers will review it.",
+                "detail": "This model took too long to process. Our engineers will review it.",
                 "measured_values": {
                     "slice_timeout_seconds": timeout_s,
                 },
@@ -427,7 +426,7 @@ def slice_object(stl_path: str, config: dict[str, Any], mesh: Optional[Any] = No
             )
             raise HTTPException(
                 status_code=500,
-                detail=f"CuraEngine error: {error_details}\nCommand: {generated.command_line}"
+                detail="CuraEngine error: slice failed. Our engineers will review it."
             )
 
         return {

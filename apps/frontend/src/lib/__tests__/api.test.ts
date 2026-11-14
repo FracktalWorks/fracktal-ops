@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { apiClient, DEFAULT_API_TIMEOUT_MS } from '../api';
+import { apiClient, DEFAULT_API_TIMEOUT_MS, extractErrorMessage } from '../api';
 
 describe('API Client Configuration (#195)', () => {
   it('configures a client-side timeout of 200s (200000ms)', () => {
@@ -17,5 +17,27 @@ describe('API Client Configuration (#195)', () => {
     const backendTimeoutMs = 300_000;
     expect(DEFAULT_API_TIMEOUT_MS).toBeGreaterThan(slicerSupportTimeoutMs);
     expect(DEFAULT_API_TIMEOUT_MS).toBeLessThan(backendTimeoutMs);
+  });
+});
+
+describe('extractErrorMessage', () => {
+  it('extracts backend 413 message when detail string is provided', () => {
+    const err = {
+      response: {
+        status: 413,
+        data: { detail: 'File is larger than 50MB. Please upload a smaller file.' },
+      },
+    };
+    expect(extractErrorMessage(err)).toBe('File is larger than 50MB. Please upload a smaller file.');
+  });
+
+  it('provides friendly 50MB message on 413 even if detail is missing', () => {
+    const err = {
+      response: {
+        status: 413,
+        data: {},
+      },
+    };
+    expect(extractErrorMessage(err)).toBe('File is larger than 50MB. Please upload a smaller file.');
   });
 });

@@ -246,4 +246,215 @@ describe('InternalOrderDetail — Issue #338', () => {
       );
     });
   });
+
+  it('allows internal team to price an unpriced item after review', async () => {
+    const unpricedOrder = {
+      ...mockOrder,
+      items: [
+        {
+          id: 'item_unpriced',
+          jobItemId: 'job_2',
+          quantity: 2,
+          unitPrice: 0,
+          totalPrice: 0,
+          fileName: 'bracket_unpriced.stl',
+          reviewReason: "Couldn't be priced automatically: slicing it takes too long with these settings",
+        },
+      ],
+    };
+
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: unpricedOrder,
+      isLoading: false,
+      error: null,
+    } as any);
+
+    renderPage();
+
+    // Verify unpriced status is indicated
+    expect(screen.getByText(/needs a quote/i)).toBeInTheDocument();
+
+    // Click "Price Part" button
+    const priceBtn = screen.getByTestId('price-item-btn-item_unpriced');
+    expect(priceBtn).toBeInTheDocument();
+    fireEvent.click(priceBtn);
+
+    // Modal opens
+    expect(screen.getByTestId('unit-price-input')).toBeInTheDocument();
+    expect(screen.getByTestId('save-price-btn')).toBeInTheDocument();
+
+    // Type unit price 450
+    fireEvent.change(screen.getByTestId('unit-price-input'), { target: { value: '450' } });
+
+    // Click save
+    fireEvent.click(screen.getByTestId('save-price-btn'));
+
+    await waitFor(() => {
+      expect(window.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/customers/orders/ord_123/items/item_unpriced'),
+        expect.objectContaining({
+          method: 'PATCH',
+          body: JSON.stringify({
+            unitPrice: 450,
+            cannotPrint: false,
+          }),
+        })
+      );
+      expect(mockInvalidateOrder).toHaveBeenCalledWith('ord_123');
+      expect(mockInvalidateOrders).toHaveBeenCalled();
+    });
+  });
+
+  it('allows internal team to mark a part as cannot print with a mandatory description note', async () => {
+    const reviewOrder = {
+      ...mockOrder,
+      items: [
+        {
+          id: 'item_complex',
+          quantity: 1,
+          unitPrice: 0,
+          totalPrice: 0,
+          fileName: 'complex_lattice.stl',
+          reviewReason: 'Slow slice incident',
+        },
+      ],
+    };
+
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: reviewOrder,
+      isLoading: false,
+      error: null,
+    } as any);
+
+    renderPage();
+
+    // Click "Cannot Print" button
+    const cannotPrintBtn = screen.getByTestId('cannot-print-btn-item_complex');
+    expect(cannotPrintBtn).toBeInTheDocument();
+    fireEvent.click(cannotPrintBtn);
+
+    // Dialog opens
+    const noteInput = screen.getByTestId('cannot-print-note-input');
+    const confirmBtn = screen.getByTestId('confirm-cannot-print-btn');
+    expect(noteInput).toBeInTheDocument();
+
+    // Confirm button is disabled when note is empty
+    expect(confirmBtn).toBeDisabled();
+
+    // Enter note explaining why it cannot be printed
+    fireEvent.change(noteInput, {
+      target: {
+        value: 'Mesh contains severe self-intersections and walls thinner than 0.8mm which cannot be resolved.',
+      },
+    });
+    expect(confirmBtn).not.toBeDisabled();
+
+    // Click Confirm Cannot Print
+    fireEvent.click(confirmBtn);
+
+    await waitFor(() => {
+      expect(window.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/customers/orders/ord_123/items/item_complex'),
+        expect.objectContaining({
+          method: 'PATCH',
+          body: JSON.stringify({
+            cannotPrint: true,
+            note: 'Mesh contains severe self-intersections and walls thinner than 0.8mm which cannot be resolved.',
+          }),
+        })
+      );
+      expect(mockInvalidateOrder).toHaveBeenCalledWith('ord_123');
+      expect(mockInvalidateOrders).toHaveBeenCalled();
+    });
+  });
+
+  it('displays the unprintable badge and engineering note when a part cannot be printed', () => {
+    const unprintableOrder = {
+      ...mockOrder,
+      items: [
+        {
+          id: 'item_unprintable',
+          quantity: 1,
+          unitPrice: 0,
+          totalPrice: 0,
+          fileName: 'broken_part.stl',
+          reviewReason: 'Cannot be printed: Wall thickness at the base is only 0.4mm',
+          operatorNotes: 'Wall thickness at the base is only 0.4mm',
+        },
+      ],
+    };
+
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: unprintableOrder,
+      isLoading: false,
+      error: null,
+    } as any);
+
+    renderPage();
+
+    expect(screen.getByTestId('unprintable-badge-item_unprintable')).toHaveTextContent(/cannot be printed/i);
+    expect(screen.getByTestId('cannot-print-note-item_unprintable')).toHaveTextContent(/Wall thickness at the base is only 0.4mm/i);
+    expect(screen.getByTestId('cannot-print-btn-item_unprintable')).toHaveTextContent(/edit note/i);
+
+    // Issue 7: Unprintable part is NOT counted in unpriced items!
+    expect(screen.queryByTestId('unpriced-parts-note')).not.toBeInTheDocument();
+    expect(screen.getByTestId('unprintable-parts-note')).toHaveTextContent(
+      '1 part marked as cannot print (excluded from total).'
+    );
+    expect(screen.getByText(/All parts reviewed! Ready to send to customer/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Send Quote to Customer/i })).toBeInTheDocument();
+  });
+
+  it('correctly distinguishes unpriced printable parts from unprintable parts in summary', () => {
+    const mixedOrder = {
+      ...mockOrder,
+      items: [
+        {
+          id: 'item_1',
+          quantity: 1,
+          unitPrice: 500,
+          totalPrice: 500,
+          fileName: 'valid_part.stl',
+          reviewReason: null,
+        },
+        {
+          id: 'item_2',
+          quantity: 1,
+          unitPrice: 0,
+          totalPrice: 0,
+          fileName: 'broken_part.stl',
+          reviewReason: 'Cannot be printed: Shell is non-manifold',
+        },
+        {
+          id: 'item_3',
+          quantity: 1,
+          unitPrice: 0,
+          totalPrice: 0,
+          fileName: 'waiting_part.stl',
+          reviewReason: null,
+        },
+      ],
+    };
+
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: mixedOrder,
+      isLoading: false,
+      error: null,
+    } as any);
+
+    renderPage();
+
+    // 1 part is unpriced (item_3), 1 is cannot print (item_2), 1 is priced (item_1)
+    const unpricedNote = screen.getByTestId('unpriced-parts-note');
+    expect(unpricedNote).toHaveTextContent(
+      '1 of 2 printable parts priced. waiting_part.stl needs a price in the quote and is not in the total below.'
+    );
+
+    const unprintableNote = screen.getByTestId('unprintable-parts-note');
+    expect(unprintableNote).toHaveTextContent(
+      '1 part marked as cannot print (excluded from total).'
+    );
+
+    expect(screen.getByText(/1 unpriced part\(s\) remaining\. Price all parts to send the quote\./i)).toBeInTheDocument();
+  });
 });

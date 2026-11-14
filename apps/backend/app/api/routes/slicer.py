@@ -35,7 +35,7 @@ async def analyze_slicer(
     
 
 
-    file_bytes = await read_upload_capped(file, MAX_FILE_SIZE, f"File exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB.", request.headers.get("content-length"))
+    file_bytes = await read_upload_capped(file, MAX_FILE_SIZE, "File is larger than 50MB. Please upload a smaller file.", request.headers.get("content-length"))
     file_hash = hashlib.sha256(file_bytes).hexdigest()
     
     # Extract config params, ignoring the file itself
@@ -100,11 +100,21 @@ async def analyze_slicer(
                     detail = resp.json().get("detail") or resp.text
                 except ValueError:
                     detail = f"Slicer service is temporarily unavailable (HTTP {resp.status_code}). Please try again in a moment."
+                if resp.status_code == 413:
+                    raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "File is larger than 50MB. Please upload a smaller file.")
+                if resp.status_code == 415:
+                    raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Unsupported 3D file format. Please upload a valid STL or OBJ file.")
+                clean_detail = str(detail)
+                if "Command:" in clean_detail or "/tmp/" in clean_detail or "CuraEngine" in clean_detail:
+                    if "finish" in clean_detail.lower() or "timeout" in clean_detail.lower() or "too long" in clean_detail.lower():
+                        clean_detail = slice_outcomes.TOO_COMPLEX_MESSAGE
+                    else:
+                        clean_detail = "CuraEngine error: slice failed. Our engineers will review it."
                 if resp.status_code == 422:
-                    raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail)
+                    raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, clean_detail)
                 if resp.status_code == 400:
-                    raise HTTPException(status.HTTP_400_BAD_REQUEST, detail)
-                raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer service failed: {detail}")
+                    raise HTTPException(status.HTTP_400_BAD_REQUEST, clean_detail)
+                raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer service failed: {clean_detail}")
                 
             slicer_result = resp.json()
             SLICER_SERVICE_BREAKER.record_success()

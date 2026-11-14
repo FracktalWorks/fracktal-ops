@@ -84,22 +84,58 @@ export default function OrderPage() {
     }
   };
 
+  const [isApprovingQuote, setIsApprovingQuote] = useState(false);
+
+  const fetchOrder = async () => {
+    if (!id) return;
+    try {
+      setLoading(true);
+      const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
+      const res = await axios.get(`${BACKEND}/api/customers/orders/${id}`, { headers: getAuthHeaders() });
+      setOrder(res.data);
+    } catch (err: any) {
+      setError(extractErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
-    const fetchOrder = async () => {
-      if (!id) return;
-      try {
-        setLoading(true);
-        const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
-        const res = await axios.get(`${BACKEND}/api/customers/orders/${id}`, { headers: getAuthHeaders() });
-        setOrder(res.data);
-      } catch (err: any) {
-        setError(extractErrorMessage(err));
-      } finally {
-        setLoading(false);
-      }
-    };
     fetchOrder();
   }, [id]);
+
+  const handleApproveQuoteAndPay = async () => {
+    if (!order) return;
+    try {
+      setIsApprovingQuote(true);
+      const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
+      const res = await fetch(`${BACKEND}/api/customers/orders/${order.id}/approve-quote`, {
+        method: 'POST',
+        headers: {
+          ...getAuthHeaders(),
+          'Content-Type': 'application/json',
+        },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      toast({
+        title: 'Quote Approved!',
+        description: 'Launching payment checkout...',
+      });
+      await fetchOrder();
+      await handleRetryPayment();
+    } catch (err: any) {
+      toast({
+        title: 'Could not approve quote',
+        description: err.message || 'Please try again',
+        variant: 'destructive',
+      });
+    } finally {
+      setIsApprovingQuote(false);
+    }
+  };
 
   if (loading) {
     return (
@@ -127,7 +163,7 @@ export default function OrderPage() {
     );
   }
 
-  const isPaymentPending = order.status === 'pending_payment';
+  const isPaymentPending = order.status === 'pending_payment' || order.status === 'quote_approved';
   const isTerminalException = order.status === 'cancelled' || order.status === 'refunded';
   // 'paid' hasn't reached a fulfillment stage yet -- show it at the same
   // point as 'placed' rather than -1 (not found).
@@ -225,6 +261,43 @@ export default function OrderPage() {
       {/* Status Timeline */}
       <div className="card-industrial p-6">
         <h2 className="font-semibold text-foreground mb-6">Order Status</h2>
+
+        {/* Custom Quote Ready for Review & Acceptance */}
+        {order.reviewStage === 'quote_sent' && order.status !== 'quote_approved' && order.status !== 'paid' && (
+          <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-xl border border-primary/30 bg-primary/10 p-5 shadow-sm">
+            <div className="flex items-center gap-3.5">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary/20 text-primary">
+                <FileText className="h-6 w-6" />
+              </div>
+              <div>
+                <p className="font-semibold text-base text-foreground">Custom Quote Ready for Approval</p>
+                <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
+                  Our engineering team has reviewed and priced your CAD models. Total: <span className="font-semibold font-mono text-foreground">₹{(order.totalAmount || 0).toLocaleString('en-IN')}</span>. Accept the quote to proceed directly to payment.
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={handleApproveQuoteAndPay}
+              disabled={isApprovingQuote}
+              className="btn-primary shrink-0 flex items-center gap-2 shadow-md px-5 py-2.5"
+            >
+              {isApprovingQuote ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle className="h-4 w-4" />}
+              Accept Quote & Pay
+            </button>
+          </div>
+        )}
+
+        {/* Waiting for Engineering Review */}
+        {order.reviewStage === 'needs_quote' && order.status === 'placed' && (
+          <div className="mb-6 flex items-start gap-3.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-amber-700 dark:text-amber-400">
+            <Clock className="h-5 w-5 shrink-0 mt-0.5" />
+            <div className="text-xs leading-relaxed">
+              <span className="font-semibold block text-sm">Under Engineering Review</span>
+              Our engineering team is currently reviewing your 3D models and preparing custom pricing. You will be notified with your custom quote as soon as it is ready.
+            </div>
+          </div>
+        )}
+
         {isPaymentPending && (
           <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-lg border border-warning/30 bg-warning/10 p-4">
             <div className="flex items-center gap-3 text-warning">
@@ -370,11 +443,27 @@ export default function OrderPage() {
                   <p className="text-xs text-muted-foreground">
                     Qty: {item.quantity} {item.materialName && `· ${item.materialName}`}
                   </p>
+                  {(item.reviewReason || item.operatorNotes) && (
+                    <div className={cn(
+                      "mt-1.5 text-xs rounded-md px-2.5 py-1.5 leading-relaxed",
+                      (item.reviewReason?.toLowerCase().includes('cannot be printed') || item.reviewReason?.toLowerCase().includes('unprintable'))
+                        ? "bg-destructive/10 text-destructive border border-destructive/20 font-medium"
+                        : "bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20"
+                    )}>
+                      {item.operatorNotes || item.reviewReason}
+                    </div>
+                  )}
                 </div>
-                <div className="text-right">
-                  <p className="font-mono font-semibold">
-                    ₹{item.totalPrice.toLocaleString()}
-                  </p>
+                <div className="text-right shrink-0">
+                  {(item.reviewReason?.toLowerCase().includes('cannot be printed') || item.reviewReason?.toLowerCase().includes('unprintable')) ? (
+                    <span className="text-xs font-semibold text-destructive">Cannot be printed</span>
+                  ) : item.totalPrice > 0 ? (
+                    <p className="font-mono font-semibold">
+                      ₹{item.totalPrice.toLocaleString()}
+                    </p>
+                  ) : (
+                    <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">Needs a quote</p>
+                  )}
                   {item.folderPath && (
                     <a
                       href={withDownloadName(getCleanModelUrl(item.folderPath) || item.folderPath, item.fileName)}

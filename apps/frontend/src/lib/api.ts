@@ -91,6 +91,20 @@ export function extractErrorMessage(err: any, fallback = 'Something went wrong.'
     return 'Request timed out, please retry';
   }
   const detail = err?.response?.data?.detail;
+  if (err?.response?.status === 413) {
+    if (typeof detail === 'string' && detail.trim()) return detail;
+    if (detail && typeof detail === 'object' && !Array.isArray(detail) && typeof detail.message === 'string' && detail.message.trim()) {
+      return detail.message;
+    }
+    return 'File is larger than 50MB. Please upload a smaller file.';
+  }
+  // Sanitize any internal paths or commands leaking from CuraEngine / slicer
+  if (typeof detail === 'string' && (detail.includes('/tmp/') || detail.includes('Command:') || detail.includes('CuraEngine'))) {
+    if (detail.toLowerCase().includes('finish') || detail.toLowerCase().includes('timeout') || detail.toLowerCase().includes('too long')) {
+      return 'This model took too long to process. Our engineers will review it.';
+    }
+    return detail.replace(/Command:.*$/is, '').replace(/\/tmp\/[^\s]+/g, 'model file').trim() || fallback;
+  }
   if (typeof detail === 'string' && detail.trim()) return detail;
   // Structured errors, e.g. {code: 'DFM_TRIANGLE_LIMIT', message: '...'} (#355)
   if (detail && typeof detail === 'object' && !Array.isArray(detail) && typeof detail.message === 'string' && detail.message.trim()) {

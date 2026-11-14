@@ -36,8 +36,9 @@ from app.services.workflow_service import allowed_next_order_statuses
 from app.services.production_gate import has_succeeded_payment, production_block_reason
 from app.services.email_claims import email_claim_window
 from app.services.workflow_service import validate_order_transition
+from datetime import datetime, timezone
 from prisma import Json
-from prisma.enums import OrderStatus
+from prisma.enums import OrderStatus, QuoteStatus
 from app.services.order_drafts import has_parts, prices_expired_at
 from app.services.review_stage import review_stage
 from app.services.dfm_findings import summarize as summarize_dfm
@@ -1414,6 +1415,451 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
         raise
     except Exception:
         raise server_error(500, "Failed to remove item")
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# PATCH /api/customers/orders/{order_id}/items/{item_id} — review & price item
+# ──────────────────────────────────────────────────────────────────────────────
+
+class OrderItemReviewUpdate(BaseModel):
+    unitPrice: Optional[float] = Field(default=None, ge=0)
+    cannotPrint: Optional[bool] = None
+    note: Optional[str] = Field(default=None, max_length=2000)
+
+
+@router.patch("/orders/{order_id}/items/{item_id}", dependencies=[Depends(require_role(["admin", "internal"]))])
+async def update_order_item_review(
+    order_id: str,
+    item_id: str,
+    body: OrderItemReviewUpdate,
+    current_user: Optional[dict] = Depends(get_current_user_optional),
+):
+    """Internal review action on an order item:
+    1. Price the item by setting unitPrice (recalculates order subtotal/tax/total).
+    2. Mark the item as unprintable (cannotPrint=True) with a note/description why it cannot be printed.
+    """
+    try:
+        order = await db.order.find_unique(where={"id": order_id}, include={"items": True, "quoteLineItems": True})
+        if not order:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
+
+        # Guard 1: Cannot change prices on paid or fulfilling orders
+        PAID_OR_LOCKED_STATUSES = {
+            "paid", "confirmed", "in_production", "quality_check", "ready", "shipped", "delivered", "cancelled", "refunded"
+        }
+        order_status = str(getattr(order, "status", "") or "placed")
+        order_number = getattr(order, "orderNumber", None) or order_id
+        is_paid = order_status in PAID_OR_LOCKED_STATUSES
+        if not is_paid:
+            try:
+                is_paid = await has_succeeded_payment(order_id)
+            except Exception:
+                is_paid = False
+
+        if is_paid:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot change prices on order {order_number}: order is already {order_status}."
+            )
+
+        # Guard 2: Once a price is declared to the customer (quote_sent or quote_approved),
+        # it is locked against modification until recalled or revised.
+        quote_lines = getattr(order, "quoteLineItems", None) or []
+        current_stage = review_stage(order, quote_lines)
+        if current_stage == "quote_sent" or order_status == "quote_approved":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot change price: quote has already been declared to the customer. Recall the quote to make price revisions."
+            )
+
+        target_item = next((item for item in (order.items or []) if item.id == item_id), None)
+        if not target_item:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Item '{item_id}' not found in order '{order_id}'.")
+
+        item_update: typing.Dict[str, typing.Any] = {}
+
+        if body.cannotPrint is True:
+            note = (body.note or "").strip()
+            review_reason = f"Cannot be printed: {note}" if note else "Cannot be printed (failed engineering review)"
+            item_update["reviewReason"] = review_reason
+            item_update["operatorNotes"] = note or None
+            # When marked unprintable, zero out its price so customer is not charged for broken parts
+            item_update["unitPrice"] = 0.0
+            item_update["totalPrice"] = 0.0
+            item_update["unitPricePaise"] = 0
+            item_update["totalPricePaise"] = 0
+        elif body.cannotPrint is False:
+            item_update["reviewReason"] = None
+            item_update["operatorNotes"] = None
+
+        if body.cannotPrint is not True and body.unitPrice is not None:
+            unit_price = round(float(body.unitPrice), 2)
+            total_price = round(unit_price * target_item.quantity, 2)
+            item_update["unitPrice"] = unit_price
+            item_update["totalPrice"] = total_price
+            item_update["unitPricePaise"] = to_paise(unit_price)
+            item_update["totalPricePaise"] = to_paise(total_price)
+
+        if item_update:
+            await db.orderitem.update(
+                where={"id": item_id},
+                data=typing.cast(typing.Any, item_update)
+            )
+
+        # Recalculate order bill whenever an item price changes or is zeroed out by cannotPrint
+        if "unitPrice" in item_update:
+            all_items = await db.orderitem.find_many(where={"orderId": order_id})
+            new_subtotal = round(sum(item.totalPrice for item in all_items), 2)
+            new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
+            delivery_cost = (order.deliveryCost or 0.0) if new_subtotal > 0 else 0.0
+            new_total = round(new_subtotal + delivery_cost + new_tax, 2)
+
+            await db.order.update(
+                where={"id": order_id},
+                data=typing.cast(typing.Any, {
+                    "subtotal": new_subtotal,
+                    "subtotalPaise": to_paise(new_subtotal),
+                    "taxAmount": new_tax,
+                    "taxAmountPaise": to_paise(new_tax),
+                    "totalAmount": new_total,
+                    "totalAmountPaise": to_paise(new_total),
+                })
+            )
+
+        actor_id = current_user.get("id") if current_user else None
+        if body.cannotPrint is True:
+            await db.activitylog.create(
+                data=typing.cast(typing.Any, {
+                    "orderId": order_id,
+                    "action": "item_marked_unprintable",
+                    "userId": actor_id,
+                    "details": Json({
+                        "itemId": item_id,
+                        "fileName": target_item.fileName,
+                        "note": body.note,
+                    })
+                })
+            )
+        elif body.unitPrice is not None:
+            await db.activitylog.create(
+                data=typing.cast(typing.Any, {
+                    "orderId": order_id,
+                    "action": "item_price_updated",
+                    "userId": actor_id,
+                    "details": Json({
+                        "itemId": item_id,
+                        "fileName": target_item.fileName,
+                        "unitPrice": body.unitPrice,
+                    })
+                })
+            )
+
+        updated_item = await db.orderitem.find_unique(where={"id": item_id})
+        updated_order = await db.order.find_unique(where={"id": order_id})
+        return {
+            "success": True,
+            "item": updated_item.model_dump() if hasattr(updated_item, "model_dump") else updated_item.dict() if updated_item else None,
+            "order": {
+                "id": updated_order.id,
+                "subtotal": updated_order.subtotal,
+                "taxAmount": updated_order.taxAmount,
+                "totalAmount": updated_order.totalAmount,
+            } if updated_order else None
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to update order item {item_id}: {e}")
+        raise server_error(500, "Failed to update order item")
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# POST /api/customers/orders/{order_id}/send-quote — 1-click send reviewed quote
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.post("/orders/{order_id}/send-quote", dependencies=[Depends(require_role(["admin", "internal"]))])
+async def send_order_quote(
+    order_id: str,
+    current_user: Optional[dict] = Depends(get_current_user_optional),
+):
+    """Staff send the reviewed quote to the customer in 1 click.
+    Creates or updates the QuoteLineItems with sentAt, sets reviewStage to 'quote_sent',
+    and notifies the customer that their quote is ready for acceptance and payment.
+    """
+    try:
+        order = await db.order.find_unique(where={"id": order_id}, include={"items": True, "customer": True})
+        if not order:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
+
+        if not order.items:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Order has no items.")
+
+        def is_unprintable(item):
+            reason = (item.reviewReason or "").lower()
+            return "cannot be printed" in reason or "unprintable" in reason
+
+        unpriced = [
+            item for item in order.items
+            if not is_unprintable(item) and (item.unitPrice is None or item.unitPrice <= 0)
+        ]
+        if unpriced:
+            unpriced_names = ", ".join(item.fileName or item.id for item in unpriced[:3])
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Please price all parts before sending the quote ({unpriced_names} still unpriced)."
+            )
+
+        printable_items = [item for item in order.items if not is_unprintable(item) and (item.totalPrice or 0) > 0]
+        if not printable_items:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="All items in this order are marked as Cannot Print. Cancel the order instead of sending an empty quote."
+            )
+
+        excluded = [
+            {
+                "fileName": item.fileName,
+                "folderPath": item.folderPath,
+                "reason": item.operatorNotes or item.reviewReason or "Cannot be printed",
+            }
+            for item in order.items if is_unprintable(item)
+        ]
+
+        now = datetime.now(timezone.utc)
+        actor_id = current_user.get("id") if current_user else None
+        group_id = str(uuid.uuid4())
+
+        async with db.tx() as tx:
+            # Cancel any previous unsent drafts for this order
+            await tx.quotelineitem.update_many(
+                where={"orderId": order_id, "status": "draft", "sentAt": None},
+                data=typing.cast(typing.Any, {"status": QuoteStatus.cancelled, "statusUpdatedAt": now}),
+            )
+
+            # Create or update QuoteLineItem for each printable item
+            for item in printable_items:
+                quote_data = {
+                    "quoteGroupId": group_id,
+                    "orderId": order_id,
+                    "customerId": order.customerId,
+                    "quantity": item.quantity,
+                    "calculatedPrice": item.unitPrice,
+                    "calculatedPricePaise": to_paise(item.unitPrice),
+                    "taxAmount": round(item.totalPrice * DEFAULT_GST_RATE, 2),
+                    "taxAmountPaise": to_paise(round(item.totalPrice * DEFAULT_GST_RATE, 2)),
+                    "shippingPrice": 0.0,
+                    "shippingPricePaise": 0,
+                    "folderPath": item.folderPath,
+                    "color": item.color,
+                    "status": QuoteStatus.sent,
+                    "sentAt": now,
+                    "sentById": actor_id,
+                    "statusUpdatedAt": now,
+                    "statusActorId": actor_id,
+                    "configJson": Json({
+                        "excludedParts": excluded,
+                        "priceSource": "manual",
+                        "pricedBy": current_user.get("email") if current_user else None,
+                    }),
+                }
+                if item.quoteLineId:
+                    existing_line = await tx.quotelineitem.find_unique(where={"id": item.quoteLineId})
+                    if existing_line:
+                        await tx.quotelineitem.update(
+                            where={"id": item.quoteLineId},
+                            data=typing.cast(typing.Any, quote_data),
+                        )
+                        continue
+
+                new_line = await tx.quotelineitem.create(data=typing.cast(typing.Any, quote_data))
+                await tx.orderitem.update(where={"id": item.id}, data={"quoteLineId": new_line.id})
+
+            await tx.activitylog.create(
+                data=typing.cast(typing.Any, {
+                    "orderId": order_id,
+                    "action": "quote_sent",
+                    "userId": actor_id,
+                    "details": Json({
+                        "quoteGroupId": group_id,
+                        "itemCount": len(printable_items),
+                        "totalAmount": order.totalAmount,
+                        "sentBy": current_user.get("email") if current_user else None,
+                    })
+                })
+            )
+
+        return {
+            "success": True,
+            "message": f"Quote for order {order.orderNumber} sent to customer.",
+            "quoteGroupId": group_id,
+            "reviewStage": "quote_sent",
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to send quote for order {order_id}: {e}")
+        raise server_error(500, "Failed to send quote to customer")
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# POST /api/customers/orders/{order_id}/approve-quote — accept / approve quote
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.post("/orders/{order_id}/approve-quote")
+async def approve_order_quote(
+    order_id: str,
+    current_user: Optional[dict] = Depends(get_current_user_optional),
+):
+    """Approve the quote for an order.
+    Can be called by the customer (to approve their quote) or by staff
+    (if the customer approved verbally over phone/email).
+    Transitions the order to 'quote_approved', unlocking customer payment.
+    """
+    try:
+        order = await db.order.find_unique(where={"id": order_id}, include={"items": True, "customer": True})
+        if not order:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
+
+        # Permission check: staff can always approve; customer can only approve their own order
+        user_role = current_user.get("role") if current_user else "customer"
+        user_id = current_user.get("id") if current_user else None
+        caller_email = (current_user.get("email") or "").strip().lower() if current_user else None
+
+        is_staff = user_role in ("internal", "admin")
+        is_owner = (
+            is_staff
+            or (order.userId and order.userId == user_id)
+            or (order.customer and order.customer.email and caller_email and order.customer.email.strip().lower() == caller_email)
+            or (not order.userId)  # Guest checkout trust model
+        )
+        if not is_owner:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to approve this quote.")
+
+        actor_id = user_id or (order.customerId if order.customer else None)
+        now = datetime.now(timezone.utc)
+
+        sent_lines = await db.quotelineitem.find_many(
+            where={"orderId": order_id, "status": {"in": [QuoteStatus.sent, QuoteStatus.viewed]}}
+        )
+
+        from app.api.routes.quotes import _sync_order_pricing_from_quotes
+
+        if sent_lines:
+            async with db.tx() as tx:
+                for line in sent_lines:
+                    await tx.quotelineitem.update(
+                        where={"id": line.id},
+                        data={"status": QuoteStatus.accepted, "statusActorId": actor_id, "statusUpdatedAt": now}
+                    )
+            await _sync_order_pricing_from_quotes(order_id, new_status="quote_approved", accepted_lines=sent_lines)
+        else:
+            await db.order.update(
+                where={"id": order_id},
+                data=typing.cast(typing.Any, {
+                    "status": OrderStatus.quote_approved,
+                })
+            )
+
+        await db.activitylog.create(
+            data=typing.cast(typing.Any, {
+                "orderId": order_id,
+                "action": "quote_approved",
+                "userId": user_id,
+                "details": Json({
+                    "approvedBy": "staff" if is_staff else "customer",
+                    "actorEmail": caller_email,
+                })
+            })
+        )
+
+        return {
+            "success": True,
+            "message": f"Quote for order {order.orderNumber} approved.",
+            "status": "quote_approved",
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to approve quote for order {order_id}: {e}")
+        raise server_error(500, "Failed to approve quote")
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# POST /api/customers/orders/{order_id}/recall-quote — recall declared quote
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.post("/orders/{order_id}/recall-quote", dependencies=[Depends(require_role(["admin", "internal"]))])
+async def recall_order_quote(
+    order_id: str,
+    current_user: Optional[dict] = Depends(get_current_user_optional),
+):
+    """Recall a declared quote from the customer to adjust pricing or part notes.
+    Cancels the active sent quote lines and returns the order to review/pricing mode ('needs_quote').
+    Cannot be recalled if the order is already paid or in production.
+    """
+    try:
+        order = await db.order.find_unique(where={"id": order_id}, include={"quoteLineItems": True})
+        if not order:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
+
+        PAID_OR_LOCKED_STATUSES = {
+            "paid", "confirmed", "in_production", "quality_check", "ready", "shipped", "delivered"
+        }
+        order_status = str(getattr(order, "status", "") or "placed")
+        order_number = getattr(order, "orderNumber", None) or order_id
+        is_paid = order_status in PAID_OR_LOCKED_STATUSES
+        if not is_paid:
+            try:
+                is_paid = await has_succeeded_payment(order_id)
+            except Exception:
+                is_paid = False
+
+        if is_paid:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot recall quote for order {order_number}: order is already {order_status}."
+            )
+
+        now = datetime.now(timezone.utc)
+        actor_id = current_user.get("id") if current_user else None
+
+        async with db.tx() as tx:
+            # Cancel active sent or viewed quote lines
+            await tx.quotelineitem.update_many(
+                where={"orderId": order_id, "status": {"in": [QuoteStatus.sent, QuoteStatus.viewed]}},
+                data=typing.cast(typing.Any, {"status": QuoteStatus.cancelled, "statusUpdatedAt": now}),
+            )
+
+            # If order was quote_approved, return it to placed
+            if order.status == "quote_approved":
+                await tx.order.update(
+                    where={"id": order_id},
+                    data=typing.cast(typing.Any, {"status": OrderStatus.placed}),
+                )
+
+            await tx.activitylog.create(
+                data=typing.cast(typing.Any, {
+                    "orderId": order_id,
+                    "action": "quote_recalled",
+                    "userId": actor_id,
+                    "details": Json({
+                        "recalledBy": current_user.get("email") if current_user else None,
+                        "previousStatus": str(order.status),
+                    })
+                })
+            )
+
+        return {
+            "success": True,
+            "message": f"Quote for order {order.orderNumber} has been recalled for revision.",
+            "reviewStage": "needs_quote",
+            "status": "placed",
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to recall quote for order {order_id}: {e}")
+        raise server_error(500, "Failed to recall quote")
 
 
 # ──────────────────────────────────────────────────────────────────────────────

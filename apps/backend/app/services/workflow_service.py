@@ -53,7 +53,7 @@ VALID_ORDER_TRANSITIONS = {
     OrderStatus.quote_approved: {OrderStatus.pending_payment, OrderStatus.paid, OrderStatus.confirmed, OrderStatus.cancelled},
     OrderStatus.pending_payment: {OrderStatus.paid, OrderStatus.cancelled},
     OrderStatus.paid: {OrderStatus.confirmed, OrderStatus.in_production, OrderStatus.cancelled, OrderStatus.refunded},
-    OrderStatus.placed: {OrderStatus.confirmed, OrderStatus.in_production, OrderStatus.cancelled, OrderStatus.pending_payment, OrderStatus.paid},
+    OrderStatus.placed: {OrderStatus.confirmed, OrderStatus.in_production, OrderStatus.cancelled, OrderStatus.pending_payment, OrderStatus.paid, OrderStatus.quote_approved},
     OrderStatus.confirmed: {OrderStatus.in_production, OrderStatus.cancelled, OrderStatus.refunded},
     OrderStatus.in_production: {OrderStatus.quality_check, OrderStatus.cancelled, OrderStatus.refunded},
     OrderStatus.quality_check: {OrderStatus.ready, OrderStatus.in_production, OrderStatus.cancelled},
