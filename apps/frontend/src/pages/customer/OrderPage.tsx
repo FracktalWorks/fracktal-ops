@@ -19,11 +19,32 @@ import {
   Factory,
   Loader2,
   FolderOpen,
-  ShoppingCart
+  ShoppingCart,
+  XCircle,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import axios from 'axios';
 import { getAuthHeaders, extractErrorMessage } from '@/lib/api';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
+
+// Must match apps/backend/app/services/quote_rejection.py REJECTION_REASONS.
+const REJECTION_REASONS: Array<{ code: string; label: string }> = [
+  { code: 'price_too_high', label: 'Price too high' },
+  { code: 'lead_time_too_long', label: 'Lead time too long' },
+  { code: 'requirements_changed', label: 'Requirements changed' },
+  { code: 'ordered_elsewhere', label: 'Ordered elsewhere' },
+  { code: 'other', label: 'Other' },
+];
 
 // The real fulfillment sequence (schema.prisma's OrderStatus). 'paid' sits
 // before 'placed' is reached by internal staff, so it's treated as
@@ -85,12 +106,16 @@ export default function OrderPage() {
   };
 
   const [isApprovingQuote, setIsApprovingQuote] = useState(false);
+  const [isRejectingQuote, setIsRejectingQuote] = useState(false);
+  const [rejectDialogOpen, setRejectDialogOpen] = useState(false);
+  const [rejectCode, setRejectCode] = useState('');
+  const [rejectText, setRejectText] = useState('');
 
   const fetchOrder = async () => {
     if (!id) return;
     try {
       setLoading(true);
-      const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
+      const BACKEND = import.meta.env.VITE_BACKEND_URL || '';
       const res = await axios.get(`${BACKEND}/api/customers/orders/${id}`, { headers: getAuthHeaders() });
       setOrder(res.data);
     } catch (err: any) {
@@ -108,7 +133,7 @@ export default function OrderPage() {
     if (!order) return;
     try {
       setIsApprovingQuote(true);
-      const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
+      const BACKEND = import.meta.env.VITE_BACKEND_URL || '';
       const res = await fetch(`${BACKEND}/api/customers/orders/${order.id}/approve-quote`, {
         method: 'POST',
         headers: {
@@ -134,6 +159,45 @@ export default function OrderPage() {
       });
     } finally {
       setIsApprovingQuote(false);
+    }
+  };
+
+  const handleRejectQuote = async () => {
+    if (!order || !rejectCode) return;
+    try {
+      setIsRejectingQuote(true);
+      const BACKEND = import.meta.env.VITE_BACKEND_URL || '';
+      const res = await fetch(`${BACKEND}/api/customers/orders/${order.id}/reject-quote`, {
+        method: 'POST',
+        headers: {
+          ...getAuthHeaders(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          reasonCode: rejectCode,
+          reason: rejectText.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      toast({
+        title: 'Quote Declined',
+        description: 'Our engineering team has been notified.',
+      });
+      setRejectDialogOpen(false);
+      setRejectCode('');
+      setRejectText('');
+      await fetchOrder();
+    } catch (err: any) {
+      toast({
+        title: 'Could not decline quote',
+        description: err.message || 'Please try again',
+        variant: 'destructive',
+      });
+    } finally {
+      setIsRejectingQuote(false);
     }
   };
 
@@ -276,14 +340,44 @@ export default function OrderPage() {
                 </p>
               </div>
             </div>
-            <button
-              onClick={handleApproveQuoteAndPay}
-              disabled={isApprovingQuote}
-              className="btn-primary shrink-0 flex items-center gap-2 shadow-md px-5 py-2.5"
-            >
-              {isApprovingQuote ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle className="h-4 w-4" />}
-              Accept Quote & Pay
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setRejectDialogOpen(true)}
+                disabled={isApprovingQuote || isRejectingQuote}
+                className="btn-secondary px-4 py-2.5 text-sm flex items-center gap-2 border border-border hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
+              >
+                <XCircle className="h-4 w-4 text-destructive" />
+                Decline Quote
+              </button>
+              <button
+                type="button"
+                onClick={handleApproveQuoteAndPay}
+                disabled={isApprovingQuote || isRejectingQuote}
+                className="btn-primary shrink-0 flex items-center gap-2 shadow-md px-5 py-2.5"
+              >
+                {isApprovingQuote ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle className="h-4 w-4" />}
+                Accept Quote & Pay
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Quote Declined by Customer / Under Re-review */}
+        {order.reviewStage === 'quote_rejected' && (
+          <div className="mb-6 flex items-start gap-3.5 rounded-xl border border-destructive/30 bg-destructive/10 p-5 text-destructive dark:text-destructive">
+            <XCircle className="h-5 w-5 shrink-0 mt-0.5" />
+            <div className="text-xs leading-relaxed space-y-1">
+              <span className="font-semibold block text-sm text-foreground">Quote Declined</span>
+              <p className="text-muted-foreground">
+                You declined this quote
+                {order.quoteRejection?.reasonLabel ? ` (${order.quoteRejection.reasonLabel})` : ''}.
+                {order.quoteRejection?.reason ? ` Note: “${order.quoteRejection.reason}”` : ''}
+              </p>
+              <p className="text-xs text-muted-foreground/80 mt-1">
+                Our engineering team has been notified and will either review and send an updated quote or close the order.
+              </p>
+            </div>
           </div>
         )}
 
@@ -483,22 +577,22 @@ export default function OrderPage() {
           <div className="pt-4 border-t border-border space-y-2 text-sm">
             <div className="flex justify-between">
               <span className="text-muted-foreground">Subtotal</span>
-              <span className="font-mono">₹{order.subtotal.toLocaleString()}</span>
+              <span className="font-mono">₹{(order.subtotal || 0).toLocaleString()}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-muted-foreground">Shipping</span>
               <span className="font-mono">
-                ₹{order.deliveryCost.toLocaleString()}
+                ₹{(order.deliveryCost || 0).toLocaleString()}
               </span>
             </div>
             <div className="flex justify-between">
               <span className="text-muted-foreground">GST</span>
-              <span className="font-mono">₹{order.taxAmount.toLocaleString()}</span>
+              <span className="font-mono">₹{(order.taxAmount || 0).toLocaleString()}</span>
             </div>
             <div className="flex justify-between pt-2 border-t border-border">
               <span className="font-semibold">Total</span>
               <span className="font-mono font-bold text-lg">
-                ₹{order.totalAmount.toLocaleString()}
+                ₹{(order.totalAmount || 0).toLocaleString()}
               </span>
             </div>
           </div>
@@ -600,6 +694,55 @@ export default function OrderPage() {
           </Link>
         </div>
       </div>
+
+      {/* Decline Quote Modal */}
+      <Dialog open={rejectDialogOpen} onOpenChange={setRejectDialogOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Decline Quote</DialogTitle>
+            <DialogDescription>
+              Tell us why, so our engineering team can revise the quote or cancel the order. Nothing has been charged.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="py-2 space-y-4">
+            <RadioGroup value={rejectCode} onValueChange={setRejectCode} aria-label="Reason">
+              {REJECTION_REASONS.map((r) => (
+                <div key={r.code} className="flex items-center gap-2">
+                  <RadioGroupItem id={`order-reject-${r.code}`} value={r.code} />
+                  <Label htmlFor={`order-reject-${r.code}`} className="text-sm cursor-pointer">{r.label}</Label>
+                </div>
+              ))}
+            </RadioGroup>
+            <Textarea
+              value={rejectText}
+              onChange={(e) => setRejectText(e.target.value)}
+              maxLength={1000}
+              placeholder={rejectCode === 'other' ? 'Tell us briefly why (required)' : 'Anything else we should know? (optional)'}
+              aria-label="Details"
+              className="resize-none h-24 text-sm"
+            />
+          </div>
+          <DialogFooter className="gap-2 sm:gap-0">
+            <button
+              type="button"
+              className="btn-secondary px-4 py-2 text-sm"
+              onClick={() => setRejectDialogOpen(false)}
+              disabled={isRejectingQuote}
+            >
+              Keep Quote
+            </button>
+            <button
+              type="button"
+              className="btn-primary bg-destructive hover:bg-destructive/90 text-destructive-foreground px-4 py-2 text-sm flex items-center gap-2"
+              disabled={isRejectingQuote || !rejectCode || (rejectCode === 'other' && !rejectText.trim())}
+              onClick={handleRejectQuote}
+            >
+              {isRejectingQuote && <Loader2 className="h-4 w-4 animate-spin" />}
+              Decline Quote
+            </button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

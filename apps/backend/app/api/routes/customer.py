@@ -1785,6 +1785,127 @@ async def approve_order_quote(
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# POST /api/customers/orders/{order_id}/reject-quote — decline / reject quote
+# ──────────────────────────────────────────────────────────────────────────────
+
+class RejectOrderQuotePayload(BaseModel):
+    reasonCode: str
+    reason: Optional[str] = None
+
+
+@router.post("/orders/{order_id}/reject-quote")
+async def reject_order_quote(
+    order_id: str,
+    payload: RejectOrderQuotePayload,
+    current_user: Optional[dict] = Depends(get_current_user_optional),
+):
+    """Decline / reject the quote for an order.
+    Can be called by the customer (to decline an expensive or unsuitable quote)
+    or by staff on their behalf.
+    Validates the rejection reason, transitions active sent quote lines to 'rejected',
+    records the rejection in activity_logs, and updates the review stage to 'quote_rejected'
+    so staff can revise pricing or cancel the order.
+    """
+    try:
+        order = await db.order.find_unique(where={"id": order_id}, include={"items": True, "customer": True})
+        if not order:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
+
+        # Permission check: staff can always decline; customer can only decline their own order
+        user_role = current_user.get("role") if current_user else "customer"
+        user_id = current_user.get("id") if current_user else None
+        caller_email = (current_user.get("email") or "").strip().lower() if current_user else None
+
+        is_staff = user_role in ("internal", "admin")
+        is_owner = (
+            is_staff
+            or (order.userId and order.userId == user_id)
+            or (order.customer and order.customer.email and caller_email and order.customer.email.strip().lower() == caller_email)
+            or (not order.userId)  # Guest checkout trust model
+        )
+        if not is_owner:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to decline this quote.")
+
+        PAID_OR_LOCKED_STATUSES = {
+            "paid", "confirmed", "in_production", "quality_check", "ready", "shipped", "delivered"
+        }
+        order_status = str(getattr(order, "status", "") or "placed")
+        order_number = getattr(order, "orderNumber", None) or order_id
+        is_paid = order_status in PAID_OR_LOCKED_STATUSES
+        if not is_paid:
+            try:
+                is_paid = await has_succeeded_payment(order_id)
+            except Exception:
+                is_paid = False
+
+        if is_paid:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot decline quote for order {order_number}: order is already {order_status}."
+            )
+
+        from app.services.quote_rejection import validate_rejection, record_rejection
+        code, label, text = validate_rejection(payload.reasonCode, payload.reason)
+
+        actor_id = user_id or (order.customerId if order.customer else None)
+        now = datetime.now(timezone.utc)
+
+        sent_lines = await db.quotelineitem.find_many(
+            where={"orderId": order_id, "status": {"in": [QuoteStatus.sent, QuoteStatus.viewed]}}
+        )
+
+        async with db.tx() as tx:
+            if sent_lines:
+                for line in sent_lines:
+                    await tx.quotelineitem.update(
+                        where={"id": line.id},
+                        data={"status": QuoteStatus.rejected, "statusActorId": actor_id, "statusUpdatedAt": now}
+                    )
+            # If the order was moved to quote_approved previously, revert to placed
+            if str(order.status) == "quote_approved":
+                await tx.order.update(
+                    where={"id": order_id},
+                    data=typing.cast(typing.Any, {"status": OrderStatus.placed}),
+                )
+
+        if sent_lines:
+            await record_rejection(
+                sent_lines,
+                reason_code=code,
+                label=label,
+                text=text,
+                actor_id=actor_id,
+                by_customer=not is_staff,
+                group_id=sent_lines[0].quoteGroupId if sent_lines and sent_lines[0].quoteGroupId else None,
+            )
+        else:
+            await db.activitylog.create(
+                data=typing.cast(typing.Any, {
+                    "action": "quote_rejected",
+                    "orderId": order_id,
+                    "userId": actor_id,
+                    "details": Json({
+                        "reasonCode": code,
+                        "reasonLabel": label,
+                        "reason": text,
+                        "by": "staff" if is_staff else "customer",
+                    }),
+                })
+            )
+
+        return {
+            "success": True,
+            "message": f"Quote for order {order_number} declined.",
+            "reviewStage": "quote_rejected",
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to decline quote for order {order_id}: {e}")
+        raise server_error(500, "Failed to decline quote")
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # POST /api/customers/orders/{order_id}/recall-quote — recall declared quote
 # ──────────────────────────────────────────────────────────────────────────────
 

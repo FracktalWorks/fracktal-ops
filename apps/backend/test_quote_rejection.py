@@ -102,5 +102,79 @@ class GroupEndpoint(unittest.IsolatedAsyncioTestCase):
                          ("lead_time_too_long", "need it Friday", True, "g1"))
 
 
+class OrderEndpoint(unittest.IsolatedAsyncioTestCase):
+    def _items(self):
+        return [SimpleNamespace(id="q1", status="sent", orderId="o1", quoteGroupId="g1", internalNotes=None)]
+
+    async def test_order_rejection_without_reason_is_refused(self):
+        from app.api.routes import customer
+        db = MagicMock()
+        mock_order = SimpleNamespace(id="o1", orderNumber="FW-1", status="placed", userId="c1", customer=None)
+        db.order.find_unique = AsyncMock(return_value=mock_order)
+        with patch.object(customer, "db", db):
+            with self.assertRaises(HTTPException) as e:
+                await customer.reject_order_quote(
+                    "o1",
+                    customer.RejectOrderQuotePayload(reasonCode=""),
+                    current_user={"id": "c1", "role": "customer"},
+                )
+        self.assertEqual(e.exception.status_code, 400)
+
+    async def test_order_rejection_by_unauthorized_user_is_forbidden(self):
+        from app.api.routes import customer
+        db = MagicMock()
+        mock_order = SimpleNamespace(id="o1", orderNumber="FW-1", status="placed", userId="c1", customer=None)
+        db.order.find_unique = AsyncMock(return_value=mock_order)
+        with patch.object(customer, "db", db):
+            with self.assertRaises(HTTPException) as e:
+                await customer.reject_order_quote(
+                    "o1",
+                    customer.RejectOrderQuotePayload(reasonCode="price_too_high"),
+                    current_user={"id": "different-user", "role": "customer"},
+                )
+        self.assertEqual(e.exception.status_code, 403)
+
+    async def test_order_rejection_for_already_paid_order_is_conflict(self):
+        from app.api.routes import customer
+        db = MagicMock()
+        mock_order = SimpleNamespace(id="o1", orderNumber="FW-1", status="paid", userId="c1", customer=None)
+        db.order.find_unique = AsyncMock(return_value=mock_order)
+        with patch.object(customer, "db", db):
+            with self.assertRaises(HTTPException) as e:
+                await customer.reject_order_quote(
+                    "o1",
+                    customer.RejectOrderQuotePayload(reasonCode="price_too_high"),
+                    current_user={"id": "c1", "role": "customer"},
+                )
+        self.assertEqual(e.exception.status_code, 409)
+
+    async def test_order_rejection_succeeds_and_records_rejection(self):
+        from app.api.routes import customer
+        db = MagicMock()
+        mock_order = SimpleNamespace(id="o1", orderNumber="FW-100", status="placed", userId="c1", customer=None)
+        db.order.find_unique = AsyncMock(return_value=mock_order)
+        db.quotelineitem.find_many = AsyncMock(return_value=self._items())
+        tx = MagicMock()
+        tx.quotelineitem.update = AsyncMock()
+        ctx = MagicMock()
+        ctx.__aenter__ = AsyncMock(return_value=tx)
+        ctx.__aexit__ = AsyncMock(return_value=False)
+        db.tx = MagicMock(return_value=ctx)
+        record = AsyncMock()
+        with patch.object(customer, "db", db), patch("app.services.quote_rejection.record_rejection", record):
+            res = await customer.reject_order_quote(
+                "o1",
+                customer.RejectOrderQuotePayload(reasonCode="price_too_high", reason="budget exceeded"),
+                current_user={"id": "c1", "role": "customer"},
+            )
+        self.assertTrue(res["success"])
+        self.assertEqual(res["reviewStage"], "quote_rejected")
+        self.assertEqual(tx.quotelineitem.update.await_args.kwargs["data"]["status"], "rejected")
+        kw = record.await_args.kwargs
+        self.assertEqual(kw["reason_code"], "price_too_high")
+        self.assertEqual(kw["text"], "budget exceeded")
+        self.assertEqual(kw["by_customer"], True)
+
+
 if __name__ == "__main__":
     unittest.main()
