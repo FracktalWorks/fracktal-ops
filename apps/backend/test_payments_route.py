@@ -65,6 +65,24 @@ class TestPaymentsRoute(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {"intent_id": "guest_intent_1"})
 
+    @patch("app.api.routes.payments.payments_service.create_payment_intent")
+    @patch("app.api.routes.payments.db")
+    async def test_create_payment_intent_succeeds_for_quote_approved_order(self, mock_db, mock_create_intent):
+        mock_order = MagicMock()
+        mock_order.id = "test-quote-approved-order"
+        mock_order.status = "quote_approved"
+        mock_order.totalAmountPaise = 250000
+        mock_order.orderNumber = "FW-QUOTE1"
+        mock_order.userId = None
+        mock_db.order.find_unique = AsyncMock(return_value=mock_order)
+        mock_create_intent.return_value = {"intent_id": "quote_approved_intent"}
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(f"/api/orders/{mock_order.id}/payment-intent")
+            
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"intent_id": "quote_approved_intent"})
+
     @patch("app.api.routes.payments.db")
     async def test_create_payment_intent_rejects_unauthorized_user(self, mock_db):
         mock_order = MagicMock()
