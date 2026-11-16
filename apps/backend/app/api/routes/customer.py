@@ -2369,8 +2369,15 @@ async def _email_production_handoff(order: typing.Any, current_user: dict) -> bo
         # handoff, just means this one email goes out without it.
         logger.error(f"Send-to-production for order {order.orderNumber}: invoice PDF generation failed: {invoice_err}")
 
+    def _is_unprintable(it):
+        reason = (getattr(it, "reviewReason", None) or "").lower()
+        return "cannot be printed" in reason or "unprintable" in reason
+
+    printable_items = [it for it in order.items if not _is_unprintable(it)]
+    unprintable_items = [it for it in order.items if _is_unprintable(it)]
+
     lines = [
-        f"Order {order.orderNumber} — {len(order.items)} part(s), ready for production.",
+        f"Order {order.orderNumber} — {len(printable_items)} part(s), ready for production.",
         "",
         f"Customer: {cust_name} ({cust_email})",
     ]
@@ -2386,7 +2393,7 @@ async def _email_production_handoff(order: typing.Any, current_user: dict) -> bo
     lines.append(payment_status_line)
     lines.append("")
     lines.append("Parts:")
-    for item in order.items:
+    for item in printable_items:
         # OrderItem doesn't carry the real STL file directly — it's linked
         # via quoteLineId -> QuoteLineItem.geometryHash, resolved back to
         # the real uploaded file's URL here so production has something to
@@ -2412,6 +2419,13 @@ async def _email_production_handoff(order: typing.Any, current_user: dict) -> bo
             f"infill: {item.infillLabel or 'N/A'} | precision: {item.precisionLabel or 'N/A'} | "
             f"qty: {item.quantity} | file: {file_url or 'not found — check UploadedFile records'}"
         )
+
+    if unprintable_items:
+        lines.append("")
+        lines.append("Excluded Parts (Do Not Print):")
+        for item in unprintable_items:
+            note = getattr(item, "operatorNotes", None) or getattr(item, "reviewReason", None) or "Cannot be printed"
+            lines.append(f"  - {item.fileName or 'unnamed part'} | qty: {item.quantity} | reason: {note}")
 
     lines.append("")
     lines.append(f"Sent by {current_user.get('name') or current_user.get('email') or current_user.get('id')} via Fracktal Quotes.")

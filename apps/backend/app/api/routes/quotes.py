@@ -228,33 +228,49 @@ async def _sync_order_pricing_from_quotes(
             )
 
 async def _drop_excluded_order_items(order_items: list, accepted_lines: list) -> list:
-    """Take off the order the parts the accepted quote says are not included;
-    returns the items that stay.
-
-    Staff can leave a part out of a quote (e.g. a mesh too broken to print)
-    with a reason the customer sees. It used to stay on the order at Rs 0 and
-    go to the factory with the rest on Send to Production (found 2026-10-23).
-    Only the parts the quote names (by file) are removed, never "whatever no
-    accepted line matches": a re-saved (rotated) file has a new address and
-    must not be dropped by mistake. The reason stays on the quote lines.
+    """Retain all items on the order; mark the parts the accepted quote says are
+    not included as unprintable (unitPrice=0, totalPrice=0, reviewReason="Cannot be printed: ...")
+    so customer and staff never lose the review history and notes.
+    Returns the printable items that match active quote lines.
     """
-    excluded = {
-        canonical_file_url(p.get("folderPath"))
-        for line in accepted_lines
-        for p in excluded_parts(getattr(line, "configJson", None))
-    } - {None}
-    if not excluded:
+    excluded_map = {}
+    for line in accepted_lines:
+        for p in excluded_parts(getattr(line, "configJson", None)):
+            canon = canonical_file_url(p.get("folderPath"))
+            if canon:
+                excluded_map[canon] = p.get("reason")
+
+    if not excluded_map:
         return order_items
+
     kept = {canonical_file_url(getattr(line, "folderPath", None)) for line in accepted_lines}
-    remaining = []
+    printable_remaining = []
     for oi in order_items:
         path = canonical_file_url(oi.folderPath)
-        if path in excluded and path not in kept:
-            await db.orderitem.delete(where={"id": oi.id})
-            logger.info(f"Order {oi.orderId}: removed {oi.fileName or oi.id}, not included in the accepted quote")
+        if path in excluded_map and path not in kept:
+            reason = excluded_map.get(path) or getattr(oi, "operatorNotes", None) or getattr(oi, "reviewReason", None) or "Cannot be printed"
+            formatted_reason = reason if ("cannot be printed" in str(reason).lower() or "unprintable" in str(reason).lower()) else f"Cannot be printed: {reason}"
+            await db.orderitem.update(
+                where={"id": oi.id},
+                data=typing.cast(typing.Any, {
+                    "unitPrice": 0.0,
+                    "unitPricePaise": 0,
+                    "totalPrice": 0.0,
+                    "totalPricePaise": 0,
+                    "reviewReason": formatted_reason,
+                    "operatorNotes": reason,
+                }),
+            )
+            oi.unitPrice = 0.0
+            oi.unitPricePaise = 0
+            oi.totalPrice = 0.0
+            oi.totalPricePaise = 0
+            oi.reviewReason = formatted_reason
+            oi.operatorNotes = reason
+            logger.info(f"Order {getattr(oi, 'orderId', None)}: retained {getattr(oi, 'fileName', None) or oi.id} as cannot_print ({reason})")
         else:
-            remaining.append(oi)
-    return remaining
+            printable_remaining.append(oi)
+    return printable_remaining
 
 
 def excluded_parts(config: typing.Any) -> typing.List[dict]:
