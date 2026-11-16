@@ -1641,7 +1641,7 @@ async def send_order_quote(
                 quote_data = {
                     "quoteGroupId": group_id,
                     "orderId": order_id,
-                    "customerId": order.customerId,
+                    "customerId": getattr(order, "customerId", None),
                     "quantity": item.quantity,
                     "calculatedPrice": item.unitPrice,
                     "calculatedPricePaise": to_paise(item.unitPrice),
@@ -1687,6 +1687,47 @@ async def send_order_quote(
                     })
                 })
             )
+
+        # Notify customer via email (best-effort)
+        identity = resolve_order_customer_identity(order)
+        recipient_email = identity.get("email") or (order.customer.email if order.customer else None)
+        recipient_name = identity.get("name") or (order.customer.name if order.customer else "there")
+        if recipient_email:
+            try:
+                import os as _os
+                from app.services.email import send_email_async
+                from app.services.email_identity import support_identity
+                _from_addr, _from_name, _reply_to = await support_identity()
+                frontend_url = _os.environ.get("FRONTEND_URL", "http://localhost:5173")
+                total_display = f"₹{(order.totalAmount or 0):,.2f}"
+
+                body = (
+                    f"Hi {recipient_name},\n\n"
+                    f"Great news! Our engineering team has reviewed your 3D models and prepared a custom quote for Order {order.orderNumber}.\n\n"
+                    f"Quote Summary:\n"
+                    f"• Total Amount: {total_display}\n"
+                    f"• Parts Priced: {len(printable_items)}\n"
+                )
+                if excluded:
+                    body += f"• Parts Excluded: {len(excluded)} (see notes on your order tracking page)\n"
+
+                body += (
+                    f"\nPlease review and accept your quote to proceed to payment:\n"
+                    f"{frontend_url}/order/{order.id}\n\n"
+                    f"— Fracktal Works"
+                )
+
+                await send_email_async(
+                    to=recipient_email,
+                    subject=f"Your custom quote for Order {order.orderNumber} is ready!",
+                    body=body,
+                    from_address=_from_addr,
+                    from_name=_from_name,
+                    reply_to=_reply_to,
+                )
+                logger.info(f"Sent quote ready email for order {order.orderNumber} to {recipient_email}")
+            except Exception as e:
+                logger.error(f"Failed to send quote notification email for order {order.orderNumber}: {e}")
 
         return {
             "success": True,

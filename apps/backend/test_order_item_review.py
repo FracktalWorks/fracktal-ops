@@ -264,6 +264,98 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(excluded), 1)
         self.assertEqual(excluded[0]["fileName"], "broken.stl")
 
+    @patch("app.api.routes.customer.db")
+    async def test_send_order_quote_sends_notification_email_to_customer(self, mock_db):
+        item1 = DummyItem(id="item_1", orderId="ord_email_1", quantity=1, unitPrice=450.0, totalPrice=450.0, fileName="bracket.stl")
+        item1.folderPath = "uploads/bracket.stl"
+        item1.color = "black"
+        item1.quoteLineId = None
+
+        order = DummyOrder(
+            id="ord_email_1",
+            items=[item1],
+            subtotal=450.0,
+            taxAmount=81.0,
+            totalAmount=531.0,
+            deliveryCost=0.0
+        )
+        order.orderNumber = "FW-EMAIL-TEST"
+        order.customerId = "cust_email_1"
+        order.contactEmail = "alice@example.com"
+        order.billingName = "Alice Smith"
+        order.customer = SimpleNamespace(email="alice@example.com", name="Alice Smith")
+
+        mock_db.order.find_unique = AsyncMock(return_value=order)
+        mock_tx = AsyncMock()
+        mock_db.tx.return_value.__aenter__.return_value = mock_tx
+        mock_tx.quotelineitem.update_many = AsyncMock()
+        mock_created_line = SimpleNamespace(id="ql_email_1")
+        mock_tx.quotelineitem.create = AsyncMock(return_value=mock_created_line)
+        mock_tx.orderitem.update = AsyncMock()
+        mock_tx.activitylog.create = AsyncMock()
+
+        mock_send_email = AsyncMock()
+        mock_support_identity = AsyncMock(return_value=("support@fracktal.in", "Fracktal Works", "support@fracktal.in"))
+
+        with patch("app.services.email.send_email_async", mock_send_email), \
+             patch("app.services.email_identity.support_identity", mock_support_identity):
+            result = await send_order_quote(
+                order_id="ord_email_1",
+                current_user={"id": "staff_1", "email": "staff@fracktal.in", "role": "admin"}
+            )
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["reviewStage"], "quote_sent")
+        mock_send_email.assert_called_once()
+        call_kwargs = mock_send_email.call_args[1]
+        self.assertEqual(call_kwargs["to"], "alice@example.com")
+        self.assertIn("FW-EMAIL-TEST", call_kwargs["subject"])
+        self.assertIn("531.00", call_kwargs["body"])
+        self.assertIn("/order/ord_email_1", call_kwargs["body"])
+
+    @patch("app.api.routes.customer.db")
+    async def test_send_order_quote_succeeds_even_if_email_fails(self, mock_db):
+        item1 = DummyItem(id="item_1", orderId="ord_email_2", quantity=1, unitPrice=450.0, totalPrice=450.0, fileName="bracket.stl")
+        item1.folderPath = "uploads/bracket.stl"
+        item1.color = "black"
+        item1.quoteLineId = None
+
+        order = DummyOrder(
+            id="ord_email_2",
+            items=[item1],
+            subtotal=450.0,
+            taxAmount=81.0,
+            totalAmount=531.0,
+            deliveryCost=0.0
+        )
+        order.orderNumber = "FW-EMAIL-FAIL"
+        order.customerId = "cust_email_2"
+        order.contactEmail = "bob@example.com"
+        order.billingName = "Bob"
+        order.customer = SimpleNamespace(email="bob@example.com", name="Bob")
+
+        mock_db.order.find_unique = AsyncMock(return_value=order)
+        mock_tx = AsyncMock()
+        mock_db.tx.return_value.__aenter__.return_value = mock_tx
+        mock_tx.quotelineitem.update_many = AsyncMock()
+        mock_created_line = SimpleNamespace(id="ql_email_2")
+        mock_tx.quotelineitem.create = AsyncMock(return_value=mock_created_line)
+        mock_tx.orderitem.update = AsyncMock()
+        mock_tx.activitylog.create = AsyncMock()
+
+        mock_send_email = AsyncMock(side_effect=RuntimeError("SMTP transport error"))
+        mock_support_identity = AsyncMock(return_value=("support@fracktal.in", "Fracktal Works", "support@fracktal.in"))
+
+        with patch("app.services.email.send_email_async", mock_send_email), \
+             patch("app.services.email_identity.support_identity", mock_support_identity):
+            result = await send_order_quote(
+                order_id="ord_email_2",
+                current_user={"id": "staff_1", "email": "staff@fracktal.in", "role": "admin"}
+            )
+
+        self.assertTrue(result["success"])
+        self.assertEqual(result["reviewStage"], "quote_sent")
+
     @patch("app.api.routes.customer.db.order")
     async def test_send_order_quote_unpriced_raises_400(self, mock_order):
         item1 = DummyItem(id="item_1", orderId="ord_1", quantity=1, unitPrice=0.0, totalPrice=0.0, fileName="unpriced.stl")
