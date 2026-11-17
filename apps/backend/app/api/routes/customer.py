@@ -1776,6 +1776,35 @@ async def approve_order_quote(
         if not is_owner:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to approve this quote.")
 
+        # Guard: Prevent approving an order with ₹0 subtotal or unpriced/unprintable-only parts
+        def _is_unprintable(it):
+            reason = (getattr(it, "reviewReason", None) or "").lower()
+            return "cannot be printed" in reason or "unprintable" in reason
+
+        order_items = order.items or []
+        printable_items = [it for it in order_items if not _is_unprintable(it)]
+
+        if not printable_items:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot approve an order with no printable parts. Cancel the order instead of approving an empty quote."
+            )
+
+        unpriced_items = [it for it in printable_items if (it.totalPrice or 0) <= 0]
+        if unpriced_items:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Order has {len(unpriced_items)} unpriced printable part(s). All printable parts must be priced before approving."
+            )
+
+        order_subtotal = (order.subtotal or 0) or sum((it.totalPrice or 0) for it in printable_items)
+        order_total = (order.totalAmount or 0) or order_subtotal
+        if order_subtotal <= 0 or order_total <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot approve an order with ₹0 subtotal. Parts must have a valid price."
+            )
+
         actor_id = user_id or (order.customerId if order.customer else None)
         now = datetime.now(timezone.utc)
 

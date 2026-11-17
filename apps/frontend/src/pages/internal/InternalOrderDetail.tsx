@@ -299,6 +299,10 @@ export default function InternalOrderDetail() {
   const printableItems = (order?.items ?? []).filter((item) => !isItemUnprintable(item));
   // Printable items that still need an engineering review / price quote.
   const unpricedItems = printableItems.filter((item) => !item.quoteLine && !(item.totalPrice > 0));
+  const hasPrintableParts = printableItems.length > 0;
+  const orderSubtotal = (order?.subtotal ?? order?.items?.reduce((sum: number, it: OrderItem) => sum + (it.totalPrice || 0), 0)) || 0;
+  const orderTotal = (order?.totalAmount ?? orderSubtotal) || 0;
+  const isOrderPriced = hasPrintableParts && unpricedItems.length === 0 && orderSubtotal > 0 && orderTotal > 0;
 
   // Per-item pricing dialog state
   const [pricingItem, setPricingItem] = useState<OrderItem | null>(null);
@@ -418,6 +422,10 @@ export default function InternalOrderDetail() {
 
   const handleDirectApproveQuote = async () => {
     if (!id) return;
+    if (!isOrderPriced) {
+      alert("Cannot approve order: The order subtotal is ₹0 or printable parts have no price. Please price the parts or cancel the order.");
+      return;
+    }
     if (!window.confirm(`Mark this quote as approved on behalf of the customer? This unlocks payment and production for order ${order?.orderNumber}.`)) {
       return;
     }
@@ -991,9 +999,9 @@ export default function InternalOrderDetail() {
                   <button
                     type="button"
                     onClick={handleDirectApproveQuote}
-                    disabled={approvingQuote}
-                    className="btn-primary text-xs flex items-center gap-1.5 shrink-0"
-                    title="Customer approved price verbally or via email"
+                    disabled={approvingQuote || !isOrderPriced}
+                    className="btn-primary text-xs flex items-center gap-1.5 shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+                    title={!isOrderPriced ? "Cannot approve an order with ₹0 subtotal or unpriced printable parts" : "Customer approved price verbally or via email"}
                   >
                     {approvingQuote ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle className="h-3.5 w-3.5 text-emerald-600" />}
                     Mark Approved (Customer Agreed)
@@ -1003,9 +1011,17 @@ export default function InternalOrderDetail() {
             ) : order.items.length > 0 && (order.status === 'placed' || order.status === 'model_confirmed' || order.status === 'confirmed') && (
               <div className="p-4 bg-muted/30 border-t border-border flex flex-wrap items-center justify-between gap-3">
                 <div className="text-xs text-muted-foreground">
-                  {unpricedItems.length > 0 ? (
+                  {!hasPrintableParts ? (
+                    <span className="text-destructive font-medium flex items-center gap-1">
+                      <AlertTriangle className="h-3.5 w-3.5" /> All parts are marked Cannot Print. Cancel the order instead of approving or sending a quote.
+                    </span>
+                  ) : unpricedItems.length > 0 ? (
                     <span className="text-amber-700 dark:text-amber-400 font-medium">
                       {unpricedItems.length} unpriced part(s) remaining. Price all parts to send the quote.
+                    </span>
+                  ) : !isOrderPriced ? (
+                    <span className="text-destructive font-medium flex items-center gap-1">
+                      <AlertTriangle className="h-3.5 w-3.5" /> Order subtotal is ₹0. Please enter valid prices before approving.
                     </span>
                   ) : (
                     <span className="text-emerald-700 dark:text-emerald-400 font-medium flex items-center gap-1">
@@ -1014,14 +1030,14 @@ export default function InternalOrderDetail() {
                   )}
                 </div>
                 <div className="flex items-center gap-2.5">
-                  {unpricedItems.length === 0 && (
+                  {isOrderPriced && (
                     <>
                       <button
                         type="button"
                         onClick={handleDirectApproveQuote}
-                        disabled={approvingQuote}
-                        className="btn-secondary text-xs flex items-center gap-1.5"
-                        title="If the customer already agreed to this price verbally or via email"
+                        disabled={approvingQuote || !isOrderPriced}
+                        className="btn-secondary text-xs flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                        title={!isOrderPriced ? "Cannot approve an order with ₹0 subtotal or unpriced printable parts" : "If the customer already agreed to this price verbally or via email"}
                       >
                         {approvingQuote ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle className="h-3.5 w-3.5 text-emerald-600" />}
                         Mark Approved (Customer Agreed)
@@ -1029,8 +1045,9 @@ export default function InternalOrderDetail() {
                       <button
                         type="button"
                         onClick={handleSendQuoteToCustomer}
-                        disabled={sendingQuote}
-                        className="btn-primary flex items-center gap-2 shadow-sm"
+                        disabled={sendingQuote || !isOrderPriced}
+                        className="btn-primary flex items-center gap-2 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                        title={!isOrderPriced ? "Cannot send a quote with ₹0 subtotal or unpriced printable parts" : undefined}
                       >
                         {sendingQuote ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                         Send Quote to Customer
