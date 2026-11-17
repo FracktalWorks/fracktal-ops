@@ -56,6 +56,7 @@ interface InternalQuoteActions {
   setItemAnalysis: (itemId: string, slicerOutput: SlicerOutput, pricing: InternalPricing, options?: { provisional?: boolean }) => void;
   updateItemPricing: (itemId: string, pricing: InternalPricing, pricedConfigKey?: string) => void;
   overrideItemPrice: (itemId: string, price: number) => void;
+  setCannotPrint: (itemId: string, cannotPrint: boolean, reason?: string) => void;
 
   // Custom line items
   addCustomLineItem: (item: Omit<CustomLineItem, 'id'>) => void;
@@ -389,7 +390,7 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
       if (!currentInternalQuote) return;
 
       const item = currentInternalQuote.items.find((i) => i.id === itemId);
-      if (!item) return;
+      if (!item || item.cannotPrint) return;
 
       const slicerOutput = item.slicerOutput || generateMockSlicerOutput(item.file, item.config);
 
@@ -521,6 +522,41 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
       get().recalculateTotals();
     },
 
+    setCannotPrint: (itemId, cannotPrint, reason) => {
+      const { currentInternalQuote } = get();
+      if (!currentInternalQuote) return;
+
+      const updatedQuote = {
+        ...currentInternalQuote,
+        items: currentInternalQuote.items.map((item) =>
+          item.id === itemId
+            ? {
+                ...item,
+                cannotPrint,
+                cannotPrintReason: cannotPrint ? (reason || 'Cannot be printed') : undefined,
+                pricingError: undefined,
+                pricing: cannotPrint
+                  ? {
+                      ...item.pricing,
+                      calculatedPrice: 0,
+                      finalPrice: 0,
+                      breakdown: { material_cost: 0, machineTime_price: 0, support_cost: 0, post_processing_cost: 0 },
+                      margin_price: 0,
+                      marginPercent: 0,
+                      overridePrice: 0,
+                    }
+                  : item.pricing,
+              }
+            : item
+        ),
+        updatedAt: new Date(),
+      };
+
+      set({ currentInternalQuote: updatedQuote });
+
+      get().recalculateTotals();
+    },
+
     // Custom line items
     addCustomLineItem: (item) => {
       const { currentInternalQuote } = get();
@@ -600,12 +636,14 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
       // Per-unit margin x quantity, minus the discount; % is a markup on
       // cost like each part's own -- see lib/quoteTotals.ts (#374).
       const totals = computeQuoteTotals(
-        currentInternalQuote.items.map((item) => ({
-          quantity: item.config.quantity || 1,
-          finalPrice: item.pricing.finalPrice,
-          marginPerUnit: item.pricing.margin_price,
-          pricedByHand: item.pricing.overridePrice != null,
-        })),
+        currentInternalQuote.items
+          .filter((item) => !item.cannotPrint)
+          .map((item) => ({
+            quantity: item.config.quantity || 1,
+            finalPrice: item.pricing.finalPrice,
+            marginPerUnit: item.pricing.margin_price,
+            pricedByHand: item.pricing.overridePrice != null,
+          })),
         customTotal,
         currentInternalQuote.discountPercent,
       );

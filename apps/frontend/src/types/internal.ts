@@ -102,6 +102,8 @@ export interface InternalQuoteItem {
   isDuplicate?: boolean;
   duplicateOf?: string;
   addedAt: Date;
+  cannotPrint?: boolean;
+  cannotPrintReason?: string;
 }
 
 // Custom line item (design fee, rush fee, etc.)

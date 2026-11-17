@@ -179,6 +179,23 @@ export default function InternalQuoteBuilder() {
             order.items.forEach((item: any) => {
               const materials = queryClient.getQueryData<MaterialOption[]>(QUERY_KEYS.materials) ?? [];
               const precisionOptions = queryClient.getQueryData<PrecisionOption[]>(QUERY_KEYS.precisionOptions) ?? [];
+
+              // If marked unprintable on order review, keep it unprintable and zeroed out
+              const reason = (item.reviewReason || '').toLowerCase();
+              const isUnprintable =
+                reason.includes('cannot be printed') ||
+                reason.includes('unprintable') ||
+                (item.unitPrice === 0 && Boolean(item.reviewReason));
+
+              if (isUnprintable) {
+                const displayReason =
+                  item.operatorNotes ||
+                  item.reviewReason?.replace(/^Cannot be printed:\s*/i, '') ||
+                  'Cannot be printed';
+                useInternalQuoteStore.getState().setCannotPrint(item.id, true, displayReason);
+                return;
+              }
+
               // GET /api/customers/orders/{id} includes items.quoteLine —
               // the QuoteLineItem the customer's own /pricing/calculate
               // call persisted, carrying the real slicerJson (exact same
@@ -531,7 +548,23 @@ export default function InternalQuoteBuilder() {
           company: currentInternalQuote.customer.company || undefined,
         }
       : undefined;
-    const payload = currentInternalQuote.items.map(i => ({
+    const cannotPrintExclusions: ExcludedPart[] = currentInternalQuote.items
+      .filter((i) => i.cannotPrint)
+      .map((i) => ({
+        fileName: i.file.name,
+        folderPath: i.file.url || '',
+        reason: i.cannotPrintReason || 'Cannot be printed',
+      }));
+    const allExcludedParts = [
+      ...excludedParts,
+      ...cannotPrintExclusions.filter(
+        (cp) => !excludedParts.some((ep) => ep.fileName === cp.fileName || (cp.folderPath && ep.folderPath === cp.folderPath))
+      ),
+    ];
+
+    const printableItems = currentInternalQuote.items.filter((i) => !i.cannotPrint);
+
+    const payload = printableItems.map(i => ({
       customerId: customerId,
       customerContact: customerId ? undefined : offlineContact,
       orderId: orderId || undefined,
@@ -548,7 +581,7 @@ export default function InternalQuoteBuilder() {
       internalNotes: i.config.internalNotes,
       
       calculatedPrice: i.pricing.calculatedPrice || i.pricing.finalPrice,
-      taxAmount: currentInternalQuote.tax > 0 ? (currentInternalQuote.tax / currentInternalQuote.items.length) : 0,
+      taxAmount: currentInternalQuote.tax > 0 ? (currentInternalQuote.tax / printableItems.length) : 0,
       // Was a hardcoded flat 150.0 on every single line item regardless of
       // part count -- unlike taxAmount right above, which correctly spreads
       // the total across items.length, this repeated the same flat number
@@ -593,7 +626,7 @@ export default function InternalQuoteBuilder() {
         ...(i.file?.name ? { fileName: i.file.name } : {}),
         // A price staff typed, not one from a slice; the server records who.
         priceSource: i.pricing.overridePrice ? 'manual' : 'slice',
-        ...(excludedParts.length > 0 ? { excludedParts } : {}),
+        ...(allExcludedParts.length > 0 ? { excludedParts: allExcludedParts } : {}),
       },
     }));
 
@@ -707,15 +740,17 @@ export default function InternalQuoteBuilder() {
   const [isSending, setIsSending] = useState(false);
   const [isSavingDraft, setIsSavingDraft] = useState(false);
   const isBusy = isCalculating || isSending || isSavingDraft;
-  // A quote is sent only when every part has a price above ₹0, automatic
+  // A quote is sent only when every printable part has a price above ₹0, automatic
   // or entered by staff: a part that couldn't be sliced used to block Send
-  // forever, or go out at ₹0.
-  const everyPartPriced = (currentInternalQuote?.items.length ?? 0) > 0
-    && (currentInternalQuote?.items.every((i) => (i.pricing.calculatedPrice || 0) > 0) ?? false);
+  // forever, or go out at ₹0. Unprintable parts are excluded from this check.
+  const printableQuoteItems = (currentInternalQuote?.items ?? []).filter((i) => !i.cannotPrint);
+  const everyPartPriced = printableQuoteItems.length > 0
+    && printableQuoteItems.every((i) => (i.pricing.calculatedPrice || 0) > 0);
   // Parts whose settings changed since their price was made: their price is
   // out of date until Calculate, and a quote never goes out with one.
   const stalePriceParts = (currentInternalQuote?.items ?? []).filter((item) =>
-    item.slicerOutput && !item.slicerOutput.estimate
+    !item.cannotPrint
+    && item.slicerOutput && !item.slicerOutput.estimate
     && item.pricing.overridePrice == null
     && item.pricedConfigKey !== pricingConfigKey(item.config));
 
@@ -801,11 +836,11 @@ export default function InternalQuoteBuilder() {
     }
   };
 
-  // Parts priced by hand have no cost split: the breakdown and the margin are
-  // the automatically priced parts', and the hand prices are their own line.
-  // Summed together, the breakdown read "across 4 parts" while covering 3.
-  const autoPricedItems = (currentInternalQuote?.items ?? []).filter((i) => i.pricing.overridePrice == null);
-  const handPricedItems = (currentInternalQuote?.items ?? []).filter((i) => i.pricing.overridePrice != null);
+  // Parts marked unprintable or priced by hand have no automated cost split:
+  // the breakdown and the margin are the automatically priced printable parts',
+  // and unprintable parts contribute ₹0 to all calculations.
+  const autoPricedItems = (currentInternalQuote?.items ?? []).filter((i) => !i.cannotPrint && i.pricing.overridePrice == null);
+  const handPricedItems = (currentInternalQuote?.items ?? []).filter((i) => !i.cannotPrint && i.pricing.overridePrice != null);
   const aggregateBreakdown = autoPricedItems.reduce((acc, item) => {
     const qty = item.config.quantity || 1;
     return {
@@ -1019,6 +1054,9 @@ export default function InternalQuoteBuilder() {
                     }}
                     onAnalyze={() => handleAnalyzeItem(item.id, item.file.url || '', item.file.name)}
                     onOverridePrice={(unitPrice) => overrideItemPrice(item.id, unitPrice)}
+                    onToggleCannotPrint={(cannotPrint) =>
+                      useInternalQuoteStore.getState().setCannotPrint(item.id, cannotPrint)
+                    }
                   />
                 ))}
               </div>
@@ -1227,7 +1265,7 @@ export default function InternalQuoteBuilder() {
                 <p>Some parts don't have a price yet.</p>
                 <p className="text-xs opacity-80 mt-1">Price every part to see the full summary.</p>
               </div>
-            ) : currentInternalQuote.items.length === 0 ? (
+            ) : printableQuoteItems.length === 0 ? (
               <div className="p-4 text-center text-muted-foreground bg-muted/50 rounded-lg text-sm flex flex-col items-center">
                 <IndianRupee className="h-6 w-6 mb-2 opacity-50" />
                 <p>Ready to quote.</p>
@@ -1284,10 +1322,11 @@ export default function InternalQuoteBuilder() {
                 <div className="space-y-2 text-sm">
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">
-                      Parts ({currentInternalQuote.items.length})
+                      Parts ({currentInternalQuote.items.filter((i) => !i.cannotPrint).length})
                     </span>
                     <span className="font-mono">
                       ₹{currentInternalQuote.items
+                        .filter((i) => !i.cannotPrint)
                         .reduce((sum, item) => sum + item.pricing.finalPrice, 0)
                         .toLocaleString()}
                     </span>

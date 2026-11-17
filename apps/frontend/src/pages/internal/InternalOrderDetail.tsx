@@ -792,7 +792,13 @@ export default function InternalOrderDetail() {
                   const rotationDeg = itemRotationDeg(item);
 
                   return (
-                    <div key={item.id} className="flex items-start gap-4 p-4">
+                    <div
+                      key={item.id}
+                      className={cn(
+                        "flex items-start gap-4 p-4 transition-all rounded-xl",
+                        isUnprintable && "opacity-60 bg-muted/20 border border-destructive/20 grayscale-[25%]"
+                      )}
+                    >
                       <div
                         onClick={() => modelUrl && setViewingModel({ url: modelUrl, name: fileName, rotationDeg })}
                         title={modelUrl ? 'Click to view 3D model' : undefined}
@@ -917,7 +923,7 @@ export default function InternalOrderDetail() {
                       <div className="text-right shrink-0 flex flex-col items-end justify-between min-h-[4.5rem]">
                         <div>
                           {isUnprintable ? (
-                            <p className="text-xs font-semibold text-destructive">Cannot Print</p>
+                            <p className="text-xs font-semibold text-destructive">Cannot Print · ₹0.00</p>
                           ) : needsQuote ? (
                             <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">Needs a quote</p>
                           ) : (

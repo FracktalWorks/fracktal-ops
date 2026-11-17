@@ -56,4 +56,49 @@ describe('quote builder part card: staff price a part by hand', () => {
     expect(screen.getByText('118.3 cm³')).toBeInTheDocument();
     expect(screen.getByText('53.8 g')).toBeInTheDocument();
   });
+
+  it('greys out card, disables pricing, and shows banner when marked cannotPrint', () => {
+    const onToggleCannotPrint = vi.fn();
+    const onOverridePrice = vi.fn();
+    const unprintableItem = {
+      ...item,
+      cannotPrint: true,
+      cannotPrintReason: 'Wall thickness is below minimum 0.8mm',
+      pricing: { calculatedPrice: 0, finalPrice: 0, breakdown: { material_cost: 0, machineTime_price: 0, support_cost: 0, post_processing_cost: 0 }, margin_price: 0, marginPercent: 0 },
+    };
+
+    render(
+      <InternalJobCard
+        item={unprintableItem}
+        machines={[]}
+        processes={[]}
+        onRemove={vi.fn()}
+        onUpdateConfig={vi.fn()}
+        onOverridePrice={onOverridePrice}
+        onToggleCannotPrint={onToggleCannotPrint}
+      />
+    );
+
+    // Banner is visible with reason and excluded indicator
+    const banner = screen.getByTestId('cannot-print-banner-p1');
+    expect(banner).toBeInTheDocument();
+    expect(banner).toHaveTextContent(/cannot be printed: wall thickness is below minimum 0.8mm/i);
+    expect(banner).toHaveTextContent('₹0.00 (Excluded)');
+
+    // Price section shows Cannot Print · ₹0.00 (Excluded) badge
+    const priceBadge = screen.getByTestId('cannot-print-price-p1');
+    expect(priceBadge).toBeInTheDocument();
+    expect(priceBadge).toHaveTextContent('Cannot Print · ₹0.00 (Excluded)');
+
+    // Unit price input is disabled and has 0.00 value
+    const input = screen.getByLabelText('Unit price for croc.stl') as HTMLInputElement;
+    expect(input.disabled).toBe(true);
+    expect(input.value).toBe('0.00');
+
+    // Toggle button allows switching back
+    const toggleBtn = screen.getByTestId('cannot-print-toggle-p1');
+    expect(toggleBtn).toHaveTextContent('Cannot Print ✓');
+    fireEvent.click(toggleBtn);
+    expect(onToggleCannotPrint).toHaveBeenCalledWith(false);
+  });
 });
