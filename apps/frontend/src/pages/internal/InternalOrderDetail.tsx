@@ -215,6 +215,14 @@ export default function InternalOrderDetail() {
       setIsShipOpen(true);
       return;
     }
+    if (newStatus === 'cancelled') {
+      const confirmMsg = unprintableItems.length > 0
+        ? `Cancel order ${order?.orderNumber}? The customer will receive an email explaining why the part(s) could not be manufactured, along with the engineer review notes and CAD fix recommendations.`
+        : `Are you sure you want to cancel order ${order?.orderNumber}? This action cannot be undone.`;
+      if (!window.confirm(confirmMsg)) {
+        return;
+      }
+    }
     try {
       setUpdating(true);
       const res = await fetch(`${BACKEND}/api/customers/orders/${id}/status`, {
@@ -1011,17 +1019,9 @@ export default function InternalOrderDetail() {
             ) : order.items.length > 0 && (order.status === 'placed' || order.status === 'model_confirmed' || order.status === 'confirmed') && (
               <div className="p-4 bg-muted/30 border-t border-border flex flex-wrap items-center justify-between gap-3">
                 <div className="text-xs text-muted-foreground">
-                  {!hasPrintableParts ? (
-                    <span className="text-destructive font-medium flex items-center gap-1">
-                      <AlertTriangle className="h-3.5 w-3.5" /> All parts are marked Cannot Print. Cancel the order instead of approving or sending a quote.
-                    </span>
-                  ) : unpricedItems.length > 0 ? (
+                  {unpricedItems.length > 0 ? (
                     <span className="text-amber-700 dark:text-amber-400 font-medium">
                       {unpricedItems.length} unpriced part(s) remaining. Price all parts to send the quote.
-                    </span>
-                  ) : !isOrderPriced ? (
-                    <span className="text-destructive font-medium flex items-center gap-1">
-                      <AlertTriangle className="h-3.5 w-3.5" /> Order subtotal is ₹0. Please enter valid prices before approving.
                     </span>
                   ) : (
                     <span className="text-emerald-700 dark:text-emerald-400 font-medium flex items-center gap-1">
@@ -1030,7 +1030,7 @@ export default function InternalOrderDetail() {
                   )}
                 </div>
                 <div className="flex items-center gap-2.5">
-                  {isOrderPriced && (
+                  {unpricedItems.length === 0 && (
                     <>
                       <button
                         type="button"
@@ -1045,9 +1045,8 @@ export default function InternalOrderDetail() {
                       <button
                         type="button"
                         onClick={handleSendQuoteToCustomer}
-                        disabled={sendingQuote || !isOrderPriced}
-                        className="btn-primary flex items-center gap-2 shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
-                        title={!isOrderPriced ? "Cannot send a quote with ₹0 subtotal or unpriced printable parts" : undefined}
+                        disabled={sendingQuote}
+                        className="btn-primary flex items-center gap-2 shadow-sm disabled:opacity-50"
                       >
                         {sendingQuote ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
                         Send Quote to Customer

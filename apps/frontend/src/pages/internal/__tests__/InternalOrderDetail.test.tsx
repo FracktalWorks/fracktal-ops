@@ -247,6 +247,20 @@ describe('InternalOrderDetail — Issue #338', () => {
     });
   });
 
+  it('prompts confirmation when selecting cancelled from the status dropdown', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    renderPage();
+
+    const select = screen.getByRole('combobox');
+    fireEvent.change(select, { target: { value: 'cancelled' } });
+
+    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining('cancel order ORD-2026-001'));
+    expect(window.fetch).not.toHaveBeenCalledWith(
+      expect.stringContaining('/status'),
+      expect.objectContaining({ method: 'PATCH' }),
+    );
+  });
+
   it('allows internal team to price an unpriced item after review', async () => {
     const unpricedOrder = {
       ...mockOrder,

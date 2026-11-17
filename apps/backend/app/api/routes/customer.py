@@ -2063,6 +2063,7 @@ class OrderStatusUpdate(BaseModel):
     # can't be marked shipped without one (#320), and the staff page had no
     # other way to enter it.
     trackingNumber: Optional[str] = Field(default=None, max_length=100)
+    note: Optional[str] = Field(default=None, max_length=2000)
 
 
 @router.patch("/orders/{order_id}/status", dependencies=[Depends(require_role(["admin", "internal"]))])
@@ -2114,6 +2115,8 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
         update_data = {"status": typing.cast(typing.Any, body.status)}
         if body.trackingNumber and body.trackingNumber.strip():
             update_data["trackingNumber"] = body.trackingNumber.strip()
+        if body.note and body.note.strip():
+            update_data["notes"] = body.note.strip()
         if body.status == "delivered" and getattr(existing, "deliveredAt", None) is None:
             from datetime import datetime, timezone
             update_data["deliveredAt"] = datetime.now(timezone.utc)
@@ -2139,7 +2142,7 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
         order = await db.order.update(
             where={"id": order_id},
             data=update_data,
-            include={"customer": True},
+            include={"customer": True, "items": True},
         )
         # db.order.update() is typed Optional[Order]; guard here so every
         # subsequent use of order.orderNumber / order.id / order.customer
@@ -2161,16 +2164,72 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
                 
                 frontend_url = _os.environ.get("FRONTEND_URL", "http://localhost:5173")
                 display_status = body.status.replace("_", " ").title()
-                
-                await send_email_async(
-                    to=identity["email"],
-                    subject=f"Order Update — {order.orderNumber} is now {display_status}",
-                    body=(
+
+                if body.status == "cancelled":
+                    # Collect unprintable items and engineer review notes
+                    unprintable_notes = []
+                    for it in (getattr(order, "items", None) or []):
+                        reason = getattr(it, "reviewReason", None) or ""
+                        operator_notes = getattr(it, "operatorNotes", None) or ""
+                        is_unprintable = "cannot be printed" in reason.lower() or "unprintable" in reason.lower() or bool(operator_notes)
+                        if is_unprintable or reason:
+                            note_text = operator_notes.strip() or reason.strip()
+                            if note_text.lower().startswith("cannot be printed:"):
+                                note_text = note_text[len("cannot be printed:"):].strip()
+                            file_name = getattr(it, "fileName", None) or "Part"
+                            unprintable_notes.append((file_name, note_text or "Did not meet manufacturing specifications."))
+
+                    order_note = getattr(order, "notes", None) or (body.note.strip() if body.note else None)
+
+                    if unprintable_notes:
+                        notes_formatted = "\n\n".join(
+                            f"• {fname}:\n  Engineer Feedback: {note}"
+                            for fname, note in unprintable_notes
+                        )
+                        email_subject = f"Order Cancelled — {order.orderNumber} (Manufacturing Feasibility Review)"
+                        email_body = (
+                            f"Hi {identity['name'] or 'there'},\n\n"
+                            f"Thank you for your order ({order.orderNumber}) with Fracktal Works.\n\n"
+                            f"During our engineering review, our technical team determined that one or more parts "
+                            f"in your order cannot be manufactured reliably as currently designed:\n\n"
+                            f"{notes_formatted}\n\n"
+                            f"How to fix your CAD model:\n"
+                            f"• Wall Thickness: Ensure all walls meet the minimum recommended thickness of 0.8 mm for FDM 3D printing.\n"
+                            f"• Watertight Geometry: Verify that your 3D mesh is fully manifold (watertight) with no holes, inverted normals, or self-intersecting faces.\n"
+                            f"• Fragile Features: Thicken or support thin pins, tall delicate posts, or steep unsupported overhangs before exporting.\n\n"
+                            f"Because these parts cannot be produced to our quality standards, your order has been cancelled and you will not be charged.\n\n"
+                            f"Next Steps & Fixes:\n"
+                            f"You can view your full order and engineer review notes here:\n"
+                            f"{frontend_url}/order/{order.id}\n\n"
+                            f"We encourage you to update your CAD design and upload the revised 3D file on our website at any time. "
+                            f"If you'd like advice on modifying your design or have questions about the feedback, simply reply to this email "
+                            f"or contact us at support@fracktal.in — our engineering team is here to help.\n\n"
+                            f"Best regards,\n"
+                            f"The Fracktal Works Team"
+                        )
+                    else:
+                        general_note = f"\n\nReason: {order_note}" if order_note else ""
+                        email_subject = f"Order Cancelled — {order.orderNumber}"
+                        email_body = (
+                            f"Hi {identity['name'] or 'there'},\n\n"
+                            f"The status of your order {order.orderNumber} has been updated to: Cancelled.{general_note}\n\n"
+                            f"You can view your order details here: {frontend_url}/order/{order.id}\n\n"
+                            f"If this cancellation was unexpected or if you need assistance, please reply directly to this email or contact support@fracktal.in.\n\n"
+                            f"— Fracktal Works"
+                        )
+                else:
+                    email_subject = f"Order Update — {order.orderNumber} is now {display_status}"
+                    email_body = (
                         f"Hi {identity['name'] or 'there'},\n\n"
                         f"The status of your order {order.orderNumber} has been updated to: {display_status}.\n\n"
                         f"Track your order here: {frontend_url}/order/{order.id}\n\n"
                         "— Fracktal Works"
-                    ),
+                    )
+
+                await send_email_async(
+                    to=identity["email"],
+                    subject=email_subject,
+                    body=email_body,
                     from_address=_from_addr,
                     from_name=_from_name,
                     reply_to=_reply_to,

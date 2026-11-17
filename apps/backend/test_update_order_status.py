@@ -8,12 +8,21 @@ class DummyCustomer:
         self.email = email
         self.name = name
 
+class DummyItem:
+    def __init__(self, id, fileName, reviewReason=None, operatorNotes=None):
+        self.id = id
+        self.fileName = fileName
+        self.reviewReason = reviewReason
+        self.operatorNotes = operatorNotes
+
 class DummyOrder:
-    def __init__(self, id, status, orderNumber, customer=None):
+    def __init__(self, id, status, orderNumber, customer=None, items=None, notes=None):
         self.id = id
         self.status = status
         self.orderNumber = orderNumber
         self.customer = customer
+        self.items = items or []
+        self.notes = notes
 
 class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
     @patch("app.api.routes.customer.db.order")
@@ -51,6 +60,88 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res["message"], "Order status is already 'placed'")
         mock_send_email.assert_not_called()
         mock_db_order.update.assert_not_called()
+
+    @patch("app.api.routes.customer.db.order")
+    @patch("app.services.email.send_email_async")
+    @patch("app.services.email_identity.support_identity")
+    async def test_update_order_status_cancelled_with_unprintable_notes_sends_detailed_email(self, mock_support_identity, mock_send_email, mock_db_order):
+        mock_support_identity.return_value = ("support@example.com", "Support", "support@example.com")
+        customer = DummyCustomer(email="customer@example.com", name="Jane Doe")
+        unprintable_item = DummyItem(
+            id="item-1",
+            fileName="Casing.stl",
+            reviewReason="Cannot be printed: Wall thickness is only 0.4mm (minimum 0.8mm required)",
+            operatorNotes="Wall thickness is only 0.4mm (minimum 0.8mm required)",
+        )
+        existing_order = DummyOrder(
+            id="ord_cancelled_1",
+            status="placed",
+            orderNumber="FW-2026-001",
+            customer=customer,
+            items=[unprintable_item],
+        )
+        updated_order = DummyOrder(
+            id="ord_cancelled_1",
+            status="cancelled",
+            orderNumber="FW-2026-001",
+            customer=customer,
+            items=[unprintable_item],
+        )
+        mock_db_order.find_unique = AsyncMock(return_value=existing_order)
+        mock_db_order.update = AsyncMock(return_value=updated_order)
+
+        body = OrderStatusUpdate(status="cancelled")
+        res = await update_order_status(order_id="ord_cancelled_1", body=body)
+
+        self.assertEqual(res["message"], "Order status updated to 'cancelled'")
+        mock_send_email.assert_called_once()
+        call_kwargs = mock_send_email.call_args[1]
+        self.assertEqual(call_kwargs["to"], "customer@example.com")
+        self.assertIn("Order Cancelled", call_kwargs["subject"])
+        self.assertIn("FW-2026-001", call_kwargs["subject"])
+        self.assertIn("Casing.stl", call_kwargs["body"])
+        self.assertIn("Wall thickness is only 0.4mm (minimum 0.8mm required)", call_kwargs["body"])
+        self.assertIn("Wall Thickness", call_kwargs["body"])
+        self.assertIn("Watertight Geometry", call_kwargs["body"])
+        self.assertIn("/order/ord_cancelled_1", call_kwargs["body"])
+        self.assertIn("support@fracktal.in", call_kwargs["body"])
+
+    @patch("app.api.routes.customer.db.order")
+    @patch("app.services.email.send_email_async")
+    @patch("app.services.email_identity.support_identity")
+    async def test_update_order_status_cancelled_without_unprintable_notes(self, mock_support_identity, mock_send_email, mock_db_order):
+        mock_support_identity.return_value = ("support@example.com", "Support", "support@example.com")
+        customer = DummyCustomer(email="customer@example.com", name="John Smith")
+        existing_order = DummyOrder(
+            id="ord_cancelled_2",
+            status="placed",
+            orderNumber="FW-2026-002",
+            customer=customer,
+            items=[],
+            notes="Customer called to cancel.",
+        )
+        updated_order = DummyOrder(
+            id="ord_cancelled_2",
+            status="cancelled",
+            orderNumber="FW-2026-002",
+            customer=customer,
+            items=[],
+            notes="Customer called to cancel.",
+        )
+        mock_db_order.find_unique = AsyncMock(return_value=existing_order)
+        mock_db_order.update = AsyncMock(return_value=updated_order)
+
+        body = OrderStatusUpdate(status="cancelled", note="Customer called to cancel.")
+        res = await update_order_status(order_id="ord_cancelled_2", body=body)
+
+        self.assertEqual(res["message"], "Order status updated to 'cancelled'")
+        mock_send_email.assert_called_once()
+        call_kwargs = mock_send_email.call_args[1]
+        self.assertEqual(call_kwargs["to"], "customer@example.com")
+        self.assertIn("Order Cancelled", call_kwargs["subject"])
+        self.assertIn("FW-2026-002", call_kwargs["subject"])
+        self.assertIn("Customer called to cancel.", call_kwargs["body"])
+        self.assertIn("/order/ord_cancelled_2", call_kwargs["body"])
 
 class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
     """#377: the API enforces the order lifecycle."""

@@ -47,8 +47,9 @@ describe('InternalOrderDetail — Quote Approval & ₹0 Guards', () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getByText(/all parts are marked cannot print/i)).toBeInTheDocument();
-    expect(screen.queryByText(/mark approved \(customer agreed\)/i)).not.toBeInTheDocument();
+    const markApprovedBtn = screen.getByRole('button', { name: /mark approved \(customer agreed\)/i });
+    expect(markApprovedBtn).toBeDisabled();
+    expect(markApprovedBtn).toHaveAttribute('title', expect.stringContaining('Cannot approve an order with ₹0 subtotal'));
   });
 
   it('hides Mark Approved when printable parts are unpriced', () => {
@@ -157,3 +158,4 @@ describe('InternalOrderDetail — Quote Approval & ₹0 Guards', () => {
     expect(approveBtn).toBeDisabled();
   });
 });
+
