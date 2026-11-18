@@ -184,8 +184,7 @@ export default function InternalQuoteBuilder() {
               const reason = (item.reviewReason || '').toLowerCase();
               const isUnprintable =
                 reason.includes('cannot be printed') ||
-                reason.includes('unprintable') ||
-                (item.unitPrice === 0 && Boolean(item.reviewReason));
+                reason.includes('unprintable');
 
               if (isUnprintable) {
                 const displayReason =

@@ -395,6 +395,33 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         update_data = mock_db.order.update.call_args[1]["data"]
         self.assertEqual(update_data["status"], "quote_approved")
 
+    @patch("app.api.routes.customer.db")
+    async def test_approve_order_quote_guards_against_zero_subtotal_and_unpriced(self, mock_db):
+        # 1. Order with only unprintable items raises 400
+        unp_item = DummyItem(id="unp_1", orderId="ord_1", quantity=1, unitPrice=0.0, totalPrice=0.0, reviewReason="Cannot be printed: too thin")
+        order_unp = DummyOrder(id="ord_1", items=[unp_item], subtotal=0.0)
+        mock_db.order.find_unique = AsyncMock(return_value=order_unp)
+        with self.assertRaises(HTTPException) as ctx:
+            await approve_order_quote(order_id="ord_1", current_user={"id": "staff_1", "role": "admin"})
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("no printable parts", ctx.exception.detail)
+
+        # 2. Order with unpriced printable item raises 400
+        unpriced_item = DummyItem(id="p_1", orderId="ord_1", quantity=1, unitPrice=0.0, totalPrice=0.0)
+        order_unpriced = DummyOrder(id="ord_1", items=[unpriced_item], subtotal=0.0)
+        mock_db.order.find_unique = AsyncMock(return_value=order_unpriced)
+        with self.assertRaises(HTTPException) as ctx:
+            await approve_order_quote(order_id="ord_1", current_user={"id": "staff_1", "role": "admin"})
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("unpriced printable part", ctx.exception.detail)
+
+        # 3. Order with valid items but ₹0 subtotal raises 400
+        zero_subtotal_order = DummyOrder(id="ord_1", items=[DummyItem(id="p_1", orderId="ord_1", quantity=1, unitPrice=0.0, totalPrice=0.0)], subtotal=0.0)
+        mock_db.order.find_unique = AsyncMock(return_value=zero_subtotal_order)
+        with self.assertRaises(HTTPException) as ctx:
+            await approve_order_quote(order_id="ord_1", current_user={"id": "staff_1", "role": "admin"})
+        self.assertEqual(ctx.exception.status_code, 400)
+
     @patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
     @patch("app.api.routes.customer.db.order")
     async def test_cannot_edit_price_on_paid_or_in_production_order(self, mock_order):
