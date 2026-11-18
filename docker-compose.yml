@@ -10,18 +10,12 @@ services:
       - "8001:8001"
     environment:
       - SLICER_SERVICE_URL=http://slicer-service:8002
-      - DATABASE_URL=postgresql://fracktal:fracktal_dev@db:5432/fracktal_dev
-      - DIRECT_URL=postgresql://fracktal:fracktal_dev@db:5432/fracktal_dev
-      - DFM_SERVICE_URL=http://host.docker.internal:8006
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     env_file:
       - ./apps/backend/.env
     depends_on:
       - slicer-service
     volumes:
       - ./apps/backend:/app
-      - /app/.venv
     networks:
       - fracktal_net
 

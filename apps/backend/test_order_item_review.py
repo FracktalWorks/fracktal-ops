@@ -372,17 +372,32 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         self.assertIn("still unpriced", ctx.exception.detail)
 
     @patch("app.api.routes.customer.db")
-    async def test_approve_order_quote_updates_status(self, mock_db):
+    @patch("app.api.routes.quotes._sync_order_pricing_from_quotes")
+    async def test_approve_order_quote_updates_status(self, mock_sync_pricing, mock_db):
         order = DummyOrder(id="ord_1", items=[])
         order.orderNumber = "FW-TEST3"
         order.customerId = "cust_1"
         order.customer = None
         order.userId = "user_1"
+        order.status = "placed"
+
+        mock_line = SimpleNamespace(
+            id="ql_1",
+            status="sent",
+            calculatedPrice=100.0,
+            quoteGroupId="g_1",
+        )
 
         mock_db.order.find_unique = AsyncMock(return_value=order)
-        mock_db.quotelineitem.find_many = AsyncMock(return_value=[])
-        mock_db.order.update = AsyncMock()
+        mock_db.quotelineitem.find_many = AsyncMock(return_value=[mock_line])
         mock_db.activitylog.create = AsyncMock()
+
+        tx_mock = MagicMock()
+        tx_mock.__aenter__ = AsyncMock(return_value=tx_mock)
+        tx_mock.__aexit__ = AsyncMock(return_value=None)
+        tx_mock.quotelineitem = MagicMock()
+        tx_mock.quotelineitem.update = AsyncMock()
+        mock_db.tx = MagicMock(return_value=tx_mock)
 
         result = await approve_order_quote(
             order_id="ord_1",
@@ -391,9 +406,26 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(result["success"])
         self.assertEqual(result["status"], "quote_approved")
-        mock_db.order.update.assert_called_once()
-        update_data = mock_db.order.update.call_args[1]["data"]
-        self.assertEqual(update_data["status"], "quote_approved")
+        tx_mock.quotelineitem.update.assert_awaited_once()
+        mock_sync_pricing.assert_awaited_once()
+
+    @patch("app.api.routes.customer.db")
+    async def test_approve_order_quote_rejects_without_staff_quote(self, mock_db):
+        order = DummyOrder(id="ord_1", items=[])
+        order.orderNumber = "FW-TEST3"
+        order.userId = "user_1"
+        order.status = "placed"
+
+        mock_db.order.find_unique = AsyncMock(return_value=order)
+        mock_db.quotelineitem.find_many = AsyncMock(return_value=[])
+
+        with self.assertRaises(HTTPException) as ctx:
+            await approve_order_quote(
+                order_id="ord_1",
+                current_user={"id": "user_1", "email": "customer@example.com", "role": "customer"}
+            )
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("without a staff-created quote", ctx.exception.detail)
 
     @patch("app.api.routes.customer.db")
     async def test_approve_order_quote_guards_against_zero_subtotal_and_unpriced(self, mock_db):

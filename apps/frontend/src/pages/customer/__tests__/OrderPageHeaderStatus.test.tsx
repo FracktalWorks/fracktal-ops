@@ -154,3 +154,4 @@ describe('OrderPage — Dynamic Header Status', () => {
     expect(screen.getByText("Thank you for your order. We'll send you updates via email.")).toBeInTheDocument();
   });
 });
+

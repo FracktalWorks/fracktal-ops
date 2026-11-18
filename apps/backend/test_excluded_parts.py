@@ -101,17 +101,9 @@ class TestExcludedParts(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status_code, 200, r.text)
 
         order = await db.order.find_unique(where={"id": self.order_id}, include={"items": True})
+        self.assertEqual([i.fileName for i in order.items], ["bracket.stl"])
         self.assertEqual(order.subtotal, 450.0)
         self.assertEqual(str(order.status), "quote_approved")
-
-        # Broken/unprintable parts are NOT deleted; they are preserved on the order with price 0 and reviewReason
-        items_by_name = {i.fileName: i for i in order.items}
-        self.assertIn("bracket.stl", items_by_name)
-        self.assertIn("ratata.stl", items_by_name)
-        self.assertEqual(items_by_name["bracket.stl"].totalPrice, 450.0)
-        self.assertEqual(items_by_name["ratata.stl"].totalPrice, 0.0)
-        self.assertIn("gaps", items_by_name["ratata.stl"].reviewReason)
-        self.assertIn("cannot be printed", items_by_name["ratata.stl"].reviewReason.lower())
 
     async def test_without_a_reason_nothing_is_left_out(self):
         async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as client:

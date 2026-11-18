@@ -104,7 +104,114 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Wall Thickness", call_kwargs["body"])
         self.assertIn("Watertight Geometry", call_kwargs["body"])
         self.assertIn("/order/ord_cancelled_1", call_kwargs["body"])
-        self.assertIn("support@fracktal.in", call_kwargs["body"])
+        self.assertIn("support@example.com", call_kwargs["body"])
+        self.assertIn("you will not be charged", call_kwargs["body"])
+
+    @patch("app.api.routes.customer.db.order")
+    @patch("app.services.email.send_email_async")
+    @patch("app.services.email_identity.support_identity")
+    async def test_update_order_status_cancelled_paid_order_mentions_refund(self, mock_support_identity, mock_send_email, mock_db_order):
+        mock_support_identity.return_value = ("support@example.com", "Support", "support@example.com")
+        customer = DummyCustomer(email="customer@example.com", name="Jane Doe")
+        unprintable_item = DummyItem(
+            id="item-1",
+            fileName="Casing.stl",
+            reviewReason="Cannot be printed: Wall thickness is only 0.4mm",
+        )
+        existing_order = DummyOrder(
+            id="ord_cancelled_paid",
+            status="paid",
+            orderNumber="FW-2026-PAID",
+            customer=customer,
+            items=[unprintable_item],
+        )
+        updated_order = DummyOrder(
+            id="ord_cancelled_paid",
+            status="cancelled",
+            orderNumber="FW-2026-PAID",
+            customer=customer,
+            items=[unprintable_item],
+        )
+        mock_db_order.find_unique = AsyncMock(return_value=existing_order)
+        mock_db_order.update = AsyncMock(return_value=updated_order)
+
+        body = OrderStatusUpdate(status="cancelled")
+        res = await update_order_status(order_id="ord_cancelled_paid", body=body)
+
+        self.assertEqual(res["message"], "Order status updated to 'cancelled'")
+        mock_send_email.assert_called_once()
+        call_kwargs = mock_send_email.call_args[1]
+        self.assertIn("full refund will be processed", call_kwargs["body"])
+        self.assertNotIn("you will not be charged", call_kwargs["body"])
+
+    @patch("app.api.routes.customer.db.order")
+    @patch("app.services.email.send_email_async")
+    @patch("app.services.email_identity.support_identity")
+    async def test_cancelled_generic_manual_review_sends_standard_cancellation(self, mock_support_identity, mock_send_email, mock_db_order):
+        mock_support_identity.return_value = ("support@example.com", "Support", "support@example.com")
+        customer = DummyCustomer(email="customer@example.com", name="Jane Doe")
+        generic_review_item = DummyItem(
+            id="item-2",
+            fileName="Bracket.stl",
+            reviewReason="Needs a manual review",
+        )
+        existing_order = DummyOrder(
+            id="ord_cancelled_generic",
+            status="placed",
+            orderNumber="FW-2026-GEN",
+            customer=customer,
+            items=[generic_review_item],
+        )
+        updated_order = DummyOrder(
+            id="ord_cancelled_generic",
+            status="cancelled",
+            orderNumber="FW-2026-GEN",
+            customer=customer,
+            items=[generic_review_item],
+        )
+        mock_db_order.find_unique = AsyncMock(return_value=existing_order)
+        mock_db_order.update = AsyncMock(return_value=updated_order)
+
+        body = OrderStatusUpdate(status="cancelled", note="Generic manual review cancelled")
+        res = await update_order_status(order_id="ord_cancelled_generic", body=body)
+
+        self.assertEqual(res["message"], "Order status updated to 'cancelled'")
+        mock_send_email.assert_called_once()
+        call_kwargs = mock_send_email.call_args[1]
+        # Must send generic cancellation email, not manufacturing feasibility email
+        self.assertEqual(call_kwargs["subject"], "Order Cancelled — FW-2026-GEN")
+        self.assertNotIn("Manufacturing Feasibility Review", call_kwargs["subject"])
+        self.assertNotIn("How to fix your CAD model", call_kwargs["body"])
+
+    @patch("app.api.routes.customer.db.order")
+    @patch("app.services.email.send_email_async")
+    @patch("app.services.email_identity.support_identity")
+    async def test_update_order_status_preserves_customer_checkout_notes(self, mock_support_identity, mock_send_email, mock_db_order):
+        mock_support_identity.return_value = ("support@example.com", "Support", "support@example.com")
+        customer = DummyCustomer(email="customer@example.com", name="Customer")
+        existing_order = DummyOrder(
+            id="ord_notes",
+            status="placed",
+            orderNumber="FW-2026-NOTES",
+            customer=customer,
+            notes="Please leave package at the front porch door.",
+        )
+        updated_order = DummyOrder(
+            id="ord_notes",
+            status="confirmed",
+            orderNumber="FW-2026-NOTES",
+            customer=customer,
+            notes="Please leave package at the front porch door.",
+        )
+        mock_db_order.find_unique = AsyncMock(return_value=existing_order)
+        mock_db_order.update = AsyncMock(return_value=updated_order)
+
+        body = OrderStatusUpdate(status="confirmed", note="Staff internal transition note")
+        await update_order_status(order_id="ord_notes", body=body)
+
+        # Verify update call data does NOT write note into Order.notes
+        update_data = mock_db_order.update.call_args[1]["data"]
+        self.assertNotIn("notes", update_data)
 
     @patch("app.api.routes.customer.db.order")
     @patch("app.services.email.send_email_async")
@@ -149,9 +256,9 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
     def test_allowed_next_statuses(self):
         from app.services.workflow_service import allowed_next_order_statuses as nxt
         # Never "paid": that is the webhook or a recorded payment (2026-10-23).
-        self.assertEqual(nxt("placed"), ["confirmed", "in_production", "pending_payment", "cancelled"])
+        self.assertEqual(nxt("placed"), ["confirmed", "quote_approved", "in_production", "pending_payment", "cancelled"])
         # Review before payment: no factory before payment.
-        self.assertEqual(nxt("placed", True), ["pending_payment", "cancelled"])
+        self.assertEqual(nxt("placed", True), ["quote_approved", "pending_payment", "cancelled"])
         self.assertEqual(nxt("quote_approved", True), ["pending_payment", "cancelled"])
         self.assertIn("in_production", nxt("paid", True))
         self.assertEqual(nxt("delivered"), [])
@@ -177,7 +284,7 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException) as e:
             await update_order_status(order_id="ord_2", body=OrderStatusUpdate(status="in_production"))
         self.assertEqual(e.exception.status_code, 409)
-        self.assertIn("Allowed next: pending_payment, cancelled", e.exception.detail)
+        self.assertIn("Allowed next: quote_approved, pending_payment, cancelled", e.exception.detail)
         mock_db_order.update.assert_not_called()
 
 
