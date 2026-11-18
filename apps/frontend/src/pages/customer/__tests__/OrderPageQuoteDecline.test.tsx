@@ -145,7 +145,7 @@ describe('OrderPage — Quote Decline / Reject Flow', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText('Quote Declined')).toBeInTheDocument();
+    expect((await screen.findAllByText('Quote Declined')).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/Price too high/)).toBeInTheDocument();
     expect(screen.getByText(/Too expensive for our budget/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /accept quote & pay/i })).not.toBeInTheDocument();

@@ -285,18 +285,76 @@ export default function OrderPage() {
     );
   }
 
+  const getOrderHeaderInfo = () => {
+    if (order.status === 'cancelled') {
+      return {
+        icon: XCircle,
+        iconColor: 'text-destructive',
+        iconBg: 'bg-destructive/10',
+        title: 'Order Cancelled',
+        subtitle: 'This order has been cancelled and will not proceed to manufacturing.',
+      };
+    }
+    if (order.status === 'refunded') {
+      return {
+        icon: XCircle,
+        iconColor: 'text-muted-foreground',
+        iconBg: 'bg-muted',
+        title: 'Order Refunded',
+        subtitle: 'This order has been cancelled and any payments have been refunded.',
+      };
+    }
+    if (order.reviewStage === 'quote_rejected') {
+      return {
+        icon: XCircle,
+        iconColor: 'text-destructive',
+        iconBg: 'bg-destructive/10',
+        title: 'Quote Declined',
+        subtitle: 'You declined this quote. Our engineering team has been notified.',
+      };
+    }
+    if (order.reviewStage === 'quote_sent' && order.status !== 'quote_approved' && order.status !== 'paid') {
+      return {
+        icon: FileText,
+        iconColor: 'text-primary',
+        iconBg: 'bg-primary/10',
+        title: 'Custom Quote Ready',
+        subtitle: 'Our engineering team has reviewed your 3D models and prepared a custom quote.',
+      };
+    }
+    if (order.reviewStage === 'needs_quote' && order.status === 'placed') {
+      return {
+        icon: Clock,
+        iconColor: 'text-amber-600 dark:text-amber-400',
+        iconBg: 'bg-amber-500/10',
+        title: 'Order Under Review',
+        subtitle: 'Our engineering team is currently reviewing your 3D models and preparing custom pricing.',
+      };
+    }
+    return {
+      icon: CheckCircle,
+      iconColor: 'text-success',
+      iconBg: 'bg-success/10',
+      title: 'Order Placed Successfully!',
+      subtitle: "Thank you for your order. We'll send you updates via email.",
+    };
+  };
+
+  const headerInfo = getOrderHeaderInfo();
+  const HeaderIcon = headerInfo.icon;
+
   return (
     <div className="max-w-4xl mx-auto space-y-8">
-      {/* Success Header */}
+      {/* Header */}
       <div className="text-center animate-fade-in">
-        <div className="inline-flex h-20 w-20 items-center justify-center rounded-full bg-success/10 mb-6">
-          <CheckCircle className="h-10 w-10 text-success" />
+        <div className={cn("inline-flex h-20 w-20 items-center justify-center rounded-full mb-6", headerInfo.iconBg)}>
+          <HeaderIcon className={cn("h-10 w-10", headerInfo.iconColor)} />
         </div>
         <h1 className="text-3xl font-bold text-foreground">
-          Order Placed Successfully!
+          {headerInfo.title}
         </h1>
         <p className="mt-2 text-muted-foreground">
-          Thank you for your order. We'll send you updates via email.
+          {headerInfo.subtitle}
         </p>
 
         {/* Order number */}
@@ -415,9 +473,16 @@ export default function OrderPage() {
           </div>
         )}
         {isTerminalException && (
-          <div className="mb-6 flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-            <Package className="h-4 w-4 shrink-0" />
-            This order was {order.status} — it will not proceed further.
+          <div className="mb-6 rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive space-y-2">
+            <div className="flex items-center gap-2 font-semibold">
+              <XCircle className="h-4 w-4 shrink-0" />
+              This order was {order.status} — it will not proceed further.
+            </div>
+            {order.notes && (
+              <p className="text-xs text-muted-foreground leading-relaxed pl-6">
+                <span className="font-medium text-foreground">Reason / Note:</span> {order.notes}
+              </p>
+            )}
           </div>
         )}
         <div className={cn('flex items-center justify-between', isTerminalException && 'opacity-50')}>
