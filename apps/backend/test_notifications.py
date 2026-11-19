@@ -59,6 +59,7 @@ from app.services.notifications.channels import (
 from app.services.notifications.dispatcher import (
     execute_single_delivery,
     get_dead_letter_deliveries,
+    process_event,
 )
 from app.services.notifications.events import (
     publish_event,
@@ -545,6 +546,154 @@ class TestDispatcher(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res["total"], 1)
             self.assertEqual(len(res["items"]), 1)
             self.assertEqual(res["items"][0]["status"], "dead_letter")
+
+    async def test_process_event_same_event_same_recipient_reuses_notification(self):
+        mock_event = MagicMock(
+            id="evt-100",
+            eventType=EVENT_ORDER_CREATED,
+            entityType="order",
+            entityId="ord-100",
+            payloadJson={"orderNumber": "FW-100"},
+        )
+        rec = ResolvedRecipient(user_id="usr-1", email="usr1@example.com", is_internal=False)
+        mock_notif = MagicMock(id="notif-100", eventId="evt-100", recipientUserId="usr-1")
+
+        with patch("app.services.notifications.dispatcher.db") as mock_db, \
+             patch("app.services.notifications.dispatcher.resolve_recipients", new_callable=AsyncMock, return_value=[rec]), \
+             patch("app.services.notifications.dispatcher.resolve_channels_for_recipient", new_callable=AsyncMock, return_value=[CHANNEL_IN_APP]), \
+             patch("app.services.notifications.dispatcher.execute_single_delivery", new_callable=AsyncMock, return_value=STATUS_SENT):
+
+            mock_db.notificationevent.find_unique = AsyncMock(return_value=mock_event)
+            mock_db.notificationevent.update = AsyncMock()
+            mock_db.notificationdelivery.find_first = AsyncMock(return_value=MagicMock(id="del-1"))
+
+            # First pass: no existing notification -> creates notification with eventId
+            mock_db.notification.find_many = AsyncMock(return_value=[])
+            mock_db.notification.create = AsyncMock(return_value=mock_notif)
+
+            res1 = await process_event("evt-100")
+            self.assertEqual(res1["eventId"], "evt-100")
+            self.assertEqual(mock_db.notification.create.call_count, 1)
+            create_data = mock_db.notification.create.call_args[1]["data"]
+            self.assertEqual(create_data["eventId"], "evt-100")
+            self.assertEqual(create_data["recipientUserId"], "usr-1")
+
+            # Second pass (retry of same event and recipient): finds existing notification and reuses it
+            mock_db.notification.find_many = AsyncMock(return_value=[mock_notif])
+            mock_db.notification.create.reset_mock()
+
+            res2 = await process_event("evt-100")
+            self.assertEqual(res2["eventId"], "evt-100")
+            mock_db.notification.create.assert_not_called()
+
+    async def test_process_event_same_event_different_recipients_creates_separate_notifications(self):
+        mock_event = MagicMock(
+            id="evt-200",
+            eventType=EVENT_ORDER_CREATED,
+            entityType="order",
+            entityId="ord-200",
+            payloadJson={"orderNumber": "FW-200"},
+        )
+        rec1 = ResolvedRecipient(user_id="usr-1", email="usr1@example.com", is_internal=False)
+        rec2 = ResolvedRecipient(user_id="usr-2", email="usr2@example.com", is_internal=False)
+
+        created_notifs = []
+        async def fake_create(data):
+            n = MagicMock(id=f"notif-{len(created_notifs)+1}", **data)
+            created_notifs.append(n)
+            return n
+
+        with patch("app.services.notifications.dispatcher.db") as mock_db, \
+             patch("app.services.notifications.dispatcher.resolve_recipients", new_callable=AsyncMock, return_value=[rec1, rec2]), \
+             patch("app.services.notifications.dispatcher.resolve_channels_for_recipient", new_callable=AsyncMock, return_value=[CHANNEL_IN_APP]), \
+             patch("app.services.notifications.dispatcher.execute_single_delivery", new_callable=AsyncMock, return_value=STATUS_SENT):
+
+            mock_db.notificationevent.find_unique = AsyncMock(return_value=mock_event)
+            mock_db.notificationevent.update = AsyncMock()
+            mock_db.notification.find_many = AsyncMock(return_value=[])
+            mock_db.notification.create = AsyncMock(side_effect=fake_create)
+            mock_db.notificationdelivery.find_first = AsyncMock(return_value=MagicMock(id="del-1"))
+
+            res = await process_event("evt-200")
+            self.assertEqual(res["recipientsCount"], 2)
+            self.assertEqual(mock_db.notification.create.call_count, 2)
+            first_call_data = mock_db.notification.create.call_args_list[0][1]["data"]
+            second_call_data = mock_db.notification.create.call_args_list[1][1]["data"]
+            self.assertEqual(first_call_data["eventId"], "evt-200")
+            self.assertEqual(first_call_data["recipientUserId"], "usr-1")
+            self.assertEqual(second_call_data["eventId"], "evt-200")
+            self.assertEqual(second_call_data["recipientUserId"], "usr-2")
+
+    async def test_process_event_different_events_same_recipient_creates_separate_notifications(self):
+        mock_event1 = MagicMock(
+            id="evt-301",
+            eventType=EVENT_ORDER_CREATED,
+            entityType="order",
+            entityId="ord-300",
+            payloadJson={"orderNumber": "FW-300"},
+        )
+        mock_event2 = MagicMock(
+            id="evt-302",
+            eventType=EVENT_ORDER_SHIPPED,
+            entityType="order",
+            entityId="ord-300",
+            payloadJson={"orderNumber": "FW-300"},
+        )
+        rec = ResolvedRecipient(user_id="usr-1", email="usr1@example.com", is_internal=False)
+
+        with patch("app.services.notifications.dispatcher.db") as mock_db, \
+             patch("app.services.notifications.dispatcher.resolve_recipients", new_callable=AsyncMock, return_value=[rec]), \
+             patch("app.services.notifications.dispatcher.resolve_channels_for_recipient", new_callable=AsyncMock, return_value=[CHANNEL_IN_APP]), \
+             patch("app.services.notifications.dispatcher.execute_single_delivery", new_callable=AsyncMock, return_value=STATUS_SENT):
+
+            mock_db.notificationevent.update = AsyncMock()
+            mock_db.notificationdelivery.find_first = AsyncMock(return_value=MagicMock(id="del-1"))
+
+            # Processing event 1
+            mock_db.notificationevent.find_unique = AsyncMock(return_value=mock_event1)
+            mock_db.notification.find_many = AsyncMock(return_value=[])
+            mock_db.notification.create = AsyncMock(return_value=MagicMock(id="notif-301", eventId="evt-301", recipientUserId="usr-1"))
+
+            await process_event("evt-301")
+            self.assertEqual(mock_db.notification.find_many.call_args[1]["where"]["eventId"], "evt-301")
+            self.assertEqual(mock_db.notification.create.call_args[1]["data"]["eventId"], "evt-301")
+
+            # Processing event 2 for same recipient
+            mock_db.notificationevent.find_unique = AsyncMock(return_value=mock_event2)
+            mock_db.notification.find_many = AsyncMock(return_value=[])
+            mock_db.notification.create = AsyncMock(return_value=MagicMock(id="notif-302", eventId="evt-302", recipientUserId="usr-1"))
+
+            await process_event("evt-302")
+            self.assertEqual(mock_db.notification.find_many.call_args[1]["where"]["eventId"], "evt-302")
+            self.assertEqual(mock_db.notification.create.call_args[1]["data"]["eventId"], "evt-302")
+
+    async def test_process_event_retry_reuses_existing_delivery(self):
+        mock_event = MagicMock(
+            id="evt-400",
+            eventType=EVENT_ORDER_CREATED,
+            entityType="order",
+            entityId="ord-400",
+            payloadJson={"orderNumber": "FW-400"},
+        )
+        rec = ResolvedRecipient(user_id="usr-1", email="usr1@example.com", is_internal=False)
+        mock_notif = MagicMock(id="notif-400", eventId="evt-400", recipientUserId="usr-1")
+        existing_deliv = MagicMock(id="deliv-400", notificationId="notif-400", channel=CHANNEL_IN_APP)
+
+        with patch("app.services.notifications.dispatcher.db") as mock_db, \
+             patch("app.services.notifications.dispatcher.resolve_recipients", new_callable=AsyncMock, return_value=[rec]), \
+             patch("app.services.notifications.dispatcher.resolve_channels_for_recipient", new_callable=AsyncMock, return_value=[CHANNEL_IN_APP]), \
+             patch("app.services.notifications.dispatcher.execute_single_delivery", new_callable=AsyncMock, return_value=STATUS_SENT):
+
+            mock_db.notificationevent.find_unique = AsyncMock(return_value=mock_event)
+            mock_db.notificationevent.update = AsyncMock()
+            mock_db.notification.find_many = AsyncMock(return_value=[mock_notif])
+            mock_db.notification.create = AsyncMock()
+            mock_db.notificationdelivery.find_first = AsyncMock(return_value=existing_deliv)
+            mock_db.notificationdelivery.create = AsyncMock()
+
+            res = await process_event("evt-400")
+            mock_db.notificationdelivery.create.assert_not_called()
+            self.assertEqual(res["deliveriesCount"], 1)
 
 
 # ──────────────────────────────────────────────────────────────────────────────

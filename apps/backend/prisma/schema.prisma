@@ -1023,6 +1023,8 @@ model NotificationEvent {
   lockedAt       DateTime?
   lockedBy       String?
 
+  notifications  Notification[]
+
   @@index([processedAt, nextAttemptAt])
   @@index([eventType, createdAt])
   @@index([entityType, entityId])
@@ -1031,6 +1033,7 @@ model NotificationEvent {
 
 model Notification {
   id              String                 @id @default(uuid()) @db.Uuid
+  eventId         String?                @db.Uuid
   recipientUserId String?                @db.Uuid
   recipientEmail  String?
   category        String
@@ -1044,12 +1047,14 @@ model Notification {
   createdAt       DateTime               @default(now())
   expiresAt       DateTime?
 
-  user            User?                  @relation(fields: [recipientUserId], references: [id], onDelete: Cascade)
+  event           NotificationEvent?     @relation(fields: [eventId], references: [id], onDelete: SetNull)
+  user            User?                  @relation(fields: [recipientUserId], references: [id], onDelete: Restrict)
   deliveries      NotificationDelivery[]
 
   @@index([recipientUserId, readAt, createdAt])
   @@index([recipientEmail, createdAt])
   @@index([entityType, entityId])
+  @@index([eventId])
   @@map("notifications")
 }
 
@@ -1088,7 +1093,7 @@ model NotificationPreference {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Restrict)
 
   @@unique([userId, eventType, channel])
   @@index([userId])

@@ -221,16 +221,18 @@ async def process_event(event_id: str, worker_id: Optional[str] = None) -> Dict[
     for rec in recipients:
         rendered = render_notification(event_type, payload, rec)
 
-        # Create or find existing Notification row
+        # Create or find existing Notification row for this event & recipient
         notification = None
-        # Check if already created for this user/email & event
+        where_filter: dict[str, Any] = {"eventId": event.id}
+        if rec.user_id:
+            where_filter["recipientUserId"] = rec.user_id
+        else:
+            where_filter["recipientUserId"] = None
+            if rec.email:
+                where_filter["recipientEmail"] = rec.email
+
         existing_notifs = await db.notification.find_many(
-            where={
-                "eventType": event_type,
-                "entityType": entity_type,
-                "entityId": entity_id,
-                **({"recipientUserId": rec.user_id} if rec.user_id else {"recipientEmail": rec.email}),
-            },
+            where=where_filter,
             take=1,
         )
         if existing_notifs:
@@ -239,6 +241,7 @@ async def process_event(event_id: str, worker_id: Optional[str] = None) -> Dict[
             try:
                 notification = await db.notification.create(
                     data={
+                        "eventId": event.id,
                         "recipientUserId": rec.user_id,
                         "recipientEmail": rec.email,
                         "category": rendered["category"],
