@@ -20,6 +20,7 @@ database or CuraEngine/DFM service involved.
 
 import unittest
 import uuid
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from httpx import AsyncClient, ASGITransport
@@ -79,7 +80,7 @@ class TestListOrdersGuestLinkage(unittest.IsolatedAsyncioTestCase):
         user_id = str(uuid.uuid4())
         email = "shopper@example.com"
         token = create_access_token(data={"sub": user_id, "role": "customer"})
-        mock_user = MagicMock(id=user_id, name="Shopper", email=email, phone=None, company=None, role="customer")
+        mock_user = MagicMock(id=user_id, name="Shopper", email=email, phone=None, company=None, role="customer", createdAt=datetime(2026, 1, 1, tzinfo=timezone.utc))
 
         captured = {}
 
