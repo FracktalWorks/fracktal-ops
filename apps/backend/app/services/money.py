@@ -7,7 +7,7 @@ plus standard INR formatting helpers.
 """
 
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Optional
+from typing import Optional, Any, Iterable, List, Dict
 
 # Flat placeholder rate -- real GST/place-of-supply tax logic isn't built
 # yet (tracked separately, P1-4). Was duplicated as a bare 0.18 literal in
@@ -49,6 +49,117 @@ def compute_shipping_price(
     (missing/zero geometry) instead of hard-failing a quote."""
     gross_weight_kg = (max(total_weight_grams, 0.0) * weight_buffer) / 1000.0
     return max(gross_weight_kg * rate_per_kg, minimum)
+
+
+def is_unprintable(item: Any) -> bool:
+    """Canonical check for whether an OrderItem or quote item is unprintable.
+    Returns True only when the item is explicitly marked as cannot print
+    (e.g. structured flag cannotPrint=True, reason code 'cannot_print',
+    reviewReason indicating unprintable status, or configJson.cannotPrint=True).
+    Generic review reasons (e.g. 'Needs a manual review', 'Pending review') return False.
+    """
+    if not item:
+        return False
+    if getattr(item, "cannotPrint", False) is True:
+        return True
+    reason_code = getattr(item, "reasonCode", None) or getattr(item, "reviewCode", None)
+    if isinstance(reason_code, str) and reason_code in ("cannot_print", "unprintable"):
+        return True
+    cfg = getattr(item, "configJson", None)
+    if isinstance(cfg, dict) and cfg.get("cannotPrint") is True:
+        return True
+    raw_reason = getattr(item, "reviewReason", None)
+    if not isinstance(raw_reason, str):
+        raw_reason = getattr(item, "reason", None)
+    if not isinstance(raw_reason, str):
+        return False
+    reason = raw_reason.strip().lower()
+    if not reason:
+        return False
+    if reason.startswith("cannot be printed") or reason.startswith("unprintable"):
+        return True
+    if "cannot be printed" in reason or "unprintable" in reason:
+        return True
+    return False
+
+
+def calculate_order_delivery_cost(
+    order: Any,
+    items_or_lines: Optional[Iterable[Any]],
+    *,
+    subtotal: Optional[float] = None,
+    weight_buffer: float = SHIPPING_WEIGHT_BUFFER,
+    rate_per_kg: float = SHIPPING_RATE_PER_KG,
+    minimum: float = SHIPPING_MINIMUM,
+) -> float:
+    """Calculate the delivery cost for an order given its remaining active printable parts.
+
+    - Returns 0.0 if there are no printable parts remaining, or if items_or_lines is empty.
+    - Returns 0.0 if subtotal is explicitly passed as <= 0.
+    - Returns 0.0 if order.deliveryMethod is "pickup".
+    - Excludes items marked unprintable (via is_unprintable).
+    - Otherwise, sums the pre-print weight (in grams) across active printable parts:
+      each part's filamentGrams (via item.filamentGrams or item.quoteLine.filamentGrams)
+      multiplied by item.quantity. Missing or zero weights contribute 0.0 without crashing.
+    - Recalculates shipping via compute_shipping_price(total_weight_grams).
+    - Idempotent and does not rely on previously stored order.deliveryCost.
+    """
+    if subtotal is not None and subtotal <= 0:
+        return 0.0
+
+    if not items_or_lines:
+        return 0.0
+
+    delivery_method = getattr(order, "deliveryMethod", None) if not isinstance(order, str) else order
+    delivery_str = str(delivery_method or "").strip().lower()
+    if delivery_str == "pickup":
+        return 0.0
+
+    total_weight_grams = 0.0
+    printable_count = 0
+
+    for item in items_or_lines:
+        if is_unprintable(item):
+            continue
+
+        # If item has a unitPrice/calculatedPrice that is 0 or negative and reason indicates unprintable, skip
+        price = getattr(item, "calculatedPrice", None)
+        if price is None or not isinstance(price, (int, float)):
+            price = getattr(item, "unitPrice", None)
+        if isinstance(price, (int, float)) and price <= 0 and (getattr(item, "reviewReason", None) or getattr(item, "reason", None)):
+            continue
+
+        printable_count += 1
+
+        # Check direct filamentGrams (QuoteLineItem or OrderItem with filamentGrams)
+        grams = getattr(item, "filamentGrams", None)
+        if grams is None or not isinstance(grams, (int, float)):
+            # Check linked quoteLine (OrderItem.quoteLine.filamentGrams)
+            quote_line = getattr(item, "quoteLine", None)
+            if quote_line:
+                grams = getattr(quote_line, "filamentGrams", None)
+
+        qty = getattr(item, "quantity", 1)
+        try:
+            w = float(grams) if isinstance(grams, (int, float)) else 0.0
+        except (ValueError, TypeError):
+            w = 0.0
+        try:
+            q = int(qty) if isinstance(qty, (int, float)) else 1
+        except (ValueError, TypeError):
+            q = 1
+
+        total_weight_grams += max(w, 0.0) * max(q, 1)
+
+    if printable_count == 0:
+        return 0.0
+
+    return compute_shipping_price(
+        total_weight_grams,
+        weight_buffer=weight_buffer,
+        rate_per_kg=rate_per_kg,
+        minimum=minimum,
+    )
 
 
 def to_paise(rupees: Optional[float]) -> Optional[int]:

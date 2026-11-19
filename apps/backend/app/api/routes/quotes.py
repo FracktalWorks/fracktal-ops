@@ -15,7 +15,7 @@ from app.services.customer_snapshot import resolve_order_customer_identity
 from app.services.file_links import StoredFileUrl, canonical_file_url
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
-from app.services.money import to_paise, DEFAULT_GST_RATE
+from app.services.money import to_paise, DEFAULT_GST_RATE, calculate_order_delivery_cost, is_unprintable
 from starlette.concurrency import run_in_threadpool
 from app.services.storage_service import key_from_file_url, storage_service
 from app.services.file_names import resolve_file_names, snapshot_file_name
@@ -175,12 +175,19 @@ async def _sync_order_pricing_from_quotes(
         if len(active_quote_lines) >= num_expected:
             break
 
+    # Determine printable quote lines
+    printable_lines = [
+        ql for ql in active_quote_lines
+        if not is_unprintable(ql) and (ql.calculatedPrice or 0.0) > 0
+    ]
+
     subtotal = 0.0
-    for ql in active_quote_lines:
+    for ql in printable_lines:
         subtotal += (ql.calculatedPrice or 0.0) * (ql.quantity or 1)
+    subtotal = round(subtotal, 2)
 
     tax = round(subtotal * DEFAULT_GST_RATE, 2)
-    delivery_cost = order.deliveryCost or 0.0
+    delivery_cost = calculate_order_delivery_cost(order, printable_lines, subtotal=subtotal)
     total = round(subtotal + tax + delivery_cost, 2)
 
     order_update_data: typing.Dict[str, typing.Any] = {
@@ -188,6 +195,8 @@ async def _sync_order_pricing_from_quotes(
         "subtotalPaise": to_paise(subtotal),
         "taxAmount": tax,
         "taxAmountPaise": to_paise(tax),
+        "deliveryCost": delivery_cost,
+        "deliveryCostPaise": to_paise(delivery_cost),
         "totalAmount": total,
         "totalAmountPaise": to_paise(total),
     }
@@ -530,10 +539,11 @@ async def _quote_charges(items: list, subtotal: float) -> typing.Tuple[float, fl
     if len(order_ids) == 1:
         order = await db.order.find_unique(where={"id": next(iter(order_ids))})
         if order:
-            return round(subtotal * DEFAULT_GST_RATE, 2), order.deliveryCost or 0.0
+            shipping = 0.0 if subtotal <= 0 else (order.deliveryCost or 0.0)
+            return round(subtotal * DEFAULT_GST_RATE, 2), shipping
     return (
         round(sum(i.get("taxAmount") or 0.0 for i in items), 2),
-        max((i.get("shippingPrice") or 0.0 for i in items), default=0.0),
+        max((i.get("shippingPrice") or 0.0 for i in items), default=0.0) if subtotal > 0 else 0.0,
     )
 
 # ──────────────────────────────────────────────────────────────────────────────

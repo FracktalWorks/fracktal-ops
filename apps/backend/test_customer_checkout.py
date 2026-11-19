@@ -252,14 +252,16 @@ class TestRemoveItemPaiseRecompute(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(res.status_code, 200, res.text)
         data = captured["data"]
-        # subtotal = 100.0, tax = 18.0, delivery = 50.0 -> total = 168.0
+        # subtotal = 100.0, tax = 18.0, recalculated delivery = 40.0 (minimum shipping) -> total = 158.0
         self.assertEqual(data["subtotal"], 100.0)
         self.assertEqual(data["taxAmount"], 18.0)
-        self.assertEqual(data["totalAmount"], 168.0)
+        self.assertEqual(data["deliveryCost"], 40.0)
+        self.assertEqual(data["deliveryCostPaise"], 4000)
+        self.assertEqual(data["totalAmount"], 158.0)
         self.assertEqual(data["subtotalPaise"], to_paise(100.0))
         self.assertEqual(data["taxAmountPaise"], to_paise(18.0))
-        self.assertEqual(data["totalAmountPaise"], to_paise(168.0))
-        self.assertEqual(data["totalAmountPaise"], 16800)
+        self.assertEqual(data["totalAmountPaise"], to_paise(158.0))
+        self.assertEqual(data["totalAmountPaise"], 15800)
 
 
 class TestCheckoutCreatePassword(unittest.IsolatedAsyncioTestCase):

@@ -83,12 +83,14 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(update_data["reviewReason"])
         self.assertIsNone(update_data["operatorNotes"])
 
-        # Check order update (subtotal=500, tax=90, total=500+50+90=640)
+        # Check order update (subtotal=500, tax=90, recalculated delivery=40, total=500+40+90=630)
         mock_order.update.assert_called_once()
         order_update_data = mock_order.update.call_args[1]["data"]
         self.assertEqual(order_update_data["subtotal"], 500.0)
         self.assertEqual(order_update_data["taxAmount"], 90.0)
-        self.assertEqual(order_update_data["totalAmount"], 640.0)
+        self.assertEqual(order_update_data["deliveryCost"], 40.0)
+        self.assertEqual(order_update_data["deliveryCostPaise"], 4000)
+        self.assertEqual(order_update_data["totalAmount"], 630.0)
 
         # Check activity log created
         mock_activitylog.create.assert_called_once()
@@ -192,15 +194,17 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(item_data["unitPrice"], 0.0)
         self.assertEqual(item_data["totalPrice"], 0.0)
 
-        # Check order recalculated: subtotal was 1500, now 500. Tax is 90. Delivery is 50. Total is 640.
+        # Check order recalculated: subtotal was 1500, now 500. Tax is 90. Recalculated delivery is 40. Total is 630.
         mock_order.update.assert_called_once()
         order_update = mock_order.update.call_args[1]["data"]
         self.assertEqual(order_update["subtotal"], 500.0)
         self.assertEqual(order_update["subtotalPaise"], 50000)
         self.assertEqual(order_update["taxAmount"], 90.0)
         self.assertEqual(order_update["taxAmountPaise"], 9000)
-        self.assertEqual(order_update["totalAmount"], 640.0)
-        self.assertEqual(order_update["totalAmountPaise"], 64000)
+        self.assertEqual(order_update["deliveryCost"], 40.0)
+        self.assertEqual(order_update["deliveryCostPaise"], 4000)
+        self.assertEqual(order_update["totalAmount"], 630.0)
+        self.assertEqual(order_update["totalAmountPaise"], 63000)
 
     @patch("app.api.routes.customer.db.order")
     async def test_item_not_found_raises_404(self, mock_order):

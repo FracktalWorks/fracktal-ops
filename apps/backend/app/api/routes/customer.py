@@ -31,7 +31,7 @@ from pydantic import BaseModel, EmailStr, Field
 from fastapi import APIRouter, HTTPException, status, Depends
 from app.api.core.db import db
 from app.api.routes.auth import get_current_user_optional, require_role, get_current_user
-from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price
+from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price, calculate_order_delivery_cost, is_unprintable
 from app.services.workflow_service import allowed_next_order_statuses
 from app.services.production_gate import has_succeeded_payment, production_block_reason
 from app.services.email_claims import email_claim_window
@@ -1381,22 +1381,20 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
         
         # Recalculate totals
         remaining_items = await db.orderitem.find_many(
-            where={"orderId": order_id}
+            where={"orderId": order_id},
+            include={"quoteLine": True},
         )
-        
-        new_subtotal = round(sum(item.totalPrice for item in remaining_items), 2)
+        printable_items = [
+            it for it in remaining_items
+            if not is_unprintable(it) and (not isinstance(getattr(it, "totalPrice", None), (int, float)) or it.totalPrice > 0)
+        ]
+        new_subtotal = round(sum(item.totalPrice for item in printable_items if isinstance(getattr(item, "totalPrice", None), (int, float))), 2)
+        new_delivery_cost = calculate_order_delivery_cost(order, printable_items, subtotal=new_subtotal)
         new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
-        new_total = round(new_subtotal + order.deliveryCost + new_tax, 2)
+        new_total = round(new_subtotal + new_delivery_cost + new_tax, 2)
 
         # Update order with new totals — including the integer-paise
-        # counterparts, same formula create_order_from_quote_lines/
-        # place_order use at order-creation time. payments.py's
-        # create_payment_intent reads totalAmountPaise FIRST (falling back
-        # to to_paise(totalAmount) only if it's unset) for the actual
-        # Razorpay charge amount -- leaving these stale after a removal
-        # meant a payment intent could be created for the pre-removal
-        # (higher) amount even though the displayed float total was
-        # already correct and lower. Found/fixed 2026-08-20.
+        # counterparts and recalculated deliveryCost/deliveryCostPaise.
         updated_order = await db.order.update(
             where={"id": order_id},
             data=typing.cast(typing.Any, {
@@ -1404,6 +1402,8 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
                 "subtotalPaise": to_paise(new_subtotal),
                 "taxAmount": new_tax,
                 "taxAmountPaise": to_paise(new_tax),
+                "deliveryCost": new_delivery_cost,
+                "deliveryCostPaise": to_paise(new_delivery_cost),
                 "totalAmount": new_total,
                 "totalAmountPaise": to_paise(new_total),
             })
@@ -1506,13 +1506,17 @@ async def update_order_item_review(
                 data=typing.cast(typing.Any, item_update)
             )
 
-        # Recalculate order bill whenever an item price changes or is zeroed out by cannotPrint
-        if "unitPrice" in item_update:
-            all_items = await db.orderitem.find_many(where={"orderId": order_id})
-            new_subtotal = round(sum(item.totalPrice for item in all_items), 2)
+        # Recalculate order bill whenever an item price changes or is marked/unmarked cannotPrint
+        if "unitPrice" in item_update or body.cannotPrint is not None:
+            all_items = await db.orderitem.find_many(where={"orderId": order_id}, include={"quoteLine": True})
+            printable_items = [
+                it for it in all_items
+                if not is_unprintable(it) and (not isinstance(getattr(it, "unitPrice", None), (int, float)) or it.unitPrice > 0)
+            ]
+            new_subtotal = round(sum(item.totalPrice for item in printable_items if isinstance(getattr(item, "totalPrice", None), (int, float))), 2)
+            new_delivery_cost = calculate_order_delivery_cost(order, printable_items, subtotal=new_subtotal)
             new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
-            delivery_cost = (order.deliveryCost or 0.0) if new_subtotal > 0 else 0.0
-            new_total = round(new_subtotal + delivery_cost + new_tax, 2)
+            new_total = round(new_subtotal + new_delivery_cost + new_tax, 2)
 
             await db.order.update(
                 where={"id": order_id},
@@ -1521,6 +1525,8 @@ async def update_order_item_review(
                     "subtotalPaise": to_paise(new_subtotal),
                     "taxAmount": new_tax,
                     "taxAmountPaise": to_paise(new_tax),
+                    "deliveryCost": new_delivery_cost,
+                    "deliveryCostPaise": to_paise(new_delivery_cost),
                     "totalAmount": new_total,
                     "totalAmountPaise": to_paise(new_total),
                 })
@@ -1563,6 +1569,7 @@ async def update_order_item_review(
                 "id": updated_order.id,
                 "subtotal": updated_order.subtotal,
                 "taxAmount": updated_order.taxAmount,
+                "deliveryCost": updated_order.deliveryCost,
                 "totalAmount": updated_order.totalAmount,
             } if updated_order else None
         }
@@ -1596,9 +1603,17 @@ def is_unprintable(item: typing.Any) -> bool:
     if getattr(item, "cannotPrint", False) is True:
         return True
     reason_code = getattr(item, "reasonCode", None) or getattr(item, "reviewCode", None)
-    if reason_code in ("cannot_print", "unprintable"):
+    if isinstance(reason_code, str) and reason_code in ("cannot_print", "unprintable"):
         return True
-    reason = str(getattr(item, "reviewReason", None) or getattr(item, "reason", None) or "").strip().lower()
+    cfg = getattr(item, "configJson", None)
+    if isinstance(cfg, dict) and cfg.get("cannotPrint") is True:
+        return True
+    raw_reason = getattr(item, "reviewReason", None)
+    if not isinstance(raw_reason, str):
+        raw_reason = getattr(item, "reason", None)
+    if not isinstance(raw_reason, str):
+        return False
+    reason = raw_reason.strip().lower()
     if not reason:
         return False
     if reason.startswith("cannot be printed") or reason.startswith("unprintable"):
