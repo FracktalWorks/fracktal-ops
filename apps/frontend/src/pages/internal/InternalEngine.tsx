@@ -155,7 +155,7 @@ function ScopeBadge({ processFamily, processId }: { processFamily: string | null
     return (
       <span
         title="Applies to every process — editing here changes it everywhere"
-        className="px-2 py-0.5 rounded-full text-[10px] font-medium border border-amber-500/40 text-amber-500 bg-amber-500/10 whitespace-nowrap"
+        className="px-2 py-0.5 rounded-full text-[10px] font-medium border border-amber-500/40 text-amber-700 dark:text-amber-500 bg-amber-500/10 whitespace-nowrap"
       >
         all processes
       </span>

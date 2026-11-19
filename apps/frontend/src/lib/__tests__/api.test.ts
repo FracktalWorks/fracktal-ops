@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
-import { apiClient, DEFAULT_API_TIMEOUT_MS } from '../api';
+import { describe, it, expect, afterEach } from 'vitest';
+import { apiClient, DEFAULT_API_TIMEOUT_MS, getAuthHeaders } from '../api';
+import { useCustomerAuthStore, useStaffAuthStore } from '@/store/authStore';
 
 describe('API Client Configuration (#195)', () => {
   it('configures a client-side timeout of 200s (200000ms)', () => {
@@ -17,5 +18,39 @@ describe('API Client Configuration (#195)', () => {
     const backendTimeoutMs = 300_000;
     expect(DEFAULT_API_TIMEOUT_MS).toBeGreaterThan(slicerSupportTimeoutMs);
     expect(DEFAULT_API_TIMEOUT_MS).toBeLessThan(backendTimeoutMs);
+  });
+});
+
+// A JWT that expires far in the future, so expireStaleSessions() keeps it.
+const tokenFor = (sub: string) => `x.${btoa(JSON.stringify({ sub, exp: 9_999_999_999 }))}.x`;
+const staffUser = { id: 'staff-1', name: 'Admin', email: 'a@example.com', role: 'admin' };
+
+describe('which session a request carries', () => {
+  afterEach(() => {
+    useStaffAuthStore.getState().logout();
+    useCustomerAuthStore.getState().logout();
+    window.history.pushState({}, '', '/');
+  });
+
+  it('sends the staff token from /staff/register (an admin creating a teammate)', () => {
+    useStaffAuthStore.getState().setCredentials(tokenFor('staff-1'), staffUser);
+    window.history.pushState({}, '', '/staff/register');
+
+    expect(getAuthHeaders().Authorization).toBe(`Bearer ${tokenFor('staff-1')}`);
+  });
+
+  it('sends the staff token from the dashboard', () => {
+    useStaffAuthStore.getState().setCredentials(tokenFor('staff-1'), staffUser);
+    window.history.pushState({}, '', '/dashboard/orders');
+
+    expect(getAuthHeaders().Authorization).toBe(`Bearer ${tokenFor('staff-1')}`);
+  });
+
+  it('never sends the staff token from customer pages', () => {
+    useStaffAuthStore.getState().setCredentials(tokenFor('staff-1'), staffUser);
+    for (const path of ['/', '/orders', '/staffing']) {
+      window.history.pushState({}, '', path);
+      expect(getAuthHeaders().Authorization).toBeUndefined();
+    }
   });
 });

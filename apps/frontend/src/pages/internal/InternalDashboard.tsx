@@ -31,7 +31,7 @@ interface Order {
 
 const orderStatusColors: Record<string, string> = {
   model_confirmed: 'bg-muted text-muted-foreground',
-  placed: 'bg-amber-500/10 text-amber-500',
+  placed: 'bg-amber-500/10 text-amber-700 dark:text-amber-500',
   quote_approved: 'bg-teal-500/10 text-teal-500',
   confirmed: 'bg-blue-500/10 text-blue-500',
   in_production: 'bg-cyan-500/10 text-cyan-500',
@@ -39,8 +39,8 @@ const orderStatusColors: Record<string, string> = {
   ready: 'bg-success/10 text-success',
   shipped: 'bg-indigo-500/10 text-indigo-500',
   delivered: 'bg-success/10 text-success',
-  pending_payment: 'bg-amber-500/10 text-amber-500',
-  paid: 'bg-emerald-500/10 text-emerald-500',
+  pending_payment: 'bg-amber-500/10 text-amber-700 dark:text-amber-500',
+  paid: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-500',
   cancelled: 'bg-muted text-muted-foreground',
   refunded: 'bg-muted text-muted-foreground',
 };
@@ -125,7 +125,7 @@ export default function InternalDashboard() {
               <div className="card-industrial p-5 animate-fade-in bg-gradient-to-br from-card via-card to-amber-500/5 relative overflow-hidden">
                 <div className="absolute -right-4 -top-4 w-24 h-24 bg-amber-500/10 rounded-full blur-2xl pointer-events-none"></div>
                 <div className="flex items-start justify-between">
-                  <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-amber-500/10 text-amber-500">
+                  <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-500">
                     <Clock className="h-5 w-5" />
                   </div>
                 </div>

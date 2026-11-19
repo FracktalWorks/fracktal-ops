@@ -22,8 +22,11 @@ type ApiSchemas = components['schemas'];
 // than reading a store directly, so resolving "which session" by the
 // current route here is the one place that needs to know the distinction
 // -- callers elsewhere don't need to change.
+// `staff` covers /staff/register: the admin creating a teammate there is in
+// the staff session, and without it the page sent the (empty) customer token
+// so every registration failed "Not authenticated".
 function _activeAuthToken(): string | null {
-  const isStaffRoute = /^\/(dashboard|internal|admin)(\/|$)/.test(window.location.pathname);
+  const isStaffRoute = /^\/(dashboard|internal|admin|staff)(\/|$)/.test(window.location.pathname);
   // An expired token would be rejected anyway; end that session first so
   // the UI stops showing the user as logged in.
   expireStaleSessions();
