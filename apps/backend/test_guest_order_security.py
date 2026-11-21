@@ -410,7 +410,7 @@ class TestGuestQuoteAuthorization(unittest.IsolatedAsyncioTestCase):
 
         # Acting on group with item belonging to order-guest-99
         with self.assertRaises(HTTPException) as ctx:
-            await quotes._assert_quote_owner(self.guest_quote_item, actor, request=req)
+            await quotes._assert_quote_owner(self.guest_quote_item, actor)
         self.assertEqual(ctx.exception.status_code, 403)
 
     async def test_verified_guest_quote_action_permitted(self):
@@ -420,7 +420,7 @@ class TestGuestQuoteAuthorization(unittest.IsolatedAsyncioTestCase):
         actor = await quotes._resolve_quote_caller(req, current_user=None)
 
         # Should succeed without raising exception
-        await quotes._assert_quote_owner(self.guest_quote_item, actor, request=req)
+        await quotes._assert_quote_owner(self.guest_quote_item, actor)
         self.assertEqual(actor["guest_order_id"], "order-guest-99")
 
 
