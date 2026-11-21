@@ -240,7 +240,7 @@ async def upload_files(request: Request, files: List[UploadFile] = File(...)):
 
 @router.get("/{filename:path}")
 async def get_file(filename: str, request: Request, exp: Optional[str] = None, sig: Optional[str] = None,
-                   name: Optional[str] = None):
+                   name: Optional[str] = None, order_id: Optional[str] = None):
     """Fetch a file using StorageService (GCS or local disk).
 
     Needs a signed link (``?exp=&sig=``, minted on every JSON response that
@@ -249,8 +249,9 @@ async def get_file(filename: str, request: Request, exp: Optional[str] = None, s
 
     ``name`` (optional) is the file name the download is saved as -- the
     customer's own name instead of the storage hash.
+    ``order_id`` (optional) binds the file link to a specific verified order.
     """
-    if file_links.REQUIRE_SIGNATURE and not file_links.verify(filename, exp, sig):
+    if file_links.REQUIRE_SIGNATURE and not file_links.verify(filename, exp, sig, order_id=order_id):
         user = await get_current_user_optional(request)
         if not user or user.get("role") not in ("internal", "admin"):
             raise HTTPException(
