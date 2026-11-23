@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { getCleanModelUrl, withDownloadName } from '@/lib/blobRegistry';
-import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
+import { useParams, useNavigate, Link } from 'react-router-dom';
 import { openRazorpayCheckout, pollForOrderPaid, processPaymentRetry } from '@/lib/razorpay';
 import { toast } from '@/hooks/use-toast';
 import type { OrderStatus } from '@/types/customer';
@@ -19,19 +19,11 @@ import {
   Factory,
   Loader2,
   FolderOpen,
-  Download,
-  Lock,
-  ShieldAlert,
   ShoppingCart
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import axios from 'axios';
-import {
-  getAuthHeaders,
-  extractErrorMessage,
-  requestGuestOrderVerification,
-  confirmGuestOrderVerification,
-} from '@/lib/api';
+import { getAuthHeaders, extractErrorMessage } from '@/lib/api';
 
 // The real fulfillment sequence (schema.prisma's OrderStatus). 'paid' sits
 // before 'placed' is reached by internal staff, so it's treated as
@@ -57,24 +49,11 @@ const statusSteps: Array<{
 export default function OrderPage() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
 
   const [order, setOrder] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isRetrying, setIsRetrying] = useState(false);
-
-  // Guest verification state
-  const [verifyEmail, setVerifyEmail] = useState('');
-  const [verifyToken, setVerifyToken] = useState('');
-  const [showTokenInput, setShowTokenInput] = useState(false);
-  const [isVerifying, setIsVerifying] = useState(false);
-  const [verifyNotice, setVerifyNotice] = useState<string | null>(null);
-
-  const getGuestHeaders = () => {
-    const sessionToken = id ? sessionStorage.getItem(`guest_session_${id}`) : null;
-    return getAuthHeaders(sessionToken ? { 'X-Guest-Token': sessionToken } : undefined);
-  };
 
   const handleRetryPayment = async () => {
     if (!order) return;
@@ -97,7 +76,7 @@ export default function OrderPage() {
       if (success || !success) {
         // We'll unconditionally fetch the latest state just in case it's now paid,
         // unless they merely cancelled the modal, but fetching again is cheap and safe.
-        const res = await axios.get(`${BACKEND}/api/customers/orders/${order.id}`, { headers: getGuestHeaders() });
+        const res = await axios.get(`${BACKEND}/api/customers/orders/${order.id}`, { headers: getAuthHeaders() });
         setOrder(res.data);
       }
     } finally {
@@ -105,91 +84,22 @@ export default function OrderPage() {
     }
   };
 
-  const fetchOrder = async () => {
-    if (!id) return;
-    try {
-      setLoading(true);
-      const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
-      const res = await axios.get(`${BACKEND}/api/customers/orders/${id}`, { headers: getGuestHeaders() });
-      setOrder(res.data);
-    } catch (err: any) {
-      setError(extractErrorMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  };
-
   useEffect(() => {
-    const handleUrlToken = async () => {
+    const fetchOrder = async () => {
       if (!id) return;
-      const urlToken = searchParams.get('guestToken') || searchParams.get('token');
-      if (urlToken) {
-        try {
-          setIsVerifying(true);
-          const data = await confirmGuestOrderVerification(id, urlToken);
-          if (data?.sessionToken) {
-            sessionStorage.setItem(`guest_session_${id}`, data.sessionToken);
-            setSearchParams({}, { replace: true });
-            toast({ title: 'Identity Verified', description: 'Access granted to full order details and CAD models.' });
-          }
-        } catch (err: any) {
-          toast({
-            title: 'Verification Failed',
-            description: extractErrorMessage(err, 'Invalid or expired verification link.'),
-            variant: 'destructive',
-          });
-        } finally {
-          setIsVerifying(false);
-        }
+      try {
+        setLoading(true);
+        const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
+        const res = await axios.get(`${BACKEND}/api/customers/orders/${id}`, { headers: getAuthHeaders() });
+        setOrder(res.data);
+      } catch (err: any) {
+        setError(extractErrorMessage(err));
+      } finally {
+        setLoading(false);
       }
-      fetchOrder();
     };
-
-    handleUrlToken();
-  }, [id, searchParams]);
-
-  const handleRequestVerification = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!id || !verifyEmail.trim()) return;
-    try {
-      setIsVerifying(true);
-      const res = await requestGuestOrderVerification(id, verifyEmail.trim());
-      setVerifyNotice(res.message || 'Verification link sent if details match.');
-      toast({ title: 'Verification Requested', description: res.message || 'Please check your inbox.' });
-    } catch (err: any) {
-      toast({
-        title: 'Request Failed',
-        description: extractErrorMessage(err, 'Failed to request verification.'),
-        variant: 'destructive',
-      });
-    } finally {
-      setIsVerifying(false);
-    }
-  };
-
-  const handleConfirmToken = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!id || !verifyToken.trim()) return;
-    try {
-      setIsVerifying(true);
-      const data = await confirmGuestOrderVerification(id, verifyToken.trim());
-      if (data?.sessionToken) {
-        sessionStorage.setItem(`guest_session_${id}`, data.sessionToken);
-        toast({ title: 'Identity Verified', description: 'Full order details and CAD models unlocked.' });
-        setShowTokenInput(false);
-        setVerifyToken('');
-        await fetchOrder();
-      }
-    } catch (err: any) {
-      toast({
-        title: 'Verification Failed',
-        description: extractErrorMessage(err, 'Invalid or expired verification token.'),
-        variant: 'destructive',
-      });
-    } finally {
-      setIsVerifying(false);
-    }
-  };
+    fetchOrder();
+  }, [id]);
 
   if (loading) {
     return (
@@ -437,87 +347,6 @@ export default function OrderPage() {
         )}
       </div>
 
-      {/* Guest Verification Banner / Card (Security Issue #478) */}
-      {order.guestVerificationRequired && (
-        <div className="card-industrial p-6 border-warning/40 bg-warning/5 rounded-xl space-y-4" data-testid="guest-verification-card">
-          <div className="flex items-start gap-3">
-            <ShieldAlert className="h-6 w-6 text-warning shrink-0 mt-0.5" />
-            <div className="flex-1">
-              <h3 className="font-semibold text-foreground text-base">Guest Order Verification Required</h3>
-              <p className="text-sm text-muted-foreground mt-1">
-                To protect personal customer details and proprietary CAD files, please verify your email address to unlock full order details.
-              </p>
-              {order.guestVerificationMaskedTarget && (
-                <p className="text-xs text-muted-foreground mt-1 font-mono">
-                  Registered contact on file: <span className="font-semibold text-foreground">{order.guestVerificationMaskedTarget}</span>
-                </p>
-              )}
-            </div>
-          </div>
-
-          {verifyNotice ? (
-            <div className="rounded-lg bg-success/10 border border-success/30 p-4 text-sm text-success flex items-center gap-2">
-              <CheckCircle className="h-4 w-4 shrink-0" />
-              <span>{verifyNotice}</span>
-            </div>
-          ) : (
-            <form onSubmit={handleRequestVerification} className="flex flex-col sm:flex-row gap-3 pt-1">
-              <input
-                type="email"
-                required
-                placeholder="Enter your order email address"
-                value={verifyEmail}
-                onChange={(e) => setVerifyEmail(e.target.value)}
-                className="input-industrial flex-1 text-sm px-3 py-2 rounded-md border border-border bg-background"
-                data-testid="guest-verify-email-input"
-              />
-              <button
-                type="submit"
-                disabled={isVerifying}
-                className="btn-primary inline-flex items-center justify-center gap-2 px-4 py-2 shrink-0"
-                data-testid="guest-verify-submit-btn"
-              >
-                {isVerifying ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-                Send Verification Link
-              </button>
-            </form>
-          )}
-
-          <div className="pt-2 border-t border-border/50 text-xs text-muted-foreground">
-            {!showTokenInput ? (
-              <button
-                type="button"
-                onClick={() => setShowTokenInput(true)}
-                className="text-primary hover:underline"
-              >
-                Have a verification token? Enter it manually
-              </button>
-            ) : (
-              <form onSubmit={handleConfirmToken} className="flex flex-col sm:flex-row gap-3 pt-2">
-                <input
-                  type="text"
-                  required
-                  placeholder="Paste verification token"
-                  value={verifyToken}
-                  onChange={(e) => setVerifyToken(e.target.value)}
-                  className="input-industrial flex-1 text-sm px-3 py-2 rounded-md border border-border bg-background font-mono text-xs"
-                  data-testid="guest-verify-token-input"
-                />
-                <button
-                  type="submit"
-                  disabled={isVerifying}
-                  className="btn-secondary inline-flex items-center justify-center gap-2 px-4 py-2 shrink-0"
-                  data-testid="guest-confirm-token-btn"
-                >
-                  {isVerifying ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-                  Verify Token
-                </button>
-              </form>
-            )}
-          </div>
-        </div>
-      )}
-
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Order Items */}
         <div className="card-industrial p-5 space-y-4">
@@ -546,25 +375,16 @@ export default function OrderPage() {
                   <p className="font-mono font-semibold">
                     ₹{item.totalPrice.toLocaleString()}
                   </p>
-                  {item.folderPath ? (
+                  {item.folderPath && (
                     <a
                       href={withDownloadName(getCleanModelUrl(item.folderPath) || item.folderPath, item.fileName)}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center mt-1 text-[10px] uppercase font-bold text-primary hover:text-primary/80 gap-1"
-                      data-testid={`download-cad-${item.id}`}
                     >
-                      <Download className="h-3 w-3" /> Download Model
+                      <FolderOpen className="h-3 w-3" /> Project Folder
                     </a>
-                  ) : order.guestVerificationRequired ? (
-                    <span
-                      className="inline-flex items-center mt-1 text-[10px] uppercase font-medium text-muted-foreground gap-1"
-                      data-testid={`cad-locked-${item.id}`}
-                      title="Verify your email to download CAD files"
-                    >
-                      <Lock className="h-3 w-3" /> CAD Locked
-                    </span>
-                  ) : null}
+                  )}
                 </div>
               </div>
             ))}

@@ -8,14 +8,13 @@ import logging
 from typing import List, Literal, Optional, Any
 from datetime import datetime
 import uuid
-from fastapi import APIRouter, HTTPException, status, Depends, Query, Request
+from fastapi import APIRouter, HTTPException, status, Depends, Query
 from pydantic import BaseModel, BeforeValidator, Field
 from app.services.email_claims import may_claim_by_email
 from app.services.customer_snapshot import resolve_order_customer_identity
 from app.services.file_links import StoredFileUrl, canonical_file_url
 from app.api.core.db import db
-from app.api.routes.auth import require_role, get_current_user, get_current_user_optional
-from app.services.guest_security import create_guest_verify_token
+from app.api.routes.auth import require_role, get_current_user
 from app.services.money import to_paise, DEFAULT_GST_RATE
 from starlette.concurrency import run_in_threadpool
 from app.services.storage_service import key_from_file_url, storage_service
@@ -74,47 +73,6 @@ def is_valid_uuid(val: str) -> bool:
 # [DATA GOVERNANCE RISK]: Quote ownership relies on email matching (no User FK) —
 # see schema.prisma's Customer model comment for the full explanation and
 # the residual risk this creates if email-change support is ever added.
-async def _resolve_quote_caller(request: Request, current_user: Optional[dict] = Depends(get_current_user_optional)) -> dict:
-    # Check for dependency overrides (common in test harnesses using app.dependency_overrides[get_current_user])
-    app = request.scope.get("app") if hasattr(request, "scope") and isinstance(request.scope, dict) else None
-    if app and getattr(app, "dependency_overrides", None):
-        if get_current_user in app.dependency_overrides:
-            override = app.dependency_overrides[get_current_user]
-            user = override() if callable(override) else override
-            if user:
-                current_user = user
-        elif get_current_user_optional in app.dependency_overrides:
-            override = app.dependency_overrides[get_current_user_optional]
-            user = override() if callable(override) else override
-            if user:
-                current_user = user
-
-    if current_user:
-        if current_user.get("role") not in ("internal", "admin", "customer"):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
-        return current_user
-
-    from app.services.guest_security import extract_guest_token, verify_guest_session_token
-    token = extract_guest_token(request)
-    if token:
-        try:
-            payload = verify_guest_session_token(token, required_scope="quote:action")
-            return {
-                "id": f"guest:{payload['oid']}",
-                "role": "customer",
-                "email": payload.get("em", ""),
-                "is_guest": True,
-                "guest_order_id": payload["oid"],
-            }
-        except HTTPException:
-            pass
-    raise HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Not authenticated",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
-
-
 async def _assert_quote_owner(item, current_user):
     """
     item: the QuoteLineItem row returned from db
@@ -122,12 +80,6 @@ async def _assert_quote_owner(item, current_user):
     current_user.get("email"), and current_user.get("role")
     Raises HTTPException(403) if the caller is not the owner.
     """
-    if current_user and current_user.get("is_guest"):
-        guest_order_id = current_user.get("guest_order_id")
-        if getattr(item, "orderId", None) and str(item.orderId) == str(guest_order_id):
-            return
-        raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
-
     jwt_sub = None
     try:
         if current_user:
@@ -525,10 +477,10 @@ class QuoteLineItemResponse(BaseModel):
 # GET /api/quotes/groups/{group_id}
 # ──────────────────────────────────────────────────────────────────────────────
 
-@router.get("/groups/{group_id}")
+@router.get("/groups/{group_id}", dependencies=[Depends(require_role(["internal", "admin", "customer"]))])
 async def get_quote_group(
     group_id: str,
-    current_user: dict = Depends(_resolve_quote_caller),
+    current_user: dict = Depends(get_current_user)
 ):
     """One staff quote = every line created by one POST /quotes/ (#298).
 
@@ -746,11 +698,8 @@ async def _review_stages(rows: list) -> typing.Dict[str, typing.Optional[str]]:
 # GET /api/quotes/{item_id}
 # ──────────────────────────────────────────────────────────────────────────────
 
-@router.get("/{item_id}")
-async def get_quote_line_item(
-    item_id: str,
-    current_user: dict = Depends(_resolve_quote_caller),
-):
+@router.get("/{item_id}", dependencies=[Depends(require_role(["internal", "admin", "customer"]))])
+async def get_quote_line_item(item_id: str, current_user: dict = Depends(get_current_user)):
     """
     Customer access added 2026-08-14: this is the real destination of the
     "Your Fracktal Works quote is ready" email's link (/quote/{id} on the
@@ -1369,9 +1318,6 @@ async def send_quote_group(
                     + sum(i.taxAmount or 0.0 for i in updated_items)
                     + max((i.shippingPrice or 0.0 for i in updated_items), default=0.0)
                 )
-                guest_quote_param = ""
-                if first_item.order and not getattr(first_item.order, "userId", None):
-                    guest_quote_param = f"?guestToken={create_guest_verify_token(first_item.order.id, recipient_email)}"
                 await send_email_async(
                     to=recipient_email,
                     subject="Your Fracktal Works quote is ready",
@@ -1379,7 +1325,7 @@ async def send_quote_group(
                         f"Hi {recipient_name},\n\n"
                         f"{'Quote for ' + recipient_company + '.' + chr(10) + chr(10) if recipient_company else ''}"
                         f"A new quote is ready for you: Rs.{group_total:.2f}.\n\n"
-                        f"View it here: {frontend_url}/quote/{group_id}{guest_quote_param}\n\n"
+                        f"View it here: {frontend_url}/quote/{group_id}\n\n"
                         "— Fracktal Works"
                     ),
                     from_address=_from_addr,
@@ -1400,11 +1346,11 @@ async def send_quote_group(
 # PATCH /api/quotes/groups/{group_id}/status
 # ──────────────────────────────────────────────────────────────────────────────
 
-@router.patch("/groups/{group_id}/status")
+@router.patch("/groups/{group_id}/status", dependencies=[Depends(require_role(["internal", "admin", "customer"]))])
 async def update_quote_group_status(
     group_id: str, 
     payload: QuoteLineItemStatusUpdate,
-    current_user: dict = Depends(_resolve_quote_caller),
+    current_user: dict = Depends(get_current_user)
 ):
     try:
         items = await db.quotelineitem.find_many(where={"quoteGroupId": group_id})
@@ -1529,11 +1475,11 @@ async def update_quote_group_status(
 # PATCH /api/quotes/{item_id}/status
 # ──────────────────────────────────────────────────────────────────────────────
 
-@router.patch("/{item_id}/status")
+@router.patch("/{item_id}/status", dependencies=[Depends(require_role(["internal", "admin", "customer"]))])
 async def update_quote_status(
     item_id: str, 
     payload: QuoteLineItemStatusUpdate,
-    current_user: dict = Depends(_resolve_quote_caller),
+    current_user: dict = Depends(get_current_user)
 ):
     try:
         item = await db.quotelineitem.find_unique(where={"id": item_id})

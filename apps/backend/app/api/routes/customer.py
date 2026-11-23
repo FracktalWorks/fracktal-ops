@@ -28,24 +28,14 @@ from app.services.project_lifecycle import settle_project_after_order
 from app.services.project_names import project_display_name
 from typing import List, Optional
 from pydantic import BaseModel, EmailStr, Field
-from fastapi import APIRouter, HTTPException, status, Depends, Request
+from fastapi import APIRouter, HTTPException, status, Depends
 from app.api.core.db import db
 from app.api.routes.auth import get_current_user_optional, require_role, get_current_user
 from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price
 from app.services.workflow_service import allowed_next_order_statuses
 from app.services.production_gate import has_succeeded_payment, production_block_reason
-from app.services.email_claims import email_claim_window, may_claim_by_email
-from app.services.guest_security import (
-    mask_order_response,
-    create_guest_verify_token,
-    verify_guest_verify_token,
-    create_guest_session_token,
-    verify_guest_session_token,
-    is_order_verified_for_request,
-    check_verify_request_rate_limit,
-    check_confirm_attempt_rate_limit,
-    GUEST_SESSION_TOKEN_TTL,
-)
+from app.services.email_claims import email_claim_window
+from app.services.guest_security import mask_order_response
 from app.services.workflow_service import validate_order_transition
 from prisma import Json
 from prisma.enums import OrderStatus
@@ -758,11 +748,6 @@ async def place_order(
                             f"Order {order.orderNumber} placed, but invoice PDF generation failed: {invoice_err}"
                         )
                     subject = f"Order confirmed — {order.orderNumber}"
-                    guest_track_param = ""
-                    if not getattr(order, "userId", None):
-                        order_cust_email = order_recipient_email or getattr(customer, "email", "")
-                        if order_cust_email:
-                            guest_track_param = f"?guestToken={create_guest_verify_token(order.id, order_cust_email)}"
                     body = (
                         f"Hi {order_recipient_name or 'there'},\n\n"
                         f"Your order {order.orderNumber} has been placed.\n\n"
@@ -771,7 +756,7 @@ async def place_order(
                         f"Delivery: Rs.{delivery_cost:.2f}\n"
                         f"Total: Rs.{total_amount:.2f}\n\n"
                         f"Delivery method: {delivery_method_enum}\n\n"
-                        f"Track your order here: {frontend_url}/order/{order.id}{guest_track_param}\n\n"
+                        f"Track your order here: {frontend_url}/order/{order.id}\n\n"
                         "— Fracktal Works"
                     )
 
@@ -786,12 +771,6 @@ async def place_order(
                 )
             except Exception as e:
                 logger.error(f"Order {order.orderNumber} placed, but confirmation email failed: {e}")
-
-        guest_session_token = None
-        if not getattr(order, "userId", None):
-            order_cust_email = getattr(customer, "email", "") or ""
-            if order_cust_email:
-                guest_session_token = create_guest_session_token(order.id, order_cust_email)
 
         return {
             "message":     "Order placed successfully",
@@ -810,7 +789,6 @@ async def place_order(
                 "phone":   customer.phone,
                 "company": customer.company,
             },
-            "guestSessionToken": guest_session_token,
             "accountCreated": account_created,
             "accountExists":  account_exists,
             # Matches the exact response shape auth.py's register()/login()
@@ -1071,7 +1049,6 @@ async def list_orders(
     ids: Optional[str] = None,
     limit: int = 50,
     offset: int = 0,
-    request: Request = None,
     current_user: Optional[dict] = Depends(get_current_user_optional),
 ):
     """Return orders, newest first, optionally filtered by status.
@@ -1206,16 +1183,7 @@ async def list_orders(
                 expired = prices_expired_at(expiry_by_order.get(o.id, []))
                 o_dict["pricesExpiredAt"] = expired.isoformat() if expired else None
             if o.userId is None and not is_staff:
-                is_authorized_order = False
-                if current_user and current_user.get("role") == "customer":
-                    caller_email = normalize_customer_email(current_user.get("email") or "")
-                    o_email = normalize_customer_email(identity.get("email") or getattr(o.customer, "email", None) or "")
-                    if caller_email and o_email and caller_email == o_email and may_claim_by_email(current_user, o.createdAt):
-                        is_authorized_order = True
-                if not is_authorized_order and request:
-                    is_authorized_order = is_order_verified_for_request(o.id, request, required_scope="order:view")
-                if not is_authorized_order:
-                    o_dict = mask_order_response(o_dict)
+                o_dict = mask_order_response(o_dict)
             orders_dicts.append(o_dict)
         return {"orders": orders_dicts, "total": total}
     except Exception as e:
@@ -1228,18 +1196,16 @@ async def list_orders(
 # ──────────────────────────────────────────────────────────────────────────────
 
 @router.get("/orders/{order_id}")
-async def get_order(
-    order_id: str,
-    request: Request = None,
-    current_user: Optional[dict] = Depends(get_current_user_optional),
-):
+async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_current_user_optional)):
     """Fetch one order by UUID including customer info and line items.
 
-    Ownership & verification check (Security Issue #478):
-    - Authenticated registered user owns order or is staff -> full unredacted order.
-    - Verified guest session token matching order ID -> full unredacted order.
-    - Unverified guest caller -> sanitized order with masked PII and stripped
-      file paths (folderPath=None) with guestVerificationRequired=True.
+    Ownership check (CRIT-11): a guest order (no userId — the accepted
+    guest-checkout trust model, same as list_orders' `ids=` path) stays
+    reachable by UUID alone, same as today. But once an order IS linked to
+    a registered user, only that user (or staff) may fetch it — previously
+    this endpoint returned full customer PII (name/email/phone) plus order
+    contents to anyone who had or guessed the UUID, regardless of who the
+    order actually belonged to.
     """
     try:
         order = await db.order.find_unique(
@@ -1350,31 +1316,8 @@ async def get_order(
             order, paid=await has_succeeded_payment(order.id)
         )
         o_dict["paymentRecord"] = await _latest_payment_record(order.id)
-
-        # Ownership and verification check for guest orders (Issue #478)
-        if not order.userId:
-            is_authorized = False
-            if is_staff:
-                is_authorized = True
-            elif current_user and current_user.get("role") == "customer":
-                caller_email = normalize_customer_email(current_user.get("email") or "")
-                o_email = normalize_customer_email(identity.get("email") or getattr(order.customer, "email", None) or "")
-                if caller_email and o_email and caller_email == o_email and may_claim_by_email(current_user, order.createdAt):
-                    is_authorized = True
-            if not is_authorized and request:
-                is_authorized = is_order_verified_for_request(order_id, request, required_scope="order:view")
-
-            if not is_authorized:
-                return mask_order_response(o_dict)
-
-            o_dict["guestVerificationRequired"] = False
-            for item_dict in (o_dict.get("items") or []):
-                if item_dict.get("folderPath"):
-                    fp = item_dict["folderPath"]
-                    sep = "&" if "?" in fp else "?"
-                    if "order_id=" not in fp:
-                        item_dict["folderPath"] = f"{fp}{sep}order_id={order.id}"
-
+        if not order.userId and not is_staff:
+            return mask_order_response(o_dict)
         return o_dict
     except HTTPException:
         raise
@@ -1382,103 +1325,20 @@ async def get_order(
         raise server_error(500, "Failed to fetch order")
 
 
-class GuestVerifyRequest(BaseModel):
-    email: EmailStr
-
-
-class GuestVerifyConfirm(BaseModel):
-    token: str
-
-
-@router.post("/orders/{order_id}/guest-verify/request")
-async def request_guest_order_verification(
-    order_id: str,
-    body: GuestVerifyRequest,
-    request: Request,
-):
-    """Initiates verification for a guest order by sending a magic link to the customer email."""
-    await check_verify_request_rate_limit(request, order_id)
-    order = await db.order.find_unique(where={"id": order_id}, include={"customer": True})
-    generic_response = {"message": "If this order matches your details, a verification email has been sent."}
-
-    if not order or order.userId is not None:
-        return generic_response
-
-    identity = resolve_order_customer_identity(order)
-    order_email = normalize_customer_email(identity.get("email") or getattr(order.customer, "email", None) or "")
-    provided_email = normalize_customer_email(body.email)
-
-    if order_email and provided_email == order_email:
-        token = create_guest_verify_token(order.id, order_email)
-        import os
-        frontend_url = os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/")
-        verify_url = f"{frontend_url}/order/{order.id}?guestToken={token}"
-
-        try:
-            from app.services.email import send_email_async
-            from app.services.email_identity import no_reply_identity
-
-            from_addr, from_name, reply_to = await no_reply_identity()
-            order_recipient_name = identity.get("name") or getattr(order.customer, "name", "")
-
-            await send_email_async(
-                to=order_email,
-                subject=f"Verify access to your Fracktal Works order {order.orderNumber}",
-                body=(
-                    f"Hi {order_recipient_name or 'there'},\n\n"
-                    f"A request was received to access your order {order.orderNumber}.\n\n"
-                    f"Click the link below to verify your email and access your full order details and CAD downloads:\n\n"
-                    f"{verify_url}\n\n"
-                    f"This link will expire in 15 minutes.\n\n"
-                    f"If you did not request this, you can safely ignore this email.\n\n"
-                    f"— Fracktal Works"
-                ),
-                from_address=from_addr,
-                from_name=from_name,
-                reply_to=reply_to,
-            )
-        except Exception as e:
-            logger.error(f"Failed to send guest verification email for order {order.id}: {e}")
-
-    return generic_response
-
-
-@router.post("/orders/{order_id}/guest-verify/confirm")
-async def confirm_guest_order_verification(
-    order_id: str,
-    body: GuestVerifyConfirm,
-    request: Request,
-):
-    """Validates a verification token and establishes a verified guest session."""
-    await check_confirm_attempt_rate_limit(request, order_id)
-    payload = verify_guest_verify_token(body.token, order_id)
-    session_token = create_guest_session_token(
-        order_id=order_id,
-        email=payload.get("em", ""),
-        scopes=["order:view", "order:download", "quote:action"],
-    )
-    return {
-        "sessionToken": session_token,
-        "orderId": order_id,
-        "expiresIn": GUEST_SESSION_TOKEN_TTL,
-    }
-
-
 # ──────────────────────────────────────────────────────────────────────────────
 # DELETE /api/customers/orders/{order_id}/items/{item_id}  — remove item from order
 # ──────────────────────────────────────────────────────────────────────────────
 
 @router.delete("/orders/{order_id}/items/{item_id}")
-async def remove_item_from_order(
-    order_id: str,
-    item_id: str,
-    current_user: Optional[dict] = Depends(get_current_user_optional),
-):
+async def remove_item_from_order(order_id: str, item_id: str, current_user: Optional[dict] = Depends(get_current_user_optional)):
     """Remove a specific item from an order and recalculate totals.
 
     Ownership check (CRIT-10): same rule as get_order's CRIT-11 fix — a
     guest order (no userId) stays reachable by UUID alone; an order linked
     to a registered user can only be modified by that user or staff.
+    Previously this had no auth/ownership check at all — anyone who knew
+    or guessed an orderId+itemId (both guessable off the next item) could
+    delete line items from any order.
     """
     try:
         # Check if order exists
@@ -1497,7 +1357,6 @@ async def remove_item_from_order(
             is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
             if not is_staff and (not current_user or current_user.get("id") != order.userId):
                 raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to modify this order.")
-
         # Only while the customer is still at checkout (its one caller). Any
         # stage was allowed: a part could be taken off a paid order, lowering
         # its total below what was paid and dropping it from the factory's

@@ -52,8 +52,8 @@ def _key() -> bytes:
     return hmac.new(base.encode(), b"fracktal-file-links-v1", hashlib.sha256).digest()
 
 
-def _sig(storage_key: str, exp: int, order_id: Optional[str] = None) -> str:
-    msg = f"{storage_key}\n{exp}\n{order_id or ''}".encode()
+def _sig(storage_key: str, exp: int) -> str:
+    msg = f"{storage_key}\n{exp}".encode()
     return hmac.new(_key(), msg, hashlib.sha256).hexdigest()[:32]
 
 
@@ -69,22 +69,18 @@ def canonical_file_url(url: Optional[str]) -> Optional[str]:
 StoredFileUrl = Annotated[Optional[str], AfterValidator(canonical_file_url)]
 
 
-def sign_file_url(url: str, order_id: Optional[str] = None, ttl_seconds: Optional[int] = None, now: Optional[float] = None) -> str:
-    """Append a fresh exp/sig (and optional bound order_id) to a file link (replacing any old one)."""
+def sign_file_url(url: str, now: Optional[float] = None) -> str:
+    """Append a fresh exp/sig to a file link (replacing any old one)."""
     plain = canonical_file_url(url) or url
     idx = plain.find(_MARKER)
     if idx == -1:
         return url
     storage_key = plain[idx + len(_MARKER):]
-    ttl = ttl_seconds if ttl_seconds is not None else TTL_SECONDS
-    exp = int((now if now is not None else time.time()) + ttl)
-    sig = _sig(storage_key, exp, order_id)
-    if order_id:
-        return f"{plain}?exp={exp}&sig={sig}&order_id={order_id}"
-    return f"{plain}?exp={exp}&sig={sig}"
+    exp = int((now if now is not None else time.time()) + TTL_SECONDS)
+    return f"{plain}?exp={exp}&sig={_sig(storage_key, exp)}"
 
 
-def verify(storage_key: str, exp: Optional[str], sig: Optional[str], order_id: Optional[str] = None, now: Optional[float] = None) -> bool:
+def verify(storage_key: str, exp: Optional[str], sig: Optional[str], now: Optional[float] = None) -> bool:
     if not exp or not sig:
         return False
     try:
@@ -93,11 +89,7 @@ def verify(storage_key: str, exp: Optional[str], sig: Optional[str], order_id: O
         return False
     if exp_i < (now if now is not None else time.time()):
         return False
-    if hmac.compare_digest(_sig(storage_key, exp_i, order_id), sig):
-        return True
-    if order_id and hmac.compare_digest(_sig(storage_key, exp_i, None), sig):
-        return True
-    return False
+    return hmac.compare_digest(_sig(storage_key, exp_i), sig)
 
 
 # A file link inside a JSON document: the marker, then the key up to the

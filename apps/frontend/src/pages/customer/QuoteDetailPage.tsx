@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo, lazy, Suspense } from 'react';
-import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
+import { useParams, useNavigate, Link } from 'react-router-dom';
 import { toast } from '@/hooks/use-toast';
 import { getAuthHeaders } from '@/lib/api';
 import { openRazorpayCheckout, pollForOrderPaid } from '@/lib/razorpay';
@@ -120,7 +120,6 @@ interface QuoteGroup {
 export default function QuoteDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
   const [quoteGroup, setQuoteGroup] = useState<QuoteGroup | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -132,21 +131,13 @@ export default function QuoteDetailPage() {
   // Which part the 3D preview and specs show (#433: always the first one).
   const [selectedIndex, setSelectedIndex] = useState(0);
 
-  const getQuoteHeaders = () => {
-    const urlToken = searchParams.get('guestToken') || searchParams.get('token');
-    if (urlToken) {
-      return getAuthHeaders({ 'X-Guest-Token': urlToken });
-    }
-    return getAuthHeaders();
-  };
-
   const fetchQuote = async () => {
     if (!id) return;
     try {
       setLoading(true);
       setError(null);
-      const res = await fetch(`${BACKEND}/api/quotes/groups/${id}`, { headers: getQuoteHeaders() });
-      if (res.status === 401 || res.status === 403) throw new Error('You need to be logged in or have a valid verification link to view this quote.');
+      const res = await fetch(`${BACKEND}/api/quotes/groups/${id}`, { headers: getAuthHeaders() });
+      if (res.status === 403) throw new Error('You need to be logged in to view this quote.');
       if (res.status === 404) throw new Error('This quote does not exist or has expired.');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
@@ -160,7 +151,7 @@ export default function QuoteDetailPage() {
 
   useEffect(() => {
     fetchQuote();
-  }, [id, searchParams]);
+  }, [id]);
 
   const updateStatus = async (target: 'accepted' | 'rejected', extra: { reasonCode?: string; reason?: string } = {}) => {
     if (!id) return;
@@ -168,7 +159,7 @@ export default function QuoteDetailPage() {
       setActing(true);
       const res = await fetch(`${BACKEND}/api/quotes/groups/${id}/status`, {
         method: 'PATCH',
-        headers: { ...getQuoteHeaders(), 'Content-Type': 'application/json' },
+        headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: target, ...extra }),
       });
       if (!res.ok) {

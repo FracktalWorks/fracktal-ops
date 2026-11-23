@@ -110,23 +110,13 @@ export function extractErrorMessage(err: any, fallback = 'Something went wrong.'
 }
 
 // ── Auth Headers helper (for raw fetch() calls) ───────────────────────────
-export const getAuthHeaders = (extraHeaders?: Record<string, string>): Record<string, string> => {
+export const getAuthHeaders = (): Record<string, string> => {
   const token = _activeAuthToken();
-  const headers: Record<string, string> = { 'Content-Type': 'application/json', ...extraHeaders };
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
   }
   return headers;
-};
-
-export const requestGuestOrderVerification = async (orderId: string, email: string): Promise<{ message: string }> => {
-  const response = await apiClient.post(`/customers/orders/${orderId}/guest-verify/request`, { email });
-  return response.data;
-};
-
-export const confirmGuestOrderVerification = async (orderId: string, token: string): Promise<{ sessionToken: string; orderId: string; expiresIn: number }> => {
-  const response = await apiClient.post(`/customers/orders/${orderId}/guest-verify/confirm`, { token });
-  return response.data;
 };
 
 // ── Auth API ───────────────────────────────────────────────────────────────
