@@ -23,9 +23,9 @@ from app.services.project_names import project_display_name
 from types import SimpleNamespace
 import typing
 from prisma import Json
-from prisma.enums import QuoteStatus
+from prisma.enums import QuoteStatus, OrderStatus
 import json
-from app.services.workflow_service import validate_quote_transition, validate_quote_invariants
+from app.services.workflow_service import validate_quote_transition, validate_quote_invariants, validate_order_transition
 from app.services.quote_rejection import validate_rejection, record_rejection
 from app.api.core.errors import server_error
 from app.services.review_stage import review_stage
@@ -92,36 +92,48 @@ async def _assert_quote_owner(item, current_user):
     if not jwt_sub:
         raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
 
-    # If QuoteLineItem references a Customer, match by email (case-insensitive)
+    # If QuoteLineItem references an Order, check Order.userId or Order.customer.email
+    if getattr(item, "orderId", None):
+        order = await db.order.find_unique(where={"id": item.orderId}, include={"customer": True})
+        if order:
+            if order.userId:
+                if str(order.userId) == jwt_sub:
+                    return
+                # Registered user order: ownership strictly bound to order.userId;
+                # cannot be claimed by another user via email.
+                raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
+            else:
+                caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
+                if (order.customer and order.customer.email and caller_email
+                        and order.customer.email.strip().lower() == caller_email
+                        and may_claim_by_email(current_user, item.createdAt)):
+                    return
+                raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
+
+    # If QuoteLineItem references a Project, check Project.userId or Project.customerEmail
+    if getattr(item, "projectId", None):
+        project = await db.project.find_unique(where={"id": item.projectId})
+        if project:
+            if project.userId:
+                if str(project.userId) == jwt_sub:
+                    return
+                # Registered user project: ownership strictly bound to project.userId;
+                # cannot be claimed by another user via email.
+                raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
+            else:
+                caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
+                if (project.customerEmail and caller_email and project.customerEmail.strip().lower() == caller_email
+                        and may_claim_by_email(current_user, item.createdAt)):
+                    return
+                raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
+
+    # If QuoteLineItem references an unlinked Customer (no order, no project), match by email (case-insensitive)
     if getattr(item, "customerId", None):
         customer = await db.customer.find_unique(where={"id": item.customerId})
         caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
         if (customer and customer.email and caller_email and customer.email.strip().lower() == caller_email
                 and may_claim_by_email(current_user, item.createdAt)):
             return
-
-    # If QuoteLineItem references a Project, check Project.userId or Project.customerEmail
-    if getattr(item, "projectId", None):
-        project = await db.project.find_unique(where={"id": item.projectId})
-        if project:
-            if project.userId and str(project.userId) == jwt_sub:
-                return
-            caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
-            if (project.customerEmail and caller_email and project.customerEmail.strip().lower() == caller_email
-                    and may_claim_by_email(current_user, item.createdAt)):
-                return
-
-    # If QuoteLineItem references an Order, check Order.userId or Order.customer.email
-    if getattr(item, "orderId", None):
-        order = await db.order.find_unique(where={"id": item.orderId}, include={"customer": True})
-        if order:
-            if order.userId and str(order.userId) == jwt_sub:
-                return
-            caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
-            if (order.customer and order.customer.email and caller_email
-                    and order.customer.email.strip().lower() == caller_email
-                    and may_claim_by_email(current_user, item.createdAt)):
-                return
 
     # No owner mapping → deny
     raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
@@ -150,7 +162,7 @@ async def _sync_order_pricing_from_quotes(
     """
     order = await db.order.find_unique(where={"id": order_id}, include={"items": True})
     if not order:
-        return
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
 
     quote_lines = accepted_lines or await db.quotelineitem.find_many(
         where={"orderId": order_id, "status": {"not_in": list(_NOT_PRICING_THE_ORDER)}},
@@ -192,6 +204,16 @@ async def _sync_order_pricing_from_quotes(
         "totalAmountPaise": to_paise(total),
     }
     if new_status:
+        if getattr(order, "status", None):
+            try:
+                current_status = OrderStatus(order.status)
+                if current_status != OrderStatus(new_status):
+                    validate_order_transition(current_status, OrderStatus(new_status))
+            except (ValueError, KeyError) as e:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot transition order '{getattr(order, 'orderNumber', order_id)}' from '{order.status}' to '{new_status}'."
+                )
         order_update_data["status"] = new_status
 
     await db.order.update(where={"id": order_id}, data=typing.cast(typing.Any, order_update_data))
@@ -1397,6 +1419,18 @@ async def update_quote_group_status(
                     )
                 except ValueError as e:
                     raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+                if getattr(itm, "calculatedPrice", 0) is None or getattr(itm, "calculatedPrice", 0) <= 0:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"Quote line '{getattr(itm, 'id', '')}' has invalid or zero calculated price."
+                    )
+
+            group_subtotal = sum((ql.calculatedPrice or 0.0) * (ql.quantity or 1) for ql in items)
+            if group_subtotal <= 0:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Cannot accept quote with zero or invalid subtotal."
+                )
 
             # Check if any item has an order ID
             order_ids = set(item.orderId for item in items if item.orderId)
@@ -1406,6 +1440,30 @@ async def update_quote_group_status(
                 
             if order_ids:
                 order_id = order_ids.pop()
+                order = await db.order.find_unique(where={"id": order_id}, include={"items": True, "customer": True})
+                if not order:
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Linked order '{order_id}' not found.")
+
+                # Strict user ID ownership check: if order belongs to registered user, customer must match user ID
+                if user_role == "customer" and order.userId:
+                    jwt_sub = str(current_user.get("id") or current_user.get("sub") or "")
+                    if str(order.userId) != jwt_sub:
+                        raise HTTPException(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail="You do not have permission to approve quotes for this order."
+                        )
+
+                # Order lifecycle transition validation
+                try:
+                    current_order_status = OrderStatus(order.status)
+                    if current_order_status != OrderStatus.quote_approved:
+                        validate_order_transition(current_order_status, OrderStatus.quote_approved)
+                except (ValueError, KeyError):
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Cannot approve quote for order '{order.orderNumber or order_id}' in '{order.status}' status."
+                    )
+
                 async with db.tx() as tx:
                     for item in items:
                         await tx.quotelineitem.update(
@@ -1414,8 +1472,14 @@ async def update_quote_group_status(
                         )
                 try:
                     await _sync_order_pricing_from_quotes(order_id, new_status="quote_approved", accepted_lines=items)
+                except HTTPException:
+                    raise
                 except Exception as sync_err:
-                    logger.warning(f"Failed to sync order {order_id} on group accept: {sync_err}")
+                    logger.error(f"Failed to sync order {order_id} on group accept: {sync_err}", exc_info=True)
+                    raise HTTPException(
+                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                        detail=f"Failed to synchronize order pricing: {sync_err}"
+                    )
             else:
                 from app.services.orders import create_order_from_quote_lines
                 
@@ -1523,8 +1587,37 @@ async def update_quote_status(
                 )
             except ValueError as e:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+            if getattr(item, "calculatedPrice", 0) is None or getattr(item, "calculatedPrice", 0) <= 0:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Quote line '{getattr(item, 'id', '')}' has invalid or zero calculated price."
+                )
 
             if item.orderId:
+                order = await db.order.find_unique(where={"id": item.orderId}, include={"items": True, "customer": True})
+                if not order:
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Linked order '{item.orderId}' not found.")
+
+                # Strict user ID ownership check: if order belongs to registered user, customer must match user ID
+                if user_role == "customer" and order.userId:
+                    jwt_sub = str(current_user.get("id") or current_user.get("sub") or "")
+                    if str(order.userId) != jwt_sub:
+                        raise HTTPException(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail="You do not have permission to approve quotes for this order."
+                        )
+
+                # Order lifecycle transition validation
+                try:
+                    current_order_status = OrderStatus(order.status)
+                    if current_order_status != OrderStatus.quote_approved:
+                        validate_order_transition(current_order_status, OrderStatus.quote_approved)
+                except (ValueError, KeyError):
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Cannot approve quote for order '{order.orderNumber or item.orderId}' in '{order.status}' status."
+                    )
+
                 # Quote was created against an existing order: accept quote, sync pricing, and confirm order
                 await db.quotelineitem.update(
                     where={"id": item_id},
@@ -1532,8 +1625,14 @@ async def update_quote_status(
                 )
                 try:
                     await _sync_order_pricing_from_quotes(item.orderId, new_status="quote_approved")
+                except HTTPException:
+                    raise
                 except Exception as sync_err:
-                    logger.warning(f"Failed to sync order {item.orderId} on accept: {sync_err}")
+                    logger.error(f"Failed to sync order {item.orderId} on accept: {sync_err}", exc_info=True)
+                    raise HTTPException(
+                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                        detail=f"Failed to sync order pricing: {sync_err}"
+                    )
             else:
                 from app.services.orders import create_order_from_quote_lines
 
