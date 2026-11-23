@@ -1472,20 +1472,19 @@ async def confirm_guest_order_verification(
 async def remove_item_from_order(
     order_id: str,
     item_id: str,
-    request: Request = None,
     current_user: Optional[dict] = Depends(get_current_user_optional),
 ):
     """Remove a specific item from an order and recalculate totals.
 
-    Ownership & verification check (Security Issue #478):
-    - Registered orders can only be modified by their owner or staff.
-    - Guest orders require staff role or verified guest session authorization.
+    Ownership check (CRIT-10): same rule as get_order's CRIT-11 fix — a
+    guest order (no userId) stays reachable by UUID alone; an order linked
+    to a registered user can only be modified by that user or staff.
     """
     try:
         # Check if order exists
         order = await db.order.find_unique(
             where={"id": order_id},
-            include={"items": True, "customer": True}
+            include={"items": True}
         )
 
         if not order:
@@ -1494,24 +1493,11 @@ async def remove_item_from_order(
                 detail=f"Order '{order_id}' not found.",
             )
 
-        is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
         if order.userId:
+            is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
             if not is_staff and (not current_user or current_user.get("id") != order.userId):
                 raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to modify this order.")
-        else:
-            is_authorized = False
-            if is_staff:
-                is_authorized = True
-            elif current_user and current_user.get("role") == "customer":
-                caller_email = normalize_customer_email(current_user.get("email") or "")
-                identity = resolve_order_customer_identity(order)
-                o_email = normalize_customer_email(identity.get("email") or getattr(order.customer, "email", None) or "")
-                if caller_email and o_email and caller_email == o_email and may_claim_by_email(current_user, order.createdAt):
-                    is_authorized = True
-            if not is_authorized and request:
-                is_authorized = is_order_verified_for_request(order_id, request, required_scope="order:view")
-            if not is_authorized:
-                raise HTTPException(status.HTTP_403_FORBIDDEN, "Verification required to modify this guest order.")
+
         # Only while the customer is still at checkout (its one caller). Any
         # stage was allowed: a part could be taken off a paid order, lowering
         # its total below what was paid and dropping it from the factory's
