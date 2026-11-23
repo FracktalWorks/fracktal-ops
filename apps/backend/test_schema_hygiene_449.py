@@ -116,8 +116,23 @@ class TestManualPaymentReference(unittest.IsolatedAsyncioTestCase):
         self.assertIn("UTR123456", ctx.exception.detail)
         self.assertIn("FW-1", ctx.exception.detail)
         tx.payment.create.assert_not_awaited()
+        # The check spans every manual method except cash, ignoring case: the
+        # same UTR typed as "upi" or in lower case is the same money.
         _, kwargs = mock_db.payment.find_first.call_args
-        self.assertEqual(kwargs["where"], {"gateway": "manual:bank_transfer", "intentId": "UTR123456"})
+        self.assertEqual(kwargs["where"], {
+            "AND": [{"gateway": {"startswith": "manual:"}}, {"gateway": {"not": "manual:cash"}}],
+            "intentId": {"equals": "UTR123456", "mode": "insensitive"},
+        })
+
+    async def test_cash_is_never_refused_as_a_duplicate(self):
+        from app.api.routes.customer import record_manual_payment, ManualPayment
+
+        with patch("app.api.routes.customer.db") as mock_db:
+            self._mock_db(mock_db)
+            await record_manual_payment(
+                "o-2", ManualPayment(method="cash", reference="cash", amount=618.94),
+                current_user={"id": "s1", "email": "s@x.in"})
+        mock_db.payment.find_first.assert_not_awaited()
 
     async def test_race_on_the_unique_index_is_409(self):
         from app.api.routes.customer import record_manual_payment, ManualPayment

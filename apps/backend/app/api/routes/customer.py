@@ -1615,8 +1615,18 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
     # page shows the reference from the activity log, not from intentId.
     intent_id = f"cash:{order.id}:{reference}" if body.method == "cash" else reference
     # Checked first so the message can name the order it is already on; the
-    # unique index catches a race.
-    already = await db.payment.find_first(where={"gateway": gateway, "intentId": intent_id}, include={"order": True})
+    # unique index catches a race. Broader than the index on purpose: the
+    # same UTR typed under another manual method, or in other letter case,
+    # is still the same money.
+    already = None
+    if body.method != "cash":
+        already = await db.payment.find_first(
+            where={
+                "AND": [{"gateway": {"startswith": "manual:"}}, {"gateway": {"not": "manual:cash"}}],
+                "intentId": {"equals": reference, "mode": "insensitive"},
+            },
+            include={"order": True},
+        )
     if already:
         raise HTTPException(status.HTTP_409_CONFLICT, _duplicate_reference_message(body.method, reference, already))
     try:
