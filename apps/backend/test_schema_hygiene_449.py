@@ -124,6 +124,20 @@ class TestManualPaymentReference(unittest.IsolatedAsyncioTestCase):
             "intentId": {"equals": "UTR123456", "mode": "insensitive"},
         })
 
+    async def test_message_names_the_method_the_reference_is_recorded_under(self):
+        from app.api.routes.customer import record_manual_payment, ManualPayment
+
+        # Recorded as a bank transfer on FW-1, now typed as UPI on FW-2.
+        existing = SimpleNamespace(id="p-1", gateway="manual:bank_transfer", order=SimpleNamespace(orderNumber="FW-1"))
+        with patch("app.api.routes.customer.db") as mock_db:
+            self._mock_db(mock_db, existing=existing)
+            with self.assertRaises(HTTPException) as ctx:
+                await record_manual_payment(
+                    "o-2", ManualPayment(method="upi", reference="utr123456", amount=618.94),
+                    current_user={"id": "s1", "email": "s@x.in"})
+
+        self.assertIn("as a bank transfer payment on order FW-1", ctx.exception.detail)
+
     async def test_cash_is_never_refused_as_a_duplicate(self):
         from app.api.routes.customer import record_manual_payment, ManualPayment
 

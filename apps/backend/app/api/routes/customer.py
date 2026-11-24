@@ -1571,6 +1571,11 @@ def _duplicate_reference_message(method: str, reference: str, existing: typing.A
     """Why a manual payment reference was refused: it is already recorded."""
     order = getattr(existing, "order", None) if existing else None
     where = f"order {order.orderNumber}" if order and getattr(order, "orderNumber", None) else "another order"
+    # Name the method it was recorded under, not the one being typed now: the
+    # check spans every manual method, so they can differ.
+    gateway = getattr(existing, "gateway", None) if existing else None
+    if isinstance(gateway, str) and gateway.startswith("manual:"):
+        method = gateway.removeprefix("manual:")
     return (f"Reference {reference} is already recorded as a {method.replace('_', ' ')} payment on {where}. "
             "Check the reference: one payment can only be recorded once.")
 
