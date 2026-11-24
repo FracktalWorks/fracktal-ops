@@ -3,10 +3,11 @@ import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
   Package, ArrowLeft, User, Building2, Mail, Phone,
   Truck, CreditCard, Clock,
-  Loader2, AlertCircle, MapPin, Eye, Factory,
+  Loader2, AlertCircle, MapPin, Eye, Factory, Download,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { getAuthHeaders } from '@/lib/api';
+import { getAuthHeaders, downloadOrderInvoice, extractErrorMessage } from '@/lib/api';
+import { toast } from '@/hooks/use-toast';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { ReviewStageBadge } from '@/components/internal/ReviewStageBadge';
 import { RecordPaymentDialog } from '@/components/internal/RecordPaymentDialog';
@@ -161,6 +162,23 @@ export default function InternalOrderDetail() {
     if (!id) return;
     invalidateOrder(id);
     invalidateOrders();
+  };
+
+  const [isDownloadingInvoice, setIsDownloadingInvoice] = useState(false);
+  const handleDownloadInvoice = async () => {
+    if (!order || isDownloadingInvoice) return;
+    try {
+      setIsDownloadingInvoice(true);
+      await downloadOrderInvoice(order.id, order.orderNumber);
+    } catch (err: any) {
+      toast({
+        title: 'Download failed',
+        description: extractErrorMessage(err, 'Failed to download invoice. Please try again.'),
+        variant: 'destructive',
+      });
+    } finally {
+      setIsDownloadingInvoice(false);
+    }
   };
 
   const [isRecordPaymentOpen, setIsRecordPaymentOpen] = useState(false);
@@ -347,6 +365,23 @@ export default function InternalOrderDetail() {
             just as a redundant shortcut with a confusingly similar name to
             the real "Send to Production" handoff. One action, one button. */}
         <div className="flex items-center gap-3">
+          {order && order.status !== 'model_confirmed' && (
+            <button
+              type="button"
+              onClick={handleDownloadInvoice}
+              disabled={isDownloadingInvoice}
+              className="btn-secondary flex items-center gap-2 text-sm"
+              data-testid="download-invoice-btn"
+              title="Download Invoice PDF"
+            >
+              {isDownloadingInvoice ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Download className="h-4 w-4" />
+              )}
+              {isDownloadingInvoice ? 'Downloading...' : 'Download Invoice'}
+            </button>
+          )}
           {/* Nothing goes to production before the customer has accepted
               the quote and paid (#433): offered here, it skipped both. */}
           {pastHandoff ? null : !order.sentToProductionAt && order.reviewStage ? (

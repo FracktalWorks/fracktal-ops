@@ -26,9 +26,10 @@ from app.services.checkout_mode import review_before_payment
 from app.services.file_links import StoredFileUrl
 from app.services.project_lifecycle import settle_project_after_order
 from app.services.project_names import project_display_name
+import re
 from typing import List, Optional
 from pydantic import BaseModel, EmailStr, Field
-from fastapi import APIRouter, HTTPException, status, Depends
+from fastapi import APIRouter, HTTPException, status, Depends, Response
 from app.api.core.db import db
 from app.api.routes.auth import get_current_user_optional, require_role, get_current_user
 from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price
@@ -1318,6 +1319,85 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
         raise
     except Exception:
         raise server_error(500, "Failed to fetch order")
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# GET /api/customers/orders/{order_id}/invoice  — download order invoice PDF
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.get("/orders/{order_id}/invoice")
+async def get_order_invoice(
+    order_id: str,
+    current_user: Optional[dict] = Depends(get_current_user_optional),
+):
+    """Generate and return a PDF invoice for an order.
+
+    Ownership & authorization check:
+    - Registered order (order.userId is present):
+        * Staff (internal or admin) -> allowed.
+        * Owner (current_user.id == order.userId) -> allowed.
+        * Unauthenticated caller -> 401 Unauthorized.
+        * Authenticated user who is not the owner -> 403 Forbidden.
+    - Guest order (order.userId is None):
+        * Accessible by UUID (preserving existing guest access rules).
+    """
+    try:
+        order = await db.order.find_unique(
+            where={"id": order_id},
+            include={
+                "customer": True,
+                "items": True,
+            },
+        )
+        if not order:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Order '{order_id}' not found.",
+            )
+
+        is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
+        if order.userId:
+            if not is_staff:
+                if not current_user:
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                        detail="Authentication required to view this order invoice.",
+                    )
+                if current_user.get("id") != order.userId:
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="You do not have permission to view this order invoice.",
+                    )
+
+        from app.services.invoice import generate_invoice_pdf
+
+        try:
+            pdf_bytes = generate_invoice_pdf(order)
+        except Exception as invoice_err:
+            logger.error(f"Failed to generate invoice PDF for order {order_id}: {invoice_err}")
+            raise server_error(500, "Failed to generate invoice PDF")
+
+        if not pdf_bytes or not isinstance(pdf_bytes, bytes):
+            logger.error(f"Invoice generator returned invalid payload for order {order_id}")
+            raise server_error(500, "Failed to generate invoice PDF")
+
+        order_num = getattr(order, "orderNumber", None) or order.id
+        safe_order_num = re.sub(r'[^a-zA-Z0-9_\-\.]', '_', str(order_num)).strip("._-") or "order"
+        filename = f"invoice-{safe_order_num}.pdf"
+
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Content-Type": "application/pdf",
+            },
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to fetch order invoice {order_id}: {e}")
+        raise server_error(500, "Failed to download invoice")
 
 
 # ──────────────────────────────────────────────────────────────────────────────
