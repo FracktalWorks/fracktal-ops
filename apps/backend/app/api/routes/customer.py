@@ -946,10 +946,10 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
         # an unambiguous name for its own fileUrl, in one bounded query.
         file_names = await resolve_file_names(db, items)
 
-        # Group quotes by quoteGroupId or id if missing
+        # Group quotes by quoteGroupId, orderId, or id if missing
         grouped_items: typing.Dict[str, typing.List[typing.Any]] = {}
         for item in items:
-            gid = getattr(item, "quoteGroupId", None) or item.id
+            gid = getattr(item, "quoteGroupId", None) or getattr(item, "orderId", None) or item.id
             if gid not in grouped_items:
                 grouped_items[gid] = []
             grouped_items[gid].append(item)
@@ -983,17 +983,33 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
                 
             # The card links to /quote/<id>, which loads the whole group.
             d["id"] = gid
+            if getattr(first_item, "quoteGroupId", None):
+                d["quoteGroupId"] = str(first_item.quoteGroupId)
+            if getattr(first_item, "orderId", None):
+                d["orderId"] = str(first_item.orderId)
+
+            order = getattr(first_item, "order", None)
+            order_delivery = getattr(order, "deliveryCost", None) if order else None
+
             if len(group) > 1:
                 # One card per multi-file quote: the page computes
                 # calculatedPrice x quantity + tax + shipping, so the card
                 # carries the group's line total with quantity 1, its summed
                 # GST, and shipping once. A one-line quote keeps its real unit
                 # price and quantity.
-                d["calculatedPrice"] = sum((getattr(i, "calculatedPrice", 0) or 0) * (getattr(i, "quantity", 1) or 1) for i in group)
+                subtotal = sum((getattr(i, "calculatedPrice", 0) or 0) * (getattr(i, "quantity", 1) or 1) for i in group)
+                d["calculatedPrice"] = subtotal
                 d["quantity"] = 1
-                d["taxAmount"] = sum(getattr(i, "taxAmount", 0) or 0 for i in group)
-                d["shippingPrice"] = max((getattr(i, "shippingPrice", 0) or 0 for i in group), default=0.0)
+                if order and order_delivery is not None:
+                    d["taxAmount"] = round(subtotal * DEFAULT_GST_RATE, 2)
+                    d["shippingPrice"] = order_delivery
+                else:
+                    d["taxAmount"] = sum(getattr(i, "taxAmount", 0) or 0 for i in group)
+                    d["shippingPrice"] = max((getattr(i, "shippingPrice", 0) or 0 for i in group), default=0.0)
                 d["fileName"] = f"Project ({len(group)} files)"
+            else:
+                if order and order_delivery is not None:
+                    d["shippingPrice"] = order_delivery
                 
             quotes_out.append(d)
 

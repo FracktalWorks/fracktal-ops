@@ -61,3 +61,151 @@ export function computeQuoteTotals(
     handPricedTotal: round2(partsTotal - autoTotal),
   };
 }
+
+/**
+ * Customer quote grouping and totals (#491).
+ *
+ * Quotes are grouped by shipment:
+ *   1. quoteGroupId when present (multi-part staff quote, #298)
+ *   2. order id when present (order-backed quote lines)
+ *   3. line id (legacy independent quote)
+ *
+ * For each shipment/group:
+ *   - Subtotal = sum(calculatedPrice * quantity)
+ *   - Shipping = order deliveryCost (authoritative for orders) or max line shippingPrice (added once, never multiplied by line count)
+ *   - Tax = rounded GST on subtotal (for orders) or sum of line taxes
+ *   - Total = subtotal + tax + shipping
+ */
+
+export interface CustomerQuoteLineItem {
+  id: string;
+  quoteGroupId?: string | null;
+  orderId?: string | null;
+  status: 'sent' | 'accepted' | 'rejected';
+  quantity: number;
+  color?: string;
+  calculatedPrice: number;
+  taxAmount: number;
+  shippingPrice: number;
+  folderPath?: string;
+  fileName?: string;
+  createdAt: string;
+  expiresAt?: string;
+  material?: { id: string; name: string };
+  process?: { id: string; name: string };
+  order?: {
+    id: string;
+    orderNumber: string;
+    status: string;
+    deliveryCost?: number | null;
+  } | null;
+}
+
+export interface CustomerQuoteGroup {
+  id: string;
+  quoteGroupId?: string | null;
+  orderId?: string | null;
+  status: 'sent' | 'accepted' | 'rejected' | 'expired';
+  originalStatus: 'sent' | 'accepted' | 'rejected';
+  isExpired: boolean;
+  lines: CustomerQuoteLineItem[];
+  subtotal: number;
+  taxAmount: number;
+  shippingPrice: number;
+  total: number;
+  fileName: string;
+  createdAt: string;
+  expiresAt?: string;
+  order?: CustomerQuoteLineItem['order'];
+}
+
+export function computeGroupShipping(lines: CustomerQuoteLineItem[]): number {
+  const orderWithDelivery = lines.find((l) => l.order?.deliveryCost != null);
+  if (orderWithDelivery?.order?.deliveryCost != null) {
+    return Number(orderWithDelivery.order.deliveryCost) || 0;
+  }
+  return Math.max(0, ...lines.map((l) => Number(l.shippingPrice) || 0));
+}
+
+export function computeGroupTax(lines: CustomerQuoteLineItem[], subtotal: number): number {
+  const orderWithDelivery = lines.find((l) => l.order?.deliveryCost != null);
+  if (orderWithDelivery?.order?.deliveryCost != null) {
+    return round2(subtotal * GST_RATE);
+  }
+  return round2(lines.reduce((s, l) => s + (Number(l.taxAmount) || 0), 0));
+}
+
+export function groupCustomerQuotes(quotes: CustomerQuoteLineItem[]): CustomerQuoteGroup[] {
+  const groupsMap = new Map<string, CustomerQuoteLineItem[]>();
+
+  for (const q of quotes) {
+    let key: string;
+    if (q.quoteGroupId) {
+      key = `quote:${q.quoteGroupId}`;
+    } else if (q.order?.id || q.orderId) {
+      key = `order:${q.order?.id || q.orderId}`;
+    } else {
+      key = `line:${q.id}`;
+    }
+
+    const existing = groupsMap.get(key);
+    if (existing) {
+      existing.push(q);
+    } else {
+      groupsMap.set(key, [q]);
+    }
+  }
+
+  const groups: CustomerQuoteGroup[] = [];
+
+  for (const [, lines] of groupsMap.entries()) {
+    const first = lines[0];
+    const isExpired = first.expiresAt ? new Date(first.expiresAt) < new Date() : false;
+    const status: 'sent' | 'accepted' | 'rejected' | 'expired' =
+      isExpired && first.status === 'sent' ? 'expired' : first.status;
+
+    const subtotal = round2(
+      lines.reduce((s, l) => s + (Number(l.calculatedPrice) || 0) * (Number(l.quantity) || 1), 0),
+    );
+    const shippingPrice = computeGroupShipping(lines);
+    const taxAmount = computeGroupTax(lines, subtotal);
+    const total = round2(subtotal + taxAmount + shippingPrice);
+
+    const id = first.quoteGroupId || first.order?.id || first.orderId || first.id;
+    const fileName =
+      lines.length > 1
+        ? (first.fileName?.startsWith('Project (') ? first.fileName : `Project (${lines.length} files)`)
+        : (first.fileName || 'Part Model');
+
+    groups.push({
+      id,
+      quoteGroupId: first.quoteGroupId,
+      orderId: first.order?.id || first.orderId,
+      status,
+      originalStatus: first.status,
+      isExpired,
+      lines,
+      subtotal,
+      taxAmount,
+      shippingPrice,
+      total,
+      fileName,
+      createdAt: first.createdAt,
+      expiresAt: first.expiresAt,
+      order: first.order,
+    });
+  }
+
+  return groups;
+}
+
+export function computeActiveQuoteValue(groups: CustomerQuoteGroup[]): number {
+  return round2(
+    groups.reduce((sum, g) => {
+      if (g.originalStatus === 'rejected' || (g.originalStatus === 'sent' && g.isExpired)) {
+        return sum;
+      }
+      return sum + g.total;
+    }, 0),
+  );
+}

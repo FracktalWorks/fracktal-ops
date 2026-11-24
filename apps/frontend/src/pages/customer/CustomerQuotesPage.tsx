@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useMemo } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   FileText, Clock, CheckCircle, XCircle, Calendar,
@@ -6,27 +6,15 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { getAuthHeaders } from '@/lib/api';
+import {
+  CustomerQuoteLineItem,
+  groupCustomerQuotes,
+  computeActiveQuoteValue,
+} from '@/lib/quoteTotals';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
-// Mirrors quotes.py's _serialize_line_item(for_customer=True) shape --
-// see GET /api/customers/quotes.
-interface QuoteLineItem {
-  id: string;
-  status: 'sent' | 'accepted' | 'rejected';
-  quantity: number;
-  color?: string;
-  calculatedPrice: number;
-  taxAmount: number;
-  shippingPrice: number;
-  folderPath?: string;
-  fileName?: string;
-  createdAt: string;
-  expiresAt?: string;
-  material?: { id: string; name: string };
-  process?: { id: string; name: string };
-  order?: { id: string; orderNumber: string; status: string };
-}
+export type { CustomerQuoteLineItem as QuoteLineItem };
 
 const STATUS_CONFIG = {
   sent: { label: 'Pending Review', color: 'bg-amber-500/10 text-amber-700 dark:text-amber-500', icon: Clock },
@@ -36,7 +24,7 @@ const STATUS_CONFIG = {
 } as const;
 
 export default function CustomerQuotesPage() {
-  const [quotes, setQuotes]   = useState<QuoteLineItem[]>([]);
+  const [quotes, setQuotes]   = useState<CustomerQuoteLineItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState<string | null>(null);
   const navigate = useNavigate();
@@ -58,12 +46,9 @@ export default function CustomerQuotesPage() {
 
   useEffect(() => { fetchQuotes(); }, []);
 
-  const pendingCount = quotes.filter((q) => q.status === 'sent').length;
-  const totalValue = quotes.reduce((sum, q) => {
-    const isExpired = q.expiresAt ? new Date(q.expiresAt) < new Date() : false;
-    if (q.status === 'rejected' || (q.status === 'sent' && isExpired)) return sum;
-    return sum + q.calculatedPrice * q.quantity + q.taxAmount + q.shippingPrice;
-  }, 0);
+  const quoteGroups = useMemo(() => groupCustomerQuotes(quotes), [quotes]);
+  const pendingCount = quoteGroups.filter((g) => g.status === 'sent').length;
+  const totalValue = computeActiveQuoteValue(quoteGroups);
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
@@ -126,7 +111,7 @@ export default function CustomerQuotesPage() {
               <FileText className="h-6 w-6 text-blue-500" />
             </div>
             <div>
-              <p className="text-2xl font-bold text-foreground tracking-tight">{quotes.length}</p>
+              <p className="text-2xl font-bold text-foreground tracking-tight">{quoteGroups.length}</p>
               <p className="text-sm font-medium text-muted-foreground">Total Quotes</p>
             </div>
           </div>
@@ -185,7 +170,7 @@ export default function CustomerQuotesPage() {
       {/* Quotes List */}
       {!loading && !error && (
         <>
-          {quotes.length === 0 ? (
+          {quoteGroups.length === 0 ? (
             <div className="py-6 w-full">
               <div className="group relative w-full rounded-3xl bg-gradient-to-b from-card/95 via-card/80 to-card/95 backdrop-blur-2xl border border-slate-300 dark:border-border/80 p-10 sm:p-16 text-center shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_20px_60px_rgba(0,0,0,0.35)] transition-all duration-500 hover:border-primary/50 hover:shadow-[0_0_45px_hsl(var(--primary)/0.2)] overflow-hidden">
                 <div className="pointer-events-none absolute -top-24 -left-24 h-64 w-64 rounded-full bg-primary/20 blur-[80px] transition-all duration-700 group-hover:bg-primary/30 group-hover:scale-125 opacity-60" />
@@ -222,18 +207,16 @@ export default function CustomerQuotesPage() {
             </div>
           ) : (
             <div className="space-y-3">
-              {quotes.map((quote, index) => {
-                const isExpired = quote.expiresAt ? new Date(quote.expiresAt) < new Date() : false;
-                const status = isExpired && quote.status === 'sent' ? 'expired' : quote.status;
-                const statusInfo = STATUS_CONFIG[status];
+              {quoteGroups.map((group, index) => {
+                const statusInfo = STATUS_CONFIG[group.status];
                 const StatusIcon = statusInfo.icon;
-                const total = quote.calculatedPrice * quote.quantity + quote.taxAmount + quote.shippingPrice;
-                // folderPath's last segment is a content hash; only show the resolved name.
-                const fileName = quote.fileName || 'Part Model';
+                const total = group.total;
+                const fileName = group.fileName;
+                const isMultiPart = group.lines.length > 1;
 
                 return (
                   <div
-                    key={quote.id}
+                    key={group.id}
                     className="card-industrial overflow-hidden animate-fade-in group hover:border-primary/50 hover:shadow-elevated hover:-translate-y-1 hover:scale-[1.002] transition-all duration-500 dark:hover:shadow-[0_0_30px_hsl(var(--primary)/0.1)]"
                     style={{ animationDelay: `${index * 50}ms` }}
                   >
@@ -255,14 +238,23 @@ export default function CustomerQuotesPage() {
                           </div>
 
                           <div className="mt-1 flex items-center gap-4 text-xs text-muted-foreground flex-wrap">
-                            <span>{quote.material?.name || 'Material'}{quote.color ? ` · ${quote.color}` : ''} × {quote.quantity}</span>
+                            {isMultiPart ? (
+                              <span>
+                                {group.lines.length} parts ({group.lines.map((l) => l.fileName || 'Part').join(', ')})
+                              </span>
+                            ) : (
+                              <span>
+                                {group.lines[0]?.material?.name || 'Material'}
+                                {group.lines[0]?.color ? ` · ${group.lines[0].color}` : ''} × {group.lines[0]?.quantity || 1}
+                              </span>
+                            )}
                             <span className="flex items-center gap-1">
                               <Calendar className="h-3 w-3" />
-                              Sent {new Date(quote.createdAt).toLocaleDateString()}
+                              Sent {new Date(group.createdAt).toLocaleDateString()}
                             </span>
-                            {status === 'sent' && quote.expiresAt && (
+                            {group.status === 'sent' && group.expiresAt && (
                               <span>
-                                Valid until {new Date(quote.expiresAt).toLocaleDateString()}
+                                Valid until {new Date(group.expiresAt).toLocaleDateString()}
                               </span>
                             )}
                           </div>
@@ -275,10 +267,10 @@ export default function CustomerQuotesPage() {
                           <p className="text-xs text-muted-foreground">incl. GST</p>
 
                           <button
-                            onClick={() => navigate(`/quote/${quote.id}`)}
+                            onClick={() => navigate(`/quote/${group.id}`)}
                             className="btn-primary mt-3 text-sm inline-flex"
                           >
-                            {status === 'sent' ? 'Review Quote' : status === 'accepted' ? 'View / Pay' : 'View Quote'}
+                            {group.status === 'sent' ? 'Review Quote' : group.status === 'accepted' ? 'View / Pay' : 'View Quote'}
                             <ArrowRight className="h-3.5 w-3.5" />
                           </button>
                         </div>

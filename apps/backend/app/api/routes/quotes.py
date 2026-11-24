@@ -1628,7 +1628,12 @@ def _serialize_line_item_required(item, for_customer: bool = False) -> typing.Di
 def _serialize_line_item(item, for_customer: bool = False) -> typing.Optional[typing.Dict[str, typing.Any]]:
     if not item:
         return None
-    d = dict(item)
+    if isinstance(item, dict):
+        d = dict(item)
+    elif hasattr(item, "__dict__"):
+        d = dict(vars(item))
+    else:
+        d = dict(item)
 
     # Format ISO strings
     if getattr(item, "createdAt", None):
@@ -1651,7 +1656,12 @@ def _serialize_line_item(item, for_customer: bool = False) -> typing.Optional[ty
             "id": item.order.id,
             "orderNumber": item.order.orderNumber,
             "status": item.order.status,
+            "deliveryCost": getattr(item.order, "deliveryCost", None),
         }
+    if getattr(item, "quoteGroupId", None):
+        d["quoteGroupId"] = str(item.quoteGroupId)
+    if getattr(item, "orderId", None):
+        d["orderId"] = str(item.orderId)
     if getattr(item, "project", None):
         d["project"] = {
             "id": item.project.id,
