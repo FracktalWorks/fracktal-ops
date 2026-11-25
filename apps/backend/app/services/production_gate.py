@@ -27,6 +27,10 @@ async def has_succeeded_payment(order_id: str) -> bool:
     return await db.payment.find_first(where={"orderId": order_id, "status": "succeeded"}) is not None
 
 
+async def has_pending_payment(order_id: str) -> bool:
+    return await db.payment.find_first(where={"orderId": order_id, "status": "pending"}) is not None
+
+
 def production_block_reason(order: typing.Any, paid: bool = False) -> typing.Optional[str]:
     """Why this order can't go to production yet, or None if it can.
     `paid`: the order has a succeeded payment (has_succeeded_payment)."""

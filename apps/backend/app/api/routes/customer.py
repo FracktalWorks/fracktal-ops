@@ -33,7 +33,7 @@ from app.api.core.db import db
 from app.api.routes.auth import get_current_user_optional, require_role, get_current_user
 from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price
 from app.services.workflow_service import allowed_next_order_statuses
-from app.services.production_gate import has_succeeded_payment, production_block_reason
+from app.services.production_gate import has_succeeded_payment, has_pending_payment, production_block_reason
 from app.services.email_claims import email_claim_window
 from app.services.workflow_service import validate_order_transition
 from datetime import datetime, timezone
@@ -1480,8 +1480,7 @@ async def update_order_item_review(
 
         if body.cannotPrint is True:
             note = (body.note or "").strip()
-            review_reason = f"Cannot be printed: {note}" if note else "Cannot be printed (failed engineering review)"
-            item_update["reviewReason"] = review_reason
+            item_update["reviewReason"] = "cannot_print"
             item_update["operatorNotes"] = note or None
             # When marked unprintable, zero out its price so customer is not charged for broken parts
             item_update["unitPrice"] = 0.0
@@ -1573,54 +1572,48 @@ async def update_order_item_review(
         raise server_error(500, "Failed to update order item")
 
 
-def _can_query_db() -> bool:
-    try:
-        if getattr(db, "is_connected", lambda: False)():
-            return True
-        if "Mock" in type(db).__name__ or "Mock" in type(getattr(db, "payment", None)).__name__:
-            return True
-        return False
-    except Exception:
-        return False
-
-
 def is_unprintable(item: typing.Any) -> bool:
     """Canonical check for whether an OrderItem or quote item is unprintable.
     Returns True only when the item is explicitly marked as cannot print
-    (e.g. structured flag cannotPrint=True, reason code 'cannot_print', or reviewReason
-    indicating unprintable status).
-    Generic review reasons (e.g. 'Needs a manual review', 'Pending review') return False.
+    via a structured flag (cannotPrint=True) or structured reason code ('cannot_print' / 'unprintable').
+    Never matches on arbitrary free-text notes or human-readable comments.
     """
     if not item:
         return False
     if getattr(item, "cannotPrint", False) is True:
         return True
-    reason_code = getattr(item, "reasonCode", None) or getattr(item, "reviewCode", None)
+    reason_code = getattr(item, "reasonCode", None) or getattr(item, "reviewCode", None) or getattr(item, "reviewReason", None)
     if reason_code in ("cannot_print", "unprintable"):
         return True
-    reason = str(getattr(item, "reviewReason", None) or getattr(item, "reason", None) or "").strip().lower()
-    if not reason:
-        return False
-    if reason.startswith("cannot be printed") or reason.startswith("unprintable"):
-        return True
-    if "cannot be printed" in reason or "unprintable" in reason:
-        return True
+    if isinstance(item, dict):
+        if item.get("cannotPrint") is True:
+            return True
+        if item.get("reasonCode") in ("cannot_print", "unprintable") or item.get("reviewReason") in ("cannot_print", "unprintable"):
+            return True
     return False
 
 
 def unprintable_note(item: typing.Any) -> str:
-    """Extracts the clean engineer feedback or reason from an unprintable item."""
-    op_notes = (getattr(item, "operatorNotes", None) or "").strip()
+    """Extracts the clean engineer feedback or note from an unprintable item."""
+    if not item:
+        return "Did not meet manufacturing specifications."
+    op_notes = (getattr(item, "operatorNotes", None) if not isinstance(item, dict) else item.get("operatorNotes")) or ""
+    op_notes = op_notes.strip()
     if op_notes:
         if op_notes.lower().startswith("cannot be printed:"):
             return op_notes[len("cannot be printed:"):].strip()
         return op_notes
-    reason = (getattr(item, "reviewReason", None) or getattr(item, "reason", None) or "").strip()
-    if reason.lower().startswith("cannot be printed:"):
-        return reason[len("cannot be printed:"):].strip()
-    if reason.lower().startswith("cannot be printed"):
-        return reason[len("cannot be printed"):].strip().lstrip("(: -")
-    return reason or "Did not meet manufacturing specifications."
+    note = (getattr(item, "note", None) if not isinstance(item, dict) else item.get("note")) or ""
+    note = note.strip()
+    if note:
+        return note
+    review_reason = (getattr(item, "reviewReason", None) if not isinstance(item, dict) else item.get("reviewReason")) or ""
+    review_reason = review_reason.strip()
+    if review_reason and review_reason not in ("cannot_print", "unprintable"):
+        if review_reason.lower().startswith("cannot be printed:"):
+            return review_reason[len("cannot be printed:"):].strip()
+        return review_reason
+    return "Did not meet manufacturing specifications."
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1640,6 +1633,26 @@ async def send_order_quote(
         order = await db.order.find_unique(where={"id": order_id}, include={"items": True, "customer": True})
         if not order:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
+
+        # Status check: order must be awaiting review (status == 'placed') and not already paid / in-production / terminal
+        PAID_OR_TERMINAL_STATUSES = {
+            "paid", "confirmed", "in_production", "quality_check", "ready", "shipped", "delivered",
+            "cancelled", "refunded", "quote_approved", "pending_payment"
+        }
+        order_status = str(getattr(order, "status", "") or "placed")
+        order_number = getattr(order, "orderNumber", None) or order_id
+        is_paid = order_status in PAID_OR_TERMINAL_STATUSES
+        if not is_paid:
+            try:
+                is_paid = await has_succeeded_payment(order_id)
+            except Exception:
+                is_paid = False
+
+        if order_status != "placed" or is_paid:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot send quote for order {order_number}: order is in '{order_status}' status and is not awaiting review."
+            )
 
         if not order.items:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Order has no items.")
@@ -1666,7 +1679,7 @@ async def send_order_quote(
             {
                 "fileName": item.fileName,
                 "folderPath": item.folderPath,
-                "reason": item.operatorNotes or item.reviewReason or "Cannot be printed",
+                "reason": unprintable_note(item),
             }
             for item in order.items if is_unprintable(item)
         ]
@@ -1676,13 +1689,14 @@ async def send_order_quote(
         group_id = str(uuid.uuid4())
 
         async with db.tx() as tx:
-            # Cancel any previous unsent drafts for this order
+            # Cancel any previous active quote lines (draft, sent, viewed) for this order.
+            # Decided lines (accepted, rejected) are preserved untouched as history.
             await tx.quotelineitem.update_many(
-                where={"orderId": order_id, "status": "draft", "sentAt": None},
-                data=typing.cast(typing.Any, {"status": QuoteStatus.cancelled, "statusUpdatedAt": now}),
+                where={"orderId": order_id, "status": {"in": [QuoteStatus.draft, QuoteStatus.sent, QuoteStatus.viewed]}},
+                data=typing.cast(typing.Any, {"status": QuoteStatus.cancelled, "statusUpdatedAt": now, "statusActorId": actor_id}),
             )
 
-            # Create or update QuoteLineItem for each printable item
+            # Create a new QuoteLineItem for each printable item
             for item in printable_items:
                 quote_data = {
                     "quoteGroupId": group_id,
@@ -1703,45 +1717,32 @@ async def send_order_quote(
                     "statusUpdatedAt": now,
                     "statusActorId": actor_id,
                 }
+
+                # Preserve existing configJson (slicer settings, orientation, infill, etc.) if item had a quote line
+                merged_config = {}
                 if item.quoteLineId:
                     existing_line = await tx.quotelineitem.find_unique(where={"id": item.quoteLineId})
                     if existing_line:
-                        # Preserve existing configJson (slicer settings, orientation, infill, etc.)
-                        existing_config = {}
                         raw_cfg = getattr(existing_line, "configJson", None)
                         if isinstance(raw_cfg, dict):
-                            existing_config = dict(raw_cfg)
+                            merged_config = dict(raw_cfg)
                         elif isinstance(raw_cfg, str):
                             try:
                                 import json as _json
-                                existing_config = _json.loads(raw_cfg)
+                                merged_config = _json.loads(raw_cfg)
                             except Exception:
-                                existing_config = {}
+                                merged_config = {}
 
-                        merged_config = dict(existing_config)
-                        if excluded:
-                            merged_config["excludedParts"] = excluded
-                        else:
-                            merged_config.pop("excludedParts", None)
-                        merged_config["priceSource"] = "manual"
-                        if current_user and current_user.get("email"):
-                            merged_config["pricedBy"] = current_user.get("email")
+                if excluded:
+                    merged_config["excludedParts"] = excluded
+                else:
+                    merged_config.pop("excludedParts", None)
+                merged_config["priceSource"] = "manual"
+                if current_user and current_user.get("email"):
+                    merged_config["pricedBy"] = current_user.get("email")
 
-                        update_quote_data = dict(quote_data)
-                        update_quote_data["configJson"] = Json(merged_config)
-                        await tx.quotelineitem.update(
-                            where={"id": item.quoteLineId},
-                            data=typing.cast(typing.Any, update_quote_data),
-                        )
-                        continue
-
-                new_config = {
-                    "excludedParts": excluded,
-                    "priceSource": "manual",
-                    "pricedBy": current_user.get("email") if current_user else None,
-                }
                 new_quote_data = dict(quote_data)
-                new_quote_data["configJson"] = Json(new_config)
+                new_quote_data["configJson"] = Json(merged_config)
                 new_line = await tx.quotelineitem.create(data=typing.cast(typing.Any, new_quote_data))
                 await tx.orderitem.update(where={"id": item.id}, data={"quoteLineId": new_line.id})
 
@@ -1881,6 +1882,13 @@ async def approve_order_quote(
         sent_lines = await db.quotelineitem.find_many(
             where={"orderId": order_id, "status": {"in": [QuoteStatus.sent, QuoteStatus.viewed]}}
         )
+        # Filter to active lines referenced by current order items if set, to prevent double-counting historical lines
+        active_item_line_ids = {getattr(it, "quoteLineId", None) for it in (order.items or []) if getattr(it, "quoteLineId", None)}
+        if active_item_line_ids:
+            filtered_lines = [l for l in sent_lines if l.id in active_item_line_ids]
+            if filtered_lines:
+                sent_lines = filtered_lines
+
         if not sent_lines:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -2085,6 +2093,21 @@ async def recall_order_quote(
                 detail=f"Cannot recall quote for order {order_number}: order is already {order_status}."
             )
 
+        has_pending = False
+        if order_status == "pending_payment":
+            has_pending = True
+        else:
+            try:
+                has_pending = await has_pending_payment(order_id)
+            except Exception:
+                has_pending = False
+
+        if has_pending:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot recall quote for order {order_number}: a payment is currently pending or checkout is in flight."
+            )
+
         now = datetime.now(timezone.utc)
         actor_id = current_user.get("id") if current_user else None
 
@@ -2226,24 +2249,23 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
             )
 
         # Audit log for status change preserving customer notes
-        if _can_query_db():
-            try:
-                log_details = {"newStatus": body.status, "oldStatus": existing.status}
-                if body.note and body.note.strip():
-                    log_details["note"] = body.note.strip()
-                if body.trackingNumber and body.trackingNumber.strip():
-                    log_details["trackingNumber"] = body.trackingNumber.strip()
+        try:
+            log_details = {"newStatus": body.status, "oldStatus": existing.status}
+            if body.note and body.note.strip():
+                log_details["note"] = body.note.strip()
+            if body.trackingNumber and body.trackingNumber.strip():
+                log_details["trackingNumber"] = body.trackingNumber.strip()
 
-                await db.activitylog.create(
-                    data=typing.cast(typing.Any, {
-                        "orderId": order_id,
-                        "action": "status_updated",
-                        "userId": None,
-                        "details": Json(log_details),
-                    })
-                )
-            except Exception as log_err:
-                logger.warning(f"Failed to record activity log for status update: {log_err}")
+            await db.activitylog.create(
+                data=typing.cast(typing.Any, {
+                    "orderId": order_id,
+                    "action": "status_updated",
+                    "userId": None,
+                    "details": Json(log_details),
+                })
+            )
+        except Exception as log_err:
+            logger.warning(f"Failed to record activity log for status update: {log_err}")
 
         # The order's own contact copy (#448), not today's profile.
         identity = resolve_order_customer_identity(order)
@@ -2263,7 +2285,7 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
 
                     # Check payment state
                     is_paid = existing.status in ("paid", "confirmed", "in_production", "quality_check", "ready", "shipped", "delivered")
-                    if not is_paid and _can_query_db():
+                    if not is_paid:
                         try:
                             is_paid = await has_succeeded_payment(order_id)
                         except Exception:

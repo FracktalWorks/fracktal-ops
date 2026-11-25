@@ -47,7 +47,9 @@ class TestQuoteApprovalValidation(unittest.IsolatedAsyncioTestCase):
             fileName="casing.stl",
             unitPrice=0.0,
             totalPrice=0.0,
-            reviewReason="Cannot be printed: Wall thickness too thin",
+            cannotPrint=True,
+            operatorNotes="Wall thickness too thin",
+            reviewReason="cannot_print",
             quantity=1,
             folderPath="http://storage/casing.stl"
         )
@@ -381,7 +383,10 @@ class TestQuoteApprovalValidation(unittest.IsolatedAsyncioTestCase):
         tx_mock.quotelineitem = MagicMock()
         tx_mock.quotelineitem.update_many = AsyncMock()
         tx_mock.quotelineitem.find_unique = AsyncMock(return_value=existing_quote_line)
-        tx_mock.quotelineitem.update = AsyncMock()
+        created_quote_line = SimpleNamespace(id="new-ql-5")
+        tx_mock.quotelineitem.create = AsyncMock(return_value=created_quote_line)
+        tx_mock.orderitem = MagicMock()
+        tx_mock.orderitem.update = AsyncMock()
         tx_mock.activitylog = MagicMock()
         tx_mock.activitylog.create = AsyncMock()
         db_mock.tx = MagicMock(return_value=tx_mock)
@@ -393,8 +398,8 @@ class TestQuoteApprovalValidation(unittest.IsolatedAsyncioTestCase):
                 current_user=self.staff_user
             )
             self.assertTrue(res["success"])
-            tx_mock.quotelineitem.update.assert_awaited_once()
-            call_kwargs = tx_mock.quotelineitem.update.call_args[1]
+            tx_mock.quotelineitem.create.assert_awaited_once()
+            call_kwargs = tx_mock.quotelineitem.create.call_args[1]
             saved_config = call_kwargs["data"]["configJson"].data
 
             # Original slicing parameters must survive untouched

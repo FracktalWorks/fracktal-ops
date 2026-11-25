@@ -9,11 +9,12 @@ class DummyCustomer:
         self.name = name
 
 class DummyItem:
-    def __init__(self, id, fileName, reviewReason=None, operatorNotes=None):
+    def __init__(self, id, fileName, reviewReason=None, operatorNotes=None, cannotPrint=False):
         self.id = id
         self.fileName = fileName
         self.reviewReason = reviewReason
         self.operatorNotes = operatorNotes
+        self.cannotPrint = cannotPrint
 
 class DummyOrder:
     def __init__(self, id, status, orderNumber, customer=None, items=None, notes=None):
@@ -70,7 +71,8 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
         unprintable_item = DummyItem(
             id="item-1",
             fileName="Casing.stl",
-            reviewReason="Cannot be printed: Wall thickness is only 0.4mm (minimum 0.8mm required)",
+            cannotPrint=True,
+            reviewReason="cannot_print",
             operatorNotes="Wall thickness is only 0.4mm (minimum 0.8mm required)",
         )
         existing_order = DummyOrder(
@@ -116,7 +118,9 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
         unprintable_item = DummyItem(
             id="item-1",
             fileName="Casing.stl",
-            reviewReason="Cannot be printed: Wall thickness is only 0.4mm",
+            cannotPrint=True,
+            reviewReason="cannot_print",
+            operatorNotes="Wall thickness is only 0.4mm",
         )
         existing_order = DummyOrder(
             id="ord_cancelled_paid",

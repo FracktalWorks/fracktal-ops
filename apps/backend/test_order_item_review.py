@@ -12,7 +12,7 @@ from app.api.routes.customer import (
 from fastapi import HTTPException
 
 class DummyItem:
-    def __init__(self, id, orderId, quantity, unitPrice=0.0, totalPrice=0.0, fileName="part.stl", reviewReason=None, operatorNotes=None):
+    def __init__(self, id, orderId, quantity, unitPrice=0.0, totalPrice=0.0, fileName="part.stl", reviewReason=None, operatorNotes=None, cannotPrint=False):
         self.id = id
         self.orderId = orderId
         self.quantity = quantity
@@ -21,6 +21,7 @@ class DummyItem:
         self.fileName = fileName
         self.reviewReason = reviewReason
         self.operatorNotes = operatorNotes
+        self.cannotPrint = cannotPrint
 
     def dict(self):
         return {
@@ -115,7 +116,8 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
             unitPrice=0.0,
             totalPrice=0.0,
             fileName="fragile.stl",
-            reviewReason="Cannot be printed: Thin walls below 0.8mm",
+            cannotPrint=True,
+            reviewReason="cannot_print",
             operatorNotes="Thin walls below 0.8mm"
         )
         mock_orderitem.find_unique = AsyncMock(return_value=updated_item)
@@ -132,7 +134,7 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["success"])
         mock_orderitem.update.assert_called_once()
         item_data = mock_orderitem.update.call_args[1]["data"]
-        self.assertEqual(item_data["reviewReason"], "Cannot be printed: Thin walls below 0.8mm")
+        self.assertEqual(item_data["reviewReason"], "cannot_print")
         self.assertEqual(item_data["operatorNotes"], "Thin walls below 0.8mm")
         self.assertEqual(item_data["unitPrice"], 0.0)
         self.assertEqual(item_data["totalPrice"], 0.0)
@@ -219,7 +221,7 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         item1.color = "black"
         item1.quoteLineId = None
 
-        item2 = DummyItem(id="item_2", orderId="ord_1", quantity=1, unitPrice=0.0, totalPrice=0.0, fileName="broken.stl", reviewReason="Cannot be printed: Thin wall")
+        item2 = DummyItem(id="item_2", orderId="ord_1", quantity=1, unitPrice=0.0, totalPrice=0.0, fileName="broken.stl", cannotPrint=True, reviewReason="cannot_print", operatorNotes="Thin wall")
         item2.folderPath = "uploads/broken.stl"
         item2.color = "white"
         item2.quoteLineId = None
@@ -430,7 +432,7 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
     @patch("app.api.routes.customer.db")
     async def test_approve_order_quote_guards_against_zero_subtotal_and_unpriced(self, mock_db):
         # 1. Order with only unprintable items raises 400
-        unp_item = DummyItem(id="unp_1", orderId="ord_1", quantity=1, unitPrice=0.0, totalPrice=0.0, reviewReason="Cannot be printed: too thin")
+        unp_item = DummyItem(id="unp_1", orderId="ord_1", quantity=1, unitPrice=0.0, totalPrice=0.0, cannotPrint=True, operatorNotes="too thin")
         order_unp = DummyOrder(id="ord_1", items=[unp_item], subtotal=0.0)
         mock_db.order.find_unique = AsyncMock(return_value=order_unp)
         with self.assertRaises(HTTPException) as ctx:
