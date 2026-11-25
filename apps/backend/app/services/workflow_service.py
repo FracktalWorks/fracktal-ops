@@ -76,8 +76,11 @@ def validate_quote_transition(
     is_customer: bool = False,
     *,
     allow_accepted_decline: bool = False,
+    allow_rejected_restore: bool = False,
 ):
     if allow_accepted_decline and current == QuoteStatus.accepted and target == QuoteStatus.rejected:
+        return
+    if allow_rejected_restore and current == QuoteStatus.rejected and target == QuoteStatus.accepted:
         return
     if target not in VALID_QUOTE_TRANSITIONS.get(current, set()):
         raise ValueError(f"Invalid quote transition from {current} to {target}")

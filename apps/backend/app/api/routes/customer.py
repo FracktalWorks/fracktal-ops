@@ -1469,10 +1469,7 @@ async def update_order_item_review(
         order_number = getattr(order, "orderNumber", None) or order_id
         is_paid = order_status in PAID_OR_LOCKED_STATUSES
         if not is_paid:
-            try:
-                is_paid = await has_succeeded_payment(order_id)
-            except Exception:
-                is_paid = False
+            is_paid = await has_succeeded_payment(order_id)
 
         if is_paid:
             raise HTTPException(
@@ -1658,6 +1655,13 @@ async def send_order_quote(
         order = await db.order.find_unique(where={"id": order_id}, include={"items": True, "customer": True})
         if not order:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
+
+        order_status = str(getattr(order, "status", "") or "placed")
+        if order_status not in ("placed", "model_confirmed"):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot send quote for order in '{order_status}' status.",
+            )
 
         if not order.items:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Order has no items.")
@@ -1978,7 +1982,6 @@ async def reject_order_quote(
     standalone quote-created orders.
     """
     try:
-        import inspect
         order = await db.order.find_unique(where={"id": order_id}, include={"items": True, "customer": True})
         if not order:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
@@ -1999,10 +2002,7 @@ async def reject_order_quote(
         order_number = getattr(order, "orderNumber", None) or order_id
         is_paid = order_status in PAID_OR_LOCKED_STATUSES
         if not is_paid:
-            try:
-                is_paid = await has_succeeded_payment(order_id)
-            except Exception:
-                is_paid = False
+            is_paid = await has_succeeded_payment(order_id)
 
         if is_paid:
             raise HTTPException(
@@ -2023,7 +2023,7 @@ async def reject_order_quote(
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
 
         from app.services.payments import verify_no_captured_payment
-        await verify_no_captured_payment(order_id, db_client=db)
+        await verify_no_captured_payment(order_id, db_client=db, close_for_decline=True)
 
         from app.services.quote_rejection import validate_rejection, record_rejection
         try:
@@ -2070,31 +2070,21 @@ async def reject_order_quote(
         target_order_status_str = str(getattr(target_order_status, "value", target_order_status))
 
         async with db.tx() as tx:
-            tx_payment = getattr(tx, "payment", None)
-            if tx_payment and hasattr(tx_payment, "find_first"):
-                res_succ = tx_payment.find_first(where={"orderId": order_id, "status": "succeeded"})
-                if inspect.isawaitable(res_succ) and (await res_succ) is not None:
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail=f"Cannot decline quote for order {order_number}: payment has already been completed.",
-                    )
+            if (await tx.payment.find_first(where={"orderId": order_id, "status": "succeeded"})) is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot decline quote for order {order_number}: payment has already been completed.",
+                )
 
             if target_order_status_str != order_status:
-                tx_order = getattr(tx, "order", None)
-                if tx_order and hasattr(tx_order, "update_many"):
-                    moved = await tx_order.update_many(
-                        where={"id": order_id, "status": typing.cast(typing.Any, order_status)},
-                        data=typing.cast(typing.Any, {"status": target_order_status}),
-                    )
-                    if isinstance(moved, int) and moved == 0:
-                        raise HTTPException(
-                            status_code=status.HTTP_409_CONFLICT,
-                            detail=f"Order {order_number} status changed concurrently; cannot decline quote.",
-                        )
-                elif tx_order and hasattr(tx_order, "update"):
-                    await tx_order.update(
-                        where={"id": order_id},
-                        data=typing.cast(typing.Any, {"status": target_order_status}),
+                moved = await tx.order.update_many(
+                    where={"id": order_id, "status": typing.cast(typing.Any, order_status)},
+                    data=typing.cast(typing.Any, {"status": target_order_status}),
+                )
+                if isinstance(moved, int) and moved == 0:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Order {order_number} status changed concurrently; cannot decline quote.",
                     )
 
             for line in sent_lines:
@@ -2103,13 +2093,28 @@ async def reject_order_quote(
                     data={"status": QuoteStatus.rejected, "statusActorId": actor_id, "statusUpdatedAt": now}
                 )
 
-            if tx_payment and hasattr(tx_payment, "update_many"):
-                upd_pending = tx_payment.update_many(
-                    where={"orderId": order_id, "status": "pending"},
-                    data={"status": "failed"},
+            await tx.payment.update_many(
+                where={"orderId": order_id, "status": "pending"},
+                data={"status": "failed"},
+            )
+
+            await tx.activitylog.create(
+                data=typing.cast(
+                    typing.Any,
+                    {
+                        "orderId": order_id,
+                        "action": "quote_declined",
+                        "userId": actor_id,
+                        "details": Json({
+                            "quoteLineIds": [line.id for line in sent_lines],
+                            "quoteGroupId": sent_lines[0].quoteGroupId if sent_lines and getattr(sent_lines[0], "quoteGroupId", None) else None,
+                            "reasonCode": code,
+                            "previousOrderStatus": order_status,
+                            "targetOrderStatus": target_order_status_str,
+                        }),
+                    },
                 )
-                if inspect.isawaitable(upd_pending):
-                    await upd_pending
+            )
 
         await record_rejection(
             sent_lines,
@@ -2159,10 +2164,7 @@ async def recall_order_quote(
         order_number = getattr(order, "orderNumber", None) or order_id
         is_paid = order_status in PAID_OR_LOCKED_STATUSES
         if not is_paid:
-            try:
-                is_paid = await has_succeeded_payment(order_id)
-            except Exception:
-                is_paid = False
+            is_paid = await has_succeeded_payment(order_id)
 
         if is_paid:
             raise HTTPException(

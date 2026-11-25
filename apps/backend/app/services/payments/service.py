@@ -8,21 +8,32 @@ means one new class implementing PaymentProvider and one new line in
 _PROVIDERS; this file does not change.
 """
 
-import inspect
+import asyncio
+from datetime import datetime, timezone
+import json
+import logging
 import os
 import typing
 
 from fastapi import HTTPException, status
 from prisma import Json
+from prisma.enums import QuoteStatus
 from starlette.datastructures import Headers
 
 from app.api.core.db import db
+from app.services.money import to_paise
+from app.services.workflow_service import validate_quote_invariants, validate_quote_transition
 
-from .base import PaymentProvider
+from .base import PaymentProvider, WebhookOutcome
 from .pinelabs_provider import PineLabsProvider
 from .razorpay_provider import RazorpayProvider
 
+logger = logging.getLogger("uvicorn")
+
 _GATEWAY_METHODS = {"card", "upi"}
+_GATEWAY_CHECK_TIMEOUT_SECONDS = float(os.environ.get("PAYMENT_GATEWAY_CHECK_TIMEOUT_SECONDS", "5.0"))
+_FRESH_INTENT_LOCK_SECONDS = int(os.environ.get("PAYMENT_INTENT_DECLINE_LOCK_SECONDS", "900"))
+_MAX_PENDING_GATEWAY_CHECKS = 2
 
 #: Registry of every known provider by its `Payment.gateway` value.
 #: Constructing is cheap (env var reads only) -- see base.py's docstring
@@ -99,17 +110,9 @@ async def create_payment_intent(order_id: str) -> dict:
 
     provider = get_provider()
 
-    # #208: a retried checkout (double click, back button, page reload)
-    # reuses the order's open intent instead of piling up pending rows.
-    # Only an intent from the same gateway for the same amount qualifies:
-    # a Razorpay order is locked to the amount it was created with, and a
-    # PAYMENT_PROVIDER switch must not hand one gateway's id to another.
-    reusable = {"orderId": order.id, "status": "pending", "gateway": provider.name, "amount": amount_paise}
-    existing = await db.payment.find_first(where=reusable, order={"createdAt": "asc"})
-    if existing:
-        intent = await provider.reuse_intent(existing.intentId, amount_paise=amount_paise)
-        if intent:
-            return _intent_response(order, intent)
+    intent = await _reuse_or_guard_existing_intents(order, provider, amount_paise)
+    if intent is not None:
+        return _intent_response(order, intent)
 
     intent = await provider.create_intent(order_id=order.id, amount_paise=amount_paise, receipt=order.orderNumber)
     created = await db.payment.create(
@@ -129,6 +132,7 @@ async def create_payment_intent(order_id: str) -> dict:
     # create a row. Both then see the same oldest row here; the later one
     # drops its own row and returns the oldest, so the customer only ever
     # holds one open intent. (Its unused gateway order simply expires.)
+    reusable = {"orderId": order.id, "status": "pending", "gateway": provider.name, "amount": amount_paise}
     oldest = await db.payment.find_first(where=reusable, order={"createdAt": "asc"})
     if oldest and oldest.id != created.id:
         reused = await provider.reuse_intent(oldest.intentId, amount_paise=amount_paise)
@@ -137,6 +141,167 @@ async def create_payment_intent(order_id: str) -> dict:
             intent = reused
 
     return _intent_response(order, intent)
+
+
+def _order_has_paid_at() -> bool:
+    from prisma.models import Order
+    return "paidAt" in getattr(Order, "model_fields", {})
+
+
+def _paid_order_data() -> dict[str, typing.Any]:
+    data: dict[str, typing.Any] = {"status": "paid"}
+    if _order_has_paid_at():
+        data["paidAt"] = datetime.now(timezone.utc)
+    return data
+
+
+async def _mark_order_paid(client: typing.Any, order_id: str, allowed_statuses: list[str]) -> int:
+    moved = await client.order.update_many(
+        where={"id": order_id, "status": {"in": allowed_statuses}},
+        data=typing.cast(typing.Any, _paid_order_data()),
+    )
+    if _order_has_paid_at():
+        await client.order.update_many(
+            where={"id": order_id, "paidAt": None},
+            data=typing.cast(typing.Any, {"paidAt": datetime.now(timezone.utc)}),
+        )
+    return moved if isinstance(moved, int) else 0
+
+
+def _is_fresh_intent(payment: typing.Any, now: typing.Optional[datetime] = None) -> bool:
+    created_at = getattr(payment, "createdAt", None)
+    if not isinstance(created_at, datetime):
+        return False
+    ref_now = now or datetime.now(timezone.utc)
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=timezone.utc)
+    return (ref_now - created_at).total_seconds() < _FRESH_INTENT_LOCK_SECONDS
+
+
+def _expected_order_total_paise(order: typing.Any) -> typing.Optional[int]:
+    if not order:
+        return None
+    paise = getattr(order, "totalAmountPaise", None)
+    if isinstance(paise, int) and paise > 0:
+        return paise
+    total_amount = getattr(order, "totalAmount", None)
+    if isinstance(total_amount, (int, float)):
+        return to_paise(total_amount)
+    return None
+
+
+def _parse_declined_line_ids(log_entry: typing.Any) -> list[str]:
+    if not log_entry:
+        return []
+    details = getattr(log_entry, "details", None)
+    if isinstance(details, str):
+        try:
+            details = json.loads(details)
+        except Exception:
+            return []
+    if not isinstance(details, dict):
+        return []
+    raw_ids = details.get("quoteLineIds")
+    if not isinstance(raw_ids, list):
+        return []
+    return [str(item_id) for item_id in raw_ids if item_id]
+
+
+async def _alert_staff_payment_issue(*, subject: str, body: str) -> None:
+    try:
+        from app.services.email import send_email_async
+        from app.services.email_identity import support_identity
+
+        address, name, reply_to = await support_identity()
+        if not address:
+            logger.warning(f"Staff alert skipped (no support email configured): {subject}")
+            return
+        await send_email_async(
+            to=address,
+            subject=subject,
+            body=body,
+            from_address=address,
+            from_name=name or "Fracktal Works",
+            reply_to=reply_to,
+        )
+    except Exception as exc:
+        logger.error(f"Failed to send staff payment alert '{subject}': {exc}")
+
+
+async def _check_pending_intents_captured(pending_payments: list[typing.Any], *, client: typing.Any) -> None:
+    if not pending_payments:
+        return
+
+    async def _probe(p: typing.Any) -> tuple[typing.Any, bool]:
+        provider = get_provider(getattr(p, "gateway", None))
+        return p, await provider.is_intent_captured(p.intentId)
+
+    try:
+        results = await asyncio.wait_for(
+            asyncio.gather(*(_probe(p) for p in pending_payments)),
+            timeout=_GATEWAY_CHECK_TIMEOUT_SECONDS,
+        )
+    except asyncio.TimeoutError:
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY,
+            "Payment gateway timed out while verifying whether your payment went through. Please wait a moment and try again.",
+        )
+    except HTTPException as exc:
+        if exc.status_code >= 500:
+            raise HTTPException(
+                status.HTTP_502_BAD_GATEWAY,
+                "Could not verify payment status with the payment gateway. Please wait a moment and try again.",
+            )
+        raise
+    except Exception:
+        raise HTTPException(
+            status.HTTP_502_BAD_GATEWAY,
+            "Could not verify payment status with the payment gateway. Please wait a moment and try again.",
+        )
+
+    for p, captured in results:
+        if captured:
+            await client.payment.update(where={"id": p.id}, data={"status": "succeeded"})
+            await _mark_order_paid(client, p.orderId, ["pending_payment", "quote_approved"])
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Cannot decline quote: payment has already been captured for this order.",
+            )
+
+
+async def _reuse_or_guard_existing_intents(order: typing.Any, provider: PaymentProvider, amount_paise: int):
+    reusable = {"orderId": order.id, "status": "pending", "gateway": provider.name, "amount": amount_paise}
+    existing = await db.payment.find_first(where=reusable, order={"createdAt": "asc"})
+    if existing:
+        intent = await provider.reuse_intent(existing.intentId, amount_paise=amount_paise)
+        if intent:
+            return intent
+
+    prior_pending = await db.payment.find_many(
+        where={"orderId": order.id, "status": "pending"},
+        order={"createdAt": "desc"},
+        take=_MAX_PENDING_GATEWAY_CHECKS,
+    )
+    if not prior_pending:
+        return None
+
+    await _check_pending_intents_captured(prior_pending, client=db)
+    for old in prior_pending:
+        old_provider = get_provider(getattr(old, "gateway", None))
+        try:
+            closed = await asyncio.wait_for(
+                old_provider.close_intent(old.intentId),
+                timeout=_GATEWAY_CHECK_TIMEOUT_SECONDS,
+            )
+        except Exception:
+            closed = False
+        if not closed and _is_fresh_intent(old):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "An active payment session for a previous quote total is still open with the gateway and cannot be closed remotely. Complete it or wait for it to lapse before starting a new payment.",
+            )
+        await db.payment.update(where={"id": old.id}, data={"status": "failed"})
+    return None
 
 
 def _intent_response(order, intent) -> dict:
@@ -190,89 +355,238 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
         # webhook's to make.
         updated_count = await db.order.update_many(
             where={"id": payment.orderId, "status": "pending_payment"},
-            data={"status": "paid"},
+            data=typing.cast(typing.Any, _paid_order_data()),
         )
         if isinstance(updated_count, int) and updated_count == 0:
-            order = await db.order.find_unique(where={"id": payment.orderId})
-            if order and getattr(order, "status", None) == "quote_approved":
-                await db.order.update_many(
-                    where={"id": payment.orderId, "status": "quote_approved"},
-                    data={"status": "paid"},
-                )
-            elif order and getattr(order, "status", None) in ("placed", "cancelled"):
-                # Late webhook race: a captured payment arrived after a
-                # quote decline moved the order back to placed or cancelled.
-                # Reconcile so a captured payment is never treated as unpaid.
-                if order.status == "placed":
-                    moved = await db.order.update_many(
-                        where={"id": payment.orderId, "status": "placed"},
-                        data={"status": "paid"},
-                    )
-                    if moved:
-                        await db.quotelineitem.update_many(
-                            where={"orderId": payment.orderId, "status": "rejected", "sentAt": {"not": None}},
-                            data=typing.cast(typing.Any, {"status": "accepted"}),
-                        )
-                await db.activitylog.create(
-                    data=typing.cast(
-                        typing.Any,
-                        {
-                            "orderId": payment.orderId,
-                            "action": "late_payment_captured_after_decline",
-                            "details": Json({
-                                "paymentId": payment.id,
-                                "intentId": getattr(payment, "intentId", None),
-                                "gateway": provider.name,
-                                "previousOrderStatus": str(order.status),
-                            }),
-                        },
-                    )
-                )
+            await _handle_post_pending_capture(provider, payment, outcome)
 
 
-async def verify_no_captured_payment(order_id: str, *, db_client: typing.Any = None) -> None:
-    """Confirm neither local DB nor the payment gateway shows a captured
-    payment for `order_id` before allowing a quote decline. If a pending
-    gateway intent actually settled (webhook delayed/in-flight), reconcile
-    the order to `paid` and reject the decline with 409 Conflict."""
+async def _handle_post_pending_capture(
+    provider: PaymentProvider,
+    payment: typing.Any,
+    outcome: WebhookOutcome,
+) -> None:
+    order = await db.order.find_unique(where={"id": payment.orderId})
+    if not order:
+        return
+
+    order_status = str(getattr(order, "status", "") or "")
+    order_number = getattr(order, "orderNumber", None) or payment.orderId
+    captured_paise = (
+        outcome.amount_paise
+        if outcome.amount_paise is not None
+        else (payment.amount if isinstance(getattr(payment, "amount", None), int) else None)
+    )
+    expected_paise = _expected_order_total_paise(order)
+
+    if order_status == "cancelled":
+        refund_id = await provider.refund_payment(
+            intent_id=getattr(payment, "intentId", ""),
+            amount_paise=captured_paise or 0,
+            gateway_payment_id=outcome.gateway_payment_id,
+            reason=f"Late payment captured on cancelled order {order_number}",
+        )
+        if refund_id:
+            await db.payment.update(where={"id": payment.id}, data={"status": "refunded"})
+            action = "late_payment_refund_initiated"
+            subject = f"[Refunded] Late payment captured on cancelled order {order_number}"
+            body = (
+                f"A payment was captured after cancelled order {order_number} ({order.id}) was already cancelled.\n"
+                f"Automatic refund submitted: refundId={refund_id}, paymentId={payment.id}, "
+                f"gateway={provider.name}, amountPaise={captured_paise}.\n"
+            )
+        else:
+            action = "late_payment_refund_required"
+            subject = f"[ACTION REQUIRED] Refund needed — late payment on cancelled order {order_number}"
+            body = (
+                f"URGENT: Payment was captured for already-cancelled order {order_number} ({order.id}), "
+                f"and an automatic refund could not be submitted.\n"
+                f"Please issue a manual refund immediately.\n"
+                f"paymentId={payment.id}, intentId={getattr(payment, 'intentId', None)}, "
+                f"gateway={provider.name}, gatewayPaymentId={outcome.gateway_payment_id}, amountPaise={captured_paise}.\n"
+            )
+        await db.activitylog.create(
+            data=typing.cast(
+                typing.Any,
+                {
+                    "orderId": payment.orderId,
+                    "action": action,
+                    "details": Json({
+                        "paymentId": payment.id,
+                        "intentId": getattr(payment, "intentId", None),
+                        "gateway": provider.name,
+                        "gatewayPaymentId": outcome.gateway_payment_id,
+                        "amountPaise": captured_paise,
+                        "refundId": refund_id,
+                        "refundRequired": refund_id is None,
+                        "previousOrderStatus": "cancelled",
+                    }),
+                },
+            )
+        )
+        await _alert_staff_payment_issue(subject=subject, body=body)
+        return
+
+    if order_status not in ("quote_approved", "placed"):
+        return
+
+    if captured_paise is not None and expected_paise is not None and captured_paise != expected_paise:
+        await db.activitylog.create(
+            data=typing.cast(
+                typing.Any,
+                {
+                    "orderId": payment.orderId,
+                    "action": "late_payment_amount_mismatch",
+                    "details": Json({
+                        "paymentId": payment.id,
+                        "intentId": getattr(payment, "intentId", None),
+                        "gateway": provider.name,
+                        "capturedAmountPaise": captured_paise,
+                        "expectedOrderTotalPaise": expected_paise,
+                        "previousOrderStatus": order_status,
+                    }),
+                },
+            )
+        )
+        await _alert_staff_payment_issue(
+            subject=f"[ACTION REQUIRED] Payment amount mismatch on order {order_number}",
+            body=(
+                f"Payment captured for order {order_number} ({order.id}) does not match the current order total "
+                f"(captured={captured_paise} paise vs expected={expected_paise} paise).\n"
+                f"Order status remains '{order_status}' and quote lines were NOT auto-accepted. Please review and reconcile or refund.\n"
+            ),
+        )
+        return
+
+    if order_status == "quote_approved":
+        await _mark_order_paid(db, payment.orderId, ["quote_approved"])
+        return
+
+    # Late capture on a declined review order ('placed'): restore only the exact
+    # quote lines rejected by the corresponding decline after checking transitions.
+    decline_log = await db.activitylog.find_first(
+        where={"orderId": payment.orderId, "action": {"in": ["quote_declined", "quote_rejected"]}},
+        order={"createdAt": "desc"},
+    )
+    declined_line_ids = _parse_declined_line_ids(decline_log)
+    restorable_ids: list[str] = []
+    if declined_line_ids:
+        declined_lines = await db.quotelineitem.find_many(
+            where={"id": {"in": declined_line_ids}, "orderId": payment.orderId},
+        )
+        for line in declined_lines:
+            if getattr(line, "sentAt", None) is None:
+                continue
+            try:
+                validate_quote_transition(
+                    QuoteStatus(line.status),
+                    QuoteStatus.accepted,
+                    allow_rejected_restore=True,
+                )
+                validate_quote_invariants(
+                    {"calculatedPrice": getattr(line, "calculatedPrice", None)},
+                    QuoteStatus.accepted,
+                )
+                restorable_ids.append(line.id)
+            except (ValueError, KeyError):
+                continue
+
+    if not restorable_ids:
+        await db.activitylog.create(
+            data=typing.cast(
+                typing.Any,
+                {
+                    "orderId": payment.orderId,
+                    "action": "late_payment_review_required",
+                    "details": Json({
+                        "paymentId": payment.id,
+                        "intentId": getattr(payment, "intentId", None),
+                        "gateway": provider.name,
+                        "amountPaise": captured_paise,
+                        "declinedLineIds": declined_line_ids,
+                        "previousOrderStatus": "placed",
+                    }),
+                },
+            )
+        )
+        await _alert_staff_payment_issue(
+            subject=f"[ACTION REQUIRED] Late payment captured on declined order {order_number}",
+            body=(
+                f"Payment was captured for order {order_number} ({order.id}) while status is 'placed', "
+                f"but the declined quote lines could not be safely auto-restored.\n"
+                f"Please verify the order quote state and reconcile manually.\n"
+            ),
+        )
+        return
+
+    moved = await _mark_order_paid(db, payment.orderId, ["placed"])
+    if moved:
+        await db.quotelineitem.update_many(
+            where={"id": {"in": restorable_ids}, "orderId": payment.orderId, "status": "rejected"},
+            data=typing.cast(typing.Any, {"status": "accepted"}),
+        )
+    await db.activitylog.create(
+        data=typing.cast(
+            typing.Any,
+            {
+                "orderId": payment.orderId,
+                "action": "late_payment_captured_after_decline",
+                "details": Json({
+                    "paymentId": payment.id,
+                    "intentId": getattr(payment, "intentId", None),
+                    "gateway": provider.name,
+                    "amountPaise": captured_paise,
+                    "restoredLineIds": restorable_ids,
+                    "previousOrderStatus": "placed",
+                }),
+            },
+        )
+    )
+
+
+async def verify_no_captured_payment(
+    order_id: str,
+    *,
+    db_client: typing.Any = None,
+    close_for_decline: bool = False,
+) -> None:
+    """Confirm neither local DB nor the newest pending gateway intents show a
+    captured payment for `order_id` before allowing a quote decline.
+
+    When `close_for_decline` is True, attempts to close each pending intent with
+    the gateway and blocks declining while a fresh unclosable intent remains open.
+    """
     client = db_client or db
-    payment_repo = getattr(client, "payment", None)
-    if not payment_repo or not hasattr(payment_repo, "find_many"):
+    succeeded = await client.payment.find_first(where={"orderId": order_id, "status": "succeeded"})
+    if succeeded:
+        await _mark_order_paid(client, order_id, ["pending_payment", "quote_approved"])
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Cannot decline quote: payment has already been completed for this order.",
+        )
+
+    pending_payments = await client.payment.find_many(
+        where={"orderId": order_id, "status": "pending"},
+        order={"createdAt": "desc"},
+        take=_MAX_PENDING_GATEWAY_CHECKS,
+    ) or []
+    if not pending_payments:
         return
 
-    res = payment_repo.find_many(where={"orderId": order_id})
-    if not inspect.isawaitable(res):
-        return
-    payments = await res or []
+    await _check_pending_intents_captured(pending_payments, client=client)
 
-    async def _mark_order_paid() -> None:
-        order_repo = getattr(client, "order", None)
-        if order_repo and hasattr(order_repo, "update_many"):
-            upd = order_repo.update_many(
-                where={"id": order_id, "status": {"in": ["pending_payment", "quote_approved"]}},
-                data={"status": "paid"},
-            )
-            if inspect.isawaitable(upd):
-                await upd
-
-    for p in payments:
-        if getattr(p, "status", None) == "succeeded":
-            await _mark_order_paid()
-            raise HTTPException(
-                status.HTTP_409_CONFLICT,
-                "Cannot decline quote: payment has already been completed for this order.",
-            )
-
-    for p in payments:
-        if getattr(p, "status", None) != "pending":
-            continue
-        provider = get_provider(getattr(p, "gateway", None))
-        if await provider.is_intent_captured(p.intentId):
-            upd_pay = payment_repo.update(where={"id": p.id}, data={"status": "succeeded"})
-            if inspect.isawaitable(upd_pay):
-                await upd_pay
-            await _mark_order_paid()
-            raise HTTPException(
-                status.HTTP_409_CONFLICT,
-                "Cannot decline quote: payment has already been captured for this order.",
-            )
+    if close_for_decline:
+        for p in pending_payments:
+            provider = get_provider(getattr(p, "gateway", None))
+            try:
+                closed = await asyncio.wait_for(
+                    provider.close_intent(p.intentId),
+                    timeout=_GATEWAY_CHECK_TIMEOUT_SECONDS,
+                )
+            except Exception:
+                closed = False
+            if not closed and _is_fresh_intent(p):
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "Cannot decline quote right now: an active payment checkout session is still open and cannot be closed with the payment gateway. Please wait a few minutes for the checkout window to lapse before declining.",
+                )

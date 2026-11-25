@@ -41,6 +41,8 @@ class WebhookOutcome:
     intent_id: str
     event_id: str | None
     result: WebhookResult
+    amount_paise: Optional[int] = None
+    gateway_payment_id: Optional[str] = None
 
 
 class PaymentProvider(ABC):
@@ -81,6 +83,26 @@ class PaymentProvider(ABC):
         Providers should fail closed (raise HTTPException) if the gateway
         cannot be reached to verify."""
         return False
+
+    async def close_intent(self, intent_id: str) -> bool:
+        """Attempt to cancel or expire an unpaid gateway intent so it cannot
+        accept payment after a decline or re-quote. Returns True only when the
+        gateway confirms the intent can no longer be paid; returns False when
+        the provider does not support closing unpaid intents."""
+        return False
+
+    async def refund_payment(
+        self,
+        *,
+        intent_id: str,
+        amount_paise: int,
+        gateway_payment_id: Optional[str] = None,
+        reason: Optional[str] = None,
+    ) -> Optional[str]:
+        """Submit a full refund for a captured payment (for late payments
+        captured after order cancellation). Returns the gateway refund id if
+        submitted, or None if unavailable or rejected."""
+        return None
 
     @abstractmethod
     async def parse_webhook(self, raw_body: bytes, headers: Mapping[str, str]) -> WebhookOutcome:

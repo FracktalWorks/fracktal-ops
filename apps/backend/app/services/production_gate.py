@@ -17,7 +17,6 @@ for payment" at In Production (2026-10-26), and a paid order moved to
 Confirmed from the status menu could never be sent.
 """
 
-import inspect
 import typing
 
 from app.api.core.db import db
@@ -26,13 +25,7 @@ from app.services.payments import is_gateway_method
 
 async def has_succeeded_payment(order_id: str, db_client: typing.Any = None) -> bool:
     client = db_client or db
-    payment_repo = getattr(client, "payment", None)
-    if not payment_repo or not hasattr(payment_repo, "find_first"):
-        return False
-    res = payment_repo.find_first(where={"orderId": order_id, "status": "succeeded"})
-    if not inspect.isawaitable(res):
-        return False
-    return (await res) is not None
+    return (await client.payment.find_first(where={"orderId": order_id, "status": "succeeded"})) is not None
 
 
 def production_block_reason(order: typing.Any, paid: bool = False) -> typing.Optional[str]:

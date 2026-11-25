@@ -59,6 +59,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import time
 from typing import Mapping, Optional
@@ -69,6 +70,8 @@ from pinelabs import Amount, AsyncPinelabsApi
 
 from .base import PaymentIntent, PaymentProvider, WebhookOutcome
 from app.api.core.errors import server_error
+
+logger = logging.getLogger("uvicorn")
 
 # pinelabs/environment.py's own PinelabsApiEnvironment enum only defines
 # PRODUCTION -- UAT isn't a named environment in the SDK itself, so it's
@@ -210,6 +213,37 @@ class PineLabsProvider(PaymentProvider):
             for p in payments
         )
 
+    async def close_intent(self, intent_id: str) -> bool:
+        # Pine Labs `orders.cancel_order` only applies to pre-authorized orders
+        # (`pre_auth=true` after a payment authorization), not unpaid checkout links.
+        return False
+
+    async def refund_payment(
+        self,
+        *,
+        intent_id: str,
+        amount_paise: int,
+        gateway_payment_id: Optional[str] = None,
+        reason: Optional[str] = None,
+    ) -> Optional[str]:
+        try:
+            access_token = await self._get_access_token()
+            client = AsyncPinelabsApi(base_url=self._base_url, token=access_token)
+            kwargs = {}
+            if reason:
+                kwargs["merchant_metadata"] = {"reason": reason[:100]}
+            resp = await client.refunds.create_refund(
+                order_id=intent_id,
+                merchant_order_reference=f"refund-{intent_id}"[:50],
+                order_amount=Amount(value=amount_paise, currency="INR"),
+                **kwargs,
+            )
+            data = getattr(resp, "data", None)
+            return getattr(data, "order_id", None) or getattr(resp, "order_id", None) or "submitted"
+        except Exception as exc:
+            logger.warning(f"Pine Labs refund failed for intent {intent_id}: {exc}")
+            return None
+
     async def parse_webhook(self, raw_body: bytes, headers: Mapping[str, str]) -> WebhookOutcome:
         if not self._webhook_secret:
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Pine Labs webhook secret not configured.")
@@ -247,8 +281,16 @@ class PineLabsProvider(PaymentProvider):
         if not order_id:
             return WebhookOutcome(intent_id="", event_id=event_id, result="ignored")
 
+        data = event.get("data") or {}
+        raw_amount = (data.get("order_amount") or {}).get("value")
+        amount_paise = raw_amount if isinstance(raw_amount, int) else None
         result = "captured" if event_type == "payment.captured" else "failed"
-        return WebhookOutcome(intent_id=order_id, event_id=event_id, result=result)
+        return WebhookOutcome(
+            intent_id=order_id,
+            event_id=event_id,
+            result=result,
+            amount_paise=amount_paise,
+        )
 
 
 def _extract_event_type(event: dict) -> str:
