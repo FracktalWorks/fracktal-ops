@@ -25,12 +25,18 @@ CUSTOMER = {"id": "33333333-3333-3333-3333-333333333333", "email": "owner@exampl
 STAFF = {"id": "55555555-5555-5555-5555-555555555555", "email": "staff@example.com", "role": "internal"}
 
 
+class _Row(SimpleNamespace):
+    """A row that dict() can read, like a Prisma model."""
+    def __iter__(self):
+        return iter(vars(self).items())
+
+
 def line(i, **kw):
     base = dict(id=f"0000000{i}-0000-0000-0000-000000000000", quoteGroupId=GID, status="sent",
                 orderId=None, projectId=None, customerId=None, sentAt=None,
                 calculatedPrice=100.0, quantity=1, taxAmount=18.0, shippingPrice=40.0)
     base.update(kw)
-    return SimpleNamespace(**base)
+    return _Row(**base)
 
 
 class _Base(unittest.IsolatedAsyncioTestCase):
@@ -231,12 +237,6 @@ class GroupCreateTests(_Base):
         self.assertEqual(data["engineSnapshotJson"].data, snap)
 
 
-class _Row(SimpleNamespace):
-    """A row that dict() can read, like a Prisma model."""
-    def __iter__(self):
-        return iter(vars(self).items())
-
-
 class QuoteCustomerTests(_Base):
     """#375: quotes showed no company (the serializer dropped it), and the
     builder attached customer-less quotes to the FIRST customer in the DB."""
@@ -338,6 +338,121 @@ class OrderSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["subtotal"], 1600.0)
         self.assertEqual(data["status"], "confirmed")
         db.quotelineitem.find_many.assert_not_awaited()
+
+
+class QuoteChargesTests(unittest.IsolatedAsyncioTestCase):
+    async def test_quote_charges_with_order_delivery(self):
+        from app.api.routes.quotes import _quote_charges
+        order = _Row(id="ord-1", status="placed", deliveryCost=65.0)
+        items = [
+            _Row(id="q1", calculatedPrice=100.0, quantity=1, taxAmount=18.0, shippingPrice=40.0, orderId="ord-1", order=order),
+            _Row(id="q2", calculatedPrice=100.0, quantity=1, taxAmount=18.0, shippingPrice=40.0, orderId="ord-1", order=order),
+        ]
+        tax, shipping = await _quote_charges(items, 200.0)
+        self.assertEqual(shipping, 65.0, "Authoritative order deliveryCost applied once")
+        self.assertEqual(tax, 36.0, "GST on subtotal")
+
+    async def test_left_out_parts_order_delivery(self):
+        """#480/#484: GST is on all quote lines (including left-out parts),
+        while shipping comes from the order covering only parts still in it."""
+        from app.api.routes.quotes import _quote_charges
+        # Order contains only 2 parts (1 was left out), deliveryCost is 50.0
+        order = _Row(id="ord-1", status="placed", deliveryCost=50.0)
+        # Quote group has 3 parts (total subtotal 300.0)
+        items = [
+            _Row(id="q1", calculatedPrice=100.0, quantity=1, taxAmount=18.0, shippingPrice=40.0, orderId="ord-1", order=order),
+            _Row(id="q2", calculatedPrice=100.0, quantity=1, taxAmount=18.0, shippingPrice=40.0, orderId="ord-1", order=order),
+            _Row(id="q3", calculatedPrice=100.0, quantity=1, taxAmount=18.0, shippingPrice=40.0, orderId="ord-1", order=order),
+        ]
+        tax, shipping = await _quote_charges(items, 300.0)
+        self.assertEqual(tax, 54.0, "GST calculated across all 3 quote lines")
+        self.assertEqual(shipping, 50.0, "Shipping taken from order covering remaining parts")
+
+    async def test_pre_checkout_zero_shipping_falls_back_to_line_shipping(self):
+        """confirm_order writes deliveryCost = 0 for pre-checkout (model_confirmed) orders.
+        _quote_charges must not treat this as 0 shipping, but fall back to the quote's shipping."""
+        from app.api.routes.quotes import _quote_charges
+        order = _Row(id="ord-pre", status="model_confirmed", deliveryCost=0.0)
+        items = [
+            _Row(id="q1", calculatedPrice=100.0, quantity=1, taxAmount=18.0, shippingPrice=40.0, orderId="ord-pre", order=order),
+            _Row(id="q2", calculatedPrice=100.0, quantity=1, taxAmount=18.0, shippingPrice=40.0, orderId="ord-pre", order=order),
+        ]
+        tax, shipping = await _quote_charges(items, 200.0)
+        self.assertEqual(shipping, 40.0, "Falls back to quote line shipping for pre-checkout orders")
+        self.assertEqual(tax, 36.0)
+
+    async def test_post_checkout_pickup_returns_zero_shipping(self):
+        """When an order has been placed with pickup, deliveryCost = 0 is intentional."""
+        from app.api.routes.quotes import _quote_charges
+        order = _Row(id="ord-placed", status="placed", deliveryCost=0.0)
+        items = [
+            _Row(id="q1", calculatedPrice=100.0, quantity=1, taxAmount=18.0, shippingPrice=40.0, orderId="ord-placed", order=order),
+        ]
+        tax, shipping = await _quote_charges(items, 100.0)
+        self.assertEqual(shipping, 0.0, "Pickup on placed order charges 0 shipping")
+        self.assertEqual(tax, 18.0)
+
+
+class CustomerQuotesListingTests(_Base):
+    async def test_legacy_quote_card_id_is_item_id_not_order_id(self):
+        """Legacy quotes (without quoteGroupId) with an orderId must keep item.id
+        as their card ID so the card routes to /quote/<item.id> instead of a 404."""
+        self.as_(CUSTOMER)
+        legacy_item = line(1, id="item-legacy-1", quoteGroupId=None, orderId="ord-999",
+                           order=_Row(id="ord-999", orderNumber="FW-999", status="placed", deliveryCost=50.0, items=[]))
+        db = MagicMock()
+        db.quotelineitem.find_many = AsyncMock(return_value=[legacy_item])
+        with patch("app.api.routes.customer.db", db), \
+             patch("app.api.routes.customer.resolve_file_names", AsyncMock(return_value={})):
+            r = await self.call("GET", "/api/customers/quotes")
+        self.assertEqual(r.status_code, 200)
+        quotes = r.json()["quotes"]
+        self.assertEqual(len(quotes), 1)
+        self.assertEqual(quotes[0]["id"], "item-legacy-1", "Card ID must be item.id, never orderId")
+        self.assertEqual(quotes[0]["shippingPrice"], 50.0)
+        self.assertEqual(quotes[0]["totalAmount"], 168.0)
+
+    async def test_separate_quotes_for_same_order_are_not_merged(self):
+        """Separate quote groups created for the same order must remain distinct cards."""
+        self.as_(CUSTOMER)
+        order = _Row(id="ord-shared", orderNumber="FW-SHARED", status="placed", deliveryCost=60.0, items=[])
+        g1_item = line(1, id="g1-line", quoteGroupId="group-1", orderId="ord-shared", order=order)
+        g2_item = line(2, id="g2-line", quoteGroupId="group-2", orderId="ord-shared", order=order)
+        db = MagicMock()
+        db.quotelineitem.find_many = AsyncMock(return_value=[g1_item, g2_item])
+        with patch("app.api.routes.customer.db", db), \
+             patch("app.api.routes.customer.resolve_file_names", AsyncMock(return_value={})):
+            r = await self.call("GET", "/api/customers/quotes")
+        self.assertEqual(r.status_code, 200)
+        quotes = r.json()["quotes"]
+        self.assertEqual(len(quotes), 2, "Separate quote groups must NOT be merged into one card")
+        ids = {q["id"] for q in quotes}
+        self.assertEqual(ids, {"group-1", "group-2"})
+
+    async def test_multipart_quote_card_returns_canonical_totals(self):
+        """list_my_quotes returns authoritative subtotal, taxAmount, shippingPrice, and totalAmount."""
+        self.as_(CUSTOMER)
+        order = _Row(id="ord-multi", orderNumber="FW-MULTI", status="placed", deliveryCost=70.0, items=[])
+        l1 = line(1, id="l1", quoteGroupId="grp-m", calculatedPrice=150.0, quantity=2, orderId="ord-multi", order=order)
+        l2 = line(2, id="l2", quoteGroupId="grp-m", calculatedPrice=200.0, quantity=1, orderId="ord-multi", order=order)
+        db = MagicMock()
+        db.quotelineitem.find_many = AsyncMock(return_value=[l1, l2])
+        with patch("app.api.routes.customer.db", db), \
+             patch("app.api.routes.customer.resolve_file_names", AsyncMock(return_value={})):
+            r = await self.call("GET", "/api/customers/quotes")
+        self.assertEqual(r.status_code, 200)
+        quotes = r.json()["quotes"]
+        self.assertEqual(len(quotes), 1)
+        card = quotes[0]
+        # subtotal: 150*2 + 200*1 = 500
+        # tax: round(500 * 0.18, 2) = 90
+        # shipping: 70
+        # total: 500 + 90 + 70 = 660
+        self.assertEqual(card["subtotal"], 500.0)
+        self.assertEqual(card["taxAmount"], 90.0)
+        self.assertEqual(card["shippingPrice"], 70.0)
+        self.assertEqual(card["totalAmount"], 660.0)
+        self.assertEqual(card["fileName"], "Project (2 files)")
 
 
 if __name__ == "__main__":

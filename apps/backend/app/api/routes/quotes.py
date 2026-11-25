@@ -517,6 +517,22 @@ async def get_quote_group(
         raise server_error(500, "Failed to load quote")
 
 
+def _item_val(item, key, default=None):
+    if isinstance(item, dict):
+        return item.get(key, default)
+    return getattr(item, key, default)
+
+def _item_order_id(item) -> typing.Optional[str]:
+    if isinstance(item, dict):
+        order = item.get("order")
+        if isinstance(order, dict):
+            return order.get("id")
+        return item.get("orderId")
+    order = getattr(item, "order", None)
+    if order and hasattr(order, "id"):
+        return getattr(order, "id", None)
+    return getattr(item, "orderId", None)
+
 async def _quote_charges(items: list, subtotal: float) -> typing.Tuple[float, float]:
     """(tax, shipping) for one quote; shipping is charged once, not per file.
 
@@ -526,15 +542,29 @@ async def _quote_charges(items: list, subtotal: float) -> typing.Tuple[float, fl
     shipping (0) quoted less than the payment charges (#433), and adding up
     per-line rounded tax can differ from the order's by a paisa.
     """
-    order_ids = {(i.get("order") or {}).get("id") for i in items} - {None}
+    order_ids = {_item_order_id(i) for i in items} - {None}
     if len(order_ids) == 1:
-        order = await db.order.find_unique(where={"id": next(iter(order_ids))})
-        if order:
-            return round(subtotal * DEFAULT_GST_RATE, 2), order.deliveryCost or 0.0
-    return (
-        round(sum(i.get("taxAmount") or 0.0 for i in items), 2),
-        max((i.get("shippingPrice") or 0.0 for i in items), default=0.0),
-    )
+        order_id = next(iter(order_ids))
+        order = None
+        for i in items:
+            o = i.get("order") if isinstance(i, dict) else getattr(i, "order", None)
+            o_id = o.get("id") if isinstance(o, dict) else getattr(o, "id", None)
+            if o_id == order_id:
+                order = o
+                break
+        if not order:
+            order = await db.order.find_unique(where={"id": order_id})
+        
+        status = order.get("status") if isinstance(order, dict) else getattr(order, "status", None)
+        # Pre-checkout orders (model_confirmed created by confirm_order) have deliveryCost = 0
+        # before the customer has chosen a delivery method at checkout.
+        if order and status != "model_confirmed":
+            delivery = order.get("deliveryCost") if isinstance(order, dict) else getattr(order, "deliveryCost", None)
+            return round(subtotal * DEFAULT_GST_RATE, 2), float(delivery or 0.0)
+
+    tax_sum = round(sum(float(_item_val(i, "taxAmount", 0.0) or 0.0) for i in items), 2)
+    max_ship = max((float(_item_val(i, "shippingPrice", 0.0) or 0.0) for i in items), default=0.0)
+    return tax_sum, max_ship
 
 # ──────────────────────────────────────────────────────────────────────────────
 # GET /api/quotes/  — list all quote line items
@@ -1628,12 +1658,7 @@ def _serialize_line_item_required(item, for_customer: bool = False) -> typing.Di
 def _serialize_line_item(item, for_customer: bool = False) -> typing.Optional[typing.Dict[str, typing.Any]]:
     if not item:
         return None
-    if isinstance(item, dict):
-        d = dict(item)
-    elif hasattr(item, "__dict__"):
-        d = dict(vars(item))
-    else:
-        d = dict(item)
+    d = dict(item)
 
     # Format ISO strings
     if getattr(item, "createdAt", None):

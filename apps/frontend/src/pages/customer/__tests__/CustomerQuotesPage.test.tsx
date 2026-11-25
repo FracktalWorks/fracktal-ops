@@ -10,11 +10,12 @@ vi.mock('@/lib/api', () => ({
 const HASH = 'f096a4e9e1556936a2932628c3c250041f8a739901b854cf642d78019d5e2a4f';
 
 const baseQuote = {
-  status: 'accepted',
+  status: 'accepted' as const,
   quantity: 1,
   calculatedPrice: 1000,
   taxAmount: 180,
   shippingPrice: 0,
+  totalAmount: 1180,
   createdAt: new Date().toISOString(),
   material: { id: 'm1', name: 'PEEK' },
 };
@@ -51,17 +52,27 @@ describe('CustomerQuotesPage — card title', () => {
     expect(screen.queryByText(HASH)).not.toBeInTheDocument();
   });
 
-  it('four lines in one quoteGroupId with ₹40 shipping each display ₹40 shipping overall and agree with summary', async () => {
-    const multiPartQuotes = [
-      { ...baseQuote, id: 'l1', quoteGroupId: 'gid-1', fileName: 'bracket.stl', calculatedPrice: 100, quantity: 1, taxAmount: 18, shippingPrice: 40, status: 'sent' },
-      { ...baseQuote, id: 'l2', quoteGroupId: 'gid-1', fileName: 'housing.stl', calculatedPrice: 100, quantity: 1, taxAmount: 18, shippingPrice: 40, status: 'sent' },
-      { ...baseQuote, id: 'l3', quoteGroupId: 'gid-1', fileName: 'gear.stl', calculatedPrice: 100, quantity: 1, taxAmount: 18, shippingPrice: 40, status: 'sent' },
-      { ...baseQuote, id: 'l4', quoteGroupId: 'gid-1', fileName: 'cover.stl', calculatedPrice: 100, quantity: 1, taxAmount: 18, shippingPrice: 40, status: 'sent' },
+  it('multi-part quote returns merged row from backend with single shipping and agrees with summary', async () => {
+    // The backend merges multi-part quotes into one row with shipping added once
+    const multiPartQuote = [
+      {
+        ...baseQuote,
+        id: 'gid-1',
+        quoteGroupId: 'gid-1',
+        fileName: 'Project (4 files)',
+        calculatedPrice: 400,
+        quantity: 1,
+        subtotal: 400,
+        taxAmount: 72,
+        shippingPrice: 40,
+        totalAmount: 512,
+        status: 'sent',
+      },
     ];
 
     window.fetch = vi.fn().mockResolvedValue({
       ok: true,
-      json: async () => ({ quotes: multiPartQuotes }),
+      json: async () => ({ quotes: multiPartQuote }),
     } as any);
 
     render(
@@ -73,15 +84,12 @@ describe('CustomerQuotesPage — card title', () => {
     // Wait for load
     await waitFor(() => {
       // 400 subtotal + 72 tax + 40 shipping = 512
-      // If shipping were multiplied by 4 lines, total would be 632
       // Both the card total and the Active Quote Value summary display ₹512
       expect(screen.getAllByText('₹512')).toHaveLength(2);
     });
 
-    // Should render ONE card for the quote group with 4 parts
+    // Should render ONE card for the quote group
     expect(screen.getByText('Project (4 files)')).toBeInTheDocument();
-    // Parts should be listed
-    expect(screen.getByText(/bracket\.stl, housing\.stl, gear\.stl, cover\.stl/)).toBeInTheDocument();
 
     // Active Quote Value summary stat should be ₹512
     const totalStat = screen.getByText('Active Quote Value').previousSibling;
@@ -95,11 +103,33 @@ describe('CustomerQuotesPage — card title', () => {
   it('independent quote groups each receive their own shipping once, and card totals agree with summary', async () => {
     const independentGroups = [
       // Group 1: 2 lines with ₹40 shipping -> subtotal 200, tax 36, shipping 40 = 276
-      { ...baseQuote, id: 'g1-1', quoteGroupId: 'g1', fileName: 'partA.stl', calculatedPrice: 100, quantity: 1, taxAmount: 18, shippingPrice: 40, status: 'sent' },
-      { ...baseQuote, id: 'g1-2', quoteGroupId: 'g1', fileName: 'partB.stl', calculatedPrice: 100, quantity: 1, taxAmount: 18, shippingPrice: 40, status: 'sent' },
+      {
+        ...baseQuote,
+        id: 'g1',
+        quoteGroupId: 'g1',
+        fileName: 'Project (2 files)',
+        calculatedPrice: 200,
+        quantity: 1,
+        subtotal: 200,
+        taxAmount: 36,
+        shippingPrice: 40,
+        totalAmount: 276,
+        status: 'sent',
+      },
       // Group 2: 2 lines with ₹50 shipping -> subtotal 400, tax 72, shipping 50 = 522
-      { ...baseQuote, id: 'g2-1', quoteGroupId: 'g2', fileName: 'partC.stl', calculatedPrice: 200, quantity: 1, taxAmount: 36, shippingPrice: 50, status: 'sent' },
-      { ...baseQuote, id: 'g2-2', quoteGroupId: 'g2', fileName: 'partD.stl', calculatedPrice: 200, quantity: 1, taxAmount: 36, shippingPrice: 50, status: 'sent' },
+      {
+        ...baseQuote,
+        id: 'g2',
+        quoteGroupId: 'g2',
+        fileName: 'Project (2 files)',
+        calculatedPrice: 400,
+        quantity: 1,
+        subtotal: 400,
+        taxAmount: 72,
+        shippingPrice: 50,
+        totalAmount: 522,
+        status: 'sent',
+      },
     ];
 
     window.fetch = vi.fn().mockResolvedValue({
@@ -131,26 +161,17 @@ describe('CustomerQuotesPage — card title', () => {
     const orderQuotes = [
       {
         ...baseQuote,
-        id: 'ord-1',
+        id: 'g-ord',
         quoteGroupId: 'g-ord',
         orderId: 'o1',
         order: { id: 'o1', orderNumber: 'FW-900', status: 'placed', deliveryCost: 65 },
-        calculatedPrice: 200,
+        fileName: 'Project (2 files)',
+        calculatedPrice: 400,
         quantity: 1,
-        taxAmount: 36,
-        shippingPrice: 40,
-        status: 'sent',
-      },
-      {
-        ...baseQuote,
-        id: 'ord-2',
-        quoteGroupId: 'g-ord',
-        orderId: 'o1',
-        order: { id: 'o1', orderNumber: 'FW-900', status: 'placed', deliveryCost: 65 },
-        calculatedPrice: 200,
-        quantity: 1,
-        taxAmount: 36,
-        shippingPrice: 40,
+        subtotal: 400,
+        taxAmount: 72,
+        shippingPrice: 65,
+        totalAmount: 537,
         status: 'sent',
       },
     ];
@@ -178,8 +199,8 @@ describe('CustomerQuotesPage — card title', () => {
 
   it('excludes rejected and expired sent quotes from Active Quote Value', async () => {
     const mixedQuotes = [
-      { ...baseQuote, id: 'active', quoteGroupId: 'g-act', calculatedPrice: 100, quantity: 1, taxAmount: 18, shippingPrice: 40, status: 'sent' },
-      { ...baseQuote, id: 'rejected', quoteGroupId: 'g-rej', calculatedPrice: 200, quantity: 1, taxAmount: 36, shippingPrice: 40, status: 'rejected' },
+      { ...baseQuote, id: 'active', quoteGroupId: 'g-act', calculatedPrice: 100, quantity: 1, taxAmount: 18, shippingPrice: 40, totalAmount: 158, status: 'sent' },
+      { ...baseQuote, id: 'rejected', quoteGroupId: 'g-rej', calculatedPrice: 200, quantity: 1, taxAmount: 36, shippingPrice: 40, totalAmount: 276, status: 'rejected' },
       {
         ...baseQuote,
         id: 'expired',
@@ -188,6 +209,7 @@ describe('CustomerQuotesPage — card title', () => {
         quantity: 1,
         taxAmount: 54,
         shippingPrice: 40,
+        totalAmount: 394,
         status: 'sent',
         expiresAt: '2020-01-01T00:00:00Z',
       },
