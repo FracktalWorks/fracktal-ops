@@ -1310,17 +1310,21 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
         # The order page shows this instead of offering a Send to Production
         # the server would refuse (found 2026-10-23, FW-1A16767E387).
         # Nothing to wait for once it has been sent.
-        paid = await has_succeeded_payment(order.id)
-        o_dict["hasSucceededPayment"] = paid
         quote_lines = getattr(order, "quoteLineItems", None) or []
         sent_quote_lines = [q for q in quote_lines if getattr(q, "sentAt", None) is not None]
         has_declineable_quote = any(
             str(getattr(q, "status", "")) in ("sent", "viewed", "accepted")
             for q in sent_quote_lines
         )
+        order_status_str = str(getattr(order, "status", ""))
+        needs_paid_check = (not order.sentToProductionAt) or (
+            order_status_str in ("placed", "quote_approved", "pending_payment") and has_declineable_quote
+        )
+        paid = (await has_succeeded_payment(order.id)) if needs_paid_check else False
+        o_dict["hasSucceededPayment"] = paid
         o_dict["quoteBacked"] = len(sent_quote_lines) > 0
         o_dict["canDeclineQuote"] = (
-            str(getattr(order, "status", "")) in ("placed", "quote_approved", "pending_payment")
+            order_status_str in ("placed", "quote_approved", "pending_payment")
             and not paid
             and has_declineable_quote
         )
