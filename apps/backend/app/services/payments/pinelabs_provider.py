@@ -188,6 +188,28 @@ class PineLabsProvider(PaymentProvider):
             client_config={"redirectUrl": link.redirect_url},
         )
 
+    async def is_intent_captured(self, intent_id: str) -> bool:
+        try:
+            access_token = await self._get_access_token()
+            client = AsyncPinelabsApi(base_url=self._base_url, token=access_token)
+            resp = await client.orders.get_order_by_id(intent_id)
+        except HTTPException:
+            raise
+        except Exception:
+            raise server_error(502, "Unable to verify payment status with payment gateway")
+
+        data = getattr(resp, "data", None)
+        if not data:
+            return False
+        order_status = str(getattr(data, "status", "") or "").upper()
+        if order_status in ("PROCESSED", "CAPTURED", "PAID"):
+            return True
+        payments = getattr(data, "payments", None) or []
+        return any(
+            str(getattr(p, "status", "") or "").upper() in ("PROCESSED", "CAPTURED", "SUCCEEDED")
+            for p in payments
+        )
+
     async def parse_webhook(self, raw_body: bytes, headers: Mapping[str, str]) -> WebhookOutcome:
         if not self._webhook_secret:
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Pine Labs webhook secret not configured.")

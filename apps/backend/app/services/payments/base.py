@@ -75,6 +75,13 @@ class PaymentProvider(ABC):
         intent still matches."""
         return None
 
+    async def is_intent_captured(self, intent_id: str) -> bool:
+        """Query the gateway directly to confirm whether `intent_id` has
+        already captured payment (e.g. before a webhook delivery settles).
+        Providers should fail closed (raise HTTPException) if the gateway
+        cannot be reached to verify."""
+        return False
+
     @abstractmethod
     async def parse_webhook(self, raw_body: bytes, headers: Mapping[str, str]) -> WebhookOutcome:
         """Verify the request is genuinely from this gateway (raise

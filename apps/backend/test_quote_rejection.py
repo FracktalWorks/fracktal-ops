@@ -176,5 +176,200 @@ class OrderEndpoint(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(kw["by_customer"], True)
 
 
+class PendingPaymentQuoteDeclineTests(unittest.IsolatedAsyncioTestCase):
+    """#489: Dismissing checkout leaves a quote-backed order in pending_payment;
+    it must stay declineable while unpaid, block non-quote orders, and check
+    provider capture state before accepting a decline."""
+
+    def _quote_line(self, status="accepted", sent_at="2026-11-01T00:00:00Z"):
+        return SimpleNamespace(
+            id="q1", status=status, sentAt=sent_at, orderId="o1", quoteGroupId="g1", internalNotes=None
+        )
+
+    def _tx_mock(self, update_many_return=1):
+        tx = MagicMock()
+        tx.payment.find_first = AsyncMock(return_value=None)
+        tx.payment.update_many = AsyncMock(return_value=1)
+        tx.order.update_many = AsyncMock(return_value=update_many_return)
+        tx.quotelineitem.update = AsyncMock()
+        ctx = MagicMock()
+        ctx.__aenter__ = AsyncMock(return_value=tx)
+        ctx.__aexit__ = AsyncMock(return_value=False)
+        return tx, ctx
+
+    async def test_unpaid_review_quote_pending_payment_can_be_declined_and_reverts_to_placed(self):
+        from app.api.routes import customer
+        db = MagicMock()
+        mock_order = SimpleNamespace(
+            id="o1", orderNumber="FW-100", status="pending_payment",
+            reviewBeforePayment=True, userId="c1", customer=None,
+        )
+        db.order.find_unique = AsyncMock(return_value=mock_order)
+        db.payment.find_many = AsyncMock(return_value=[SimpleNamespace(id="p1", gateway="razorpay", intentId="rzp_1", status="pending")])
+        db.quotelineitem.find_many = AsyncMock(return_value=[self._quote_line(status="accepted")])
+        tx, ctx = self._tx_mock(update_many_return=1)
+        db.tx = MagicMock(return_value=ctx)
+        record = AsyncMock()
+
+        with patch.object(customer, "db", db), \
+             patch("app.services.payments.verify_no_captured_payment", AsyncMock()) as verify_mock, \
+             patch("app.services.quote_rejection.record_rejection", record):
+            res = await customer.reject_order_quote(
+                "o1",
+                customer.RejectOrderQuotePayload(reasonCode="price_too_high", reason="too steep"),
+                current_user={"id": "c1", "role": "customer"},
+            )
+
+        self.assertTrue(res["success"])
+        self.assertEqual(res["status"], "placed")
+        self.assertEqual(res["reviewStage"], "quote_rejected")
+        verify_mock.assert_awaited_once()
+        tx.order.update_many.assert_awaited_once()
+        self.assertEqual(tx.order.update_many.await_args.kwargs["data"]["status"], "placed")
+        self.assertEqual(tx.quotelineitem.update.await_args.kwargs["data"]["status"], "rejected")
+        tx.payment.update_many.assert_awaited_once_with(
+            where={"orderId": "o1", "status": "pending"}, data={"status": "failed"}
+        )
+
+    async def test_unpaid_standalone_quote_pending_payment_declines_to_cancelled(self):
+        from app.api.routes import customer
+        db = MagicMock()
+        mock_order = SimpleNamespace(
+            id="o1", orderNumber="FW-101", status="pending_payment",
+            reviewBeforePayment=False, userId="c1", customer=None,
+        )
+        db.order.find_unique = AsyncMock(return_value=mock_order)
+        db.quotelineitem.find_many = AsyncMock(return_value=[self._quote_line(status="accepted")])
+        tx, ctx = self._tx_mock(update_many_return=1)
+        db.tx = MagicMock(return_value=ctx)
+        record = AsyncMock()
+
+        with patch.object(customer, "db", db), \
+             patch("app.services.payments.verify_no_captured_payment", AsyncMock()), \
+             patch("app.services.quote_rejection.record_rejection", record):
+            res = await customer.reject_order_quote(
+                "o1",
+                customer.RejectOrderQuotePayload(reasonCode="ordered_elsewhere"),
+                current_user={"id": "c1", "role": "customer"},
+            )
+
+        self.assertTrue(res["success"])
+        self.assertEqual(res["status"], "cancelled")
+        self.assertIsNone(res["reviewStage"])
+        self.assertEqual(tx.order.update_many.await_args.kwargs["data"]["status"], "cancelled")
+
+    async def test_non_quote_pending_payment_order_cannot_be_declined(self):
+        from app.api.routes import customer
+        db = MagicMock()
+        mock_order = SimpleNamespace(
+            id="o-ordinary", orderNumber="FW-ORD", status="pending_payment",
+            reviewBeforePayment=False, userId="c1", customer=None,
+        )
+        db.order.find_unique = AsyncMock(return_value=mock_order)
+        # Ordinary self-checkout lines have accepted status with sentAt=None
+        db.quotelineitem.find_many = AsyncMock(return_value=[self._quote_line(status="accepted", sent_at=None)])
+        db.tx = MagicMock()
+
+        with patch.object(customer, "db", db), \
+             patch("app.services.payments.verify_no_captured_payment", AsyncMock()):
+            with self.assertRaises(HTTPException) as ctx:
+                await customer.reject_order_quote(
+                    "o-ordinary",
+                    customer.RejectOrderQuotePayload(reasonCode="price_too_high"),
+                    current_user={"id": "c1", "role": "customer"},
+                )
+        self.assertEqual(ctx.exception.status_code, 400)
+        db.tx.assert_not_called()
+
+    async def test_decline_blocked_when_gateway_captured_payment_before_webhook(self):
+        from app.api.routes import customer
+        db = MagicMock()
+        mock_order = SimpleNamespace(
+            id="o1", orderNumber="FW-102", status="pending_payment",
+            reviewBeforePayment=True, userId="c1", customer=None,
+        )
+        db.order.find_unique = AsyncMock(return_value=mock_order)
+        db.tx = MagicMock()
+
+        captured_err = HTTPException(status_code=409, detail="Cannot decline quote: payment has already been captured for this order.")
+        with patch.object(customer, "db", db), \
+             patch("app.services.payments.verify_no_captured_payment", AsyncMock(side_effect=captured_err)):
+            with self.assertRaises(HTTPException) as ctx:
+                await customer.reject_order_quote(
+                    "o1",
+                    customer.RejectOrderQuotePayload(reasonCode="price_too_high"),
+                    current_user={"id": "c1", "role": "customer"},
+                )
+        self.assertEqual(ctx.exception.status_code, 409)
+        db.tx.assert_not_called()
+
+    async def test_decline_aborts_on_concurrent_webhook_race(self):
+        from app.api.routes import customer
+        db = MagicMock()
+        mock_order = SimpleNamespace(
+            id="o1", orderNumber="FW-103", status="pending_payment",
+            reviewBeforePayment=True, userId="c1", customer=None,
+        )
+        db.order.find_unique = AsyncMock(return_value=mock_order)
+        db.quotelineitem.find_many = AsyncMock(return_value=[self._quote_line(status="accepted")])
+        # Concurrent webhook already moved order away from pending_payment -> 0 rows updated
+        tx, ctx = self._tx_mock(update_many_return=0)
+        db.tx = MagicMock(return_value=ctx)
+        record = AsyncMock()
+
+        with patch.object(customer, "db", db), \
+             patch("app.services.payments.verify_no_captured_payment", AsyncMock()), \
+             patch("app.services.quote_rejection.record_rejection", record):
+            with self.assertRaises(HTTPException) as exc:
+                await customer.reject_order_quote(
+                    "o1",
+                    customer.RejectOrderQuotePayload(reasonCode="price_too_high"),
+                    current_user={"id": "c1", "role": "customer"},
+                )
+        self.assertEqual(exc.exception.status_code, 409)
+        tx.quotelineitem.update.assert_not_awaited()
+        record.assert_not_awaited()
+
+    async def test_get_order_exposes_quote_provenance_only_for_quote_backed_orders(self):
+        from app.api.routes import customer
+        from datetime import datetime, timezone
+
+        def _make_order(order_id, status, review, quote_lines):
+            m = MagicMock(
+                id=order_id, orderNumber=f"FW-{order_id}", status=status,
+                reviewBeforePayment=review, userId="c1", customerId=None,
+                customer=None, items=[], quoteLineItems=quote_lines,
+                sentToProductionAt=None, createdAt=datetime(2026, 11, 1, tzinfo=timezone.utc),
+            )
+            m.model_dump.return_value = {
+                "id": order_id, "orderNumber": f"FW-{order_id}", "status": status,
+                "reviewBeforePayment": review, "items": [],
+                "quoteLineItems": [{"id": getattr(q, "id", "q"), "status": q.status, "sentAt": q.sentAt} for q in quote_lines],
+            }
+            return m
+
+        quoted_pending = _make_order("q-pend", "pending_payment", True, [self._quote_line(status="accepted")])
+        ordinary_pending = _make_order("ord-pend", "pending_payment", False, [self._quote_line(status="accepted", sent_at=None)])
+
+        db = MagicMock()
+        db.activitylog.find_first = AsyncMock(return_value=None)
+
+        with patch.object(customer, "db", db), \
+             patch.object(customer, "has_succeeded_payment", AsyncMock(return_value=False)), \
+             patch.object(customer, "order_display_name", return_value="Part"):
+            db.order.find_unique = AsyncMock(return_value=quoted_pending)
+            res_quoted = await customer.get_order("q-pend", current_user={"id": "c1", "role": "customer"})
+
+            db.order.find_unique = AsyncMock(return_value=ordinary_pending)
+            res_ordinary = await customer.get_order("ord-pend", current_user={"id": "c1", "role": "customer"})
+
+        self.assertTrue(res_quoted["quoteBacked"])
+        self.assertTrue(res_quoted["canDeclineQuote"])
+        self.assertFalse(res_quoted["hasSucceededPayment"])
+
+        self.assertFalse(res_ordinary["quoteBacked"])
+        self.assertFalse(res_ordinary["canDeclineQuote"])
+
+
 if __name__ == "__main__":
     unittest.main()

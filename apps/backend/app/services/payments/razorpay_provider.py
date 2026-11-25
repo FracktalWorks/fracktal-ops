@@ -68,6 +68,17 @@ class RazorpayProvider(PaymentProvider):
             client_config={"keyId": self._key_id},
         )
 
+    async def is_intent_captured(self, intent_id: str) -> bool:
+        try:
+            payments_resp = await run_in_threadpool(self._client.order.payments, intent_id)
+            items = (payments_resp or {}).get("items") or []
+            if any((p or {}).get("status") == "captured" for p in items):
+                return True
+            order_resp = await run_in_threadpool(self._client.order.fetch, intent_id)
+            return (order_resp or {}).get("status") == "paid"
+        except Exception:
+            raise server_error(502, "Unable to verify payment status with payment gateway")
+
     async def parse_webhook(self, raw_body: bytes, headers: Mapping[str, str]) -> WebhookOutcome:
         webhook_secret = os.environ.get("RAZORPAY_WEBHOOK_SECRET")
         if not webhook_secret:

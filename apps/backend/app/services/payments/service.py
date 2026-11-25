@@ -8,10 +8,12 @@ means one new class implementing PaymentProvider and one new line in
 _PROVIDERS; this file does not change.
 """
 
+import inspect
 import os
 import typing
 
 from fastapi import HTTPException, status
+from prisma import Json
 from starlette.datastructures import Headers
 
 from app.api.core.db import db
@@ -186,7 +188,91 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
         # failed attempt doesn't mean the customer won't retry, and the
         # actual disposition (retry vs. cancel) is a staff call, not this
         # webhook's to make.
-        await db.order.update_many(
+        updated_count = await db.order.update_many(
             where={"id": payment.orderId, "status": "pending_payment"},
             data={"status": "paid"},
         )
+        if isinstance(updated_count, int) and updated_count == 0:
+            order = await db.order.find_unique(where={"id": payment.orderId})
+            if order and getattr(order, "status", None) == "quote_approved":
+                await db.order.update_many(
+                    where={"id": payment.orderId, "status": "quote_approved"},
+                    data={"status": "paid"},
+                )
+            elif order and getattr(order, "status", None) in ("placed", "cancelled"):
+                # Late webhook race: a captured payment arrived after a
+                # quote decline moved the order back to placed or cancelled.
+                # Reconcile so a captured payment is never treated as unpaid.
+                if order.status == "placed":
+                    moved = await db.order.update_many(
+                        where={"id": payment.orderId, "status": "placed"},
+                        data={"status": "paid"},
+                    )
+                    if moved:
+                        await db.quotelineitem.update_many(
+                            where={"orderId": payment.orderId, "status": "rejected", "sentAt": {"not": None}},
+                            data=typing.cast(typing.Any, {"status": "accepted"}),
+                        )
+                await db.activitylog.create(
+                    data=typing.cast(
+                        typing.Any,
+                        {
+                            "orderId": payment.orderId,
+                            "action": "late_payment_captured_after_decline",
+                            "details": Json({
+                                "paymentId": payment.id,
+                                "intentId": getattr(payment, "intentId", None),
+                                "gateway": provider.name,
+                                "previousOrderStatus": str(order.status),
+                            }),
+                        },
+                    )
+                )
+
+
+async def verify_no_captured_payment(order_id: str, *, db_client: typing.Any = None) -> None:
+    """Confirm neither local DB nor the payment gateway shows a captured
+    payment for `order_id` before allowing a quote decline. If a pending
+    gateway intent actually settled (webhook delayed/in-flight), reconcile
+    the order to `paid` and reject the decline with 409 Conflict."""
+    client = db_client or db
+    payment_repo = getattr(client, "payment", None)
+    if not payment_repo or not hasattr(payment_repo, "find_many"):
+        return
+
+    res = payment_repo.find_many(where={"orderId": order_id})
+    if not inspect.isawaitable(res):
+        return
+    payments = await res or []
+
+    async def _mark_order_paid() -> None:
+        order_repo = getattr(client, "order", None)
+        if order_repo and hasattr(order_repo, "update_many"):
+            upd = order_repo.update_many(
+                where={"id": order_id, "status": {"in": ["pending_payment", "quote_approved"]}},
+                data={"status": "paid"},
+            )
+            if inspect.isawaitable(upd):
+                await upd
+
+    for p in payments:
+        if getattr(p, "status", None) == "succeeded":
+            await _mark_order_paid()
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Cannot decline quote: payment has already been completed for this order.",
+            )
+
+    for p in payments:
+        if getattr(p, "status", None) != "pending":
+            continue
+        provider = get_provider(getattr(p, "gateway", None))
+        if await provider.is_intent_captured(p.intentId):
+            upd_pay = payment_repo.update(where={"id": p.id}, data={"status": "succeeded"})
+            if inspect.isawaitable(upd_pay):
+                await upd_pay
+            await _mark_order_paid()
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Cannot decline quote: payment has already been captured for this order.",
+            )

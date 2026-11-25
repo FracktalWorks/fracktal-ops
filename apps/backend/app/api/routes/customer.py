@@ -1310,8 +1310,22 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
         # The order page shows this instead of offering a Send to Production
         # the server would refuse (found 2026-10-23, FW-1A16767E387).
         # Nothing to wait for once it has been sent.
+        paid = await has_succeeded_payment(order.id)
+        o_dict["hasSucceededPayment"] = paid
+        quote_lines = getattr(order, "quoteLineItems", None) or []
+        sent_quote_lines = [q for q in quote_lines if getattr(q, "sentAt", None) is not None]
+        has_declineable_quote = any(
+            str(getattr(q, "status", "")) in ("sent", "viewed", "accepted")
+            for q in sent_quote_lines
+        )
+        o_dict["quoteBacked"] = len(sent_quote_lines) > 0
+        o_dict["canDeclineQuote"] = (
+            str(getattr(order, "status", "")) in ("placed", "quote_approved", "pending_payment")
+            and not paid
+            and has_declineable_quote
+        )
         o_dict["productionBlockedReason"] = None if order.sentToProductionAt else production_block_reason(
-            order, paid=await has_succeeded_payment(order.id)
+            order, paid=paid
         )
         o_dict["paymentRecord"] = await _latest_payment_record(order.id)
         return o_dict
@@ -1953,11 +1967,14 @@ async def reject_order_quote(
 ):
     """Decline / reject the quote for an order.
     Requires an authenticated user (customer who owns the order, or internal staff).
-    Validates the rejection reason, transitions active sent quote lines to 'rejected',
-    records the rejection in activity_logs, and updates the review stage to 'quote_rejected'
-    so staff can revise pricing or cancel the order.
+    Validates the rejection reason, checks local DB and live payment-gateway state
+    so a captured payment can never be treated as unpaid, transitions active/accepted
+    staff quote lines to 'rejected', records the rejection in activity_logs, and
+    returns review-before-payment orders to 'placed' ('quote_rejected') or cancels
+    standalone quote-created orders.
     """
     try:
+        import inspect
         order = await db.order.find_unique(where={"id": order_id}, include={"items": True, "customer": True})
         if not order:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
@@ -1989,43 +2006,106 @@ async def reject_order_quote(
                 detail=f"Cannot decline quote for order {order_number}: order is already {order_status}."
             )
 
+        from app.services.workflow_service import (
+            validate_quote_transition,
+            resolve_quote_decline_order_status,
+        )
+        try:
+            target_order_status = resolve_quote_decline_order_status(
+                OrderStatus(order_status),
+                getattr(order, "reviewBeforePayment", False) is True,
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+
+        from app.services.payments import verify_no_captured_payment
+        await verify_no_captured_payment(order_id, db_client=db)
+
         from app.services.quote_rejection import validate_rejection, record_rejection
-        from app.services.workflow_service import validate_quote_transition
         try:
             code, label, text = validate_rejection(payload.reasonCode, payload.reason)
         except (ValueError, KeyError) as e:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
-        sent_lines = await db.quotelineitem.find_many(
-            where={"orderId": order_id, "status": {"in": [QuoteStatus.sent, QuoteStatus.viewed]}}
+        candidate_lines = await db.quotelineitem.find_many(
+            where={
+                "orderId": order_id,
+                "status": {"in": [QuoteStatus.sent, QuoteStatus.viewed, QuoteStatus.accepted]},
+            }
         )
+        # Only staff-sent quotes (sent/viewed, or accepted lines that carry sentAt)
+        # are declineable; ordinary self-checkout orders have accepted lines with
+        # sentAt=None and must never be treated as custom quotes.
+        sent_lines = [
+            line for line in candidate_lines
+            if str(getattr(line, "status", "")) in ("sent", "viewed")
+            or (
+                str(getattr(line, "status", "")) == "accepted"
+                and getattr(line, "sentAt", None) is not None
+            )
+        ]
         if not sent_lines:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Cannot decline quote without active quote lines."
+                detail="Cannot decline quote: this order has no active custom quote."
             )
 
         for line in sent_lines:
             try:
-                validate_quote_transition(QuoteStatus(line.status), QuoteStatus.rejected, user_role == "customer")
+                validate_quote_transition(
+                    QuoteStatus(line.status),
+                    QuoteStatus.rejected,
+                    user_role == "customer",
+                    allow_accepted_decline=(str(getattr(line, "status", "")) == "accepted"),
+                )
             except (ValueError, KeyError) as e:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
         actor_id = user_id
         now = datetime.now(timezone.utc)
+        target_order_status_str = str(getattr(target_order_status, "value", target_order_status))
 
         async with db.tx() as tx:
+            tx_payment = getattr(tx, "payment", None)
+            if tx_payment and hasattr(tx_payment, "find_first"):
+                res_succ = tx_payment.find_first(where={"orderId": order_id, "status": "succeeded"})
+                if inspect.isawaitable(res_succ) and (await res_succ) is not None:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Cannot decline quote for order {order_number}: payment has already been completed.",
+                    )
+
+            if target_order_status_str != order_status:
+                tx_order = getattr(tx, "order", None)
+                if tx_order and hasattr(tx_order, "update_many"):
+                    moved = await tx_order.update_many(
+                        where={"id": order_id, "status": typing.cast(typing.Any, order_status)},
+                        data=typing.cast(typing.Any, {"status": target_order_status}),
+                    )
+                    if isinstance(moved, int) and moved == 0:
+                        raise HTTPException(
+                            status_code=status.HTTP_409_CONFLICT,
+                            detail=f"Order {order_number} status changed concurrently; cannot decline quote.",
+                        )
+                elif tx_order and hasattr(tx_order, "update"):
+                    await tx_order.update(
+                        where={"id": order_id},
+                        data=typing.cast(typing.Any, {"status": target_order_status}),
+                    )
+
             for line in sent_lines:
                 await tx.quotelineitem.update(
                     where={"id": line.id},
                     data={"status": QuoteStatus.rejected, "statusActorId": actor_id, "statusUpdatedAt": now}
                 )
-            # If the order was moved to quote_approved previously, revert to placed
-            if str(order.status) == "quote_approved":
-                await tx.order.update(
-                    where={"id": order_id},
-                    data=typing.cast(typing.Any, {"status": OrderStatus.placed}),
+
+            if tx_payment and hasattr(tx_payment, "update_many"):
+                upd_pending = tx_payment.update_many(
+                    where={"orderId": order_id, "status": "pending"},
+                    data={"status": "failed"},
                 )
+                if inspect.isawaitable(upd_pending):
+                    await upd_pending
 
         await record_rejection(
             sent_lines,
@@ -2034,13 +2114,14 @@ async def reject_order_quote(
             text=text,
             actor_id=actor_id,
             by_customer=not is_staff,
-            group_id=sent_lines[0].quoteGroupId if sent_lines and sent_lines[0].quoteGroupId else None,
+            group_id=sent_lines[0].quoteGroupId if sent_lines and getattr(sent_lines[0], "quoteGroupId", None) else None,
         )
 
         return {
             "success": True,
             "message": f"Quote for order {order_number} declined.",
-            "reviewStage": "quote_rejected",
+            "reviewStage": "quote_rejected" if target_order_status_str == "placed" else None,
+            "status": target_order_status_str,
         }
     except HTTPException:
         raise

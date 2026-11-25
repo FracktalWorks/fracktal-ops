@@ -76,13 +76,26 @@ export default function OrderPage() {
   const [error, setError] = useState<string | null>(null);
   const [isRetrying, setIsRetrying] = useState(false);
 
+  const refreshOrder = async () => {
+    if (!id) return;
+    try {
+      const BACKEND = import.meta.env.VITE_BACKEND_URL || '';
+      const res = await axios.get(`${BACKEND}/api/customers/orders/${id}`, { headers: getAuthHeaders() });
+      if (res?.data) {
+        setOrder(res.data);
+      }
+    } catch {
+      // Preserve current order view if a background refresh fails
+    }
+  };
+
   const handleRetryPayment = async () => {
     if (!order) return;
     try {
       setIsRetrying(true);
       const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
-      
-      const success = await processPaymentRetry(
+
+      await processPaymentRetry(
         order.id,
         `${BACKEND}/api`,
         {
@@ -93,12 +106,19 @@ export default function OrderPage() {
         toast
       );
 
-      // If success or a 409 indicated it was already paid, refresh the order state
-      if (success || !success) {
-        // We'll unconditionally fetch the latest state just in case it's now paid,
-        // unless they merely cancelled the modal, but fetching again is cheap and safe.
+      // Refresh order state after checkout completes, fails, or is dismissed so UI stays
+      // synchronized with backend (e.g. pending_payment vs paid via webhook).
+      try {
         const res = await axios.get(`${BACKEND}/api/customers/orders/${order.id}`, { headers: getAuthHeaders() });
-        setOrder(res.data);
+        if (res?.data) {
+          setOrder(res.data);
+        }
+      } catch (refreshErr: unknown) {
+        toast({
+          title: 'Could not refresh order status',
+          description: extractErrorMessage(refreshErr) || 'Please refresh the page to confirm your order status.',
+          variant: 'destructive',
+        });
       }
     } finally {
       setIsRetrying(false);
@@ -149,7 +169,7 @@ export default function OrderPage() {
         title: 'Quote Approved!',
         description: 'Launching payment checkout...',
       });
-      await fetchOrder();
+      await refreshOrder();
       await handleRetryPayment();
     } catch (err: any) {
       toast({
@@ -180,6 +200,9 @@ export default function OrderPage() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (res.status === 409) {
+          await refreshOrder();
+        }
         throw new Error(data.detail || `HTTP ${res.status}`);
       }
       toast({
@@ -189,7 +212,7 @@ export default function OrderPage() {
       setRejectDialogOpen(false);
       setRejectCode('');
       setRejectText('');
-      await fetchOrder();
+      await refreshOrder();
     } catch (err: any) {
       toast({
         title: 'Could not decline quote',
@@ -229,6 +252,31 @@ export default function OrderPage() {
 
   const isPaymentPending = order.status === 'pending_payment' || order.status === 'quote_approved';
   const isTerminalException = order.status === 'cancelled' || order.status === 'refunded';
+  const hasSentQuoteLines =
+    Array.isArray(order.quoteLineItems) &&
+    order.quoteLineItems.some(
+      (q: { sentAt?: string | null; status?: string }) =>
+        Boolean(q?.sentAt) && ['sent', 'viewed', 'accepted'].includes(q?.status || '')
+    );
+  const isQuoteBacked = Boolean(
+    order.quoteBacked ||
+    order.canDeclineQuote ||
+    hasSentQuoteLines ||
+    order.reviewStage === 'quote_sent' ||
+    order.reviewStage === 'quote_rejected'
+  );
+  const canDeclineQuote =
+    typeof order.canDeclineQuote === 'boolean'
+      ? order.canDeclineQuote
+      : Boolean(
+          isQuoteBacked &&
+          !order.hasSucceededPayment &&
+          order.reviewStage !== 'quote_rejected' &&
+          ['placed', 'quote_approved', 'pending_payment'].includes(order.status) &&
+          (order.reviewStage === 'quote_sent' ||
+            hasSentQuoteLines ||
+            (Boolean(order.reviewBeforePayment) && order.status !== 'placed'))
+        );
   // 'paid' hasn't reached a fulfillment stage yet -- show it at the same
   // point as 'placed' rather than -1 (not found).
   // An approved quote (#321) sits at the same point as a staff confirmation.
@@ -329,6 +377,15 @@ export default function OrderPage() {
         iconBg: 'bg-amber-500/10',
         title: 'Order Under Review',
         subtitle: 'Our engineering team is currently reviewing your 3D models and preparing custom pricing.',
+      };
+    }
+    if (isPaymentPending && isQuoteBacked) {
+      return {
+        icon: CreditCard,
+        iconColor: 'text-amber-600 dark:text-amber-400',
+        iconBg: 'bg-amber-500/10',
+        title: 'Quote Approved — Payment Pending',
+        subtitle: 'Complete your payment to begin production, or decline this quote if you no longer wish to proceed.',
       };
     }
     return {
@@ -450,26 +507,60 @@ export default function OrderPage() {
           </div>
         )}
 
+        {isPaymentPending && isQuoteBacked && (
+          <div className="mb-4 rounded-xl border border-primary/30 bg-primary/5 p-4 flex items-start gap-3">
+            <FileText className="h-5 w-5 text-primary shrink-0 mt-0.5" />
+            <div className="text-xs leading-relaxed">
+              <p className="font-semibold text-sm text-foreground">Custom Quote Details</p>
+              <p className="text-muted-foreground mt-0.5">
+                Approved custom quote for {order.items?.length || 0}{' '}
+                {(order.items?.length || 0) === 1 ? 'part' : 'parts'} — Total:{' '}
+                <span className="font-semibold font-mono text-foreground">
+                  ₹{(order.totalAmount || 0).toLocaleString('en-IN')}
+                </span>
+                . Complete payment below to begin manufacturing, or decline the quote to return it for revision or cancellation.
+              </p>
+            </div>
+          </div>
+        )}
+
         {isPaymentPending && (
           <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-lg border border-warning/30 bg-warning/10 p-4">
             <div className="flex items-center gap-3 text-warning">
               <CreditCard className="h-6 w-6 shrink-0" />
               <div>
                 <p className="font-semibold text-sm">Payment Pending</p>
-                <p className="text-xs text-warning/80 mt-0.5">Payment hasn't been completed for this order yet.</p>
+                <p className="text-xs text-warning/80 mt-0.5">
+                  {isQuoteBacked
+                    ? "Payment hasn't been completed for this quote yet. Retry payment or decline the quote."
+                    : "Payment hasn't been completed for this order yet."}
+                </p>
               </div>
             </div>
-            <button
-              onClick={handleRetryPayment}
-              disabled={isRetrying}
-              className="btn-primary shrink-0 bg-warning hover:bg-warning/90 text-warning-foreground border-none"
-            >
-              {isRetrying ? (
-                <span className="flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Processing...</span>
-              ) : (
-                'Retry Payment'
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              {canDeclineQuote && (
+                <button
+                  type="button"
+                  onClick={() => setRejectDialogOpen(true)}
+                  disabled={isRetrying || isRejectingQuote}
+                  className="btn-secondary px-4 py-2 text-sm flex items-center gap-2 border border-border hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
+                >
+                  <XCircle className="h-4 w-4 text-destructive" />
+                  Decline Quote
+                </button>
               )}
-            </button>
+              <button
+                onClick={handleRetryPayment}
+                disabled={isRetrying || isRejectingQuote}
+                className="btn-primary shrink-0 bg-warning hover:bg-warning/90 text-warning-foreground border-none"
+              >
+                {isRetrying ? (
+                  <span className="flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Processing...</span>
+                ) : (
+                  'Retry Payment'
+                )}
+              </button>
+            </div>
           </div>
         )}
         {isTerminalException && (
