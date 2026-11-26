@@ -19,7 +19,8 @@ import {
   Factory,
   Loader2,
   FolderOpen,
-  ShoppingCart
+  ShoppingCart,
+  XCircle
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import axios from 'axios';
@@ -185,18 +186,83 @@ export default function OrderPage() {
     );
   }
 
+  const headerState = (() => {
+    if (order.status === 'cancelled') {
+      return {
+        title: 'Order Cancelled',
+        subtitle: 'This order has been cancelled and will not proceed to production.',
+        icon: XCircle,
+        circleClass: 'bg-destructive/10',
+        iconClass: 'text-destructive',
+      };
+    }
+    if (order.status === 'refunded') {
+      return {
+        title: 'Order Refunded',
+        subtitle: 'This order has been refunded and will not proceed further.',
+        icon: XCircle,
+        circleClass: 'bg-destructive/10',
+        iconClass: 'text-destructive',
+      };
+    }
+    if (order.reviewStage === 'quote_rejected') {
+      return {
+        title: 'Quote Declined',
+        subtitle: 'You declined this quote. Our engineers will review your feedback and may issue a revised quote.',
+        icon: XCircle,
+        circleClass: 'bg-destructive/10',
+        iconClass: 'text-destructive',
+      };
+    }
+    if (order.reviewStage === 'quote_sent') {
+      return {
+        title: 'Custom Quote Ready',
+        subtitle: 'Our engineering team has prepared your custom quote. Please review and accept it to proceed.',
+        icon: FileText,
+        circleClass: 'bg-primary/10',
+        iconClass: 'text-primary',
+      };
+    }
+    if (order.reviewStage === 'needs_quote' || (order.reviewBeforePayment && order.status === 'placed')) {
+      return {
+        title: 'Order Under Review',
+        subtitle: 'Our engineers are reviewing your parts and preparing a custom quote.',
+        icon: Clock,
+        circleClass: 'bg-amber-500/10',
+        iconClass: 'text-amber-600 dark:text-amber-400',
+      };
+    }
+    if (isPaymentPending) {
+      return {
+        title: 'Awaiting Payment',
+        subtitle: 'Complete your payment below to confirm your order.',
+        icon: CreditCard,
+        circleClass: 'bg-warning/10',
+        iconClass: 'text-warning',
+      };
+    }
+    return {
+      title: 'Order Placed Successfully!',
+      subtitle: "Thank you for your order. We'll send you updates via email.",
+      icon: CheckCircle,
+      circleClass: 'bg-success/10',
+      iconClass: 'text-success',
+    };
+  })();
+  const HeaderIcon = headerState.icon;
+
   return (
     <div className="max-w-4xl mx-auto space-y-8">
-      {/* Success Header */}
+      {/* Order Status Header */}
       <div className="text-center animate-fade-in">
-        <div className="inline-flex h-20 w-20 items-center justify-center rounded-full bg-success/10 mb-6">
-          <CheckCircle className="h-10 w-10 text-success" />
+        <div className={cn('inline-flex h-20 w-20 items-center justify-center rounded-full mb-6', headerState.circleClass)}>
+          <HeaderIcon className={cn('h-10 w-10', headerState.iconClass)} />
         </div>
         <h1 className="text-3xl font-bold text-foreground">
-          Order Placed Successfully!
+          {headerState.title}
         </h1>
         <p className="mt-2 text-muted-foreground">
-          Thank you for your order. We'll send you updates via email.
+          {headerState.subtitle}
         </p>
 
         {/* Order number */}
