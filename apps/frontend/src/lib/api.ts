@@ -654,7 +654,7 @@ export const updateAppSettingApi = async (key: string, value: string): Promise<{
 };
 
 /**
- * Request and trigger download of an order invoice PDF as a browser blob download.
+ * Request and trigger download of an order summary PDF as a browser blob download.
  */
 export async function downloadOrderInvoice(orderId: string, fallbackOrderNumber?: string): Promise<void> {
   const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
@@ -676,7 +676,7 @@ export async function downloadOrderInvoice(orderId: string, fallbackOrderNumber?
     throw err;
   }
 
-  let filename = `invoice-${fallbackOrderNumber || orderId}.pdf`;
+  let filename = `order-summary-${fallbackOrderNumber || orderId}.pdf`;
   const disposition = response.headers?.['content-disposition'] || response.headers?.['Content-Disposition'];
   if (typeof disposition === 'string') {
     const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);

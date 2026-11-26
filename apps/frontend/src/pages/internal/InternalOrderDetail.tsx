@@ -173,7 +173,7 @@ export default function InternalOrderDetail() {
     } catch (err: any) {
       toast({
         title: 'Download failed',
-        description: extractErrorMessage(err, 'Failed to download invoice. Please try again.'),
+        description: extractErrorMessage(err, 'Failed to download order summary. Please try again.'),
         variant: 'destructive',
       });
     } finally {
@@ -365,21 +365,32 @@ export default function InternalOrderDetail() {
             just as a redundant shortcut with a confusingly similar name to
             the real "Send to Production" handoff. One action, one button. */}
         <div className="flex items-center gap-3">
-          {order && order.status !== 'model_confirmed' && (
+          {order &&
+            [
+              'placed',
+              'quote_approved',
+              'paid',
+              'confirmed',
+              'in_production',
+              'quality_check',
+              'ready',
+              'shipped',
+              'delivered',
+            ].includes(order.status) && (
             <button
               type="button"
               onClick={handleDownloadInvoice}
               disabled={isDownloadingInvoice}
               className="btn-secondary flex items-center gap-2 text-sm"
               data-testid="download-invoice-btn"
-              title="Download Invoice PDF"
+              title="Download Order Summary PDF"
             >
               {isDownloadingInvoice ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
                 <Download className="h-4 w-4" />
               )}
-              {isDownloadingInvoice ? 'Downloading...' : 'Download Invoice'}
+              {isDownloadingInvoice ? 'Downloading...' : 'Download Order Summary'}
             </button>
           )}
           {/* Nothing goes to production before the customer has accepted

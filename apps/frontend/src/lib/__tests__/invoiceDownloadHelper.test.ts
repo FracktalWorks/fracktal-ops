@@ -84,7 +84,7 @@ describe('downloadOrderInvoice helper', () => {
     expect(createdLink.download).toBe('custom-invoice-999.pdf');
   });
 
-  it('falls back to invoice-{fallbackOrderNumber}.pdf when no header is present', async () => {
+  it('falls back to order-summary-{fallbackOrderNumber}.pdf when no header is present', async () => {
     const fakeBlob = new Blob(['%PDF-1.4 mock content'], { type: 'application/pdf' });
     vi.mocked(axios.get).mockResolvedValueOnce({
       data: fakeBlob,
@@ -95,7 +95,7 @@ describe('downloadOrderInvoice helper', () => {
 
     expect(appendChildSpy).toHaveBeenCalled();
     const createdLink = appendChildSpy.mock.calls[0][0] as HTMLAnchorElement;
-    expect(createdLink.download).toBe('invoice-FW-2002.pdf');
+    expect(createdLink.download).toBe('order-summary-FW-2002.pdf');
   });
 
   it('cleans up object URL even if DOM link trigger throws', async () => {

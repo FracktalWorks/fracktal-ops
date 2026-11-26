@@ -1,6 +1,6 @@
 """
 Unit & integration tests for GET /api/customers/orders/{order_id}/invoice
-Issue #493: In-app PDF invoice downloads for customers and internal staff.
+Issue #493: In-app PDF order summary downloads for customers and internal staff.
 """
 
 import os
@@ -12,7 +12,7 @@ os.environ.setdefault("JWT_SECRET_KEY", "ci-test-secret-not-for-production-use")
 
 from httpx import ASGITransport, AsyncClient
 
-from app.api.routes.auth import get_current_user_optional
+from app.api.routes.auth import create_access_token, get_current_user_optional
 from main import app
 
 CUSTOMER_OWNER = {"id": "11111111-1111-1111-1111-111111111111", "email": "owner@example.com", "role": "customer"}
@@ -86,7 +86,7 @@ class TestOrderInvoiceDownload(unittest.IsolatedAsyncioTestCase):
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
             return await client.get(f"/api/customers/orders/{order_id}/invoice")
 
-    async def test_authorized_customer_can_download_their_own_order_invoice(self):
+    async def test_authorized_customer_can_download_their_own_order_summary(self):
         mock_order = make_mock_order(order_id="order-1", user_id=CUSTOMER_OWNER["id"], order_number="FW-1001")
         db_mock = MagicMock()
         db_mock.order.find_unique = AsyncMock(return_value=mock_order)
@@ -96,15 +96,14 @@ class TestOrderInvoiceDownload(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers["content-type"], "application/pdf")
-        self.assertIn('attachment; filename="invoice-FW-1001.pdf"', response.headers["content-disposition"])
+        self.assertIn('attachment; filename="order-summary-FW-1001.pdf"', response.headers["content-disposition"])
         self.assertTrue(response.content.startswith(b"%PDF"))
-        # Verify db fetch included items and customer
         db_mock.order.find_unique.assert_awaited_once_with(
             where={"id": "order-1"},
             include={"customer": True, "items": True},
         )
 
-    async def test_customer_cannot_download_another_customers_invoice(self):
+    async def test_customer_cannot_download_another_customers_order_summary(self):
         mock_order = make_mock_order(order_id="order-1", user_id=CUSTOMER_OWNER["id"])
         db_mock = MagicMock()
         db_mock.order.find_unique = AsyncMock(return_value=mock_order)
@@ -115,7 +114,7 @@ class TestOrderInvoiceDownload(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 403)
         self.assertIn("do not have permission", response.json()["detail"].lower())
 
-    async def test_unauthenticated_caller_cannot_download_registered_order_invoice(self):
+    async def test_unauthenticated_caller_cannot_download_registered_order_summary(self):
         mock_order = make_mock_order(order_id="order-1", user_id=CUSTOMER_OWNER["id"])
         db_mock = MagicMock()
         db_mock.order.find_unique = AsyncMock(return_value=mock_order)
@@ -126,7 +125,7 @@ class TestOrderInvoiceDownload(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 401)
         self.assertIn("authentication required", response.json()["detail"].lower())
 
-    async def test_internal_staff_can_download_invoice(self):
+    async def test_internal_staff_can_download_order_summary(self):
         mock_order = make_mock_order(order_id="order-1", user_id=CUSTOMER_OWNER["id"])
         db_mock = MagicMock()
         db_mock.order.find_unique = AsyncMock(return_value=mock_order)
@@ -138,7 +137,7 @@ class TestOrderInvoiceDownload(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.headers["content-type"], "application/pdf")
         self.assertTrue(response.content.startswith(b"%PDF"))
 
-    async def test_admin_staff_can_download_invoice(self):
+    async def test_admin_staff_can_download_order_summary(self):
         mock_order = make_mock_order(order_id="order-1", user_id=CUSTOMER_OWNER["id"])
         db_mock = MagicMock()
         db_mock.order.find_unique = AsyncMock(return_value=mock_order)
@@ -150,7 +149,36 @@ class TestOrderInvoiceDownload(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.headers["content-type"], "application/pdf")
         self.assertTrue(response.content.startswith(b"%PDF"))
 
-    async def test_guest_order_can_be_downloaded_by_uuid(self):
+    async def test_staff_bearer_token_from_staff_page_can_download_eligible_order(self):
+        """Real Authorization: Bearer <staff JWT> flow (no dependency_overrides)."""
+        mock_order = make_mock_order(order_id="order-staff-jwt", user_id=None, order_number="FW-STAFF-1", status="confirmed")
+        staff_user_row = MagicMock(
+            id=STAFF_INTERNAL["id"],
+            email=STAFF_INTERNAL["email"],
+            role="internal",
+            isActive=True,
+            createdAt=datetime(2026, 1, 1, 0, 0, 0),
+        )
+        db_mock = MagicMock()
+        db_mock.order.find_unique = AsyncMock(return_value=mock_order)
+        db_auth_mock = MagicMock()
+        db_auth_mock.user.find_unique = AsyncMock(return_value=staff_user_row)
+
+        staff_token = create_access_token(data={"sub": STAFF_INTERNAL["id"], "role": "internal"})
+        with patch("app.api.routes.customer.db", db_mock), \
+             patch("app.api.routes.auth.db", db_auth_mock):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+                response = await client.get(
+                    "/api/customers/orders/order-staff-jwt/invoice",
+                    headers={"Authorization": f"Bearer {staff_token}"},
+                )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["content-type"], "application/pdf")
+        self.assertIn('attachment; filename="order-summary-FW-STAFF-1.pdf"', response.headers["content-disposition"])
+        self.assertTrue(response.content.startswith(b"%PDF"))
+
+    async def test_anonymous_caller_cannot_download_guest_order_summary(self):
         mock_order = make_mock_order(order_id="guest-order-1", user_id=None, order_number="FW-GUEST-01")
         db_mock = MagicMock()
         db_mock.order.find_unique = AsyncMock(return_value=mock_order)
@@ -158,10 +186,37 @@ class TestOrderInvoiceDownload(unittest.IsolatedAsyncioTestCase):
         with patch("app.api.routes.customer.db", db_mock):
             response = await self._get_invoice("guest-order-1", user=None)
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.headers["content-type"], "application/pdf")
-        self.assertIn('attachment; filename="invoice-FW-GUEST-01.pdf"', response.headers["content-disposition"])
-        self.assertTrue(response.content.startswith(b"%PDF"))
+        self.assertEqual(response.status_code, 401)
+        self.assertIn("authentication required", response.json()["detail"].lower())
+
+    async def test_other_customer_cannot_download_guest_order_summary(self):
+        mock_order = make_mock_order(order_id="guest-order-1", user_id=None, order_number="FW-GUEST-01")
+        db_mock = MagicMock()
+        db_mock.order.find_unique = AsyncMock(return_value=mock_order)
+
+        with patch("app.api.routes.customer.db", db_mock):
+            response = await self._get_invoice("guest-order-1", user=CUSTOMER_OTHER)
+
+        self.assertEqual(response.status_code, 403)
+        self.assertIn("do not have permission", response.json()["detail"].lower())
+
+    async def test_ineligible_statuses_return_409(self):
+        for ineligible_status in ("cancelled", "refunded", "pending_payment", "model_confirmed", "draft"):
+            mock_order = make_mock_order(
+                order_id=f"order-{ineligible_status}",
+                user_id=CUSTOMER_OWNER["id"],
+                status=ineligible_status,
+            )
+            db_mock = MagicMock()
+            db_mock.order.find_unique = AsyncMock(return_value=mock_order)
+
+            with patch("app.api.routes.customer.db", db_mock):
+                resp_owner = await self._get_invoice(f"order-{ineligible_status}", user=CUSTOMER_OWNER)
+                resp_staff = await self._get_invoice(f"order-{ineligible_status}", user=STAFF_ADMIN)
+
+            self.assertEqual(resp_owner.status_code, 409, f"Expected 409 for owner on status={ineligible_status}")
+            self.assertEqual(resp_staff.status_code, 409, f"Expected 409 for staff on status={ineligible_status}")
+            self.assertIn(ineligible_status, resp_owner.json()["detail"])
 
     async def test_missing_order_returns_404(self):
         db_mock = MagicMock()
@@ -190,7 +245,7 @@ class TestOrderInvoiceDownload(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("\r", cd)
         self.assertNotIn("\n", cd)
         self.assertNotIn('""', cd)
-        self.assertTrue(cd.startswith('attachment; filename="invoice-'))
+        self.assertTrue(cd.startswith('attachment; filename="order-summary-'))
         self.assertTrue(cd.endswith('.pdf"'))
 
     async def test_pdf_generation_failure_returns_500(self):
@@ -203,7 +258,7 @@ class TestOrderInvoiceDownload(unittest.IsolatedAsyncioTestCase):
             response = await self._get_invoice("order-err", user=CUSTOMER_OWNER)
 
         self.assertEqual(response.status_code, 500)
-        self.assertIn("failed to generate invoice", response.json()["detail"].lower())
+        self.assertIn("failed to generate order summary", response.json()["detail"].lower())
 
 
 if __name__ == "__main__":

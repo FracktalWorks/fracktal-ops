@@ -67,7 +67,7 @@ describe('OrderPage Invoice Download', () => {
   });
 
   it.each(['placed', 'confirmed', 'paid', 'in_production', 'ready', 'delivered', 'quote_approved'])(
-    'displays the Download Invoice button for eligible order status: %s',
+    'displays the Download Order Summary button for eligible order status: %s',
     async (status) => {
       vi.mocked(axios.get).mockResolvedValueOnce({ data: makeOrder(status) });
       renderPage();
@@ -75,12 +75,12 @@ describe('OrderPage Invoice Download', () => {
       await waitFor(() => expect(screen.getByText('FW-1001')).toBeInTheDocument());
       const btn = screen.getByTestId('download-invoice-btn');
       expect(btn).toBeInTheDocument();
-      expect(btn).toHaveTextContent('Download Invoice');
+      expect(btn).toHaveTextContent('Download Order Summary');
     },
   );
 
   it.each(['pending_payment', 'cancelled', 'refunded', 'model_confirmed'])(
-    'does NOT display the Download Invoice button for ineligible order status: %s',
+    'does NOT display the Download Order Summary button for ineligible order status: %s',
     async (status) => {
       vi.mocked(axios.get).mockResolvedValueOnce({ data: makeOrder(status) });
       renderPage();
@@ -132,7 +132,7 @@ describe('OrderPage Invoice Download', () => {
     // Resolve download
     resolveDownload();
     await waitFor(() => expect(btn).not.toBeDisabled());
-    expect(btn).toHaveTextContent('Download Invoice');
+    expect(btn).toHaveTextContent('Download Order Summary');
   });
 
   it('displays error toast when download fails', async () => {

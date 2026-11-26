@@ -68,7 +68,7 @@ def generate_invoice_pdf(
         rightMargin=20 * mm,
         topMargin=18 * mm,
         bottomMargin=18 * mm,
-        title=f"Invoice {getattr(order, 'orderNumber', '')}",
+        title=f"Order Summary {getattr(order, 'orderNumber', '')}",
     )
 
     styles = getSampleStyleSheet()
@@ -98,9 +98,9 @@ def generate_invoice_pdf(
     resolved_address = identity["formatted_address"]
 
     meta_table_data = [
-        ["Invoice for order:", order_number],
+        ["Order summary for:", order_number],
         ["Date:", date_str],
-        ["Bill to:", resolved_name],
+        ["Customer:", resolved_name],
     ]
     if resolved_company:
         meta_table_data.append(["Company:", resolved_company])

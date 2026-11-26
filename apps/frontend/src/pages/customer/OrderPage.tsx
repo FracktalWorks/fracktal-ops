@@ -65,7 +65,7 @@ export default function OrderPage() {
     } catch (err: any) {
       toast({
         title: 'Download failed',
-        description: extractErrorMessage(err, 'Failed to download invoice. Please try again.'),
+        description: extractErrorMessage(err, 'Failed to download order summary. Please try again.'),
         variant: 'destructive',
       });
     } finally {
@@ -147,8 +147,20 @@ export default function OrderPage() {
 
   const isPaymentPending = order.status === 'pending_payment';
   const isTerminalException = order.status === 'cancelled' || order.status === 'refunded';
-  const isInvoiceEligible =
-    order && !['model_confirmed', 'pending_payment', 'cancelled', 'refunded'].includes(order.status);
+  const isInvoiceEligible = Boolean(
+    order &&
+      [
+        'placed',
+        'quote_approved',
+        'paid',
+        'confirmed',
+        'in_production',
+        'quality_check',
+        'ready',
+        'shipped',
+        'delivered',
+      ].includes(order.status),
+  );
   // 'paid' hasn't reached a fulfillment stage yet -- show it at the same
   // point as 'placed' rather than -1 (not found).
   // An approved quote (#321) sits at the same point as a staff confirmation.
@@ -252,7 +264,7 @@ export default function OrderPage() {
               ) : (
                 <Download className="h-4 w-4" />
               )}
-              {isDownloadingInvoice ? 'Downloading...' : 'Download Invoice'}
+              {isDownloadingInvoice ? 'Downloading...' : 'Download Order Summary'}
             </button>
           )}
         </div>

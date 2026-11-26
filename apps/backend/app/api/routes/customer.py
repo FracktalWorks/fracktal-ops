@@ -1325,23 +1325,44 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
 # GET /api/customers/orders/{order_id}/invoice  — download order invoice PDF
 # ──────────────────────────────────────────────────────────────────────────────
 
+# Statuses eligible for downloading an order summary PDF.
+# Excludes pre-checkout drafts (draft, model_confirmed), pending_payment, cancelled, and refunded.
+# Note: unpaid `placed` (e.g. pay_later / review) and `quote_approved` are currently included
+# pending product confirmation on whether unpaid orders should be downloadable.
+ORDER_SUMMARY_ELIGIBLE_STATUSES = {
+    "placed",
+    "quote_approved",
+    "paid",
+    "confirmed",
+    "in_production",
+    "quality_check",
+    "ready",
+    "shipped",
+    "delivered",
+}
+
+
 @router.get("/orders/{order_id}/invoice")
 async def get_order_invoice(
     order_id: str,
     current_user: Optional[dict] = Depends(get_current_user_optional),
 ):
-    """Generate and return a PDF invoice for an order.
+    """Generate and return an order summary PDF for an eligible order.
 
     Ownership & authorization check:
-    - Registered order (order.userId is present):
-        * Staff (internal or admin) -> allowed.
-        * Owner (current_user.id == order.userId) -> allowed.
-        * Unauthenticated caller -> 401 Unauthorized.
-        * Authenticated user who is not the owner -> 403 Forbidden.
-    - Guest order (order.userId is None):
-        * Accessible by UUID (preserving existing guest access rules).
+    - Requires an authenticated caller (401 Unauthorized otherwise), including for guest orders.
+    - Staff (internal or admin) -> allowed for any eligible order.
+    - Customer -> allowed only when order.userId matches current_user.id (403 Forbidden otherwise,
+      including for unlinked guest orders).
+    - Order status must be in ORDER_SUMMARY_ELIGIBLE_STATUSES (409 Conflict otherwise).
     """
     try:
+        if not current_user:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required to download this order summary.",
+            )
+
         order = await db.order.find_unique(
             where={"id": order_id},
             include={
@@ -1355,35 +1376,36 @@ async def get_order_invoice(
                 detail=f"Order '{order_id}' not found.",
             )
 
-        is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
-        if order.userId:
-            if not is_staff:
-                if not current_user:
-                    raise HTTPException(
-                        status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Authentication required to view this order invoice.",
-                    )
-                if current_user.get("id") != order.userId:
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail="You do not have permission to view this order invoice.",
-                    )
+        is_staff = bool(current_user.get("role") in ("admin", "internal"))
+        if not is_staff:
+            if not order.userId or current_user.get("id") != order.userId:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="You do not have permission to download this order summary.",
+                )
+
+        order_status = str(getattr(order, "status", "") or "")
+        if order_status not in ORDER_SUMMARY_ELIGIBLE_STATUSES:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Order summary is not available for orders in '{order_status}' status.",
+            )
 
         from app.services.invoice import generate_invoice_pdf
 
         try:
             pdf_bytes = generate_invoice_pdf(order)
         except Exception as invoice_err:
-            logger.error(f"Failed to generate invoice PDF for order {order_id}: {invoice_err}")
-            raise server_error(500, "Failed to generate invoice PDF")
+            logger.error(f"Failed to generate order summary PDF for order {order_id}: {invoice_err}")
+            raise server_error(500, "Failed to generate order summary PDF")
 
         if not pdf_bytes or not isinstance(pdf_bytes, bytes):
-            logger.error(f"Invoice generator returned invalid payload for order {order_id}")
-            raise server_error(500, "Failed to generate invoice PDF")
+            logger.error(f"Order summary generator returned invalid payload for order {order_id}")
+            raise server_error(500, "Failed to generate order summary PDF")
 
         order_num = getattr(order, "orderNumber", None) or order.id
         safe_order_num = re.sub(r'[^a-zA-Z0-9_\-\.]', '_', str(order_num)).strip("._-") or "order"
-        filename = f"invoice-{safe_order_num}.pdf"
+        filename = f"order-summary-{safe_order_num}.pdf"
 
         return Response(
             content=pdf_bytes,
@@ -1396,8 +1418,8 @@ async def get_order_invoice(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to fetch order invoice {order_id}: {e}")
-        raise server_error(500, "Failed to download invoice")
+        logger.error(f"Failed to fetch order summary {order_id}: {e}")
+        raise server_error(500, "Failed to download order summary")
 
 
 # ──────────────────────────────────────────────────────────────────────────────

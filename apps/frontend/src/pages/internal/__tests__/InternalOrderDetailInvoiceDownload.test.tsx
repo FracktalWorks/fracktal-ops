@@ -87,17 +87,20 @@ describe('InternalOrderDetail Invoice Download', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders Download Invoice button in the actions header for active orders', () => {
+  it('renders Download Order Summary button in the actions header for active orders', () => {
     renderPage();
     const btn = screen.getByTestId('download-invoice-btn');
     expect(btn).toBeInTheDocument();
-    expect(btn).toHaveTextContent('Download Invoice');
+    expect(btn).toHaveTextContent('Download Order Summary');
   });
 
-  it('does NOT render Download Invoice button for pre-checkout draft (model_confirmed)', () => {
-    renderPage({ ...mockOrder, status: 'model_confirmed' });
-    expect(screen.queryByTestId('download-invoice-btn')).not.toBeInTheDocument();
-  });
+  it.each(['model_confirmed', 'pending_payment', 'cancelled', 'refunded'])(
+    'does NOT render Download Order Summary button for ineligible status: %s',
+    (status) => {
+      renderPage({ ...mockOrder, status });
+      expect(screen.queryByTestId('download-invoice-btn')).not.toBeInTheDocument();
+    },
+  );
 
   it('calls downloadOrderInvoice with order id and orderNumber when clicked', async () => {
     const downloadSpy = vi.spyOn(api, 'downloadOrderInvoice').mockResolvedValueOnce();
@@ -128,7 +131,7 @@ describe('InternalOrderDetail Invoice Download', () => {
 
     resolveDownload();
     await waitFor(() => expect(btn).not.toBeDisabled());
-    expect(btn).toHaveTextContent('Download Invoice');
+    expect(btn).toHaveTextContent('Download Order Summary');
   });
 
   it('shows error toast when download fails', async () => {
