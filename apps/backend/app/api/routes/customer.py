@@ -31,7 +31,7 @@ from pydantic import BaseModel, EmailStr, Field
 from fastapi import APIRouter, HTTPException, status, Depends
 from app.api.core.db import db
 from app.api.routes.auth import get_current_user_optional, require_role, get_current_user
-from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price
+from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price, calculate_order_delivery_cost
 from app.services.workflow_service import allowed_next_order_statuses
 from app.services.production_gate import has_succeeded_payment, production_block_reason
 from app.services.email_claims import email_claim_window
@@ -39,7 +39,7 @@ from app.services.workflow_service import validate_order_transition
 from prisma import Json
 from prisma.enums import OrderStatus
 from app.services.order_drafts import has_parts, prices_expired_at
-from app.services.review_stage import review_stage
+from app.services.review_stage import review_stage, is_unprintable
 from app.services.dfm_findings import summarize as summarize_dfm
 from app.services.file_names import resolve_file_names
 from app.api.core.errors import server_error
@@ -1380,22 +1380,17 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
         
         # Recalculate totals
         remaining_items = await db.orderitem.find_many(
-            where={"orderId": order_id}
+            where={"orderId": order_id},
+            include={"quoteLine": True},
         )
-        
-        new_subtotal = round(sum(item.totalPrice for item in remaining_items), 2)
+        printable_items = [it for it in remaining_items if not is_unprintable(it)]
+        new_subtotal = round(sum((item.totalPrice or 0.0) for item in printable_items), 2)
+        new_delivery_cost = calculate_order_delivery_cost(order, printable_items)
         new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
-        new_total = round(new_subtotal + order.deliveryCost + new_tax, 2)
+        new_total = round(new_subtotal + new_delivery_cost + new_tax, 2)
 
         # Update order with new totals — including the integer-paise
-        # counterparts, same formula create_order_from_quote_lines/
-        # place_order use at order-creation time. payments.py's
-        # create_payment_intent reads totalAmountPaise FIRST (falling back
-        # to to_paise(totalAmount) only if it's unset) for the actual
-        # Razorpay charge amount -- leaving these stale after a removal
-        # meant a payment intent could be created for the pre-removal
-        # (higher) amount even though the displayed float total was
-        # already correct and lower. Found/fixed 2026-08-20.
+        # counterparts and recalculated deliveryCost/deliveryCostPaise.
         updated_order = await db.order.update(
             where={"id": order_id},
             data=typing.cast(typing.Any, {
@@ -1403,6 +1398,8 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
                 "subtotalPaise": to_paise(new_subtotal),
                 "taxAmount": new_tax,
                 "taxAmountPaise": to_paise(new_tax),
+                "deliveryCost": new_delivery_cost,
+                "deliveryCostPaise": to_paise(new_delivery_cost),
                 "totalAmount": new_total,
                 "totalAmountPaise": to_paise(new_total),
             })

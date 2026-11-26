@@ -7,7 +7,9 @@ plus standard INR formatting helpers.
 """
 
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Optional
+from typing import Any, Iterable, Optional
+
+from app.services.review_stage import is_unprintable
 
 # Flat placeholder rate -- real GST/place-of-supply tax logic isn't built
 # yet (tracked separately, P1-4). Was duplicated as a bare 0.18 literal in
@@ -49,6 +51,59 @@ def compute_shipping_price(
     (missing/zero geometry) instead of hard-failing a quote."""
     gross_weight_kg = (max(total_weight_grams, 0.0) * weight_buffer) / 1000.0
     return max(gross_weight_kg * rate_per_kg, minimum)
+
+
+def calculate_order_delivery_cost(
+    order: Any,
+    items_or_lines: Optional[Iterable[Any]],
+    *,
+    weight_buffer: float = SHIPPING_WEIGHT_BUFFER,
+    rate_per_kg: float = SHIPPING_RATE_PER_KG,
+    minimum: float = SHIPPING_MINIMUM,
+) -> float:
+    """Calculate delivery cost for an order from its remaining printable parts.
+
+    - Returns 0.0 if no printable parts remain.
+    - Returns 0.0 if order.deliveryMethod is 'pickup'.
+    - Excludes only parts marked unprintable by `is_unprintable` (never uses price == 0 as a proxy).
+    - Uses `filamentGrams` (on the item/line or `item.quoteLine`) * `quantity` and passes the sum
+      to `compute_shipping_price`.
+    """
+    if not items_or_lines:
+        return 0.0
+
+    delivery_method = getattr(order, "deliveryMethod", None) if not isinstance(order, str) else order
+    if str(delivery_method or "").strip().lower() == "pickup":
+        return 0.0
+
+    total_weight_grams = 0.0
+    printable_count = 0
+
+    for item in items_or_lines:
+        if is_unprintable(item):
+            continue
+        printable_count += 1
+
+        grams = getattr(item, "filamentGrams", None)
+        if grams is None or not isinstance(grams, (int, float)):
+            quote_line = getattr(item, "quoteLine", None)
+            if quote_line is not None:
+                grams = getattr(quote_line, "filamentGrams", None)
+
+        qty = getattr(item, "quantity", 1)
+        w = float(grams) if isinstance(grams, (int, float)) else 0.0
+        q = int(qty) if isinstance(qty, (int, float)) else 1
+        total_weight_grams += max(w, 0.0) * max(q, 1)
+
+    if printable_count == 0:
+        return 0.0
+
+    return compute_shipping_price(
+        total_weight_grams,
+        weight_buffer=weight_buffer,
+        rate_per_kg=rate_per_kg,
+        minimum=minimum,
+    )
 
 
 def to_paise(rupees: Optional[float]) -> Optional[int]:
