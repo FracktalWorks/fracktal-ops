@@ -1842,6 +1842,14 @@ async def approve_order_quote(
         if not is_owner:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not authorized to approve this quote.")
 
+        # Idempotent retry: if already quote_approved, return success without duplicating records
+        if str(getattr(order, "status", "") or "") == "quote_approved":
+            return {
+                "success": True,
+                "message": f"Quote for order {order.orderNumber} approved.",
+                "status": "quote_approved",
+            }
+
         # Status transition check: validate against allowed order lifecycle transitions
         from app.services.workflow_service import validate_order_transition
         try:
@@ -1854,9 +1862,8 @@ async def approve_order_quote(
 
         # Guard: Prevent approving an order with ₹0 subtotal or unpriced/unprintable-only parts
         order_items = order.items or []
+        printable_items = [it for it in order_items if not is_unprintable(it)]
         if order_items:
-            printable_items = [it for it in order_items if not is_unprintable(it)]
-
             if not printable_items:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
@@ -1878,59 +1885,150 @@ async def approve_order_quote(
                     detail="Cannot approve an order with ₹0 subtotal. Parts must have a valid price."
                 )
 
-        # Must have at least one valid staff quote line in sent/viewed state
+        # Look for active staff quote lines in sent/viewed state
         sent_lines = await db.quotelineitem.find_many(
             where={"orderId": order_id, "status": {"in": [QuoteStatus.sent, QuoteStatus.viewed]}}
         )
         # Filter to active lines referenced by current order items if set, to prevent double-counting historical lines
-        active_item_line_ids = {getattr(it, "quoteLineId", None) for it in (order.items or []) if getattr(it, "quoteLineId", None)}
+        active_item_line_ids = {getattr(it, "quoteLineId", None) for it in order_items if getattr(it, "quoteLineId", None)}
         if active_item_line_ids:
             filtered_lines = [l for l in sent_lines if l.id in active_item_line_ids]
             if filtered_lines:
                 sent_lines = filtered_lines
 
-        if not sent_lines:
+        if not sent_lines and not is_staff:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Cannot approve order without a staff-created quote. No active quote lines found."
             )
 
-        # Validate quote line transitions and invariants
-        from app.services.workflow_service import validate_quote_transition, validate_quote_invariants
-        for line in sent_lines:
-            try:
-                validate_quote_transition(QuoteStatus(line.status), QuoteStatus.accepted, user_role == "customer")
-                validate_quote_invariants(
-                    {"calculatedPrice": getattr(line, "calculatedPrice", None)},
-                    QuoteStatus.accepted
-                )
-            except (ValueError, KeyError) as e:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+        if not sent_lines and not order_items:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot approve an order with no items.",
+            )
 
         actor_id = user_id
         now = datetime.now(timezone.utc)
-
         from app.api.routes.quotes import _sync_order_pricing_from_quotes
 
-        async with db.tx() as tx:
+        if sent_lines:
+            # Validate quote line transitions and invariants
+            from app.services.workflow_service import validate_quote_transition, validate_quote_invariants
             for line in sent_lines:
-                await tx.quotelineitem.update(
-                    where={"id": line.id},
-                    data={"status": QuoteStatus.accepted, "statusActorId": actor_id, "statusUpdatedAt": now}
-                )
-        await _sync_order_pricing_from_quotes(order_id, new_status="quote_approved", accepted_lines=sent_lines)
+                try:
+                    validate_quote_transition(QuoteStatus(line.status), QuoteStatus.accepted, user_role == "customer")
+                    validate_quote_invariants(
+                        {"calculatedPrice": getattr(line, "calculatedPrice", None)},
+                        QuoteStatus.accepted
+                    )
+                except (ValueError, KeyError) as e:
+                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
-        await db.activitylog.create(
-            data=typing.cast(typing.Any, {
-                "orderId": order_id,
-                "action": "quote_approved",
-                "userId": user_id,
-                "details": Json({
-                    "approvedBy": "staff" if is_staff else "customer",
-                    "actorEmail": current_user.get("email"),
+            async with db.tx() as tx:
+                for line in sent_lines:
+                    await tx.quotelineitem.update(
+                        where={"id": line.id},
+                        data={"status": QuoteStatus.accepted, "statusActorId": actor_id, "statusUpdatedAt": now}
+                    )
+            await _sync_order_pricing_from_quotes(order_id, new_status="quote_approved", accepted_lines=sent_lines)
+
+            await db.activitylog.create(
+                data=typing.cast(typing.Any, {
+                    "orderId": order_id,
+                    "action": "quote_approved",
+                    "userId": user_id,
+                    "details": Json({
+                        "approvedBy": "staff" if is_staff else "customer",
+                        "actorEmail": current_user.get("email"),
+                    })
                 })
-            })
-        )
+            )
+        else:
+            # Staff offline approval ("Mark Approved (Customer Agreed)" before sending a formal quote):
+            # Create accepted QuoteLineItems directly (with sentAt=None so we don't pretend a quote was sent)
+            # and never trigger customer quote emails.
+            excluded = [
+                {
+                    "fileName": item.fileName,
+                    "folderPath": item.folderPath,
+                    "reason": unprintable_note(item),
+                }
+                for item in order_items if is_unprintable(item)
+            ]
+            group_id = str(uuid.uuid4())
+            created_lines = []
+
+            async with db.tx() as tx:
+                await tx.quotelineitem.update_many(
+                    where={"orderId": order_id, "status": QuoteStatus.draft},
+                    data=typing.cast(typing.Any, {"status": QuoteStatus.cancelled, "statusUpdatedAt": now, "statusActorId": actor_id}),
+                )
+
+                for item in printable_items:
+                    merged_config = {}
+                    if getattr(item, "quoteLineId", None):
+                        existing_line = await tx.quotelineitem.find_unique(where={"id": item.quoteLineId})
+                        if existing_line:
+                            raw_cfg = getattr(existing_line, "configJson", None)
+                            if isinstance(raw_cfg, dict):
+                                merged_config = dict(raw_cfg)
+                            elif isinstance(raw_cfg, str):
+                                try:
+                                    import json as _json
+                                    merged_config = _json.loads(raw_cfg)
+                                except Exception:
+                                    merged_config = {}
+
+                    if excluded:
+                        merged_config["excludedParts"] = excluded
+                    else:
+                        merged_config.pop("excludedParts", None)
+                    merged_config["priceSource"] = "manual"
+                    merged_config["approvedOffline"] = True
+                    if current_user.get("email"):
+                        merged_config["pricedBy"] = current_user.get("email")
+
+                    line_tax = round((item.totalPrice or 0.0) * DEFAULT_GST_RATE, 2)
+                    new_line = await tx.quotelineitem.create(
+                        data=typing.cast(typing.Any, {
+                            "quoteGroupId": group_id,
+                            "orderId": order_id,
+                            "customerId": getattr(order, "customerId", None),
+                            "quantity": item.quantity,
+                            "calculatedPrice": item.unitPrice,
+                            "calculatedPricePaise": to_paise(item.unitPrice),
+                            "taxAmount": line_tax,
+                            "taxAmountPaise": to_paise(line_tax),
+                            "shippingPrice": 0.0,
+                            "shippingPricePaise": 0,
+                            "folderPath": item.folderPath,
+                            "color": item.color,
+                            "status": QuoteStatus.accepted,
+                            "sentAt": None,
+                            "statusUpdatedAt": now,
+                            "statusActorId": actor_id,
+                            "configJson": Json(merged_config),
+                        })
+                    )
+                    created_lines.append(new_line)
+                    await tx.orderitem.update(where={"id": item.id}, data={"quoteLineId": new_line.id})
+
+                await tx.activitylog.create(
+                    data=typing.cast(typing.Any, {
+                        "orderId": order_id,
+                        "action": "quote_approved",
+                        "userId": user_id,
+                        "details": Json({
+                            "approvedBy": "staff",
+                            "offlineApproval": True,
+                            "quoteGroupId": group_id,
+                            "actorEmail": current_user.get("email"),
+                        })
+                    })
+                )
+
+            await _sync_order_pricing_from_quotes(order_id, new_status="quote_approved", accepted_lines=created_lines)
 
         return {
             "success": True,

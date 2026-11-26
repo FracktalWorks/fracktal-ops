@@ -375,6 +375,132 @@ class TestPR475OrderReviewFixes(unittest.IsolatedAsyncioTestCase):
         item3 = SimpleNamespace(reviewReason="cannot_print")
         self.assertEqual(unprintable_note(item3), "Did not meet manufacturing specifications.")
 
+    # ──────────────────────────────────────────────────────────────────────────
+    # Issue #487: Staff "Mark Approved (Customer Agreed)" before quote is sent
+    # ──────────────────────────────────────────────────────────────────────────
+
+    async def test_staff_mark_approved_without_sent_quote_succeeds_and_sends_no_email(self):
+        """Issue #487: Staff can approve a priced order without a prior sent/viewed quote line.
+        Creates accepted QuoteLineItems with sentAt=None, updates order to quote_approved,
+        records offlineApproval in activity log, and sends NO customer quote email.
+        """
+        item = SimpleNamespace(
+            id="item-487",
+            orderId="ord-487",
+            quantity=2,
+            unitPrice=250.0,
+            totalPrice=500.0,
+            fileName="bracket.stl",
+            folderPath="uploads/bracket.stl",
+            color="black",
+            quoteLineId=None,
+        )
+        order = SimpleNamespace(
+            id="ord-487",
+            orderNumber="FW-487",
+            status="placed",
+            userId="cust-1",
+            customerId="cust-1",
+            customer=SimpleNamespace(id="cust-1", email="customer@example.com", name="Customer"),
+            items=[item],
+            subtotal=500.0,
+            totalAmount=590.0,
+        )
+        created_line = SimpleNamespace(id="ql-offline-1", status="accepted", calculatedPrice=250.0, quantity=2)
+
+        db_mock = MagicMock()
+        db_mock.order.find_unique = AsyncMock(return_value=order)
+        db_mock.quotelineitem.find_many = AsyncMock(return_value=[])
+
+        tx_mock = MagicMock()
+        tx_mock.__aenter__ = AsyncMock(return_value=tx_mock)
+        tx_mock.__aexit__ = AsyncMock(return_value=None)
+        tx_mock.quotelineitem = MagicMock()
+        tx_mock.quotelineitem.update_many = AsyncMock()
+        tx_mock.quotelineitem.create = AsyncMock(return_value=created_line)
+        tx_mock.orderitem = MagicMock()
+        tx_mock.orderitem.update = AsyncMock()
+        tx_mock.activitylog = MagicMock()
+        tx_mock.activitylog.create = AsyncMock()
+        db_mock.tx = MagicMock(return_value=tx_mock)
+
+        mock_send_email = AsyncMock()
+        with patch("app.api.routes.customer.db", db_mock), \
+             patch("app.api.routes.quotes._sync_order_pricing_from_quotes", new_callable=AsyncMock) as mock_sync, \
+             patch("app.services.email.send_email_async", mock_send_email):
+
+            res = await approve_order_quote(order_id="ord-487", current_user=self.staff_user)
+
+        self.assertTrue(res["success"])
+        self.assertEqual(res["status"], "quote_approved")
+        tx_mock.quotelineitem.create.assert_awaited_once()
+        create_data = tx_mock.quotelineitem.create.call_args[1]["data"]
+        self.assertEqual(create_data["status"], QuoteStatus.accepted)
+        self.assertIsNone(create_data["sentAt"])
+        self.assertTrue(create_data["configJson"].data["approvedOffline"])
+        tx_mock.orderitem.update.assert_awaited_once_with(
+            where={"id": "item-487"},
+            data={"quoteLineId": "ql-offline-1"},
+        )
+        tx_mock.activitylog.create.assert_awaited_once()
+        log_details = tx_mock.activitylog.create.call_args[1]["data"]["details"].data
+        self.assertTrue(log_details["offlineApproval"])
+        mock_sync.assert_awaited_once_with("ord-487", new_status="quote_approved", accepted_lines=[created_line])
+        mock_send_email.assert_not_called()
+
+    async def test_staff_mark_approved_retry_is_idempotent(self):
+        """Issue #487: Retrying approve_order_quote on an already quote_approved order is a safe no-op."""
+        order = SimpleNamespace(
+            id="ord-487-retry",
+            orderNumber="FW-487-R",
+            status="quote_approved",
+            userId="cust-1",
+            items=[],
+        )
+        db_mock = MagicMock()
+        db_mock.order.find_unique = AsyncMock(return_value=order)
+        db_mock.tx = MagicMock()
+
+        with patch("app.api.routes.customer.db", db_mock):
+            res = await approve_order_quote(order_id="ord-487-retry", current_user=self.staff_user)
+
+        self.assertTrue(res["success"])
+        self.assertEqual(res["status"], "quote_approved")
+        db_mock.tx.assert_not_called()
+
+    async def test_staff_mark_approved_rejects_unpriced_or_empty_order_without_partial_records(self):
+        """Issue #487: Unpriced or empty orders fail with 400 and leave no quote/activity records."""
+        empty_order = SimpleNamespace(
+            id="ord-empty",
+            orderNumber="FW-EMPTY",
+            status="placed",
+            userId="cust-1",
+            items=[],
+        )
+        db_mock = MagicMock()
+        db_mock.order.find_unique = AsyncMock(return_value=empty_order)
+        db_mock.quotelineitem.find_many = AsyncMock(return_value=[])
+        db_mock.tx = MagicMock()
+
+        with patch("app.api.routes.customer.db", db_mock):
+            with self.assertRaises(HTTPException) as ctx:
+                await approve_order_quote(order_id="ord-empty", current_user=self.staff_user)
+            self.assertEqual(ctx.exception.status_code, 400)
+            db_mock.tx.assert_not_called()
+
+        unpriced_item = SimpleNamespace(
+            id="item-unp", orderId="ord-unp", quantity=1, unitPrice=0.0, totalPrice=0.0, fileName="part.stl"
+        )
+        unpriced_order = SimpleNamespace(
+            id="ord-unp", orderNumber="FW-UNP", status="placed", userId="cust-1", items=[unpriced_item], subtotal=0.0, totalAmount=0.0
+        )
+        db_mock.order.find_unique = AsyncMock(return_value=unpriced_order)
+        with patch("app.api.routes.customer.db", db_mock):
+            with self.assertRaises(HTTPException) as ctx2:
+                await approve_order_quote(order_id="ord-unp", current_user=self.staff_user)
+            self.assertEqual(ctx2.exception.status_code, 400)
+            db_mock.tx.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
