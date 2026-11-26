@@ -1,15 +1,14 @@
 """
-guest_security.py — Stateless PII masking and CAD link redaction for guest orders.
+guest_security.py — Stateless PII masking and 3D model file redaction for guest orders.
 
 Addresses Issue #478:
-Protects customer PII, delivery addresses, notes, proprietary CAD downloads,
+Protects customer PII, delivery addresses, notes, proprietary uploaded 3D model links,
 and quote action capabilities on unauthenticated/unlinked guest orders
-(orders where order.userId is None).
+(orders where order.userId is None) using a strict allow-list.
 """
 
-import copy
 import re
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 
 
 def mask_name(val: Optional[str]) -> str:
@@ -61,71 +60,70 @@ def mask_company(val: Optional[str]) -> str:
     return " ".join(w[0] + "***" for w in words if w)
 
 
+_SAFE_ORDER_FIELDS = (
+    "id",
+    "orderNumber",
+    "status",
+    "createdAt",
+    "updatedAt",
+    "placedAt",
+    "sentToProductionAt",
+    "subtotal",
+    "deliveryCost",
+    "taxAmount",
+    "totalAmount",
+    "reviewStage",
+    "reviewedByStaff",
+    "productionBlockedReason",
+    "paymentRecord",
+)
+
+
+def _safe_material_name(obj: Dict[str, Any]) -> Optional[str]:
+    mat = obj.get("material")
+    if isinstance(mat, dict):
+        return mat.get("name")
+    if mat is not None:
+        return mat
+    return obj.get("materialName")
+
+
 def mask_order_response(order_dict: Dict[str, Any]) -> Dict[str, Any]:
-    """Return a sanitized copy of an order dict with all PII and CAD links masked.
+    """Return a strict allow-list copy of an order dict for unauthenticated or non-owner callers.
 
-    Used when a guest order (userId is None) is retrieved by an unauthenticated caller
-    or non-staff user.
+    Excludes all customer PII, delivery addresses, tracking numbers, notes,
+    3D model file names/URLs, internal staff notes, and quote action capabilities.
     """
-    res = copy.deepcopy(order_dict)
-    res["guestVerificationRequired"] = True
-
-    if res.get("billingName"):
-        res["billingName"] = mask_name(res["billingName"])
-    if res.get("billingCompany"):
-        res["billingCompany"] = mask_company(res["billingCompany"])
-    if res.get("contactEmail"):
-        res["contactEmail"] = mask_email(res["contactEmail"])
-    if res.get("contactPhone"):
-        res["contactPhone"] = mask_phone(res["contactPhone"])
-
-    # Redact delivery address lines
-    if res.get("deliveryLine1"):
-        res["deliveryLine1"] = "[Verified address on file]"
-    if res.get("deliveryLine2"):
-        res["deliveryLine2"] = None
-
-    # Redact notes / special instructions
-    if res.get("notes"):
-        res["notes"] = "[Protected customer note]"
-    if res.get("specialInstructions"):
-        res["specialInstructions"] = "[Protected customer instructions]"
-
-    # Mask customer object
-    if isinstance(res.get("customer"), dict):
-        cust = res["customer"]
-        if cust.get("name"):
-            cust["name"] = mask_name(cust["name"])
-        if cust.get("email"):
-            cust["email"] = mask_email(cust["email"])
-        if cust.get("phone"):
-            cust["phone"] = mask_phone(cust["phone"])
-        if cust.get("company"):
-            cust["company"] = mask_company(cust["company"])
-        if cust.get("address"):
-            cust["address"] = "[Verified address on file]"
-
-    # Strip CAD / model storage paths & direct download URLs completely
-    for item in res.get("items") or []:
-        if isinstance(item, dict):
-            item["folderPath"] = None
-            item.pop("fileUrl", None)
-            quote_line = item.get("quoteLine")
-            if isinstance(quote_line, dict):
-                quote_line["folderPath"] = None
-                quote_line.pop("fileUrl", None)
-                uploaded_file = quote_line.get("uploadedFile")
-                if isinstance(uploaded_file, dict):
-                    uploaded_file["fileUrl"] = None
-                    uploaded_file["url"] = None
-
-    for ql in res.get("quoteLineItems") or []:
-        if isinstance(ql, dict):
-            ql["folderPath"] = None
-            ql.pop("fileUrl", None)
-
-    # Strip quote action capabilities
+    res: Dict[str, Any] = {field: order_dict.get(field) for field in _SAFE_ORDER_FIELDS}
+    res["masked"] = True
     res["allowedNextStatuses"] = []
-    res.pop("quoteRejection", None)
+
+    safe_items: List[Dict[str, Any]] = []
+    for item in order_dict.get("items") or []:
+        if isinstance(item, dict):
+            safe_items.append({
+                "id": item.get("id"),
+                "quantity": item.get("quantity"),
+                "material": _safe_material_name(item),
+                "unitPrice": item.get("unitPrice"),
+                "totalPrice": item.get("totalPrice"),
+            })
+    res["items"] = safe_items
+
+    safe_quote_lines: List[Dict[str, Any]] = []
+    for ql in order_dict.get("quoteLineItems") or []:
+        if isinstance(ql, dict):
+            unit_price = ql.get("unitPrice")
+            if unit_price is None:
+                unit_price = ql.get("calculatedPrice")
+            safe_quote_lines.append({
+                "id": ql.get("id"),
+                "quantity": ql.get("quantity"),
+                "material": _safe_material_name(ql),
+                "unitPrice": unit_price,
+                "totalPrice": ql.get("totalPrice"),
+                "status": ql.get("status"),
+            })
+    res["quoteLineItems"] = safe_quote_lines
 
     return res

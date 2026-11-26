@@ -1,20 +1,20 @@
 """
 Regression test suite for Issue #478:
-Guest order lookup allows unauthenticated access to PII, CAD files, and quote actions.
+Guest order lookup allows unauthenticated access to PII, 3D model files, and quote actions.
 
 Verifies:
-1. Anonymous access to an order without userId returns masked PII.
-2. Anonymous access receives no CAD/file links and no quote actions.
+1. Anonymous access to an order without userId returns a strict allow-list masked response.
+2. Anonymous access receives no 3D model file names/links, internal notes, or quote actions.
 3. Staff/admin access to guest orders remains unmasked.
-4. Registered owners can access their own orders.
-5. Registered users cannot access another customer's order (403 Forbidden).
-6. Anonymous callers cannot access a registered customer's order (403 Forbidden).
-7. list_orders does not expose unmasked guest-order data to anonymous or non-staff callers.
-8. list_orders returns unmasked orders to staff/admin.
+4. Real guest-order owners (matching email inside account claim window) receive unmasked orders in both get_order and list_orders.
+5. Accounts created after a guest order cannot claim it merely by email.
+6. Registered owners can access their own orders; other users and anonymous callers get 403 Forbidden.
+7. list_orders masks guest orders for anonymous or non-owner callers and returns unmasked orders to staff/owners.
 """
 
 import os
 import unittest
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -58,9 +58,23 @@ class TestPiiMaskingHelpers(unittest.TestCase):
         self.assertEqual(mask_company(""), "")
         self.assertEqual(mask_company(None), "")
 
-    def test_mask_order_response_scrubs_pii_cad_and_quotes(self):
+    def test_mask_order_response_uses_strict_allow_list(self):
         order_dict = {
             "id": "order-123",
+            "orderNumber": "FW-2026-123",
+            "status": "placed",
+            "createdAt": "2026-11-01T10:00:00Z",
+            "updatedAt": "2026-11-01T10:05:00Z",
+            "placedAt": "2026-11-01T10:00:00Z",
+            "sentToProductionAt": None,
+            "subtotal": 2000.0,
+            "deliveryCost": 200.0,
+            "taxAmount": 360.0,
+            "totalAmount": 2560.0,
+            "reviewStage": "needs_quote",
+            "reviewedByStaff": False,
+            "productionBlockedReason": None,
+            "paymentRecord": None,
             "userId": None,
             "billingName": "Alice Walker",
             "billingCompany": "Custom Hardware Ltd",
@@ -68,24 +82,40 @@ class TestPiiMaskingHelpers(unittest.TestCase):
             "contactPhone": "+91 9876543210",
             "deliveryLine1": "Plot 42, Tech Park",
             "deliveryLine2": "Industrial Zone",
+            "deliveryCity": "Bengaluru",
+            "deliveryState": "Karnataka",
+            "deliveryPincode": "560001",
+            "trackingNumber": "DTDC-998877",
             "notes": "Please deliver via back gate",
             "specialInstructions": "Handle with care",
+            "futureStaffInternalField": "should-never-leak",
+            "paymentSecretMetadata": "rzp_secret_abc",
             "customer": {
                 "name": "Alice Walker",
                 "email": "alice@customhardware.com",
                 "phone": "+91 9876543210",
                 "company": "Custom Hardware Ltd",
                 "address": "Plot 42, Tech Park",
+                "city": "Bengaluru",
+                "state": "Karnataka",
+                "pincode": "560001",
             },
             "items": [
                 {
                     "id": "item-1",
+                    "quantity": 2,
+                    "materialName": "PLA+",
+                    "unitPrice": 1000.0,
+                    "totalPrice": 2000.0,
+                    "fileName": "secret_bracket.stl",
                     "folderPath": "/api/files/models/secret_bracket.stl",
                     "fileUrl": "https://storage.example.com/secret_bracket.stl",
+                    "extraStaffHint": "confidential",
                     "quoteLine": {
                         "folderPath": "/api/files/models/secret_bracket.stl",
                         "fileUrl": "https://storage.example.com/secret_bracket.stl",
                         "uploadedFile": {
+                            "originalName": "secret_bracket.stl",
                             "fileUrl": "https://storage.example.com/raw.stl",
                             "url": "https://storage.example.com/raw.stl",
                         },
@@ -95,8 +125,18 @@ class TestPiiMaskingHelpers(unittest.TestCase):
             "quoteLineItems": [
                 {
                     "id": "ql-1",
+                    "quantity": 2,
+                    "material": {"id": "mat-1", "name": "PLA+"},
+                    "calculatedPrice": 1000.0,
+                    "totalPrice": 2000.0,
+                    "status": "sent",
+                    "internalNotes": "Customer margin 45%",
                     "folderPath": "/api/files/models/secret_bracket.stl",
                     "fileUrl": "https://storage.example.com/secret_bracket.stl",
+                    "fileName": "secret_bracket.stl",
+                    "originalName": "secret_bracket.stl",
+                    "configJson": {"infill": 20},
+                    "dfmAnalysisJson": {"warnings": []},
                 }
             ],
             "allowedNextStatuses": ["quote_approved", "cancelled"],
@@ -105,43 +145,63 @@ class TestPiiMaskingHelpers(unittest.TestCase):
 
         masked = mask_order_response(order_dict)
 
-        # Verification required flag
-        self.assertTrue(masked.get("guestVerificationRequired"))
+        # Strict masked flag; unused guestVerificationRequired removed
+        self.assertTrue(masked.get("masked"))
+        self.assertNotIn("guestVerificationRequired", masked)
 
-        # PII fields masked
-        self.assertEqual(masked["billingName"], "A*** W***")
-        self.assertEqual(masked["billingCompany"], "C*** H*** L***")
-        self.assertEqual(masked["contactEmail"], "a***@c***.com")
-        self.assertEqual(masked["contactPhone"], "******3210")
-        self.assertEqual(masked["deliveryLine1"], "[Verified address on file]")
-        self.assertIsNone(masked["deliveryLine2"])
-        self.assertEqual(masked["notes"], "[Protected customer note]")
-        self.assertEqual(masked["specialInstructions"], "[Protected customer instructions]")
+        # Safe top-level fields preserved
+        self.assertEqual(masked["id"], "order-123")
+        self.assertEqual(masked["orderNumber"], "FW-2026-123")
+        self.assertEqual(masked["status"], "placed")
+        self.assertEqual(masked["totalAmount"], 2560.0)
 
-        # Customer dict masked
-        self.assertEqual(masked["customer"]["name"], "A*** W***")
-        self.assertEqual(masked["customer"]["email"], "a***@c***.com")
-        self.assertEqual(masked["customer"]["phone"], "******3210")
-        self.assertEqual(masked["customer"]["company"], "C*** H*** L***")
-        self.assertEqual(masked["customer"]["address"], "[Verified address on file]")
+        # All PII, address components, tracking, notes, and future fields are absent
+        for forbidden_key in (
+            "billingName",
+            "billingCompany",
+            "contactEmail",
+            "contactPhone",
+            "deliveryLine1",
+            "deliveryLine2",
+            "deliveryCity",
+            "deliveryState",
+            "deliveryPincode",
+            "trackingNumber",
+            "notes",
+            "specialInstructions",
+            "customer",
+            "quoteRejection",
+            "futureStaffInternalField",
+            "paymentSecretMetadata",
+        ):
+            self.assertNotIn(forbidden_key, masked)
 
-        # CAD paths & URLs stripped
-        self.assertIsNone(masked["items"][0]["folderPath"])
-        self.assertNotIn("fileUrl", masked["items"][0])
-        self.assertIsNone(masked["items"][0]["quoteLine"]["folderPath"])
-        self.assertNotIn("fileUrl", masked["items"][0]["quoteLine"])
-        self.assertIsNone(masked["items"][0]["quoteLine"]["uploadedFile"]["fileUrl"])
-        self.assertIsNone(masked["items"][0]["quoteLine"]["uploadedFile"]["url"])
-        self.assertIsNone(masked["quoteLineItems"][0]["folderPath"])
-        self.assertNotIn("fileUrl", masked["quoteLineItems"][0])
+        # Nested items expose ONLY approved fields (no file names, paths, URLs, or quoteLine)
+        self.assertEqual(
+            set(masked["items"][0].keys()),
+            {"id", "quantity", "material", "unitPrice", "totalPrice"},
+        )
+        self.assertEqual(masked["items"][0]["material"], "PLA+")
+
+        # Nested quoteLineItems expose ONLY approved commercial fields (no internalNotes, file names, or URLs)
+        self.assertEqual(
+            set(masked["quoteLineItems"][0].keys()),
+            {"id", "quantity", "material", "unitPrice", "totalPrice", "status"},
+        )
+        self.assertEqual(masked["quoteLineItems"][0]["material"], "PLA+")
+        self.assertEqual(masked["quoteLineItems"][0]["unitPrice"], 1000.0)
+        self.assertNotIn("internalNotes", masked["quoteLineItems"][0])
 
         # Quote actions stripped
         self.assertEqual(masked["allowedNextStatuses"], [])
-        self.assertNotIn("quoteRejection", masked)
 
 
 class TestGuestOrderRouteAccess(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.account_created = datetime(2026, 11, 1, 9, 0, 0, tzinfo=timezone.utc)
+        self.order_created = datetime(2026, 11, 1, 10, 0, 0, tzinfo=timezone.utc)
+        self.later_account_created = datetime(2026, 11, 2, 10, 0, 0, tzinfo=timezone.utc)
+
         self.guest_order = SimpleNamespace(
             id="guest-order-1",
             userId=None,
@@ -153,12 +213,13 @@ class TestGuestOrderRouteAccess(unittest.IsolatedAsyncioTestCase):
             subtotal=2000.0,
             deliveryCost=200.0,
             taxAmount=300.0,
-            createdAt=None,
-            updatedAt=None,
-            placedAt=None,
+            createdAt=self.order_created,
+            updatedAt=self.order_created,
+            placedAt=self.order_created,
             sentToProductionAt=None,
             customerId="cust-1",
             contactEmail="shopper@example.com",
+            trackingNumber="TRK-12345",
             customer=SimpleNamespace(
                 id="cust-1",
                 name="Guest Shopper",
@@ -175,7 +236,9 @@ class TestGuestOrderRouteAccess(unittest.IsolatedAsyncioTestCase):
                 SimpleNamespace(
                     id="item-1",
                     fileName="my_model.stl",
+                    materialName="PLA",
                     folderPath="/api/files/models/my_model.stl",
+                    unitPrice=2000.0,
                     totalPrice=2000.0,
                     quantity=1,
                     quoteLine=None,
@@ -187,6 +250,8 @@ class TestGuestOrderRouteAccess(unittest.IsolatedAsyncioTestCase):
                 "userId": None,
                 "orderNumber": "FW-GUEST-01",
                 "status": "placed",
+                "createdAt": self.order_created,
+                "updatedAt": self.order_created,
                 "totalAmount": 2500.0,
                 "subtotal": 2000.0,
                 "deliveryCost": 200.0,
@@ -196,6 +261,10 @@ class TestGuestOrderRouteAccess(unittest.IsolatedAsyncioTestCase):
                 "contactEmail": "shopper@example.com",
                 "contactPhone": "9876543210",
                 "deliveryLine1": "123 Guest Rd",
+                "deliveryCity": "Bengaluru",
+                "deliveryState": "Karnataka",
+                "deliveryPincode": "560001",
+                "trackingNumber": "TRK-12345",
                 "notes": "Confidential design",
                 "customer": {
                     "id": "cust-1",
@@ -204,18 +273,33 @@ class TestGuestOrderRouteAccess(unittest.IsolatedAsyncioTestCase):
                     "phone": "9876543210",
                     "company": "Guest Co",
                     "address": "123 Guest Rd",
+                    "city": "Bengaluru",
+                    "state": "Karnataka",
+                    "pincode": "560001",
                 },
                 "items": [
                     {
                         "id": "item-1",
                         "fileName": "my_model.stl",
+                        "materialName": "PLA",
                         "folderPath": "/api/files/models/my_model.stl",
                         "fileUrl": "/api/files/models/my_model.stl",
+                        "unitPrice": 2000.0,
                         "totalPrice": 2000.0,
                         "quantity": 1,
                     }
                 ],
-                "quoteLineItems": [],
+                "quoteLineItems": [
+                    {
+                        "id": "ql-1",
+                        "quantity": 1,
+                        "material": "PLA",
+                        "calculatedPrice": 2000.0,
+                        "totalPrice": 2000.0,
+                        "status": "sent",
+                        "internalNotes": "Internal margin note",
+                    }
+                ],
             },
         )
 
@@ -230,9 +314,9 @@ class TestGuestOrderRouteAccess(unittest.IsolatedAsyncioTestCase):
             subtotal=2500.0,
             deliveryCost=200.0,
             taxAmount=300.0,
-            createdAt=None,
-            updatedAt=None,
-            placedAt=None,
+            createdAt=self.order_created,
+            updatedAt=self.order_created,
+            placedAt=self.order_created,
             sentToProductionAt=None,
             customerId="cust-reg-1",
             contactEmail="owner@example.com",
@@ -252,7 +336,9 @@ class TestGuestOrderRouteAccess(unittest.IsolatedAsyncioTestCase):
                 SimpleNamespace(
                     id="item-reg-1",
                     fileName="owner_part.stl",
+                    materialName="ABS",
                     folderPath="/api/files/models/owner_part.stl",
+                    unitPrice=2500.0,
                     totalPrice=2500.0,
                     quantity=1,
                     quoteLine=None,
@@ -285,7 +371,9 @@ class TestGuestOrderRouteAccess(unittest.IsolatedAsyncioTestCase):
                     {
                         "id": "item-reg-1",
                         "fileName": "owner_part.stl",
+                        "materialName": "ABS",
                         "folderPath": "/api/files/models/owner_part.stl",
+                        "unitPrice": 2500.0,
                         "totalPrice": 2500.0,
                         "quantity": 1,
                     }
@@ -294,7 +382,7 @@ class TestGuestOrderRouteAccess(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-    async def test_anonymous_caller_receives_masked_pii_no_cad_no_quotes(self):
+    async def test_anonymous_caller_receives_strict_masked_guest_order(self):
         from app.api.routes import customer
         db_mock = MagicMock()
         db_mock.order.find_unique = AsyncMock(return_value=self.guest_order)
@@ -305,16 +393,118 @@ class TestGuestOrderRouteAccess(unittest.IsolatedAsyncioTestCase):
              patch("app.api.routes.customer._latest_payment_record", AsyncMock(return_value=None)):
             res = await customer.get_order("guest-order-1", current_user=None)
 
-        self.assertTrue(res.get("guestVerificationRequired"))
-        self.assertEqual(res["billingName"], "G*** S***")
-        self.assertEqual(res["contactEmail"], "s***@e***.com")
-        self.assertEqual(res["deliveryLine1"], "[Verified address on file]")
-        self.assertEqual(res["notes"], "[Protected customer note]")
-        # CAD folderPath must be None and fileUrl stripped
-        self.assertIsNone(res["items"][0]["folderPath"])
+        self.assertTrue(res.get("masked"))
+        self.assertNotIn("guestVerificationRequired", res)
+        self.assertNotIn("billingName", res)
+        self.assertNotIn("contactEmail", res)
+        self.assertNotIn("deliveryLine1", res)
+        self.assertNotIn("deliveryCity", res)
+        self.assertNotIn("deliveryState", res)
+        self.assertNotIn("deliveryPincode", res)
+        self.assertNotIn("trackingNumber", res)
+        self.assertNotIn("notes", res)
+        self.assertNotIn("customer", res)
+        # Uploaded 3D model file name and paths must be absent
+        self.assertNotIn("fileName", res["items"][0])
+        self.assertNotIn("folderPath", res["items"][0])
         self.assertNotIn("fileUrl", res["items"][0])
+        # Staff internalNotes must be absent from quoteLineItems
+        self.assertNotIn("internalNotes", res["quoteLineItems"][0])
         # Quote action capabilities must be stripped
         self.assertEqual(res.get("allowedNextStatuses"), [])
+
+    async def test_matching_in_window_email_owner_receives_unmasked_guest_order_in_get_order(self):
+        from app.api.routes import customer
+        db_mock = MagicMock()
+        db_mock.order.find_unique = AsyncMock(return_value=self.guest_order)
+        db_mock.activitylog.find_first = AsyncMock(return_value=None)
+
+        owner_by_email = {
+            "id": "cust-user-99",
+            "role": "customer",
+            "email": "SHOPPER@EXAMPLE.COM",
+            "createdAt": self.account_created,
+        }
+
+        with patch.object(customer, "db", db_mock), \
+             patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False)), \
+             patch("app.api.routes.customer._latest_payment_record", AsyncMock(return_value=None)):
+            res = await customer.get_order("guest-order-1", current_user=owner_by_email)
+
+        self.assertNotIn("masked", res)
+        self.assertEqual(res["billingName"], "Guest Shopper")
+        self.assertEqual(res["contactEmail"], "shopper@example.com")
+        self.assertEqual(res["deliveryLine1"], "123 Guest Rd")
+        self.assertEqual(res["items"][0]["folderPath"], "/api/files/models/my_model.stl")
+
+    async def test_matching_in_window_email_owner_receives_unmasked_guest_order_in_list_orders(self):
+        from app.api.routes import customer
+        db_mock = MagicMock()
+        db_mock.order.count = AsyncMock(return_value=1)
+        db_mock.order.find_many = AsyncMock(return_value=[self.guest_order])
+        db_mock.quotelineitem.find_many = AsyncMock(return_value=[])
+
+        owner_by_email = {
+            "id": "cust-user-99",
+            "role": "customer",
+            "email": "shopper@example.com",
+            "createdAt": self.account_created,
+        }
+
+        with patch.object(customer, "db", db_mock):
+            res = await customer.list_orders(current_user=owner_by_email)
+
+        self.assertEqual(len(res["orders"]), 1)
+        listed_order = res["orders"][0]
+        self.assertNotIn("masked", listed_order)
+        self.assertEqual(listed_order["billingName"], "Guest Shopper")
+        self.assertEqual(listed_order["contactEmail"], "shopper@example.com")
+        self.assertEqual(listed_order["deliveryLine1"], "123 Guest Rd")
+        self.assertEqual(listed_order["items"][0]["folderPath"], "/api/files/models/my_model.stl")
+
+    async def test_unrelated_authenticated_caller_sees_guest_order_masked(self):
+        from app.api.routes import customer
+        db_mock = MagicMock()
+        db_mock.order.find_unique = AsyncMock(return_value=self.guest_order)
+        db_mock.activitylog.find_first = AsyncMock(return_value=None)
+
+        unrelated_user = {
+            "id": "other-user-1",
+            "role": "customer",
+            "email": "someone_else@example.com",
+            "createdAt": self.account_created,
+        }
+
+        with patch.object(customer, "db", db_mock), \
+             patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False)), \
+             patch("app.api.routes.customer._latest_payment_record", AsyncMock(return_value=None)):
+            res = await customer.get_order("guest-order-1", current_user=unrelated_user)
+
+        self.assertTrue(res.get("masked"))
+        self.assertNotIn("billingName", res)
+        self.assertNotIn("contactEmail", res)
+
+    async def test_account_created_after_guest_order_cannot_claim_by_email(self):
+        from app.api.routes import customer
+        db_mock = MagicMock()
+        db_mock.order.find_unique = AsyncMock(return_value=self.guest_order)
+        db_mock.activitylog.find_first = AsyncMock(return_value=None)
+
+        late_account = {
+            "id": "late-user-1",
+            "role": "customer",
+            "email": "shopper@example.com",
+            "createdAt": self.later_account_created,
+        }
+
+        with patch.object(customer, "db", db_mock), \
+             patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False)), \
+             patch("app.api.routes.customer._latest_payment_record", AsyncMock(return_value=None)):
+            res = await customer.get_order("guest-order-1", current_user=late_account)
+
+        self.assertTrue(res.get("masked"))
+        self.assertNotIn("billingName", res)
+        self.assertNotIn("contactEmail", res)
 
     async def test_admin_staff_receives_unmasked_guest_order(self):
         from app.api.routes import customer
@@ -329,7 +519,7 @@ class TestGuestOrderRouteAccess(unittest.IsolatedAsyncioTestCase):
              patch("app.api.routes.customer._latest_payment_record", AsyncMock(return_value=None)):
             res = await customer.get_order("guest-order-1", current_user=staff_user)
 
-        self.assertNotIn("guestVerificationRequired", res)
+        self.assertNotIn("masked", res)
         self.assertEqual(res["billingName"], "Guest Shopper")
         self.assertEqual(res["contactEmail"], "shopper@example.com")
         self.assertEqual(res["deliveryLine1"], "123 Guest Rd")
@@ -394,10 +584,11 @@ class TestGuestOrderRouteAccess(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(res["orders"]), 1)
         listed_order = res["orders"][0]
-        self.assertEqual(listed_order["billingName"], "G*** S***")
-        self.assertEqual(listed_order["contactEmail"], "s***@e***.com")
-        self.assertEqual(listed_order["deliveryLine1"], "[Verified address on file]")
-        self.assertIsNone(listed_order["items"][0]["folderPath"])
+        self.assertTrue(listed_order.get("masked"))
+        self.assertNotIn("billingName", listed_order)
+        self.assertNotIn("contactEmail", listed_order)
+        self.assertNotIn("deliveryLine1", listed_order)
+        self.assertNotIn("folderPath", listed_order["items"][0])
         self.assertEqual(listed_order.get("allowedNextStatuses"), [])
 
     async def test_list_orders_returns_unmasked_orders_for_staff(self):
@@ -416,6 +607,7 @@ class TestGuestOrderRouteAccess(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(res["orders"]), 1)
         listed_order = res["orders"][0]
+        self.assertNotIn("masked", listed_order)
         self.assertEqual(listed_order["billingName"], "Guest Shopper")
         self.assertEqual(listed_order["contactEmail"], "shopper@example.com")
         self.assertEqual(listed_order["deliveryLine1"], "123 Guest Rd")

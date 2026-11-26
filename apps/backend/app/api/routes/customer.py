@@ -34,7 +34,7 @@ from app.api.routes.auth import get_current_user_optional, require_role, get_cur
 from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price
 from app.services.workflow_service import allowed_next_order_statuses
 from app.services.production_gate import has_succeeded_payment, production_block_reason
-from app.services.email_claims import email_claim_window
+from app.services.email_claims import email_claim_window, is_guest_order_owner
 from app.services.guest_security import mask_order_response
 from app.services.workflow_service import validate_order_transition
 from prisma import Json
@@ -1182,7 +1182,7 @@ async def list_orders(
             if status_filter == "model_confirmed":
                 expired = prices_expired_at(expiry_by_order.get(o.id, []))
                 o_dict["pricesExpiredAt"] = expired.isoformat() if expired else None
-            if o.userId is None and not is_staff:
+            if o.userId is None and not is_staff and not is_guest_order_owner(o, current_user):
                 o_dict = mask_order_response(o_dict)
             orders_dicts.append(o_dict)
         return {"orders": orders_dicts, "total": total}
@@ -1316,7 +1316,7 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
             order, paid=await has_succeeded_payment(order.id)
         )
         o_dict["paymentRecord"] = await _latest_payment_record(order.id)
-        if not order.userId and not is_staff:
+        if order.userId is None and not is_staff and not is_guest_order_owner(order, current_user):
             return mask_order_response(o_dict)
         return o_dict
     except HTTPException:
