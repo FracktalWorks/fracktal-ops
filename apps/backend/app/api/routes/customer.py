@@ -33,7 +33,13 @@ from app.api.core.db import db
 from app.api.routes.auth import get_current_user_optional, require_role, get_current_user
 from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price
 from app.services.workflow_service import allowed_next_order_statuses
-from app.services.production_gate import has_succeeded_payment, has_pending_payment, production_block_reason
+from app.services.production_gate import (
+    expire_stale_pending_payments,
+    has_pending_payment,
+    has_stale_pending_payment,
+    has_succeeded_payment,
+    production_block_reason,
+)
 from app.services.email_claims import email_claim_window
 from app.services.workflow_service import validate_order_transition
 from datetime import datetime, timezone
@@ -1314,6 +1320,19 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
             order, paid=await has_succeeded_payment(order.id)
         )
         o_dict["paymentRecord"] = await _latest_payment_record(order.id)
+        o_dict["paymentReconciliation"] = None
+        try:
+            recon_log = await db.activitylog.find_first(
+                where={"orderId": order.id, "action": "payment_reconciliation_required"},
+                order={"createdAt": "desc"},
+            )
+            if recon_log and isinstance(recon_log.details, dict):
+                o_dict["paymentReconciliation"] = {
+                    **recon_log.details,
+                    "at": recon_log.createdAt.isoformat() if getattr(recon_log, "createdAt", None) else None,
+                }
+        except Exception as e:
+            logger.warning(f"Could not load payment reconciliation log for order {order.id}: {e}")
         return o_dict
     except HTTPException:
         raise
@@ -2094,13 +2113,19 @@ async def recall_order_quote(
             )
 
         has_pending = False
-        if order_status == "pending_payment":
-            has_pending = True
-        else:
+        has_stale_pending = False
+        try:
+            has_pending = await has_pending_payment(order_id)
+        except Exception:
+            has_pending = False
+
+        if not has_pending and order_status == "pending_payment":
             try:
-                has_pending = await has_pending_payment(order_id)
+                has_stale_pending = await has_stale_pending_payment(order_id)
             except Exception:
-                has_pending = False
+                has_stale_pending = False
+            if not has_stale_pending:
+                has_pending = True
 
         if has_pending:
             raise HTTPException(
@@ -2112,18 +2137,49 @@ async def recall_order_quote(
         actor_id = current_user.get("id") if current_user else None
 
         async with db.tx() as tx:
+            # Re-verify inside the transaction so a concurrent create_payment_intent
+            # cannot slip between the pre-check and the recall update.
+            tx_order = await tx.order.find_unique(where={"id": order_id})
+            if not tx_order:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
+            tx_status = str(getattr(tx_order, "status", "") or "placed")
+            if tx_status in PAID_OR_LOCKED_STATUSES or await has_succeeded_payment(order_id, client=tx):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot recall quote for order {order_number}: order is already {tx_status}."
+                )
+            if await has_pending_payment(order_id, client=tx, now=now):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot recall quote for order {order_number}: a payment is currently pending or checkout is in flight."
+                )
+
+            stale_expired = await expire_stale_pending_payments(order_id, client=tx, now=now)
+            if tx_status == "pending_payment" and not stale_expired and not has_stale_pending:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot recall quote for order {order_number}: a payment is currently pending or checkout is in flight."
+                )
+
             # Cancel active sent or viewed quote lines
             await tx.quotelineitem.update_many(
                 where={"orderId": order_id, "status": {"in": [QuoteStatus.sent, QuoteStatus.viewed]}},
                 data=typing.cast(typing.Any, {"status": QuoteStatus.cancelled, "statusUpdatedAt": now}),
             )
 
-            # If order was quote_approved, return it to placed
-            if order.status == "quote_approved":
-                await tx.order.update(
-                    where={"id": order_id},
+            # Atomically move quote_approved (or stale pending_payment) -> placed.
+            # If a concurrent create_payment_intent just claimed quote_approved -> pending_payment,
+            # update_many matches 0 rows and rolls back this transaction with 409.
+            if tx_status in ("quote_approved", "pending_payment"):
+                moved = await tx.order.update_many(
+                    where={"id": order_id, "status": tx_status},
                     data=typing.cast(typing.Any, {"status": OrderStatus.placed}),
                 )
+                if not moved:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Cannot recall quote for order {order_number}: order state changed concurrently (payment may be in flight)."
+                    )
 
             await tx.activitylog.create(
                 data=typing.cast(typing.Any, {
@@ -2132,7 +2188,8 @@ async def recall_order_quote(
                     "userId": actor_id,
                     "details": Json({
                         "recalledBy": current_user.get("email") if current_user else None,
-                        "previousStatus": str(order.status),
+                        "previousStatus": tx_status,
+                        "stalePendingPaymentsExpired": stale_expired,
                     })
                 })
             )

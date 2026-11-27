@@ -17,18 +17,85 @@ for payment" at In Production (2026-10-26), and a paid order moved to
 Confirmed from the status menu could never be sent.
 """
 
+import os
 import typing
+from datetime import datetime, timedelta, timezone
 
 from app.api.core.db import db
 from app.services.payments import is_gateway_method
 
-
-async def has_succeeded_payment(order_id: str) -> bool:
-    return await db.payment.find_first(where={"orderId": order_id, "status": "succeeded"}) is not None
+PENDING_PAYMENT_TTL_MINUTES = int(os.environ.get("PENDING_PAYMENT_TTL_MINUTES", "30"))
 
 
-async def has_pending_payment(order_id: str) -> bool:
-    return await db.payment.find_first(where={"orderId": order_id, "status": "pending"}) is not None
+def is_pending_payment_active(
+    payment: typing.Any,
+    *,
+    now: typing.Optional[datetime] = None,
+    ttl_minutes: typing.Optional[int] = None,
+) -> bool:
+    """Return True if a Payment row is pending and has not exceeded the pending TTL."""
+    if payment is None:
+        return False
+    payment_status = getattr(payment, "status", None)
+    if isinstance(payment_status, str) and payment_status != "pending":
+        return False
+    created_at = getattr(payment, "createdAt", None)
+    if not isinstance(created_at, datetime):
+        # Minimal test mocks or legacy rows without createdAt are treated as active.
+        return True
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    created_utc = created_at.replace(tzinfo=timezone.utc) if created_at.tzinfo is None else created_at
+    window = timedelta(minutes=ttl_minutes if ttl_minutes is not None else PENDING_PAYMENT_TTL_MINUTES)
+    return (current - created_utc) < window
+
+
+async def has_succeeded_payment(order_id: str, client: typing.Any = None) -> bool:
+    target_db = client or db
+    return await target_db.payment.find_first(where={"orderId": order_id, "status": "succeeded"}) is not None
+
+
+async def has_pending_payment(
+    order_id: str,
+    client: typing.Any = None,
+    now: typing.Optional[datetime] = None,
+) -> bool:
+    target_db = client or db
+    payments = await target_db.payment.find_many(where={"orderId": order_id, "status": "pending"})
+    return any(is_pending_payment_active(p, now=now) for p in (payments or []))
+
+
+async def has_stale_pending_payment(
+    order_id: str,
+    client: typing.Any = None,
+    now: typing.Optional[datetime] = None,
+) -> bool:
+    target_db = client or db
+    payments = await target_db.payment.find_many(where={"orderId": order_id, "status": "pending"})
+    if not payments:
+        return False
+    return not any(is_pending_payment_active(p, now=now) for p in payments)
+
+
+async def expire_stale_pending_payments(
+    order_id: str,
+    client: typing.Any = None,
+    now: typing.Optional[datetime] = None,
+) -> int:
+    """Mark expired pending Payment rows as failed so stale intents do not block recalls."""
+    target_db = client or db
+    payments = await target_db.payment.find_many(where={"orderId": order_id, "status": "pending"})
+    stale_ids = [
+        p.id for p in (payments or [])
+        if getattr(p, "id", None) and not is_pending_payment_active(p, now=now)
+    ]
+    if not stale_ids:
+        return 0
+    return await target_db.payment.update_many(
+        where={"id": {"in": stale_ids}, "status": "pending"},
+        data={"status": "failed"},
+    )
 
 
 def production_block_reason(order: typing.Any, paid: bool = False) -> typing.Optional[str]:
