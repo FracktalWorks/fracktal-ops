@@ -528,27 +528,37 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
 
       const updatedQuote = {
         ...currentInternalQuote,
-        items: currentInternalQuote.items.map((item) =>
-          item.id === itemId
-            ? {
-                ...item,
-                cannotPrint,
-                cannotPrintReason: cannotPrint ? (reason || 'Cannot be printed') : undefined,
-                pricingError: undefined,
-                pricing: cannotPrint
-                  ? {
-                      ...item.pricing,
-                      calculatedPrice: 0,
-                      finalPrice: 0,
-                      breakdown: { material_cost: 0, machineTime_price: 0, support_cost: 0, post_processing_cost: 0 },
-                      margin_price: 0,
-                      marginPercent: 0,
-                      overridePrice: 0,
-                    }
-                  : item.pricing,
-              }
-            : item
-        ),
+        items: currentInternalQuote.items.map((item) => {
+          if (item.id !== itemId) return item;
+          if (cannotPrint) {
+            return {
+              ...item,
+              cannotPrint: true,
+              cannotPrintReason: reason || 'Cannot be printed',
+              previousPricing: item.cannotPrint ? (item.previousPricing ?? item.pricing) : item.pricing,
+              previousPricingError: item.cannotPrint ? (item.previousPricingError ?? item.pricingError) : item.pricingError,
+              pricingError: undefined,
+              pricing: {
+                ...item.pricing,
+                calculatedPrice: 0,
+                finalPrice: 0,
+                breakdown: { material_cost: 0, machineTime_price: 0, support_cost: 0, post_processing_cost: 0 },
+                margin_price: 0,
+                marginPercent: 0,
+                overridePrice: 0,
+              },
+            };
+          }
+          return {
+            ...item,
+            cannotPrint: false,
+            cannotPrintReason: undefined,
+            pricing: item.previousPricing ?? item.pricing,
+            pricingError: item.previousPricingError,
+            previousPricing: undefined,
+            previousPricingError: undefined,
+          };
+        }),
         updatedAt: new Date(),
       };
 

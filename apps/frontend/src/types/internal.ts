@@ -104,6 +104,8 @@ export interface InternalQuoteItem {
   addedAt: Date;
   cannotPrint?: boolean;
   cannotPrintReason?: string;
+  previousPricing?: InternalPricing;
+  previousPricingError?: string;
 }
 
 // Custom line item (design fee, rush fee, etc.)
