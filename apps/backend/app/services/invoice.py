@@ -23,6 +23,7 @@ handling beyond the existing Rs./INR convention already used in
 email.py's plain-text bodies and customer.py's confirmation email.
 """
 
+import re
 from datetime import datetime
 from io import BytesIO
 from typing import Optional
@@ -36,6 +37,15 @@ from reportlab.lib.enums import TA_RIGHT
 
 COMPANY_NAME = "Fracktal Works"
 COMPANY_TAGLINE = "Automated 3D-Printing Manufacturing"
+
+
+def order_summary_filename(order) -> str:
+    """The PDF's file name, the same for the download and every email
+    attachment: order-summary-<order number>.pdf, with anything outside
+    [A-Za-z0-9_.-] replaced so it is a safe file name."""
+    order_num = getattr(order, "orderNumber", None) or getattr(order, "id", None)
+    safe = re.sub(r"[^a-zA-Z0-9_\-\.]", "_", str(order_num or "")).strip("._-") or "order"
+    return f"order-summary-{safe}.pdf"
 
 
 def _money(value: Optional[float]) -> str:
@@ -68,7 +78,7 @@ def generate_invoice_pdf(
         rightMargin=20 * mm,
         topMargin=18 * mm,
         bottomMargin=18 * mm,
-        title=f"Invoice {getattr(order, 'orderNumber', '')}",
+        title=f"Order Summary {getattr(order, 'orderNumber', '')}",
     )
 
     styles = getSampleStyleSheet()
@@ -98,9 +108,9 @@ def generate_invoice_pdf(
     resolved_address = identity["formatted_address"]
 
     meta_table_data = [
-        ["Invoice for order:", order_number],
+        ["Order summary for:", order_number],
         ["Date:", date_str],
-        ["Bill to:", resolved_name],
+        ["Customer:", resolved_name],
     ]
     if resolved_company:
         meta_table_data.append(["Company:", resolved_company])

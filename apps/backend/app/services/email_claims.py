@@ -17,6 +17,11 @@ is not built yet.
 import typing
 from datetime import datetime, timezone
 
+from app.services.customer_snapshot import (
+    normalize_customer_email,
+    resolve_order_customer_identity,
+)
+
 
 def account_created_at(current_user: typing.Optional[dict]) -> typing.Optional[datetime]:
     raw = (current_user or {}).get("createdAt")
@@ -56,3 +61,25 @@ def may_claim_by_email(
     elif since.tzinfo is None and record_created_at.tzinfo is not None:
         since = since.replace(tzinfo=timezone.utc)
     return record_created_at >= since
+
+
+def is_guest_order_owner(order: typing.Any, current_user: typing.Optional[dict]) -> bool:
+    """Return True when `current_user` is the real owner of an unlinked guest order
+    (`order.userId is None`) via case-insensitive email match within the account's claim window.
+    """
+    if not current_user or not order:
+        return False
+    if getattr(order, "userId", None) is not None:
+        return False
+    caller_email = normalize_customer_email(current_user.get("email") or "")
+    if not caller_email:
+        return False
+    if not may_claim_by_email(current_user, getattr(order, "createdAt", None)):
+        return False
+    order_emails = {
+        normalize_customer_email(getattr(order, "contactEmail", None)),
+        normalize_customer_email(getattr(getattr(order, "customer", None), "email", None)),
+        normalize_customer_email(resolve_order_customer_identity(order).get("email")),
+    }
+    order_emails.discard("")
+    return caller_email in order_emails

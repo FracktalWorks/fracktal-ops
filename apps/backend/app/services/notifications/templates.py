@@ -397,17 +397,52 @@ def render_notification(
         order_num = payload.get("orderNumber", "")
         order_id = payload.get("orderId", "")
         action_url = f"{base_url}/order/{order_id}"
+        unprintable_items = payload.get("unprintableItems") or []
+        note = payload.get("note")
+        is_paid = payload.get("isPaid")
 
-        body = (
-            f"Hi {name},\n\n"
-            f"Your order {order_num} has been cancelled.\n\n"
-            f"Order details: {action_url}\n\n"
-            "— Fracktal Works"
-        )
+        if unprintable_items:
+            notes_formatted = "\n\n".join(
+                f"• {it.get('fileName') or 'Part'}:\n  Engineer Feedback: {it.get('note') or 'Did not meet manufacturing specifications.'}"
+                for it in unprintable_items
+            )
+            if is_paid is None:
+                payment_clause = "your order has been cancelled. Our team will contact you about any payment you made."
+            elif is_paid:
+                payment_clause = "your order has been cancelled and a full refund will be processed to your original payment method."
+            else:
+                payment_clause = "your order has been cancelled and you will not be charged."
+            subject = f"Order Cancelled — {order_num} (Manufacturing Feasibility Review)"
+            body = (
+                f"Hi {name},\n\n"
+                f"Thank you for your order ({order_num}) with Fracktal Works.\n\n"
+                "During our engineering review, our technical team determined that one or more parts "
+                "in your order cannot be manufactured reliably as currently designed:\n\n"
+                f"{notes_formatted}\n\n"
+                "How to fix your CAD model:\n"
+                "• Wall Thickness: Ensure all walls meet the minimum recommended thickness for your chosen manufacturing process and material.\n"
+                "• Watertight Geometry: Verify that your 3D mesh is fully manifold (watertight) with no holes, inverted normals, or self-intersecting faces.\n"
+                "• Fragile Features: Thicken or support thin pins, tall delicate posts, or steep unsupported overhangs before exporting.\n\n"
+                f"Because these parts cannot be produced to our quality standards, {payment_clause}\n\n"
+                "Next Steps & Fixes:\n"
+                "You can view your full order and engineer review notes here:\n"
+                f"{action_url}\n\n"
+                "— Fracktal Works"
+            )
+        else:
+            general_note = f"\n\nReason: {note}" if note else ""
+            subject = f"Order Cancelled — {order_num}"
+            body = (
+                f"Hi {name},\n\n"
+                f"Your order {order_num} has been cancelled.{general_note}\n\n"
+                f"Order details: {action_url}\n\n"
+                "— Fracktal Works"
+            )
+
         return {
             "category": CATEGORY_ORDER,
             "title": f"Order {order_num} Cancelled",
-            "subject": f"Order {order_num} Cancelled",
+            "subject": subject,
             "body": body,
             "action_url": action_url,
             "is_customer_facing": True,

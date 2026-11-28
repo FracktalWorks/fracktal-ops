@@ -140,25 +140,29 @@ Normal deliveries run **immediately post-commit** inside the originating request
 - `GET /internal/notifications/dead-letters`
   - Returns a list of exhausted deliveries in `dead_letter` status with error messages and attempt counts.
 
-### Scheduled Retry Worker
+### Scheduled Retry Worker (Google Cloud Scheduler)
 
-The repository includes a scheduled GitHub Actions workflow ([`.github/workflows/notifications-retry-worker.yml`](../../.github/workflows/notifications-retry-worker.yml)) that invokes `POST /internal/notifications/process-pending` every 5 minutes (`*/5 * * * *`), matching the 5-minute stale-lock threshold and `1m / 5m / 30m` retry backoff schedule:
-- Target production URL: `https://backend-317797157742.asia-south1.run.app/internal/notifications/process-pending`
-- Authentication header: `X-Internal-Service-Token: ${{ secrets.INTERNAL_SERVICE_TOKEN }}`
+Use **Google Cloud Scheduler** (within GCP's 3-job free tier) to invoke `POST /internal/notifications/process-pending` every 5 minutes (`*/5 * * * *`), matching the 5-minute stale-lock threshold and `1m / 5m / 30m` retry backoff schedule.
 
-#### Required Deployment Secrets (Manual Infrastructure Step)
-1. Generate a long random secret for `INTERNAL_SERVICE_TOKEN`.
-2. Set `INTERNAL_SERVICE_TOKEN` on the Cloud Run `backend` service (and `backend-staging` if testing staging).
-3. Add the matching `INTERNAL_SERVICE_TOKEN` secret to GitHub repository secrets (**Settings → Secrets and variables → Actions**).
+- **Production endpoint:** `https://backend-317797157742.asia-south1.run.app/internal/notifications/process-pending`
+- **Staging endpoint:** `https://backend-staging-317797157742.asia-south1.run.app/internal/notifications/process-pending`
 
-If you prefer Google Cloud Scheduler over GitHub Actions, create an HTTP job referencing the same runtime secret (do not embed raw tokens in commands or source files):
-```bash
-gcloud scheduler jobs create http process-notifications \
-  --schedule="*/5 * * * *" \
-  --uri="https://backend-317797157742.asia-south1.run.app/internal/notifications/process-pending" \
-  --http-method=POST \
-  --headers="X-Internal-Service-Token=${INTERNAL_SERVICE_TOKEN}"
-```
+#### Required Cloud Run & Scheduler Setup
+1. **Configure `INTERNAL_SERVICE_TOKEN` on Cloud Run:**
+   Generate a long random secret and set `INTERNAL_SERVICE_TOKEN` on both the `backend` (production) and `backend-staging` Cloud Run services (via Secret Manager / `--set-secrets` or `--update-env-vars`). Do not commit raw tokens to the repository.
+2. **Create a Cloud Scheduler HTTP job with OIDC + service token authentication:**
+   Grant `roles/run.invoker` to the scheduler service account on the target Cloud Run service, then create the job with OIDC authentication and the `X-Internal-Service-Token` header:
+   ```bash
+   gcloud scheduler jobs create http process-notifications-prod \
+     --location="asia-south1" \
+     --schedule="*/5 * * * *" \
+     --uri="https://backend-317797157742.asia-south1.run.app/internal/notifications/process-pending" \
+     --http-method=POST \
+     --oidc-service-account-email="scheduler-invoker@calm-segment-184114.iam.gserviceaccount.com" \
+     --oidc-token-audience="https://backend-317797157742.asia-south1.run.app" \
+     --headers="X-Internal-Service-Token=${INTERNAL_SERVICE_TOKEN}"
+   ```
+   For staging (`backend-staging`), create a parallel job pointing at `https://backend-staging-317797157742.asia-south1.run.app/internal/notifications/process-pending` with its matching `oidc-token-audience` and staging `INTERNAL_SERVICE_TOKEN`.
 
 ---
 

@@ -343,7 +343,7 @@ export default function QuoteDetailPage() {
               href={withDownloadName(resolvedModelUrl, displayName)}
               download={displayName}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border/80 bg-background/60 hover:bg-muted text-xs font-medium text-foreground transition-all shadow-sm"
-              title="Download original 3D CAD file"
+              title="Download original 3D model file"
             >
               <Download className="h-3.5 w-3.5 text-muted-foreground" />
               Download STL
@@ -386,7 +386,7 @@ export default function QuoteDetailPage() {
             <div className="p-3.5 sm:p-4 border-b border-border flex items-center justify-between bg-card/60">
               <div className="flex items-center gap-2">
                 <Box className="h-4 w-4 text-primary" />
-                <span className="text-sm font-semibold text-foreground">Interactive 3D CAD Preview</span>
+                <span className="text-sm font-semibold text-foreground">Interactive 3D Model Preview</span>
                 <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/20">
                   STL
                 </span>
@@ -445,7 +445,7 @@ export default function QuoteDetailPage() {
                   </div>
                   <p className="text-sm font-medium text-foreground">No 3D file attached to this quote</p>
                   <p className="text-xs text-muted-foreground max-w-sm">
-                    The CAD geometry is stored under our secure internal storage and cannot be streamed directly.
+                    The 3D model for this quote can't be previewed here.
                   </p>
                 </div>
               )}

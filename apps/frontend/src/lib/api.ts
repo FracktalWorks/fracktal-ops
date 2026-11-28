@@ -94,6 +94,20 @@ export function extractErrorMessage(err: any, fallback = 'Something went wrong.'
     return 'Request timed out, please retry';
   }
   const detail = err?.response?.data?.detail;
+  if (err?.response?.status === 413) {
+    if (typeof detail === 'string' && detail.trim()) return detail;
+    if (detail && typeof detail === 'object' && !Array.isArray(detail) && typeof detail.message === 'string' && detail.message.trim()) {
+      return detail.message;
+    }
+    return 'File is larger than 50MB. Please upload a smaller file.';
+  }
+  // Sanitize any internal paths or commands leaking from CuraEngine / slicer
+  if (typeof detail === 'string' && (detail.includes('/tmp/') || detail.includes('Command:') || detail.includes('CuraEngine'))) {
+    if (detail.toLowerCase().includes('finish') || detail.toLowerCase().includes('timeout') || detail.toLowerCase().includes('too long')) {
+      return 'This model took too long to process. Our engineers will review it.';
+    }
+    return detail.replace(/Command:.*$/is, '').replace(/\/tmp\/[^\s]+/g, 'model file').trim() || fallback;
+  }
   if (typeof detail === 'string' && detail.trim()) return detail;
   // Structured errors, e.g. {code: 'DFM_TRIANGLE_LIMIT', message: '...'} (#355)
   if (detail && typeof detail === 'object' && !Array.isArray(detail) && typeof detail.message === 'string' && detail.message.trim()) {
@@ -652,3 +666,56 @@ export const updateAppSettingApi = async (key: string, value: string): Promise<{
   const response = await apiClient.patch(`/internal/app-settings/${encodeURIComponent(key)}`, { value });
   return response.data;
 };
+
+/**
+ * Request and trigger download of an order summary PDF as a browser blob download.
+ */
+export async function downloadOrderInvoice(orderId: string, fallbackOrderNumber?: string): Promise<void> {
+  const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
+  let response;
+  try {
+    response = await axios.get(`${BACKEND}/api/customers/orders/${orderId}/invoice`, {
+      headers: getAuthHeaders(),
+      responseType: 'blob',
+    });
+  } catch (err: any) {
+    if (err?.response?.data instanceof Blob) {
+      try {
+        const text = await err.response.data.text();
+        err.response.data = JSON.parse(text);
+      } catch {
+        // Fall back to original error
+      }
+    }
+    throw err;
+  }
+
+  let filename = `order-summary-${fallbackOrderNumber || orderId}.pdf`;
+  const disposition = response.headers?.['content-disposition'] || response.headers?.['Content-Disposition'];
+  if (typeof disposition === 'string') {
+    const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+    const regularMatch = disposition.match(/filename="?([^";]+)"?/i);
+    if (utf8Match && utf8Match[1]) {
+      try {
+        filename = decodeURIComponent(utf8Match[1].trim());
+      } catch {
+        filename = utf8Match[1].trim();
+      }
+    } else if (regularMatch && regularMatch[1]) {
+      filename = regularMatch[1].trim();
+    }
+  }
+
+  const blob = response.data instanceof Blob ? response.data : new Blob([response.data], { type: 'application/pdf' });
+  const objectUrl = window.URL.createObjectURL(blob);
+  try {
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  } finally {
+    window.URL.revokeObjectURL(objectUrl);
+  }
+}

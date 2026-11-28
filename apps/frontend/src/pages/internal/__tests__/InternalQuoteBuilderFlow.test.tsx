@@ -53,6 +53,46 @@ const orderB = {
   }],
 };
 
+const orderWithUnprintable = {
+  id: 'order-unprintable',
+  customerId: 'c1',
+  customer: { id: 'c1', name: 'Aniket', email: 'a@example.com' },
+  deliveryCost: 0,
+  items: [
+    {
+      id: 'item-printable',
+      fileName: 'bracket.stl',
+      folderPath: 'https://x/api/files/quote/bracket.stl',
+      quantity: 1,
+      unitPrice: 1000,
+      totalPrice: 1000,
+      quoteLine: {
+        id: 'ql-p',
+        slicerJson: slice,
+        calculatedPrice: 1000,
+        configJson: { infillPercent: 20 },
+      },
+    },
+    {
+      id: 'item-unprintable',
+      fileName: 'PH011.stl',
+      folderPath: 'https://x/api/files/quote/ph011.stl',
+      quantity: 1,
+      unitPrice: 0,
+      totalPrice: 0,
+      cannotPrint: true,
+      reviewReason: 'Cannot be printed: Wall thickness 0.4mm is below minimum',
+      operatorNotes: 'Wall thickness 0.4mm is below minimum',
+      quoteLine: {
+        id: 'ql-unp',
+        slicerJson: slice,
+        calculatedPrice: 8516.01,
+        configJson: { infillPercent: 20 },
+      },
+    },
+  ],
+};
+
 function renderBuilder(query = '') {
   const client = new QueryClient();
   return render(
@@ -72,7 +112,12 @@ beforeEach(() => {
   useInternalQuoteStore.setState({ currentInternalQuote: null });
   window.fetch = vi.fn(async (url: any) => ({
     ok: true,
-    json: async () => (String(url).includes('/orders/order-B') ? orderB : {}),
+    json: async () => {
+      const u = String(url);
+      if (u.includes('/orders/order-B')) return orderB;
+      if (u.includes('/orders/order-unprintable')) return orderWithUnprintable;
+      return {};
+    },
   })) as any;
 });
 
@@ -273,5 +318,38 @@ describe('quote builder: Calculate', () => {
 
     act(() => { useInternalQuoteStore.getState().overrideItemPrice('p3', 2122); });
     expect(screen.queryByText("Some parts don't have a price yet.")).not.toBeInTheDocument();
+  });
+
+  it('greys out unprintable parts and excludes them from quote totals when loading an order', async () => {
+    renderBuilder('?orderId=order-unprintable');
+
+    // Wait for the unprintable item to load and be identified
+    await waitFor(() => {
+      expect(screen.getByTestId('cannot-print-banner-item-unprintable')).toBeInTheDocument();
+    });
+
+    // Verify banner text shows the reason
+    expect(screen.getByTestId('cannot-print-banner-item-unprintable')).toHaveTextContent(
+      /wall thickness 0.4mm is below minimum/i
+    );
+
+    // Verify unit price input is disabled and 0.00
+    const unpInput = screen.getByLabelText('Unit price for PH011.stl') as HTMLInputElement;
+    expect(unpInput.disabled).toBe(true);
+    expect(unpInput.value).toBe('0.00');
+
+    // Verify quote summary counts only printable parts
+    expect(screen.getByText('Parts (1)')).toBeInTheDocument();
+
+    // Verify quote store state
+    const quote = useInternalQuoteStore.getState().currentInternalQuote!;
+    const unpItem = quote.items.find((i) => i.id === 'item-unprintable')!;
+    expect(unpItem.cannotPrint).toBe(true);
+    expect(unpItem.pricing.finalPrice).toBe(0);
+
+    const printableItem = quote.items.find((i) => i.id === 'item-printable')!;
+    expect(printableItem.cannotPrint).toBeFalsy();
+    expect(printableItem.pricing.finalPrice).toBe(1000);
+    expect(quote.subtotal).toBe(1000);
   });
 });

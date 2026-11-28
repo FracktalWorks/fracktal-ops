@@ -30,14 +30,34 @@ class DummyCustomer:
         self.email = email
         self.name = name
 
+class DummyItem:
+    def __init__(self, id, fileName, reviewReason=None, operatorNotes=None, cannotPrint=False):
+        self.id = id
+        self.fileName = fileName
+        self.reviewReason = reviewReason
+        self.operatorNotes = operatorNotes
+        self.cannotPrint = cannotPrint
+
 class DummyOrder:
-    def __init__(self, id, status, orderNumber, customer=None):
+    def __init__(self, id, status, orderNumber, customer=None, items=None, notes=None):
         self.id = id
         self.status = status
         self.orderNumber = orderNumber
         self.customer = customer
+        self.items = items or []
+        self.notes = notes
 
 class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
+    def _no_payment_by_default(self):
+        # The payment lookup reads its own db handle: no payment unless a test
+        # says so (an error there now stops the request instead of passing).
+        p = patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def setUp(self):
+        self._no_payment_by_default()
+
     @patch("app.api.routes.customer.db.order")
     @patch("app.api.routes.customer.publish_order_event", new_callable=AsyncMock)
     async def test_update_order_status_sends_email_on_change(self, mock_publish_event, mock_db_order):
@@ -71,6 +91,220 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res["message"], "Order status is already 'placed'")
         mock_publish_event.assert_not_called()
         mock_db_order.update.assert_not_called()
+
+    @patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
+    @patch("app.api.routes.customer.db.order")
+    @patch("app.api.routes.customer.publish_order_event", new_callable=AsyncMock)
+    async def test_update_order_status_cancelled_with_unprintable_notes_sends_detailed_email(self, mock_publish_event, mock_db_order):
+        from app.services.notifications.recipients import ResolvedRecipient
+        from app.services.notifications.templates import render_notification
+        customer = DummyCustomer(email="customer@example.com", name="Jane Doe")
+        unprintable_item = DummyItem(
+            id="item-1",
+            fileName="Casing.stl",
+            cannotPrint=True,
+            reviewReason="cannot_print",
+            operatorNotes="Wall thickness is only 0.4mm (minimum 0.8mm required)",
+        )
+        existing_order = DummyOrder(
+            id="ord_cancelled_1",
+            status="placed",
+            orderNumber="FW-2026-001",
+            customer=customer,
+            items=[unprintable_item],
+        )
+        updated_order = DummyOrder(
+            id="ord_cancelled_1",
+            status="cancelled",
+            orderNumber="FW-2026-001",
+            customer=customer,
+            items=[unprintable_item],
+        )
+        mock_db_order.find_unique = AsyncMock(return_value=existing_order)
+        mock_db_order.update = AsyncMock(return_value=updated_order)
+
+        body = OrderStatusUpdate(status="cancelled")
+        with status_change_tx(mock_db_order, mock_publish_event):
+            res = await update_order_status(order_id="ord_cancelled_1", body=body)
+
+        self.assertEqual(res["message"], "Order status updated to 'cancelled'")
+        mock_publish_event.assert_called_once()
+        call_kwargs = mock_publish_event.call_args[1]
+        rendered = render_notification(
+            call_kwargs["event_type"],
+            call_kwargs["payload"],
+            ResolvedRecipient(user_id=None, email="customer@example.com", name="Jane Doe"),
+        )
+        self.assertIn("Order Cancelled", rendered["subject"])
+        self.assertIn("FW-2026-001", rendered["subject"])
+        self.assertIn("Casing.stl", rendered["body"])
+        self.assertIn("Wall thickness is only 0.4mm (minimum 0.8mm required)", rendered["body"])
+        self.assertIn("Wall Thickness", rendered["body"])
+        self.assertIn("Watertight Geometry", rendered["body"])
+        self.assertIn("/order/ord_cancelled_1", rendered["body"])
+        self.assertIn("you will not be charged", rendered["body"])
+
+    @patch("app.api.routes.customer.db.order")
+    @patch("app.api.routes.customer.publish_order_event", new_callable=AsyncMock)
+    async def test_update_order_status_cancelled_paid_order_mentions_refund(self, mock_publish_event, mock_db_order):
+        from app.services.notifications.recipients import ResolvedRecipient
+        from app.services.notifications.templates import render_notification
+        customer = DummyCustomer(email="customer@example.com", name="Jane Doe")
+        unprintable_item = DummyItem(
+            id="item-1",
+            fileName="Casing.stl",
+            cannotPrint=True,
+            reviewReason="cannot_print",
+            operatorNotes="Wall thickness is only 0.4mm",
+        )
+        existing_order = DummyOrder(
+            id="ord_cancelled_paid",
+            status="paid",
+            orderNumber="FW-2026-PAID",
+            customer=customer,
+            items=[unprintable_item],
+        )
+        updated_order = DummyOrder(
+            id="ord_cancelled_paid",
+            status="cancelled",
+            orderNumber="FW-2026-PAID",
+            customer=customer,
+            items=[unprintable_item],
+        )
+        mock_db_order.find_unique = AsyncMock(return_value=existing_order)
+        mock_db_order.update = AsyncMock(return_value=updated_order)
+
+        body = OrderStatusUpdate(status="cancelled")
+        with status_change_tx(mock_db_order, mock_publish_event):
+            res = await update_order_status(order_id="ord_cancelled_paid", body=body)
+
+        self.assertEqual(res["message"], "Order status updated to 'cancelled'")
+        mock_publish_event.assert_called_once()
+        call_kwargs = mock_publish_event.call_args[1]
+        rendered = render_notification(
+            call_kwargs["event_type"],
+            call_kwargs["payload"],
+            ResolvedRecipient(user_id=None, email="customer@example.com", name="Jane Doe"),
+        )
+        self.assertIn("full refund will be processed", rendered["body"])
+        self.assertNotIn("you will not be charged", rendered["body"])
+
+    @patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
+    @patch("app.api.routes.customer.db.order")
+    @patch("app.api.routes.customer.publish_order_event", new_callable=AsyncMock)
+    async def test_cancelled_generic_manual_review_sends_standard_cancellation(self, mock_publish_event, mock_db_order):
+        from app.services.notifications.recipients import ResolvedRecipient
+        from app.services.notifications.templates import render_notification
+        customer = DummyCustomer(email="customer@example.com", name="Jane Doe")
+        generic_review_item = DummyItem(
+            id="item-2",
+            fileName="Bracket.stl",
+            reviewReason="Needs a manual review",
+        )
+        existing_order = DummyOrder(
+            id="ord_cancelled_generic",
+            status="placed",
+            orderNumber="FW-2026-GEN",
+            customer=customer,
+            items=[generic_review_item],
+        )
+        updated_order = DummyOrder(
+            id="ord_cancelled_generic",
+            status="cancelled",
+            orderNumber="FW-2026-GEN",
+            customer=customer,
+            items=[generic_review_item],
+        )
+        mock_db_order.find_unique = AsyncMock(return_value=existing_order)
+        mock_db_order.update = AsyncMock(return_value=updated_order)
+
+        body = OrderStatusUpdate(status="cancelled", note="Generic manual review cancelled")
+        with status_change_tx(mock_db_order, mock_publish_event):
+            res = await update_order_status(order_id="ord_cancelled_generic", body=body)
+
+        self.assertEqual(res["message"], "Order status updated to 'cancelled'")
+        mock_publish_event.assert_called_once()
+        call_kwargs = mock_publish_event.call_args[1]
+        rendered = render_notification(
+            call_kwargs["event_type"],
+            call_kwargs["payload"],
+            ResolvedRecipient(user_id=None, email="customer@example.com", name="Jane Doe"),
+        )
+        self.assertEqual(rendered["subject"], "Order Cancelled — FW-2026-GEN")
+        self.assertNotIn("Manufacturing Feasibility Review", rendered["subject"])
+        self.assertNotIn("How to fix your CAD model", rendered["body"])
+
+    @patch("app.api.routes.customer.db.order")
+    @patch("app.api.routes.customer.publish_order_event", new_callable=AsyncMock)
+    async def test_update_order_status_preserves_customer_checkout_notes(self, mock_publish_event, mock_db_order):
+        customer = DummyCustomer(email="customer@example.com", name="Customer")
+        existing_order = DummyOrder(
+            id="ord_notes",
+            status="placed",
+            orderNumber="FW-2026-NOTES",
+            customer=customer,
+            notes="Please leave package at the front porch door.",
+        )
+        updated_order = DummyOrder(
+            id="ord_notes",
+            status="confirmed",
+            orderNumber="FW-2026-NOTES",
+            customer=customer,
+            notes="Please leave package at the front porch door.",
+        )
+        mock_db_order.find_unique = AsyncMock(return_value=existing_order)
+        mock_db_order.update = AsyncMock(return_value=updated_order)
+
+        body = OrderStatusUpdate(status="confirmed", note="Staff internal transition note")
+        with status_change_tx(mock_db_order, mock_publish_event):
+            await update_order_status(order_id="ord_notes", body=body)
+
+        # Verify update call data does NOT write note into Order.notes
+        update_data = mock_db_order.update.call_args[1]["data"]
+        self.assertNotIn("notes", update_data)
+
+    @patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
+    @patch("app.api.routes.customer.db.order")
+    @patch("app.api.routes.customer.publish_order_event", new_callable=AsyncMock)
+    async def test_update_order_status_cancelled_without_unprintable_notes(self, mock_publish_event, mock_db_order):
+        from app.services.notifications.recipients import ResolvedRecipient
+        from app.services.notifications.templates import render_notification
+        customer = DummyCustomer(email="customer@example.com", name="John Smith")
+        existing_order = DummyOrder(
+            id="ord_cancelled_2",
+            status="placed",
+            orderNumber="FW-2026-002",
+            customer=customer,
+            items=[],
+            notes="Customer called to cancel.",
+        )
+        updated_order = DummyOrder(
+            id="ord_cancelled_2",
+            status="cancelled",
+            orderNumber="FW-2026-002",
+            customer=customer,
+            items=[],
+            notes="Customer called to cancel.",
+        )
+        mock_db_order.find_unique = AsyncMock(return_value=existing_order)
+        mock_db_order.update = AsyncMock(return_value=updated_order)
+
+        body = OrderStatusUpdate(status="cancelled", note="Customer called to cancel.")
+        with status_change_tx(mock_db_order, mock_publish_event):
+            res = await update_order_status(order_id="ord_cancelled_2", body=body)
+
+        self.assertEqual(res["message"], "Order status updated to 'cancelled'")
+        mock_publish_event.assert_called_once()
+        call_kwargs = mock_publish_event.call_args[1]
+        rendered = render_notification(
+            call_kwargs["event_type"],
+            call_kwargs["payload"],
+            ResolvedRecipient(user_id=None, email="customer@example.com", name="John Smith"),
+        )
+        self.assertIn("Order Cancelled", rendered["subject"])
+        self.assertIn("FW-2026-002", rendered["subject"])
+        self.assertIn("Customer called to cancel.", rendered["body"])
+        self.assertIn("/order/ord_cancelled_2", rendered["body"])
 
 class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
     """#377: the API enforces the order lifecycle."""

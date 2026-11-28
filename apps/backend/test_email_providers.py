@@ -94,20 +94,18 @@ class ChoosingTheProvider(unittest.TestCase):
             self.assertIsInstance(self.provider(EMAIL_PROVIDER="smtp"), LogOnlyProvider)
 
 
-class ScheduledRetryWorkerWorkflow(unittest.TestCase):
-    def test_retry_worker_workflow_is_scheduled_and_authenticated(self):
+class ScheduledRetryWorkerRunbook(unittest.TestCase):
+    def test_github_actions_retry_workflow_removed_and_cloud_scheduler_documented(self):
         repo_root = Path(__file__).resolve().parents[2]
         workflow_path = repo_root / ".github" / "workflows" / "notifications-retry-worker.yml"
-        self.assertTrue(workflow_path.exists(), f"Missing workflow file: {workflow_path}")
-        content = workflow_path.read_text(encoding="utf-8")
-        self.assertIn("schedule:", content)
-        self.assertIn("cron:", content)
-        self.assertIn("/internal/notifications/process-pending", content)
+        self.assertFalse(workflow_path.exists(), f"Expensive 5-min GH workflow should be removed: {workflow_path}")
+        runbook_path = repo_root / "docs" / "operations" / "DURABLE-NOTIFICATIONS.md"
+        content = runbook_path.read_text(encoding="utf-8")
+        self.assertIn("gcloud scheduler jobs create http", content)
+        self.assertIn("--oidc-service-account-email", content)
         self.assertIn("X-Internal-Service-Token", content)
-        self.assertIn("secrets.INTERNAL_SERVICE_TOKEN", content)
-        self.assertIn("317797157742", content)
-        self.assertIn("asia-south1", content)
-        self.assertIn('SERVICE_NAME="backend"', content)
+        self.assertIn("INTERNAL_SERVICE_TOKEN", content)
+        self.assertIn("backend-staging", content)
 
 
 class TheBrevoProvider(unittest.TestCase):

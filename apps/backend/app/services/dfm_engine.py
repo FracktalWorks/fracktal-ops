@@ -138,10 +138,12 @@ class DfmComplexityNotice(RuntimeError):
     code = "DFM_TRIANGLE_LIMIT"
     requires_manual_review = True
 
-    def __init__(self, message: str, triangle_count: Optional[int] = None, limit: Optional[int] = None):
+    def __init__(self, message: str, triangle_count: Optional[int] = None, limit: Optional[int] = None, code: Optional[str] = None):
         super().__init__(message)
         self.triangle_count = triangle_count
         self.limit = limit
+        if code:
+            self.code = code
 
 
 async def analyze_with_dfm_engine(*args, **kwargs) -> dict:
@@ -293,6 +295,13 @@ async def analyze_raw_with_dfm_engine(
             detail = response.json().get("detail") or response.text
         except ValueError:
             detail = f"DFM service is temporarily unavailable (HTTP {response.status_code}). Please try again in a moment."
+        if response.status_code == 413:
+            raise DfmComplexityNotice(
+                "File is larger than 50MB. Please upload a smaller file.",
+                triangle_count=0,
+                limit=50 * 1000 * 1000,
+                code="FILE_TOO_LARGE",
+            )
         raise RuntimeError(f"DFM service returned {response.status_code}: {detail}")
 
     DFM_SERVICE_BREAKER.record_success()

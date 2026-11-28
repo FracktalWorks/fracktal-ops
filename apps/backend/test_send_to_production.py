@@ -224,7 +224,7 @@ class TheEmailCopy(unittest.IsolatedAsyncioTestCase):
         h.invoice.assert_called_once()
         kw = h.email.await_args.kwargs
         self.assertEqual(kw["to"], "ops@fracktal.in")
-        self.assertEqual(kw["attachments"][0][0], "invoice-FW-TEST1.pdf")
+        self.assertEqual(kw["attachments"][0][0], "order-summary-FW-TEST1.pdf")
         self.assertIn("Payment status: PAID", kw["body"])
         self.assertEqual(kw["reply_to"], "staff@fracktal.in")
 
