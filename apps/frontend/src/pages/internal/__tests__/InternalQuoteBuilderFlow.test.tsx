@@ -80,6 +80,7 @@ const orderWithUnprintable = {
       quantity: 1,
       unitPrice: 0,
       totalPrice: 0,
+      cannotPrint: true,
       reviewReason: 'Cannot be printed: Wall thickness 0.4mm is below minimum',
       operatorNotes: 'Wall thickness 0.4mm is below minimum',
       quoteLine: {

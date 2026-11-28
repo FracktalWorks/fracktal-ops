@@ -3,11 +3,12 @@ import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
   Package, ArrowLeft, User, Building2, Mail, Phone,
   Truck, CreditCard, Clock,
-  Loader2, AlertCircle, MapPin, Eye, Factory,
+  Loader2, AlertCircle, MapPin, Eye, Factory, Download,
   IndianRupee, XCircle, AlertTriangle, Send, CheckCircle, Lock, RotateCcw,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { getAuthHeaders } from '@/lib/api';
+import { getAuthHeaders, downloadOrderInvoice, extractErrorMessage } from '@/lib/api';
+import { toast } from '@/hooks/use-toast';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { ReviewStageBadge } from '@/components/internal/ReviewStageBadge';
 import { RecordPaymentDialog } from '@/components/internal/RecordPaymentDialog';
@@ -192,6 +193,23 @@ export default function InternalOrderDetail() {
     invalidateOrders();
   };
 
+  const [isDownloadingInvoice, setIsDownloadingInvoice] = useState(false);
+  const handleDownloadInvoice = async () => {
+    if (!order || isDownloadingInvoice) return;
+    try {
+      setIsDownloadingInvoice(true);
+      await downloadOrderInvoice(order.id, order.orderNumber);
+    } catch (err: any) {
+      toast({
+        title: 'Download failed',
+        description: extractErrorMessage(err, 'Failed to download order summary. Please try again.'),
+        variant: 'destructive',
+      });
+    } finally {
+      setIsDownloadingInvoice(false);
+    }
+  };
+
   const [isRecordPaymentOpen, setIsRecordPaymentOpen] = useState(false);
   const handleRecordPayment = async (payment: { method: string; reference: string; amount: number }) => {
     const res = await fetch(`${BACKEND}/api/customers/orders/${id}/payments/manual`, {
@@ -295,12 +313,7 @@ export default function InternalOrderDetail() {
     // window.confirm (#370). The duplicate-quote warning is in the dialog.
     setIsApproveOpen(true);
   };
-  const isItemUnprintable = (item: OrderItem) => {
-    return !!(
-      item.reviewReason?.toLowerCase().includes('cannot be printed') ||
-      item.reviewReason?.toLowerCase().includes('unprintable')
-    );
-  };
+  const isItemUnprintable = (item: OrderItem) => item.cannotPrint === true;
 
   const existingStaffQuotes = order?.quoteLineItems?.filter((q) => q.statusActorId).length || 0;
   const unprintableItems = (order?.items ?? []).filter(isItemUnprintable);
@@ -568,6 +581,34 @@ export default function InternalOrderDetail() {
             just as a redundant shortcut with a confusingly similar name to
             the real "Send to Production" handoff. One action, one button. */}
         <div className="flex items-center gap-3">
+          {order &&
+            [
+              'placed',
+              'quote_approved',
+              'paid',
+              'confirmed',
+              'in_production',
+              'quality_check',
+              'ready',
+              'shipped',
+              'delivered',
+            ].includes(order.status) && (
+            <button
+              type="button"
+              onClick={handleDownloadInvoice}
+              disabled={isDownloadingInvoice}
+              className="btn-secondary flex items-center gap-2 text-sm"
+              data-testid="download-invoice-btn"
+              title="Download Order Summary PDF"
+            >
+              {isDownloadingInvoice ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Download className="h-4 w-4" />
+              )}
+              {isDownloadingInvoice ? 'Downloading...' : 'Download Order Summary'}
+            </button>
+          )}
           {/* Nothing goes to production before the customer has accepted
               the quote and paid (#433): offered here, it skipped both. */}
           {pastHandoff ? null : !order.sentToProductionAt && order.reviewStage ? (

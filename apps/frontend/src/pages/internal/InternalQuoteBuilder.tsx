@@ -181,10 +181,7 @@ export default function InternalQuoteBuilder() {
               const precisionOptions = queryClient.getQueryData<PrecisionOption[]>(QUERY_KEYS.precisionOptions) ?? [];
 
               // If marked unprintable on order review, keep it unprintable and zeroed out
-              const reason = (item.reviewReason || '').toLowerCase();
-              const isUnprintable =
-                reason.includes('cannot be printed') ||
-                reason.includes('unprintable');
+              const isUnprintable = item.cannotPrint === true;
 
               if (isUnprintable) {
                 const displayReason =

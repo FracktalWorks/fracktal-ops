@@ -23,12 +23,14 @@ from app.api.core.db import db
 from app.services.payments import is_gateway_method
 
 
-async def has_succeeded_payment(order_id: str) -> bool:
-    return await db.payment.find_first(where={"orderId": order_id, "status": "succeeded"}) is not None
+async def has_succeeded_payment(order_id: str, client: typing.Any = None) -> bool:
+    target_db = client or db
+    return await target_db.payment.find_first(where={"orderId": order_id, "status": "succeeded"}) is not None
 
 
-async def has_pending_payment(order_id: str) -> bool:
-    return await db.payment.find_first(where={"orderId": order_id, "status": "pending"}) is not None
+async def has_pending_payment(order_id: str, client: typing.Any = None) -> bool:
+    target_db = client or db
+    return await target_db.payment.find_first(where={"orderId": order_id, "status": "pending"}) is not None
 
 
 def production_block_reason(order: typing.Any, paid: bool = False) -> typing.Optional[str]:

@@ -490,6 +490,7 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.status_code, 409)
         self.assertIn("already been declared", ctx.exception.detail)
 
+    @patch("app.api.routes.customer.has_pending_payment", AsyncMock(return_value=False))
     @patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
     @patch("app.api.routes.customer.db")
     async def test_recall_quote_cancels_sent_quote_lines(self, mock_db):
@@ -500,6 +501,7 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
 
         mock_tx = AsyncMock()
         mock_db.tx.return_value.__aenter__.return_value = mock_tx
+        mock_tx.order.find_unique = AsyncMock(return_value=order)
         mock_tx.quotelineitem.update_many = AsyncMock()
         mock_tx.activitylog.create = AsyncMock()
 
