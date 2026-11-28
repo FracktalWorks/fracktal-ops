@@ -610,11 +610,26 @@ export default function OrderPage() {
       </div>
 
       {/* Next Steps */}
-      <div className="card-industrial p-6 text-center">
+      <div className="card-industrial p-6 text-center" data-testid="whats-next-card">
         <h3 className="font-semibold text-foreground mb-2">What's Next?</h3>
-        <p className="text-sm text-muted-foreground mb-4">
-          Our team will review your order and begin production. You'll receive
-          email updates at each stage.
+        <p className="text-sm text-muted-foreground mb-4" data-testid="whats-next-message">
+          {isTerminalException
+            ? `This order has been ${order.status} and will not proceed further. You can start a new order anytime.`
+            : order.reviewStage === 'quote_rejected'
+              ? 'Our engineers will review your feedback and may prepare a revised quote. Production will only begin once a quote is accepted.'
+              : order.reviewStage === 'quote_sent'
+                ? 'Your custom quote is ready. Review and accept the quote to proceed to payment — production begins after payment is confirmed.'
+                : order.reviewStage === 'needs_quote' || (order.reviewBeforePayment && order.status === 'placed')
+                  ? "Our engineers are reviewing your parts and preparing a custom quote. You'll be notified to review and approve the quote before production starts."
+                  : isPaymentPending
+                    ? 'Complete your payment using the Retry Payment button above so we can begin fulfilling your order.'
+                    : order.status === 'delivered'
+                      ? 'Your order has been delivered. Thank you for printing with Fracktal Works!'
+                      : order.status === 'shipped'
+                        ? "Your order is on its way. You'll receive updates until delivery is complete."
+                        : ['in_production', 'quality_check', 'ready'].includes(order.status)
+                          ? "Your order is moving through manufacturing and quality checks. You'll receive email updates at each stage."
+                          : "Our team will review your order and begin production. You'll receive email updates at each stage."}
         </p>
         <div className="flex justify-center gap-4">
           <Link to="/" className="btn-primary group">
