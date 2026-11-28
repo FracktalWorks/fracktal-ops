@@ -23,9 +23,13 @@ from app.services.payments import is_gateway_method
 
 
 def is_paid(order: typing.Any) -> bool:
-    """A payment for this order succeeded. Status "paid" still counts: it is
-    set only together with paidAt today, and older orders were marked paid
-    from the status menu before payments were recorded (2026-10-23)."""
+    """A payment for this order ever succeeded. Status "paid" still counts: it
+    is set only together with paidAt today, and older orders were marked paid
+    from the status menu before payments were recorded (2026-10-23).
+
+    "Ever paid", not "paid and kept": a refund leaves paidAt as the record of
+    when money came in. Refunded and cancelled orders can't be sent to
+    production anyway (customer.py's _NOT_SENDABLE is checked first)."""
     return getattr(order, "paidAt", None) is not None or order.status == "paid"
 
 
