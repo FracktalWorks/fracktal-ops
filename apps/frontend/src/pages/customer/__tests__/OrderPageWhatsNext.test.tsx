@@ -3,6 +3,7 @@ import { render, screen, waitFor, cleanup } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import axios from 'axios';
 import OrderPage from '../OrderPage';
+import { getOrderStatusCopy } from '@/lib/orderStatusCopy';
 
 vi.mock('axios', () => {
   const client = {
@@ -56,63 +57,46 @@ describe("OrderPage What's Next banner (#485)", () => {
     cleanup();
   });
 
-  it.each(['cancelled', 'refunded'])(
-    'does not promise production for %s orders',
-    async (status) => {
-      vi.mocked(axios.get).mockResolvedValueOnce({ data: makeOrder({ status }) });
-      renderOrderPage();
-
-      await waitFor(() => expect(screen.getByTestId('whats-next-message')).toBeInTheDocument());
-      const msg = screen.getByTestId('whats-next-message').textContent || '';
-      expect(msg).not.toMatch(/begin production/i);
-      expect(msg).toContain(`This order has been ${status}`);
-    },
-  );
-
-  it('explains revised quote review when reviewStage is quote_rejected', async () => {
-    vi.mocked(axios.get).mockResolvedValueOnce({
-      data: makeOrder({ status: 'placed', reviewBeforePayment: true, reviewStage: 'quote_rejected' }),
-    });
+  it.each([
+    { status: 'cancelled' },
+    { status: 'refunded' },
+    { status: 'placed', reviewStage: 'quote_rejected' },
+    { status: 'placed', reviewStage: 'needs_quote' },
+    { status: 'placed', reviewStage: 'quote_sent' },
+    { status: 'pending_payment' },
+    { status: 'paid' },
+    { status: 'shipped' },
+    { status: 'delivered' },
+  ])('%o shows its own next step', async (overrides) => {
+    vi.mocked(axios.get).mockResolvedValueOnce({ data: makeOrder(overrides) });
     renderOrderPage();
 
-    await waitFor(() => expect(screen.getByTestId('whats-next-message')).toBeInTheDocument());
-    const msg = screen.getByTestId('whats-next-message').textContent || '';
-    expect(msg).not.toMatch(/begin production/i);
-    expect(msg).toMatch(/revised quote/i);
+    const message = await screen.findByTestId('whats-next-message');
+    expect(message).toHaveTextContent(getOrderStatusCopy(overrides).nextStep);
   });
 
-  it('explains quote review and approval before production for needs_quote orders', async () => {
-    vi.mocked(axios.get).mockResolvedValueOnce({
-      data: makeOrder({ status: 'placed', reviewBeforePayment: true, reviewStage: 'needs_quote' }),
-    });
+  it('a cancelled order is not promised production', async () => {
+    vi.mocked(axios.get).mockResolvedValueOnce({ data: makeOrder({ status: 'cancelled' }) });
     renderOrderPage();
 
-    await waitFor(() => expect(screen.getByTestId('whats-next-message')).toBeInTheDocument());
-    const msg = screen.getByTestId('whats-next-message').textContent || '';
-    expect(msg).not.toMatch(/review your order and begin production/i);
-    expect(msg).toMatch(/preparing a custom quote/i);
+    const message = await screen.findByTestId('whats-next-message');
+    expect(message.textContent).not.toMatch(/production/i);
   });
 
-  it('explains quote acceptance and payment for quote_sent orders', async () => {
-    vi.mocked(axios.get).mockResolvedValueOnce({
-      data: makeOrder({ status: 'placed', reviewBeforePayment: true, reviewStage: 'quote_sent' }),
-    });
+  it('a sent quote links to My Quotes, where it can be accepted', async () => {
+    vi.mocked(axios.get).mockResolvedValueOnce({ data: makeOrder({ status: 'placed', reviewStage: 'quote_sent' }) });
     renderOrderPage();
 
-    await waitFor(() => expect(screen.getByTestId('whats-next-message')).toBeInTheDocument());
-    const msg = screen.getByTestId('whats-next-message').textContent || '';
-    expect(msg).toMatch(/custom quote is ready/i);
-    expect(msg).toMatch(/after payment is confirmed/i);
+    const link = await screen.findByTestId('whats-next-action');
+    expect(link).toHaveAttribute('href', '/quotes');
+    expect(link).toHaveTextContent('Review quote');
   });
 
-  it('keeps standard production message for paid/confirmed orders', async () => {
-    vi.mocked(axios.get).mockResolvedValueOnce({
-      data: makeOrder({ status: 'paid' }),
-    });
+  it('other orders show no extra link', async () => {
+    vi.mocked(axios.get).mockResolvedValueOnce({ data: makeOrder({ status: 'paid' }) });
     renderOrderPage();
 
-    await waitFor(() => expect(screen.getByTestId('whats-next-message')).toBeInTheDocument());
-    const msg = screen.getByTestId('whats-next-message').textContent || '';
-    expect(msg).toMatch(/review your order and begin production/i);
+    await screen.findByTestId('whats-next-message');
+    expect(screen.queryByTestId('whats-next-action')).not.toBeInTheDocument();
   });
 });

@@ -1,0 +1,162 @@
+// What the customer's order page says about where an order is: the header
+// (title + subtitle) and the "What's Next?" card. One table, so the two can't
+// drift apart (#476, #485).
+//
+// Order of checks matters and matches the backend's review_stage:
+// a cancelled/refunded order wins over everything, then the quote loop
+// (declined, sent, being prepared), then payment, then fulfilment.
+//
+// No copy promises email: production email isn't set up yet (#395), so
+// customers are pointed at this page instead.
+
+export type OrderStatusTone = 'danger' | 'info' | 'pending' | 'warning' | 'success';
+
+export type OrderStatusIcon =
+  | 'stopped'
+  | 'quote'
+  | 'review'
+  | 'payment'
+  | 'production'
+  | 'shipped'
+  | 'delivered'
+  | 'placed';
+
+export interface OrderStatusCopy {
+  key: string;
+  title: string;
+  subtitle: string;
+  nextStep: string;
+  tone: OrderStatusTone;
+  icon: OrderStatusIcon;
+  /** A link the What's Next card shows, when the next step happens elsewhere. */
+  action?: { label: string; to: string };
+}
+
+export interface OrderStatusInput {
+  status: string;
+  reviewStage?: string | null;
+  reviewBeforePayment?: boolean | null;
+}
+
+const COPY: Record<string, Omit<OrderStatusCopy, 'key'>> = {
+  cancelled: {
+    title: 'Order Cancelled',
+    subtitle: 'No parts will be made for this order.',
+    nextStep: 'You can start a new order anytime.',
+    tone: 'danger',
+    icon: 'stopped',
+  },
+  refunded: {
+    title: 'Order Refunded',
+    subtitle: 'Your payment was refunded and no parts will be made.',
+    nextStep: 'You can start a new order anytime.',
+    tone: 'danger',
+    icon: 'stopped',
+  },
+  quote_rejected: {
+    title: 'Quote Declined',
+    subtitle: 'You declined this quote. Our team has your feedback.',
+    nextStep: 'Nothing is made or charged unless you accept a quote.',
+    tone: 'danger',
+    icon: 'stopped',
+  },
+  quote_sent: {
+    title: 'Your Quote Is Ready',
+    subtitle: 'Our engineers have prepared a quote for your parts.',
+    nextStep: 'Review it in My Quotes and accept it to continue to payment. Production starts once payment is confirmed.',
+    tone: 'info',
+    icon: 'quote',
+    action: { label: 'Review quote', to: '/quotes' },
+  },
+  needs_quote: {
+    title: 'Order Under Review',
+    subtitle: 'Our engineers are reviewing your parts and preparing a quote.',
+    nextStep: 'When the quote is ready it appears in My Quotes. Nothing is charged until you accept it.',
+    tone: 'pending',
+    icon: 'review',
+  },
+  pending_payment: {
+    title: 'Awaiting Payment',
+    subtitle: 'Payment for this order hasn’t been completed yet.',
+    nextStep: 'Use Retry Payment above so we can start on your order.',
+    tone: 'warning',
+    icon: 'payment',
+  },
+  quote_approved: {
+    title: 'Quote Accepted',
+    subtitle: 'You accepted the quote for this order.',
+    nextStep: 'Complete payment to start production.',
+    tone: 'warning',
+    icon: 'payment',
+  },
+  in_production: {
+    title: 'In Production',
+    subtitle: 'Your parts are being made.',
+    nextStep: 'Your order moves through manufacturing and quality checks. Follow its progress on this page.',
+    tone: 'info',
+    icon: 'production',
+  },
+  ready: {
+    title: 'Order Ready',
+    subtitle: 'Your parts are made and checked.',
+    nextStep: 'It will be dispatched, or be ready for pickup, shortly.',
+    tone: 'info',
+    icon: 'production',
+  },
+  shipped: {
+    title: 'Order Shipped',
+    subtitle: 'Your order is on its way.',
+    nextStep: 'Follow its progress on this page until it’s delivered.',
+    tone: 'info',
+    icon: 'shipped',
+  },
+  delivered: {
+    title: 'Order Delivered',
+    subtitle: 'Your order has been delivered.',
+    nextStep: 'Thank you for printing with Fracktal Works!',
+    tone: 'success',
+    icon: 'delivered',
+  },
+  paid: {
+    title: 'Payment Received',
+    subtitle: 'Thank you, your order is confirmed.',
+    nextStep: 'Our team will start production. Follow its progress on this page.',
+    tone: 'success',
+    icon: 'placed',
+  },
+  // Staff confirmed it. Not "paid": a pay-later or bank-transfer order can be
+  // confirmed before its payment arrives.
+  confirmed: {
+    title: 'Order Confirmed',
+    subtitle: 'Our team has confirmed your order.',
+    nextStep: 'Production starts next. Follow its progress on this page.',
+    tone: 'success',
+    icon: 'placed',
+  },
+  placed: {
+    title: 'Order Placed Successfully!',
+    subtitle: 'Thank you for your order.',
+    nextStep: 'Our team will review your order and start production. Follow its progress on this page.',
+    tone: 'success',
+    icon: 'placed',
+  },
+};
+
+const STATUS_ALIASES: Record<string, string> = {
+  quality_check: 'in_production',
+};
+
+export function orderStatusKey(order: OrderStatusInput): string {
+  const { status, reviewStage } = order;
+  if (status === 'cancelled' || status === 'refunded') return status;
+  if (reviewStage === 'quote_rejected') return 'quote_rejected';
+  if (reviewStage === 'quote_sent') return 'quote_sent';
+  if (reviewStage === 'needs_quote' || (order.reviewBeforePayment && status === 'placed')) return 'needs_quote';
+  const key = STATUS_ALIASES[status] ?? status;
+  return key in COPY ? key : 'placed';
+}
+
+export function getOrderStatusCopy(order: OrderStatusInput): OrderStatusCopy {
+  const key = orderStatusKey(order);
+  return { key, ...COPY[key] };
+}

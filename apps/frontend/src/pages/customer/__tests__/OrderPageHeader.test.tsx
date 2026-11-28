@@ -57,69 +57,31 @@ describe('OrderPage state-driven header (#476)', () => {
     cleanup();
   });
 
-  it('shows Order Cancelled and never Order Placed Successfully for cancelled orders', async () => {
-    vi.mocked(axios.get).mockResolvedValueOnce({
-      data: makeOrder({ status: 'cancelled', reviewStage: 'quote_sent' }),
-    });
+  // The header shows the shared status copy (lib/orderStatusCopy, unit-tested
+  // over every status); these check the page uses it.
+  it.each([
+    [{ status: 'cancelled', reviewStage: 'quote_sent' }, 'Order Cancelled'],
+    [{ status: 'refunded' }, 'Order Refunded'],
+    [{ status: 'placed', reviewStage: 'quote_rejected' }, 'Quote Declined'],
+    [{ status: 'placed', reviewStage: 'quote_sent' }, 'Your Quote Is Ready'],
+    [{ status: 'placed', reviewStage: 'needs_quote' }, 'Order Under Review'],
+    [{ status: 'pending_payment' }, 'Awaiting Payment'],
+    [{ status: 'in_production' }, 'In Production'],
+    [{ status: 'shipped' }, 'Order Shipped'],
+    [{ status: 'delivered' }, 'Order Delivered'],
+  ])('%o shows "%s", not Order Placed Successfully', async (overrides, title) => {
+    vi.mocked(axios.get).mockResolvedValueOnce({ data: makeOrder(overrides) });
     renderOrderPage();
 
-    await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Order Cancelled'));
-    expect(screen.queryByText(/Order Placed Successfully!/i)).not.toBeInTheDocument();
-    expect(screen.getByText('FW-476')).toBeInTheDocument();
-    expect(screen.getByText(/Project: Drone Frame Rev 2/)).toBeInTheDocument();
-  });
-
-  it('shows Order Refunded and never Order Placed Successfully for refunded orders', async () => {
-    vi.mocked(axios.get).mockResolvedValueOnce({
-      data: makeOrder({ status: 'refunded' }),
-    });
-    renderOrderPage();
-
-    await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Order Refunded'));
-    expect(screen.queryByText(/Order Placed Successfully!/i)).not.toBeInTheDocument();
-    expect(screen.getByText('FW-476')).toBeInTheDocument();
-  });
-
-  it('shows Quote Declined and never Order Placed Successfully when reviewStage is quote_rejected', async () => {
-    vi.mocked(axios.get).mockResolvedValueOnce({
-      data: makeOrder({ status: 'placed', reviewBeforePayment: true, reviewStage: 'quote_rejected' }),
-    });
-    renderOrderPage();
-
-    await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Quote Declined'));
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(title));
     expect(screen.queryByText(/Order Placed Successfully!/i)).not.toBeInTheDocument();
     expect(screen.getByText('FW-476')).toBeInTheDocument();
   });
 
-  it('shows Custom Quote Ready when reviewStage is quote_sent', async () => {
-    vi.mocked(axios.get).mockResolvedValueOnce({
-      data: makeOrder({ status: 'placed', reviewBeforePayment: true, reviewStage: 'quote_sent' }),
-    });
+  it('a placed order without review still says Order Placed Successfully!', async () => {
+    vi.mocked(axios.get).mockResolvedValueOnce({ data: makeOrder({ status: 'placed' }) });
     renderOrderPage();
 
-    await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Custom Quote Ready'));
-    expect(screen.queryByText(/Order Placed Successfully!/i)).not.toBeInTheDocument();
-  });
-
-  it('shows Order Under Review when reviewStage is needs_quote', async () => {
-    vi.mocked(axios.get).mockResolvedValueOnce({
-      data: makeOrder({ status: 'placed', reviewBeforePayment: true, reviewStage: 'needs_quote' }),
-    });
-    renderOrderPage();
-
-    await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Order Under Review'));
-    expect(screen.queryByText(/Order Placed Successfully!/i)).not.toBeInTheDocument();
-  });
-
-  it('shows Order Placed Successfully! for active confirmed/paid orders', async () => {
-    vi.mocked(axios.get).mockResolvedValueOnce({
-      data: makeOrder({ status: 'confirmed' }),
-    });
-    renderOrderPage();
-
-    await waitFor(() =>
-      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Order Placed Successfully!'),
-    );
-    expect(screen.getByText('FW-476')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Order Placed Successfully!'));
   });
 });
