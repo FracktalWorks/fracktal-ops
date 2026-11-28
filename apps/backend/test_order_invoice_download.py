@@ -261,5 +261,23 @@ class TestOrderInvoiceDownload(unittest.IsolatedAsyncioTestCase):
         self.assertIn("failed to generate order summary", response.json()["detail"].lower())
 
 
+class OrderSummaryFilename(unittest.TestCase):
+    """The download and every email attachment share one file name."""
+
+    def test_uses_the_order_number(self):
+        from types import SimpleNamespace
+        from app.services.invoice import order_summary_filename
+
+        self.assertEqual(order_summary_filename(SimpleNamespace(orderNumber="FW-1001", id="o1")), "order-summary-FW-1001.pdf")
+
+    def test_replaces_unsafe_characters_and_falls_back(self):
+        from types import SimpleNamespace
+        from app.services.invoice import order_summary_filename
+
+        self.assertEqual(order_summary_filename(SimpleNamespace(orderNumber='FW/1"2', id="o1")), "order-summary-FW_1_2.pdf")
+        self.assertEqual(order_summary_filename(SimpleNamespace(orderNumber=None, id="abc-123")), "order-summary-abc-123.pdf")
+        self.assertEqual(order_summary_filename(SimpleNamespace(orderNumber="///", id="o1")), "order-summary-order.pdf")
+
+
 if __name__ == "__main__":
     unittest.main()
