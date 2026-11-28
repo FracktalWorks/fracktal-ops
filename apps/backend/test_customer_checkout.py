@@ -235,14 +235,10 @@ class TestRemoveItemPaiseRecompute(unittest.IsolatedAsyncioTestCase):
             quantity=1,
             filamentGrams=None,
             quoteLine=None,
-            cannotPrint=False,
             reviewReason=None,
-            reasonCode=None,
-            reviewCode=None,
-            configJson=None,
         )
         # Parts come off only at checkout (2026-10-26 audit).
-        order_mock = MagicMock(id=order_id, userId=None, deliveryMethod="courier", deliveryCost=50.0, items=[MagicMock(id=item_id)],
+        order_mock = MagicMock(id=order_id, userId=None, deliveryMethod="standard", deliveryCost=50.0, items=[MagicMock(id=item_id)],
                                status="model_confirmed")
 
         captured = {}

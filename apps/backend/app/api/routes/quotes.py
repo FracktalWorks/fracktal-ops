@@ -16,7 +16,6 @@ from app.services.file_links import StoredFileUrl, canonical_file_url
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
 from app.services.money import to_paise, DEFAULT_GST_RATE, calculate_order_delivery_cost
-from app.services.review_stage import is_unprintable
 from starlette.concurrency import run_in_threadpool
 from app.services.storage_service import key_from_file_url, storage_service
 from app.services.file_names import resolve_file_names, snapshot_file_name
@@ -153,11 +152,11 @@ async def _sync_order_pricing_from_quotes(
     if not order:
         return
 
-    quote_lines = accepted_lines if accepted_lines is not None else await db.quotelineitem.find_many(
+    quote_lines = accepted_lines or await db.quotelineitem.find_many(
         where={"orderId": order_id, "status": {"not_in": list(_NOT_PRICING_THE_ORDER)}},
         order={"createdAt": "desc"},
     )
-    if not quote_lines and accepted_lines is None:
+    if not quote_lines:
         return
 
     order_items = order.items or []
@@ -166,9 +165,9 @@ async def _sync_order_pricing_from_quotes(
     # Group by folderPath (or pick the latest N lines matching order items)
     # so we only price the active, latest revision of each part.
     seen_keys: typing.Set[str] = set()
-    active_quote_lines: typing.List[typing.Any] = list(accepted_lines) if accepted_lines is not None else []
+    active_quote_lines: typing.List[typing.Any] = list(accepted_lines) if accepted_lines else []
     num_expected = max(1, len(order_items) if order_items else 1)
-    for ql in ([] if accepted_lines is not None else quote_lines):
+    for ql in ([] if accepted_lines else quote_lines):
         key = ql.folderPath if ql.folderPath else f"quote_{len(active_quote_lines)}"
         if key not in seen_keys:
             seen_keys.add(key)
@@ -176,13 +175,13 @@ async def _sync_order_pricing_from_quotes(
         if len(active_quote_lines) >= num_expected:
             break
 
-    printable_quote_lines = [ql for ql in active_quote_lines if not is_unprintable(ql)]
     subtotal = 0.0
-    for ql in printable_quote_lines:
+    for ql in active_quote_lines:
         subtotal += (ql.calculatedPrice or 0.0) * (ql.quantity or 1)
 
     tax = round(subtotal * DEFAULT_GST_RATE, 2)
-    delivery_cost = calculate_order_delivery_cost(order, printable_quote_lines)
+    # Shipping follows the accepted parts' weight, like checkout (#480).
+    delivery_cost = calculate_order_delivery_cost(order, active_quote_lines)
     total = round(subtotal + tax + delivery_cost, 2)
 
     order_update_data: typing.Dict[str, typing.Any] = {

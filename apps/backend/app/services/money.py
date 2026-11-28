@@ -65,15 +65,14 @@ def calculate_order_delivery_cost(
 
     - Returns 0.0 if no printable parts remain.
     - Returns 0.0 if order.deliveryMethod is 'pickup'.
-    - Excludes only parts marked unprintable by `is_unprintable` (never uses price == 0 as a proxy).
+    - Excludes only parts marked Cannot Print (`is_unprintable`); a ₹0 part still counts.
     - Uses `filamentGrams` (on the item/line or `item.quoteLine`) * `quantity` and passes the sum
       to `compute_shipping_price`.
     """
     if not items_or_lines:
         return 0.0
 
-    delivery_method = getattr(order, "deliveryMethod", None) if not isinstance(order, str) else order
-    if str(delivery_method or "").strip().lower() == "pickup":
+    if str(getattr(order, "deliveryMethod", "") or "").strip().lower() == "pickup":
         return 0.0
 
     total_weight_grams = 0.0
@@ -84,16 +83,11 @@ def calculate_order_delivery_cost(
             continue
         printable_count += 1
 
+        # A quote line has filamentGrams; an order item reads its quote line's.
         grams = getattr(item, "filamentGrams", None)
-        if grams is None or not isinstance(grams, (int, float)):
-            quote_line = getattr(item, "quoteLine", None)
-            if quote_line is not None:
-                grams = getattr(quote_line, "filamentGrams", None)
-
-        qty = getattr(item, "quantity", 1)
-        w = float(grams) if isinstance(grams, (int, float)) else 0.0
-        q = int(qty) if isinstance(qty, (int, float)) else 1
-        total_weight_grams += max(w, 0.0) * max(q, 1)
+        if grams is None:
+            grams = getattr(getattr(item, "quoteLine", None), "filamentGrams", None)
+        total_weight_grams += max(float(grams or 0.0), 0.0) * max(int(item.quantity or 1), 1)
 
     if printable_count == 0:
         return 0.0

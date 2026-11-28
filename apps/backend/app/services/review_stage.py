@@ -28,30 +28,15 @@ def review_stage(order: typing.Any, quote_lines: typing.Iterable[typing.Any]) ->
     return NEEDS_QUOTE
 
 
-def is_unprintable(item: typing.Any) -> bool:
-    """Canonical check for whether an OrderItem or QuoteLineItem is unprintable.
 
-    Reads only structured flags and reason codes (cannotPrint=True, reasonCode/reviewCode/reviewReason
-    in ('cannot_print', 'unprintable'), or configJson.cannotPrint=True). Never searches free-text notes.
+CANNOT_PRINT = "cannot_print"
+
+
+def is_unprintable(item: typing.Any) -> bool:
+    """True when staff marked this order item Cannot Print.
+
+    That is stored as ``OrderItem.reviewReason == "cannot_print"`` (#475).
+    Free-text notes never count. Quote lines carry no such marker: a part
+    left out of a quote simply has no accepted line.
     """
-    if not item:
-        return False
-    if getattr(item, "cannotPrint", False) is True:
-        return True
-    reason_code = getattr(item, "reasonCode", None) or getattr(item, "reviewCode", None)
-    if reason_code in ("cannot_print", "unprintable"):
-        return True
-    if getattr(item, "reviewReason", None) in ("cannot_print", "unprintable"):
-        return True
-    cfg = getattr(item, "configJson", None)
-    if isinstance(cfg, dict) and cfg.get("cannotPrint") is True:
-        return True
-    if isinstance(item, dict):
-        if item.get("cannotPrint") is True:
-            return True
-        if item.get("reasonCode") in ("cannot_print", "unprintable") or item.get("reviewReason") in ("cannot_print", "unprintable"):
-            return True
-        item_cfg = item.get("configJson")
-        if isinstance(item_cfg, dict) and item_cfg.get("cannotPrint") is True:
-            return True
-    return False
+    return getattr(item, "reviewReason", None) == CANNOT_PRINT

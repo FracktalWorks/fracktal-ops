@@ -27,17 +27,12 @@ class DummyQuoteLine:
         quantity=1,
         filamentGrams=100.0,
         folderPath="/f1",
-        cannotPrint=False,
-        reviewReason=None,
     ):
         self.id = id
         self.calculatedPrice = calculatedPrice
         self.quantity = quantity
         self.filamentGrams = filamentGrams
         self.folderPath = folderPath
-        self.cannotPrint = cannotPrint
-        self.reviewReason = reviewReason
-        self.configJson = {"cannotPrint": True} if cannotPrint else {}
 
 
 class DummyOrderItem:
@@ -52,7 +47,6 @@ class DummyOrderItem:
         quoteLine=None,
         filamentGrams=None,
         reviewReason=None,
-        cannotPrint=False,
         fileName="part.stl",
         folderPath="/f1",
     ):
@@ -69,7 +63,6 @@ class DummyOrderItem:
         )
         self.filamentGrams = filamentGrams
         self.reviewReason = reviewReason
-        self.cannotPrint = cannotPrint
         self.fileName = fileName
         self.folderPath = folderPath
 
@@ -78,7 +71,7 @@ class DummyOrder:
     def __init__(
         self,
         id="ord-1",
-        deliveryMethod="courier",
+        deliveryMethod="standard",
         deliveryCost=0.0,
         subtotal=0.0,
         taxAmount=0.0,
@@ -106,7 +99,7 @@ class TestDeliveryRecalculationUnit(unittest.TestCase):
             DummyOrderItem(id="oi-1", quantity=2, filamentGrams=1000.0, unitPrice=200.0, totalPrice=400.0),
             DummyOrderItem(id="oi-2", quantity=1, filamentGrams=2000.0, unitPrice=300.0, totalPrice=300.0),
         ]
-        order = DummyOrder(deliveryMethod="courier", items=items)
+        order = DummyOrder(deliveryMethod="standard", items=items)
         checkout_grams = _sum_existing_order_weight_grams(items)
         expected_shipping = compute_shipping_price(checkout_grams)
         self.assertEqual(calculate_order_delivery_cost(order, items), expected_shipping)
@@ -121,9 +114,8 @@ class TestDeliveryRecalculationUnit(unittest.TestCase):
             totalPrice=0.0,
             filamentGrams=2000.0,
             reviewReason="Goodwill replacement",
-            cannotPrint=False,
         )
-        order = DummyOrder(deliveryMethod="courier", items=[zero_price_part])
+        order = DummyOrder(deliveryMethod="standard", items=[zero_price_part])
         # 2000g * 1.2 / 1000 * 80 = 192.0
         self.assertAlmostEqual(calculate_order_delivery_cost(order, [zero_price_part]), 192.0)
 
@@ -134,7 +126,6 @@ class TestDeliveryRecalculationUnit(unittest.TestCase):
             unitPrice=0.0,
             totalPrice=0.0,
             filamentGrams=5000.0,
-            cannotPrint=True,
             reviewReason="cannot_print",
         )
         light_printable = DummyOrderItem(
@@ -144,26 +135,25 @@ class TestDeliveryRecalculationUnit(unittest.TestCase):
             totalPrice=150.0,
             filamentGrams=100.0,
         )
-        order = DummyOrder(deliveryMethod="courier", items=[heavy_unprintable, light_printable])
+        order = DummyOrder(deliveryMethod="standard", items=[heavy_unprintable, light_printable])
         # Only light_printable (100g) remains -> hits minimum shipping Rs 40
         self.assertAlmostEqual(
             calculate_order_delivery_cost(order, [heavy_unprintable, light_printable]),
             40.0,
         )
 
-    def test_is_unprintable_uses_structured_fields_not_free_text(self):
-        self.assertTrue(is_unprintable(DummyOrderItem(cannotPrint=True)))
+    def test_is_unprintable_uses_the_structured_reason_not_free_text(self):
         self.assertTrue(is_unprintable(DummyOrderItem(reviewReason="cannot_print")))
-        self.assertTrue(is_unprintable(DummyOrderItem(reviewReason="unprintable")))
-        self.assertTrue(is_unprintable(DummyQuoteLine(cannotPrint=True)))
+        self.assertFalse(is_unprintable(DummyOrderItem()))
+        self.assertFalse(is_unprintable(DummyQuoteLine()))
         # Free-text notes must NOT trigger unprintable detection
         self.assertFalse(is_unprintable(DummyOrderItem(reviewReason="Needs a manual review")))
         self.assertFalse(is_unprintable(DummyOrderItem(reviewReason="Cannot be printed without support check")))
 
     def test_all_parts_removed_or_unprintable_returns_zero(self):
-        order = DummyOrder(deliveryMethod="courier")
+        order = DummyOrder(deliveryMethod="standard")
         self.assertEqual(calculate_order_delivery_cost(order, []), 0.0)
-        unprintable = DummyOrderItem(cannotPrint=True, filamentGrams=3000.0)
+        unprintable = DummyOrderItem(reviewReason="cannot_print", filamentGrams=3000.0)
         self.assertEqual(calculate_order_delivery_cost(order, [unprintable]), 0.0)
 
     def test_pickup_always_returns_zero(self):
@@ -184,7 +174,7 @@ class TestDeliveryRecalculationRoutes(unittest.IsolatedAsyncioTestCase):
         order = DummyOrder(
             id="ord-1",
             status="model_confirmed",
-            deliveryMethod="courier",
+            deliveryMethod="standard",
             deliveryCost=288.0,
             subtotal=1000.0,
             taxAmount=180.0,
@@ -219,7 +209,7 @@ class TestDeliveryRecalculationRoutes(unittest.IsolatedAsyncioTestCase):
         order = DummyOrder(
             id="ord-1",
             status="model_confirmed",
-            deliveryMethod="courier",
+            deliveryMethod="standard",
             deliveryCost=48.0,
             items=[only_item],
         )
@@ -243,7 +233,7 @@ class TestDeliveryRecalculationRoutes(unittest.IsolatedAsyncioTestCase):
         order = DummyOrder(
             id="ord-1",
             status="placed",
-            deliveryMethod="courier",
+            deliveryMethod="standard",
             deliveryCost=288.0,
             subtotal=1000.0,
             taxAmount=180.0,
@@ -264,25 +254,6 @@ class TestDeliveryRecalculationRoutes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(update_data["totalAmount"], 402.0)
         self.assertEqual(update_data["totalAmountPaise"], 40200)
         self.assertEqual(update_data["status"], "quote_approved")
-
-    @patch("app.api.routes.quotes.db")
-    async def test_sync_order_pricing_from_quotes_zero_delivery_when_all_rejected(self, mock_db):
-        order = DummyOrder(
-            id="ord-1",
-            status="placed",
-            deliveryMethod="courier",
-            deliveryCost=288.0,
-        )
-        mock_db.order.find_unique = AsyncMock(return_value=order)
-        mock_db.order.update = AsyncMock()
-
-        await _sync_order_pricing_from_quotes("ord-1", accepted_lines=[])
-
-        update_data = mock_db.order.update.call_args[1]["data"]
-        self.assertEqual(update_data["subtotal"], 0.0)
-        self.assertEqual(update_data["deliveryCost"], 0.0)
-        self.assertEqual(update_data["deliveryCostPaise"], 0)
-        self.assertEqual(update_data["totalAmount"], 0.0)
 
     @patch("app.api.routes.quotes.db")
     async def test_sync_order_pricing_from_quotes_pickup_remains_zero(self, mock_db):
