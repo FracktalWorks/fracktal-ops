@@ -184,10 +184,9 @@ export default function InternalQuoteBuilder() {
               const isUnprintable = item.cannotPrint === true;
 
               if (isUnprintable) {
-                const displayReason =
-                  item.operatorNotes ||
-                  item.reviewReason?.replace(/^Cannot be printed:\s*/i, '') ||
-                  'Cannot be printed';
+                // reviewReason is the code 'cannot_print', not text to show;
+                // the staff note is in operatorNotes.
+                const displayReason = item.operatorNotes || 'Cannot be printed';
                 useInternalQuoteStore.getState().setCannotPrint(item.id, true, displayReason);
                 return;
               }

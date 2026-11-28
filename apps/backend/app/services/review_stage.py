@@ -37,6 +37,8 @@ def is_unprintable(item: typing.Any) -> bool:
 
     That is stored as ``OrderItem.reviewReason == "cannot_print"`` (#475).
     Free-text notes never count. Quote lines carry no such marker: a part
-    left out of a quote simply has no accepted line.
+    left out of a quote simply has no accepted line. Takes a model or the
+    dict the API builds from one.
     """
-    return getattr(item, "reviewReason", None) == CANNOT_PRINT
+    reason = item.get("reviewReason") if isinstance(item, dict) else getattr(item, "reviewReason", None)
+    return reason == CANNOT_PRINT

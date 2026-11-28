@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, cleanup } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import OrderPage from '../OrderPage';
+import { getOrderStatusCopy } from '@/lib/orderStatusCopy';
 import axios from 'axios';
 
 vi.mock('axios');
@@ -77,7 +78,7 @@ describe('OrderPage — Dynamic Header Status', () => {
     renderPage();
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Order Cancelled' })).toBeInTheDocument();
-    expect(screen.getByText('No parts will be made for this order.')).toBeInTheDocument();
+    expect(screen.getByText(getOrderStatusCopy({ status: 'cancelled' }).subtitle)).toBeInTheDocument();
     expect(screen.queryByText('Order Placed Successfully!')).not.toBeInTheDocument();
     expect(screen.getByText(/3D model has 0.3mm walls/)).toBeInTheDocument();
   });
@@ -90,7 +91,7 @@ describe('OrderPage — Dynamic Header Status', () => {
     renderPage();
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Order Refunded' })).toBeInTheDocument();
-    expect(screen.getByText('Your payment was refunded and no parts will be made.')).toBeInTheDocument();
+    expect(screen.getByText(getOrderStatusCopy({ status: 'refunded' }).subtitle)).toBeInTheDocument();
     expect(screen.queryByText('Order Placed Successfully!')).not.toBeInTheDocument();
   });
 
@@ -106,7 +107,7 @@ describe('OrderPage — Dynamic Header Status', () => {
     renderPage();
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Quote Declined' })).toBeInTheDocument();
-    expect(screen.getByText('You declined this quote. Our team has your feedback.')).toBeInTheDocument();
+    expect(screen.getByText(getOrderStatusCopy({ status: 'placed', reviewStage: 'quote_rejected' }).subtitle)).toBeInTheDocument();
     expect(screen.queryByText('Order Placed Successfully!')).not.toBeInTheDocument();
   });
 
@@ -121,7 +122,7 @@ describe('OrderPage — Dynamic Header Status', () => {
     renderPage();
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Your Quote Is Ready' })).toBeInTheDocument();
-    expect(screen.getByText('Our engineers have prepared a quote for your parts.')).toBeInTheDocument();
+    expect(screen.getByText(getOrderStatusCopy({ status: 'placed', reviewStage: 'quote_sent' }).subtitle)).toBeInTheDocument();
     expect(screen.queryByText('Order Placed Successfully!')).not.toBeInTheDocument();
   });
 
@@ -136,7 +137,7 @@ describe('OrderPage — Dynamic Header Status', () => {
     renderPage();
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Order Under Review' })).toBeInTheDocument();
-    expect(screen.getByText('Our engineers are reviewing your parts and preparing a quote.')).toBeInTheDocument();
+    expect(screen.getByText(getOrderStatusCopy({ status: 'placed', reviewStage: 'needs_quote' }).subtitle)).toBeInTheDocument();
     expect(screen.queryByText('Order Placed Successfully!')).not.toBeInTheDocument();
   });
 
@@ -151,7 +152,7 @@ describe('OrderPage — Dynamic Header Status', () => {
     renderPage();
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Order Placed Successfully!' })).toBeInTheDocument();
-    expect(screen.getByText('Thank you for your order.')).toBeInTheDocument();
+    expect(screen.getByText(getOrderStatusCopy({ status: 'placed' }).subtitle)).toBeInTheDocument();
   });
 });
 

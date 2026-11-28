@@ -26,6 +26,16 @@ class DummyOrder:
         self.notes = notes
 
 class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
+    def _no_payment_by_default(self):
+        # The payment lookup reads its own db handle: no payment unless a test
+        # says so (an error there now stops the request instead of passing).
+        p = patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def setUp(self):
+        self._no_payment_by_default()
+
     @patch("app.api.routes.customer.db.order")
     @patch("app.services.email.send_email_async")
     @patch("app.services.email_identity.support_identity")
@@ -260,9 +270,9 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
     def test_allowed_next_statuses(self):
         from app.services.workflow_service import allowed_next_order_statuses as nxt
         # Never "paid": that is the webhook or a recorded payment (2026-10-23).
-        self.assertEqual(nxt("placed"), ["confirmed", "quote_approved", "in_production", "pending_payment", "cancelled"])
+        self.assertEqual(nxt("placed"), ["confirmed", "in_production", "pending_payment", "cancelled"])
         # Review before payment: no factory before payment.
-        self.assertEqual(nxt("placed", True), ["quote_approved", "pending_payment", "cancelled"])
+        self.assertEqual(nxt("placed", True), ["pending_payment", "cancelled"])
         self.assertEqual(nxt("quote_approved", True), ["pending_payment", "cancelled"])
         self.assertIn("in_production", nxt("paid", True))
         self.assertEqual(nxt("delivered"), [])
@@ -288,7 +298,7 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException) as e:
             await update_order_status(order_id="ord_2", body=OrderStatusUpdate(status="in_production"))
         self.assertEqual(e.exception.status_code, 409)
-        self.assertIn("Allowed next: quote_approved, pending_payment, cancelled", e.exception.detail)
+        self.assertIn("Allowed next: pending_payment, cancelled", e.exception.detail)
         mock_db_order.update.assert_not_called()
 
 

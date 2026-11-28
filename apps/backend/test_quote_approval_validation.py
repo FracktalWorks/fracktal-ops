@@ -20,7 +20,15 @@ from prisma.enums import QuoteStatus, OrderStatus
 
 
 class TestQuoteApprovalValidation(unittest.IsolatedAsyncioTestCase):
+    def _no_payment_by_default(self):
+        # The payment lookup reads its own db handle: no payment unless a test
+        # says so (an error there now stops the request instead of passing).
+        p = patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
+        p.start()
+        self.addCleanup(p.stop)
+
     def setUp(self):
+        self._no_payment_by_default()
         self.staff_user = {"id": "staff-1", "role": "internal", "email": "engineer@fracktal.in"}
         self.owner_user = {"id": "cust-1", "role": "customer", "email": "customer@example.com"}
         self.other_user = {"id": "cust-2", "role": "customer", "email": "other@example.com"}

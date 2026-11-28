@@ -1556,10 +1556,9 @@ async def update_order_item_review(
         order_number = getattr(order, "orderNumber", None) or order_id
         is_paid = order_status in PAID_OR_LOCKED_STATUSES
         if not is_paid:
-            try:
-                is_paid = await has_succeeded_payment(order_id)
-            except Exception:
-                is_paid = False
+            # If the payment lookup fails, stop (the route returns a 500)
+            # rather than treating the order as unpaid.
+            is_paid = await has_succeeded_payment(order_id)
 
         if is_paid:
             raise HTTPException(
@@ -1612,10 +1611,13 @@ async def update_order_item_review(
 
         # Recalculate order bill whenever an item price changes or is zeroed out by cannotPrint
         if "unitPrice" in item_update:
-            all_items = await db.orderitem.find_many(where={"orderId": order_id})
-            new_subtotal = round(sum(item.totalPrice for item in all_items), 2)
+            all_items = await db.orderitem.find_many(where={"orderId": order_id}, include={"quoteLine": True})
+            # A Cannot Print part costs nothing and ships nothing: delivery
+            # follows the printable parts' weight, like checkout (#480).
+            printable = [it for it in all_items if not is_unprintable(it)]
+            new_subtotal = round(sum((it.totalPrice or 0.0) for it in printable), 2)
             new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
-            delivery_cost = (order.deliveryCost or 0.0) if new_subtotal > 0 else 0.0
+            delivery_cost = calculate_order_delivery_cost(order, printable)
             new_total = round(new_subtotal + delivery_cost + new_tax, 2)
 
             await db.order.update(
@@ -1625,6 +1627,8 @@ async def update_order_item_review(
                     "subtotalPaise": to_paise(new_subtotal),
                     "taxAmount": new_tax,
                     "taxAmountPaise": to_paise(new_tax),
+                    "deliveryCost": delivery_cost,
+                    "deliveryCostPaise": to_paise(delivery_cost),
                     "totalAmount": new_total,
                     "totalAmountPaise": to_paise(new_total),
                 })
@@ -1686,27 +1690,6 @@ async def update_order_item_review(
         raise server_error(500, "Failed to update order item")
 
 
-def is_unprintable(item: typing.Any) -> bool:
-    """Canonical check for whether an OrderItem or quote item is unprintable.
-    Returns True only when the item is explicitly marked as cannot print
-    via a structured flag (cannotPrint=True) or structured reason code ('cannot_print' / 'unprintable').
-    Never matches on arbitrary free-text notes or human-readable comments.
-    """
-    if not item:
-        return False
-    if getattr(item, "cannotPrint", False) is True:
-        return True
-    reason_code = getattr(item, "reasonCode", None) or getattr(item, "reviewCode", None) or getattr(item, "reviewReason", None)
-    if reason_code in ("cannot_print", "unprintable"):
-        return True
-    if isinstance(item, dict):
-        if item.get("cannotPrint") is True:
-            return True
-        if item.get("reasonCode") in ("cannot_print", "unprintable") or item.get("reviewReason") in ("cannot_print", "unprintable"):
-            return True
-    return False
-
-
 def unprintable_note(item: typing.Any) -> str:
     """Extracts the clean engineer feedback or note from an unprintable item."""
     if not item:
@@ -1757,10 +1740,9 @@ async def send_order_quote(
         order_number = getattr(order, "orderNumber", None) or order_id
         is_paid = order_status in PAID_OR_TERMINAL_STATUSES
         if not is_paid:
-            try:
-                is_paid = await has_succeeded_payment(order_id)
-            except Exception:
-                is_paid = False
+            # If the payment lookup fails, stop (the route returns a 500)
+            # rather than treating the order as unpaid.
+            is_paid = await has_succeeded_payment(order_id)
 
         if order_status != "placed" or is_paid:
             raise HTTPException(
@@ -2100,10 +2082,9 @@ async def reject_order_quote(
         order_number = getattr(order, "orderNumber", None) or order_id
         is_paid = order_status in PAID_OR_LOCKED_STATUSES
         if not is_paid:
-            try:
-                is_paid = await has_succeeded_payment(order_id)
-            except Exception:
-                is_paid = False
+            # If the payment lookup fails, stop (the route returns a 500)
+            # rather than treating the order as unpaid.
+            is_paid = await has_succeeded_payment(order_id)
 
         if is_paid:
             raise HTTPException(
@@ -2415,18 +2396,21 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
                         try:
                             is_paid = await has_succeeded_payment(order_id)
                         except Exception:
-                            is_paid = False
+                            # Unknown: don't tell a customer who paid that
+                            # they won't be charged.
+                            is_paid = None
 
                     if unprintable_items:
                         notes_formatted = "\n\n".join(
                             f"• {getattr(it, 'fileName', None) or 'Part'}:\n  Engineer Feedback: {unprintable_note(it)}"
                             for it in unprintable_items
                         )
-                        payment_clause = (
-                            "your order has been cancelled and a full refund will be processed to your original payment method."
-                            if is_paid else
-                            "your order has been cancelled and you will not be charged."
-                        )
+                        if is_paid is None:
+                            payment_clause = "your order has been cancelled. Our team will contact you about any payment you made."
+                        elif is_paid:
+                            payment_clause = "your order has been cancelled and a full refund will be processed to your original payment method."
+                        else:
+                            payment_clause = "your order has been cancelled and you will not be charged."
                         email_subject = f"Order Cancelled — {order.orderNumber} (Manufacturing Feasibility Review)"
                         email_body = (
                             f"Hi {identity['name'] or 'there'},\n\n"

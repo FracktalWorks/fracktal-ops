@@ -103,6 +103,16 @@ class GroupEndpoint(unittest.IsolatedAsyncioTestCase):
 
 
 class OrderEndpoint(unittest.IsolatedAsyncioTestCase):
+    def _no_payment_by_default(self):
+        # The payment lookup reads its own db handle: no payment unless a test
+        # says so (an error there now stops the request instead of passing).
+        p = patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def setUp(self):
+        self._no_payment_by_default()
+
     def _items(self):
         return [SimpleNamespace(id="q1", status="sent", orderId="o1", quoteGroupId="g1", internalNotes=None)]
 

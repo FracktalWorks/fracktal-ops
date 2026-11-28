@@ -18,7 +18,6 @@ import {
   CreditCard,
   Factory,
   Loader2,
-  FolderOpen,
   Download,
   ShoppingCart,
   XCircle,
