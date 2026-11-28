@@ -393,7 +393,7 @@ class GroupSendTests(_Base):
         class Tx:
             async def __aenter__(self):
                 tx = MagicMock()
-                tx.quotelineitem.update = AsyncMock()
+                tx.quotelineitem.update_many = AsyncMock(return_value=1)
                 return tx
 
             async def __aexit__(self, *a):
@@ -402,6 +402,7 @@ class GroupSendTests(_Base):
         db = MagicMock()
         db.quotelineitem.find_many = AsyncMock(side_effect=[sent_items, sent_items])
         db.tx = MagicMock(return_value=Tx())
+        db.order.find_unique = AsyncMock(return_value=SimpleNamespace(id="ord-1", orderNumber="FW-1", status="placed", userId=CUSTOMER["id"], items=[], customer=None))
 
         with patch("app.api.routes.quotes.db", db), \
              patch("app.api.routes.quotes._assert_quote_owner", AsyncMock()), \

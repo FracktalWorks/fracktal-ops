@@ -54,6 +54,8 @@ class _Tx:
     def __init__(self):
         self.tx = MagicMock()
         self.tx.quotelineitem.update = AsyncMock()
+        # Accepting updates each line only if its status is unchanged (#488).
+        self.tx.quotelineitem.update_many = AsyncMock(return_value=1)
 
     async def __aenter__(self):
         return self.tx
@@ -89,6 +91,8 @@ class ConfirmStatusTests(unittest.IsolatedAsyncioTestCase):
         db = MagicMock()
         db.quotelineitem.find_many = AsyncMock(return_value=[quote()])
         db.tx = MagicMock(return_value=_Tx())
+        db.order.find_unique = AsyncMock(return_value=SimpleNamespace(
+            id="o1", orderNumber="ORD-1", status="placed", userId=CUSTOMER["id"], items=[], customer=None))
         with patch("app.api.routes.quotes.db", db), \
              patch("app.api.routes.quotes._assert_quote_owner", AsyncMock()), \
              patch("app.api.routes.quotes._serialize_line_item", side_effect=lambda i, **k: {"id": i.id}), \
