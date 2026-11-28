@@ -12,6 +12,7 @@ import os
 import typing
 
 from fastapi import HTTPException, status
+from prisma.errors import UniqueViolationError
 from starlette.datastructures import Headers
 
 from app.api.core.db import db
@@ -110,18 +111,28 @@ async def create_payment_intent(order_id: str) -> dict:
             return _intent_response(order, intent)
 
     intent = await provider.create_intent(order_id=order.id, amount_paise=amount_paise, receipt=order.orderNumber)
-    created = await db.payment.create(
-        data=typing.cast(
-            typing.Any,
-            {
-                "orderId": order.id,
-                "gateway": provider.name,
-                "intentId": intent.intent_id,
-                "amount": intent.amount_paise,
-                "status": "pending",
-            },
+    try:
+        created = await db.payment.create(
+            data=typing.cast(
+                typing.Any,
+                {
+                    "orderId": order.id,
+                    "gateway": provider.name,
+                    "intentId": intent.intent_id,
+                    "amount": intent.amount_paise,
+                    "status": "pending",
+                },
+            )
         )
-    )
+    except UniqueViolationError:
+        # payments is unique on (gateway, intentId) (#449 M5). A gateway that
+        # hands back the same order id for a repeat request (Pine Labs keys on
+        # our order number) means the row is already here: use it. The same
+        # id on another order would be a gateway fault, never silently shared.
+        same = await db.payment.find_first(where={"gateway": provider.name, "intentId": intent.intent_id})
+        if same and same.orderId == order.id:
+            return _intent_response(order, intent)
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The payment gateway returned a payment id already in use. Try again.")
 
     # Two concurrent requests can both miss the lookup above and each
     # create a row. Both then see the same oldest row here; the later one
