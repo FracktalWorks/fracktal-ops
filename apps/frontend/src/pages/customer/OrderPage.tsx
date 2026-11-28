@@ -18,7 +18,7 @@ import {
   CreditCard,
   Factory,
   Loader2,
-  FolderOpen,
+  Download,
   ShoppingCart
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -380,9 +380,11 @@ export default function OrderPage() {
                       href={withDownloadName(getCleanModelUrl(item.folderPath) || item.folderPath, item.fileName)}
                       target="_blank"
                       rel="noopener noreferrer"
+                      download={item.fileName || true}
                       className="inline-flex items-center mt-1 text-[10px] uppercase font-bold text-primary hover:text-primary/80 gap-1"
+                      title={item.fileName ? `Download ${item.fileName}` : 'Download 3D Model'}
                     >
-                      <FolderOpen className="h-3 w-3" /> Project Folder
+                      <Download className="h-3 w-3" /> Download Model
                     </a>
                   )}
                 </div>
