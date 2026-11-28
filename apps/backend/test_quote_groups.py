@@ -122,6 +122,12 @@ class GroupStatusTests(_Base):
 
 
 class GroupSendTests(_Base):
+    def setUp(self):
+        # The payment check reads its own db handle; no succeeded payment unless a test says so.
+        p = patch("app.api.routes.quotes.has_succeeded_payment", AsyncMock(return_value=False))
+        self.paid = p.start()
+        self.addCleanup(p.stop)
+
     async def _send(self, items):
         self.as_(STAFF)
         writes = []
@@ -179,6 +185,33 @@ class GroupSendTests(_Base):
             r = await self.call("POST", f"/api/quotes/groups/{GID}/send")
         self.assertEqual(r.status_code, 400, r.text)
         self.assertIn("multiple orders", r.json()["detail"].lower())
+        db.tx.assert_not_called()
+        sync.assert_not_awaited()
+
+    async def _send_for_order(self, order_obj):
+        self.as_(STAFF)
+        db = MagicMock()
+        db.quotelineitem.find_many = AsyncMock(return_value=[line(1, status="draft", orderId="ord-1")])
+        db.order.find_unique = AsyncMock(return_value=order_obj)
+        db.tx = MagicMock()
+        with patch("app.api.routes.quotes.db", db), \
+             patch("app.api.routes.quotes._sync_order_pricing_from_quotes", AsyncMock()) as sync:
+            r = await self.call("POST", f"/api/quotes/groups/{GID}/send")
+        return r, db, sync
+
+    async def test_group_send_refused_once_the_order_moved_on(self):
+        # Sending re-prices the order and supersedes its sent lines: never on
+        # an order the customer approved, paid, or that is in production.
+        for st in ("quote_approved", "pending_payment", "paid", "in_production", "cancelled"):
+            r, db, sync = await self._send_for_order(SimpleNamespace(id="ord-1", status=st))
+            self.assertEqual(r.status_code, 409, st)
+            db.tx.assert_not_called()
+            sync.assert_not_awaited()
+
+    async def test_group_send_refused_when_a_placed_order_already_has_a_payment(self):
+        self.paid.return_value = True
+        r, db, sync = await self._send_for_order(SimpleNamespace(id="ord-1", status="placed"))
+        self.assertEqual(r.status_code, 409, r.text)
         db.tx.assert_not_called()
         sync.assert_not_awaited()
 
@@ -294,6 +327,7 @@ class GroupSendTests(_Base):
         db = MagicMock()
         db.quotelineitem.find_many = AsyncMock(return_value=items)
         db.tx = MagicMock(return_value=Tx())
+        db.order.find_unique = AsyncMock(return_value=order_obj)
 
         with patch("app.api.routes.quotes.db", db), \
              patch("app.api.routes.quotes._sync_order_pricing_from_quotes", AsyncMock(side_effect=RuntimeError("db hiccup"))), \
@@ -335,6 +369,7 @@ class GroupSendTests(_Base):
         db = MagicMock()
         db.quotelineitem.find_many = AsyncMock(return_value=items)
         db.tx = MagicMock(return_value=Tx())
+        db.order.find_unique = AsyncMock(return_value=order_obj)
 
         with patch("app.api.routes.quotes.db", db), \
              patch("app.api.routes.quotes._sync_order_pricing_from_quotes", AsyncMock()) as sync, \

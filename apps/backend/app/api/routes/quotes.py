@@ -4,7 +4,6 @@ quotes.py — Internal Quote Line Items endpoints
 Refactored to handle QuoteLineItem models directly without a parent Quote.
 """
 
-import inspect
 import logging
 from typing import List, Literal, Optional, Any
 from datetime import datetime
@@ -17,6 +16,7 @@ from app.services.file_links import StoredFileUrl, canonical_file_url
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
 from app.services.money import to_paise, DEFAULT_GST_RATE, calculate_order_delivery_cost
+from app.services.production_gate import has_succeeded_payment
 from starlette.concurrency import run_in_threadpool
 from app.services.storage_service import key_from_file_url, storage_service
 from app.services.file_names import resolve_file_names, snapshot_file_name
@@ -1265,6 +1265,20 @@ async def send_quote_group(
                 detail="Quote group spans multiple orders, which is not supported.",
             )
 
+        # Sending re-prices the order and supersedes its earlier sent lines, so
+        # only an order still waiting for its quote may get one: not one the
+        # customer already approved, paid, or that is in production.
+        linked_order = None
+        if order_ids:
+            linked_order = await db.order.find_unique(where={"id": order_ids[0]})
+            if linked_order is None:
+                raise HTTPException(status_code=404, detail="Order not found")
+            if linked_order.status != "placed" or await has_succeeded_payment(linked_order.id):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"A quote can't be sent for an order in '{linked_order.status}' status.",
+                )
+
         actor_id = current_user.get("id") or current_user.get("sub") if current_user else None
         now = datetime.utcnow()
 
@@ -1318,41 +1332,34 @@ async def send_quote_group(
             # double-counts stale sent lines alongside this group. Customer
             # self-checkout lines have status="accepted" and sentAt=None.
             for order_id in order_ids:
-                if hasattr(tx.quotelineitem, "update_many"):
-                    supersede_res = tx.quotelineitem.update_many(
-                        where={
-                            "orderId": order_id,
-                            "id": {"not_in": group_item_ids},
-                            "status": {"in": [QuoteStatus.sent, QuoteStatus.viewed]},
-                        },
-                        data=typing.cast(typing.Any, {
-                            "status": QuoteStatus.cancelled,
-                            "statusUpdatedAt": now,
+                await tx.quotelineitem.update_many(
+                    where={
+                        "orderId": order_id,
+                        "id": {"not_in": group_item_ids},
+                        "status": {"in": [QuoteStatus.sent, QuoteStatus.viewed]},
+                    },
+                    data=typing.cast(typing.Any, {
+                        "status": QuoteStatus.cancelled,
+                        "statusUpdatedAt": now,
+                    }),
+                )
+                group_subtotal = round(
+                    sum((u.calculatedPrice or 0.0) * (u.quantity or 1) for u in updated_items),
+                    2,
+                )
+                await tx.activitylog.create(
+                    data=typing.cast(typing.Any, {
+                        "orderId": order_id,
+                        "action": "quote_sent",
+                        "userId": actor_id,
+                        "details": Json({
+                            "quoteGroupId": group_id,
+                            "itemCount": len(updated_items),
+                            "subtotal": group_subtotal,
+                            "sentBy": current_user.get("email") if current_user else None,
                         }),
-                    )
-                    if inspect.isawaitable(supersede_res):
-                        await supersede_res
-
-                if hasattr(tx, "activitylog") and hasattr(tx.activitylog, "create"):
-                    group_subtotal = round(
-                        sum((getattr(u, "calculatedPrice", 0.0) or 0.0) * (getattr(u, "quantity", 1) or 1) for u in updated_items),
-                        2,
-                    )
-                    log_res = tx.activitylog.create(
-                        data=typing.cast(typing.Any, {
-                            "orderId": order_id,
-                            "action": "quote_sent",
-                            "userId": actor_id,
-                            "details": Json({
-                                "quoteGroupId": group_id,
-                                "itemCount": len(updated_items),
-                                "subtotal": group_subtotal,
-                                "sentBy": current_user.get("email") if current_user else None,
-                            }),
-                        })
-                    )
-                    if inspect.isawaitable(log_res):
-                        await log_res
+                    })
+                )
 
         # Sync the linked order's pricing outside db.tx() so the helper sees
         # the committed sent lines, while leaving order.status untouched until
@@ -1368,7 +1375,7 @@ async def send_quote_group(
             (u.customer for u in updated_items if getattr(u, "customer", None) and getattr(u.customer, "email", None)),
             None,
         )
-        linked_order = next((u.order for u in updated_items if getattr(u, "order", None)), None)
+        linked_order = next((u.order for u in updated_items if getattr(u, "order", None)), None) or linked_order
         linked_project = next(
             (u.project for u in updated_items if getattr(u, "project", None) and getattr(u.project, "customerEmail", None)),
             None,
@@ -1431,10 +1438,6 @@ async def send_quote_group(
             "emailSent": email_sent,
         }
         if order_ids:
-            if linked_order is None and hasattr(db, "order") and hasattr(db.order, "find_unique"):
-                res_order = db.order.find_unique(where={"id": order_ids[0]})
-                if inspect.isawaitable(res_order):
-                    linked_order = await res_order
             response["reviewStage"] = review_stage(linked_order, updated_items) if linked_order else None
         return response
     except HTTPException:
