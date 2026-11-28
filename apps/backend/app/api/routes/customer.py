@@ -26,21 +26,23 @@ from app.services.checkout_mode import review_before_payment
 from app.services.file_links import StoredFileUrl
 from app.services.project_lifecycle import settle_project_after_order
 from app.services.project_names import project_display_name
+import re
 from typing import List, Optional
 from pydantic import BaseModel, EmailStr, Field
-from fastapi import APIRouter, HTTPException, status, Depends
+from fastapi import APIRouter, HTTPException, status, Depends, Response
 from app.api.core.db import db
 from app.api.routes.auth import get_current_user_optional, require_role, get_current_user
-from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price
+from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price, calculate_order_delivery_cost
 from app.services.workflow_service import allowed_next_order_statuses
 from app.services.production_gate import has_succeeded_payment, has_pending_payment, production_block_reason
-from app.services.email_claims import email_claim_window
+from app.services.email_claims import email_claim_window, is_guest_order_owner
+from app.services.guest_security import mask_order_response
 from app.services.workflow_service import validate_order_transition
 from datetime import datetime, timezone
 from prisma import Json
 from prisma.enums import OrderStatus, QuoteStatus
 from app.services.order_drafts import has_parts, prices_expired_at
-from app.services.review_stage import review_stage
+from app.services.review_stage import review_stage, is_unprintable
 from app.services.dfm_findings import summarize as summarize_dfm
 from app.services.file_names import resolve_file_names
 from app.api.core.errors import server_error
@@ -736,13 +738,13 @@ async def place_order(
                     )
                 else:
                     try:
-                        from app.services.invoice import generate_invoice_pdf
+                        from app.services.invoice import generate_invoice_pdf, order_summary_filename
 
                         order_for_invoice = order if getattr(order, "items", None) is not None else (
                             await db.order.find_unique(where={"id": order.id}, include={"items": True})
                         )
                         invoice_pdf_bytes = generate_invoice_pdf(order_for_invoice)
-                        invoice_attachment = [(f"invoice-{order.orderNumber}.pdf", invoice_pdf_bytes, "pdf")]
+                        invoice_attachment = [(order_summary_filename(order), invoice_pdf_bytes, "pdf")]
                     except Exception as invoice_err:
                         logger.error(
                             f"Order {order.orderNumber} placed, but invoice PDF generation failed: {invoice_err}"
@@ -1178,10 +1180,14 @@ async def list_orders(
                 }
             o_dict["placedAt"] = o_dict.get("createdAt")
             o_dict["projectName"] = order_display_name(o)
+            for item_dict in (o_dict.get("items") or []):
+                item_dict["cannotPrint"] = is_unprintable(item_dict)
             o_dict["reviewStage"] = review_stage(o, lines_by_order.get(o.id, []))
             if status_filter == "model_confirmed":
                 expired = prices_expired_at(expiry_by_order.get(o.id, []))
                 o_dict["pricesExpiredAt"] = expired.isoformat() if expired else None
+            if o.userId is None and not is_staff and not is_guest_order_owner(o, current_user):
+                o_dict = mask_order_response(o_dict)
             orders_dicts.append(o_dict)
         return {"orders": orders_dicts, "total": total}
     except Exception as e:
@@ -1221,8 +1227,8 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Order '{order_id}' not found.",
             )
+        is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
         if order.userId:
-            is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
             if not is_staff and (not current_user or current_user.get("id") != order.userId):
                 raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to view this order.")
         o_dict = order.model_dump() if hasattr(order, "model_dump") else order.dict()
@@ -1262,6 +1268,7 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
         # the item rather than left nested in quoteLine.configJson so the
         # frontend doesn't need to know that internal shape.
         for item_dict in (o_dict.get("items") or []):
+            item_dict["cannotPrint"] = is_unprintable(item_dict)
             quote_line = item_dict.get("quoteLine")
             cfg = (quote_line or {}).get("configJson") or {}
             item_dict["rotationXDeg"] = cfg.get("rotationXDeg")
@@ -1314,11 +1321,112 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
             order, paid=await has_succeeded_payment(order.id)
         )
         o_dict["paymentRecord"] = await _latest_payment_record(order.id)
+        if order.userId is None and not is_staff and not is_guest_order_owner(order, current_user):
+            return mask_order_response(o_dict)
         return o_dict
     except HTTPException:
         raise
     except Exception:
         raise server_error(500, "Failed to fetch order")
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# GET /api/customers/orders/{order_id}/invoice  — download order invoice PDF
+# ──────────────────────────────────────────────────────────────────────────────
+
+# Statuses eligible for downloading an order summary PDF.
+# Excludes pre-checkout drafts (draft, model_confirmed), pending_payment, cancelled, and refunded.
+# Note: unpaid `placed` (e.g. pay_later / review) and `quote_approved` are currently included
+# pending product confirmation on whether unpaid orders should be downloadable.
+ORDER_SUMMARY_ELIGIBLE_STATUSES = {
+    "placed",
+    "quote_approved",
+    "paid",
+    "confirmed",
+    "in_production",
+    "quality_check",
+    "ready",
+    "shipped",
+    "delivered",
+}
+
+
+@router.get("/orders/{order_id}/invoice")
+async def get_order_invoice(
+    order_id: str,
+    current_user: Optional[dict] = Depends(get_current_user_optional),
+):
+    """Generate and return an order summary PDF for an eligible order.
+
+    Ownership & authorization check:
+    - Requires an authenticated caller (401 Unauthorized otherwise), including for guest orders.
+    - Staff (internal or admin) -> allowed for any eligible order.
+    - Customer -> allowed only when order.userId matches current_user.id (403 Forbidden otherwise,
+      including for unlinked guest orders).
+    - Order status must be in ORDER_SUMMARY_ELIGIBLE_STATUSES (409 Conflict otherwise).
+    """
+    try:
+        if not current_user:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required to download this order summary.",
+            )
+
+        order = await db.order.find_unique(
+            where={"id": order_id},
+            include={
+                "customer": True,
+                "items": True,
+            },
+        )
+        if not order:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Order '{order_id}' not found.",
+            )
+
+        is_staff = bool(current_user.get("role") in ("admin", "internal"))
+        if not is_staff:
+            if not order.userId or current_user.get("id") != order.userId:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="You do not have permission to download this order summary.",
+                )
+
+        order_status = str(getattr(order, "status", "") or "")
+        if order_status not in ORDER_SUMMARY_ELIGIBLE_STATUSES:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Order summary is not available for orders in '{order_status}' status.",
+            )
+
+        from app.services.invoice import generate_invoice_pdf, order_summary_filename
+
+        try:
+            pdf_bytes = generate_invoice_pdf(order)
+        except Exception as invoice_err:
+            logger.error(f"Failed to generate order summary PDF for order {order_id}: {invoice_err}")
+            raise server_error(500, "Failed to generate order summary PDF")
+
+        if not pdf_bytes or not isinstance(pdf_bytes, bytes):
+            logger.error(f"Order summary generator returned invalid payload for order {order_id}")
+            raise server_error(500, "Failed to generate order summary PDF")
+
+        filename = order_summary_filename(order)
+
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Content-Type": "application/pdf",
+            },
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to fetch order summary {order_id}: {e}")
+        raise server_error(500, "Failed to download order summary")
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1381,22 +1489,17 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
         
         # Recalculate totals
         remaining_items = await db.orderitem.find_many(
-            where={"orderId": order_id}
+            where={"orderId": order_id},
+            include={"quoteLine": True},
         )
-        
-        new_subtotal = round(sum(item.totalPrice for item in remaining_items), 2)
+        printable_items = [it for it in remaining_items if not is_unprintable(it)]
+        new_subtotal = round(sum((item.totalPrice or 0.0) for item in printable_items), 2)
+        new_delivery_cost = calculate_order_delivery_cost(order, printable_items)
         new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
-        new_total = round(new_subtotal + order.deliveryCost + new_tax, 2)
+        new_total = round(new_subtotal + new_delivery_cost + new_tax, 2)
 
         # Update order with new totals — including the integer-paise
-        # counterparts, same formula create_order_from_quote_lines/
-        # place_order use at order-creation time. payments.py's
-        # create_payment_intent reads totalAmountPaise FIRST (falling back
-        # to to_paise(totalAmount) only if it's unset) for the actual
-        # Razorpay charge amount -- leaving these stale after a removal
-        # meant a payment intent could be created for the pre-removal
-        # (higher) amount even though the displayed float total was
-        # already correct and lower. Found/fixed 2026-08-20.
+        # counterparts and recalculated deliveryCost/deliveryCostPaise.
         updated_order = await db.order.update(
             where={"id": order_id},
             data=typing.cast(typing.Any, {
@@ -1404,6 +1507,8 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
                 "subtotalPaise": to_paise(new_subtotal),
                 "taxAmount": new_tax,
                 "taxAmountPaise": to_paise(new_tax),
+                "deliveryCost": new_delivery_cost,
+                "deliveryCostPaise": to_paise(new_delivery_cost),
                 "totalAmount": new_total,
                 "totalAmountPaise": to_paise(new_total),
             })
@@ -1451,10 +1556,9 @@ async def update_order_item_review(
         order_number = getattr(order, "orderNumber", None) or order_id
         is_paid = order_status in PAID_OR_LOCKED_STATUSES
         if not is_paid:
-            try:
-                is_paid = await has_succeeded_payment(order_id)
-            except Exception:
-                is_paid = False
+            # If the payment lookup fails, stop (the route returns a 500)
+            # rather than treating the order as unpaid.
+            is_paid = await has_succeeded_payment(order_id)
 
         if is_paid:
             raise HTTPException(
@@ -1507,10 +1611,13 @@ async def update_order_item_review(
 
         # Recalculate order bill whenever an item price changes or is zeroed out by cannotPrint
         if "unitPrice" in item_update:
-            all_items = await db.orderitem.find_many(where={"orderId": order_id})
-            new_subtotal = round(sum(item.totalPrice for item in all_items), 2)
+            all_items = await db.orderitem.find_many(where={"orderId": order_id}, include={"quoteLine": True})
+            # A Cannot Print part costs nothing and ships nothing: delivery
+            # follows the printable parts' weight, like checkout (#480).
+            printable = [it for it in all_items if not is_unprintable(it)]
+            new_subtotal = round(sum((it.totalPrice or 0.0) for it in printable), 2)
             new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
-            delivery_cost = (order.deliveryCost or 0.0) if new_subtotal > 0 else 0.0
+            delivery_cost = calculate_order_delivery_cost(order, printable)
             new_total = round(new_subtotal + delivery_cost + new_tax, 2)
 
             await db.order.update(
@@ -1520,6 +1627,8 @@ async def update_order_item_review(
                     "subtotalPaise": to_paise(new_subtotal),
                     "taxAmount": new_tax,
                     "taxAmountPaise": to_paise(new_tax),
+                    "deliveryCost": delivery_cost,
+                    "deliveryCostPaise": to_paise(delivery_cost),
                     "totalAmount": new_total,
                     "totalAmountPaise": to_paise(new_total),
                 })
@@ -1555,9 +1664,18 @@ async def update_order_item_review(
 
         updated_item = await db.orderitem.find_unique(where={"id": item_id})
         updated_order = await db.order.find_unique(where={"id": order_id})
+        item_dict = (
+            updated_item.model_dump()
+            if hasattr(updated_item, "model_dump")
+            else updated_item.dict()
+            if updated_item
+            else None
+        )
+        if item_dict is not None:
+            item_dict["cannotPrint"] = is_unprintable(item_dict)
         return {
             "success": True,
-            "item": updated_item.model_dump() if hasattr(updated_item, "model_dump") else updated_item.dict() if updated_item else None,
+            "item": item_dict,
             "order": {
                 "id": updated_order.id,
                 "subtotal": updated_order.subtotal,
@@ -1570,27 +1688,6 @@ async def update_order_item_review(
     except Exception as e:
         logger.error(f"Failed to update order item {item_id}: {e}")
         raise server_error(500, "Failed to update order item")
-
-
-def is_unprintable(item: typing.Any) -> bool:
-    """Canonical check for whether an OrderItem or quote item is unprintable.
-    Returns True only when the item is explicitly marked as cannot print
-    via a structured flag (cannotPrint=True) or structured reason code ('cannot_print' / 'unprintable').
-    Never matches on arbitrary free-text notes or human-readable comments.
-    """
-    if not item:
-        return False
-    if getattr(item, "cannotPrint", False) is True:
-        return True
-    reason_code = getattr(item, "reasonCode", None) or getattr(item, "reviewCode", None) or getattr(item, "reviewReason", None)
-    if reason_code in ("cannot_print", "unprintable"):
-        return True
-    if isinstance(item, dict):
-        if item.get("cannotPrint") is True:
-            return True
-        if item.get("reasonCode") in ("cannot_print", "unprintable") or item.get("reviewReason") in ("cannot_print", "unprintable"):
-            return True
-    return False
 
 
 def unprintable_note(item: typing.Any) -> str:
@@ -1643,10 +1740,9 @@ async def send_order_quote(
         order_number = getattr(order, "orderNumber", None) or order_id
         is_paid = order_status in PAID_OR_TERMINAL_STATUSES
         if not is_paid:
-            try:
-                is_paid = await has_succeeded_payment(order_id)
-            except Exception:
-                is_paid = False
+            # If the payment lookup fails, stop (the route returns a 500)
+            # rather than treating the order as unpaid.
+            is_paid = await has_succeeded_payment(order_id)
 
         if order_status != "placed" or is_paid:
             raise HTTPException(
@@ -2084,10 +2180,9 @@ async def reject_order_quote(
         order_number = getattr(order, "orderNumber", None) or order_id
         is_paid = order_status in PAID_OR_LOCKED_STATUSES
         if not is_paid:
-            try:
-                is_paid = await has_succeeded_payment(order_id)
-            except Exception:
-                is_paid = False
+            # If the payment lookup fails, stop (the route returns a 500)
+            # rather than treating the order as unpaid.
+            is_paid = await has_succeeded_payment(order_id)
 
         if is_paid:
             raise HTTPException(
@@ -2180,10 +2275,7 @@ async def recall_order_quote(
         order_number = getattr(order, "orderNumber", None) or order_id
         is_paid = order_status in PAID_OR_LOCKED_STATUSES
         if not is_paid:
-            try:
-                is_paid = await has_succeeded_payment(order_id)
-            except Exception:
-                is_paid = False
+            is_paid = await has_succeeded_payment(order_id)
 
         if is_paid:
             raise HTTPException(
@@ -2191,14 +2283,7 @@ async def recall_order_quote(
                 detail=f"Cannot recall quote for order {order_number}: order is already {order_status}."
             )
 
-        has_pending = False
-        if order_status == "pending_payment":
-            has_pending = True
-        else:
-            try:
-                has_pending = await has_pending_payment(order_id)
-            except Exception:
-                has_pending = False
+        has_pending = order_status == "pending_payment" or await has_pending_payment(order_id)
 
         if has_pending:
             raise HTTPException(
@@ -2210,18 +2295,40 @@ async def recall_order_quote(
         actor_id = current_user.get("id") if current_user else None
 
         async with db.tx() as tx:
+            tx_order = await tx.order.find_unique(where={"id": order_id})
+            if not tx_order:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
+            tx_status = str(getattr(tx_order, "status", "") or "placed")
+            if tx_status in PAID_OR_LOCKED_STATUSES or await has_succeeded_payment(order_id, client=tx):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot recall quote for order {order_number}: order is already {tx_status}."
+                )
+            if tx_status == "pending_payment" or await has_pending_payment(order_id, client=tx):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot recall quote for order {order_number}: a payment is currently pending or checkout is in flight."
+                )
+
             # Cancel active sent or viewed quote lines
             await tx.quotelineitem.update_many(
                 where={"orderId": order_id, "status": {"in": [QuoteStatus.sent, QuoteStatus.viewed]}},
                 data=typing.cast(typing.Any, {"status": QuoteStatus.cancelled, "statusUpdatedAt": now}),
             )
 
-            # If order was quote_approved, return it to placed
-            if order.status == "quote_approved":
-                await tx.order.update(
-                    where={"id": order_id},
+            # Atomically return quote_approved -> placed; if a concurrent checkout
+            # claimed quote_approved -> pending_payment, update_many matches 0 rows
+            # and rolls back this transaction with HTTP 409.
+            if tx_status == "quote_approved":
+                moved = await tx.order.update_many(
+                    where={"id": order_id, "status": "quote_approved"},
                     data=typing.cast(typing.Any, {"status": OrderStatus.placed}),
                 )
+                if not moved:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Cannot recall quote for order {order_number}: a payment is currently pending or checkout is in flight."
+                    )
 
             await tx.activitylog.create(
                 data=typing.cast(typing.Any, {
@@ -2230,7 +2337,7 @@ async def recall_order_quote(
                     "userId": actor_id,
                     "details": Json({
                         "recalledBy": current_user.get("email") if current_user else None,
-                        "previousStatus": str(order.status),
+                        "previousStatus": tx_status,
                     })
                 })
             )
@@ -2387,18 +2494,21 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
                         try:
                             is_paid = await has_succeeded_payment(order_id)
                         except Exception:
-                            is_paid = False
+                            # Unknown: don't tell a customer who paid that
+                            # they won't be charged.
+                            is_paid = None
 
                     if unprintable_items:
                         notes_formatted = "\n\n".join(
                             f"• {getattr(it, 'fileName', None) or 'Part'}:\n  Engineer Feedback: {unprintable_note(it)}"
                             for it in unprintable_items
                         )
-                        payment_clause = (
-                            "your order has been cancelled and a full refund will be processed to your original payment method."
-                            if is_paid else
-                            "your order has been cancelled and you will not be charged."
-                        )
+                        if is_paid is None:
+                            payment_clause = "your order has been cancelled. Our team will contact you about any payment you made."
+                        elif is_paid:
+                            payment_clause = "your order has been cancelled and a full refund will be processed to your original payment method."
+                        else:
+                            payment_clause = "your order has been cancelled and you will not be charged."
                         email_subject = f"Order Cancelled — {order.orderNumber} (Manufacturing Feasibility Review)"
                         email_body = (
                             f"Hi {identity['name'] or 'there'},\n\n"
@@ -2661,10 +2771,10 @@ async def _email_production_handoff(order: typing.Any, current_user: dict) -> bo
 
     invoice_attachment = None
     try:
-        from app.services.invoice import generate_invoice_pdf
+        from app.services.invoice import generate_invoice_pdf, order_summary_filename
 
         invoice_pdf_bytes = generate_invoice_pdf(order)
-        invoice_attachment = [(f"invoice-{order.orderNumber}.pdf", invoice_pdf_bytes, "pdf")]
+        invoice_attachment = [(order_summary_filename(order), invoice_pdf_bytes, "pdf")]
     except Exception as invoice_err:
         # Best-effort, same spirit as the order-confirmation email's own
         # invoice generation -- a PDF failure must never block the actual

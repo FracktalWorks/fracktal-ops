@@ -76,18 +76,18 @@ The **FC-2 Pre-Gate** evaluates geometric signals **immediately after file uploa
 
 All thresholds are configurable via typed `MeshGateConfig` and environment variables.
 
-| Environment Variable | Fallback Keys | Default | Unit | Production Rationale & Evidence |
-|---|---|---|---|---|
-| `SLICER_MAX_TRIANGLES` | `MAX_TRIANGLES` | `3000000` | count | Bounds parent process RAM during `trimesh.load` and child memory. Legitimate sub-50MB STLs rarely exceed 1,000,000 faces. |
-| `SLICER_MAX_FILE_SIZE_BYTES` | `MAX_FILE_SIZE_BYTES`, `MAX_UPLOAD_BYTES` | `50000000` | bytes (50MB) | Matches Supabase upload bucket limit and backend product upload cap. |
-| `SLICER_MAX_VERTICES` | `MAX_VERTICES` | `1500000` | count | For closed 2-manifold triangular meshes, Euler characteristic yields $F \approx 2V$. 3M faces corresponds to ~1.5M vertices. Prevents abnormal vertex allocations. |
-| `SLICER_NON_WATERTIGHT_TRIANGLES` | `NON_WATERTIGHT_TRIANGLE_LIMIT` | `20000` | count | CuraEngine `stitch()` scales $O(n^3)$ on leaky meshes. Dirty 43k-triangle meshes take 50–83s in research corpus. |
-| `SLICE_TIMEOUT_S` | `SLICER_TIMEOUT_S` | `60` | seconds | Median legitimate slice takes 1.5s; 99th percentile without supports takes <12s. 60s protects against hangs. |
-| `SLICE_TIMEOUT_SUPPORT_S` | - | `180` | seconds | Tree supports increase slicing duration by ~3x. 180s allows legitimate support-heavy parts while staying below backend 300s timeout. |
-| `REQUEST_DEADLINE_S` | - | `240` | seconds | Cloud Run deploy timeout (`--timeout=240s`). Leaves headroom above slicer timeout. |
-| `SUPPORT_COMPLEXITY_MODE` | - | `shadow` | enum | Rollout mode: `shadow` (log only), `provisional` (route to manual review via HTTP 422), or `enforce` (hard gate). |
-| `SUPPORT_COMPLEXITY_SCORE_THRESHOLD` | - | `5000.0` | float | Composite score $(B \times F_{ov}) / 100,000$. Incident #232 measured ~8,300+ score. |
-| `SUPPORT_COMPLEXITY_MIN_TRIANGLES` | - | `40000` | count | Minimum triangle count before overhang risk evaluation triggers. |
+| Environment Variable | Default | Unit | Production Rationale & Evidence |
+|---|---|---|---|
+| `SLICER_MAX_TRIANGLES` | `3000000` | count | Bounds parent process RAM during `trimesh.load` and child memory (used across pre-load, post-load, feasibility, and bounded repair). Legitimate sub-50MB STLs rarely exceed 1,000,000 faces. |
+| `SLICER_MAX_FILE_SIZE_BYTES` | `50000000` | bytes (50MB) | Matches Supabase upload bucket limit and backend product upload cap. |
+| `SLICER_MAX_VERTICES` | `1500000` | count | For closed 2-manifold triangular meshes, Euler characteristic yields $F \approx 2V$. 3M faces corresponds to ~1.5M vertices. Prevents abnormal vertex allocations. |
+| `SLICER_NON_WATERTIGHT_TRIANGLES` | `20000` | count | CuraEngine `stitch()` scales $O(n^3)$ on leaky meshes. Dirty 43k-triangle meshes take 50–83s in research corpus. |
+| `SLICER_TIMEOUT_S` | `60` | seconds | Median legitimate slice takes 1.5s; 99th percentile without supports takes <12s. 60s protects against hangs. |
+| `SLICER_TIMEOUT_SUPPORT_S` | `180` | seconds | Tree supports increase slicing duration by ~3x. 180s allows legitimate support-heavy parts while staying below backend 300s timeout. |
+| `REQUEST_DEADLINE_S` | `240` | seconds | Cloud Run deploy timeout (`--timeout=240s`). Leaves headroom above slicer timeout. |
+| `SUPPORT_COMPLEXITY_MODE` | `shadow` | enum | Rollout mode: `shadow` (log only), `provisional` (route to manual review via HTTP 422), or `enforce` (hard gate). |
+| `SUPPORT_COMPLEXITY_SCORE_THRESHOLD` | `5000.0` | float | Composite score $(B \times F_{ov}) / 100,000$. Incident #232 measured ~8,300+ score. |
+| `SUPPORT_COMPLEXITY_MIN_TRIANGLES` | `40000` | count | Minimum triangle count before overhang risk evaluation triggers. |
 | `SUPPORT_COMPLEXITY_MIN_OVERHANG_FACES` | - | `10000` | count | Minimum downward-facing triangles ($Z < -0.5$) to evaluate. |
 | `SUPPORT_COMPLEXITY_MIN_BOUNDARY_EDGES` | - | `15000` | count | Minimum overhang boundary edges indicating fragmented support islands. |
 | `SUPPORT_COMPLEXITY_MIN_ROUGHNESS` | - | `0.8` | ratio | Boundary edges per overhang face ($B / F_{ov}$). Smooth spheres measure $<0.05$; incident #232 measured $>1.5$. |
@@ -163,7 +163,7 @@ Headers: `X-Slicer-Decision: provisional`, `X-Slicer-Reason: support_complexity`
 {
   "error_code": "SLICER_TIMEOUT",
   "message": "CuraEngine did not finish within 180s -- the model is likely too complex or the geometry has a problem.",
-  "detail": "CuraEngine did not finish within 180s -- the model is likely too complex or the geometry has a problem (e.g. degenerate faces from format conversion). Command: /app/bin/CuraEngine slice ...",
+  "detail": "CuraEngine did not finish within 180s -- the model is likely too complex or the geometry has a problem (e.g. degenerate faces from format conversion).",
   "measured_values": {
     "slice_timeout_seconds": 180
   },
