@@ -104,6 +104,9 @@ def allowed_next_order_statuses(current, review_before_payment: bool = False) ->
     # (POST .../payments/manual: amount, reference, who), never from the
     # status menu, which marked orders paid with no record (2026-10-23).
     allowed.discard(OrderStatus.paid)
+    # "Quote Approved" comes from customer quote acceptance, never from
+    # the staff status dropdown menu.
+    allowed.discard(OrderStatus.quote_approved)
     return [s.value for s in OrderStatus if s in allowed]
 
 
