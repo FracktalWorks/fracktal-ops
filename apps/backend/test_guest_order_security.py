@@ -72,9 +72,15 @@ class TestPiiMaskingHelpers(unittest.TestCase):
             "taxAmount": 360.0,
             "totalAmount": 2560.0,
             "reviewStage": "needs_quote",
-            "reviewedByStaff": False,
-            "productionBlockedReason": None,
-            "paymentRecord": None,
+            "reviewedByStaff": True,
+            "productionBlockedReason": "Payment not recorded yet",
+            "paymentRecord": {
+                "method": "bank_transfer",
+                "reference": "UTR-HDFC-445566",
+                "amount": 2560.0,
+                "by": "Staff Member",
+                "at": "2026-11-01T11:00:00Z",
+            },
             "userId": None,
             "billingName": "Alice Walker",
             "billingCompany": "Custom Hardware Ltd",
@@ -173,6 +179,9 @@ class TestPiiMaskingHelpers(unittest.TestCase):
             "quoteRejection",
             "futureStaffInternalField",
             "paymentSecretMetadata",
+            "paymentRecord",
+            "reviewedByStaff",
+            "productionBlockedReason",
         ):
             self.assertNotIn(forbidden_key, masked)
 

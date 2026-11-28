@@ -73,9 +73,10 @@ _SAFE_ORDER_FIELDS = (
     "taxAmount",
     "totalAmount",
     "reviewStage",
-    "reviewedByStaff",
-    "productionBlockedReason",
-    "paymentRecord",
+    # Not here on purpose: paymentRecord (bank/UPI reference and the name of
+    # the staff member who recorded it), reviewedByStaff and
+    # productionBlockedReason. Only the staff order page reads them, and
+    # staff never get a masked response.
 )
 
 
