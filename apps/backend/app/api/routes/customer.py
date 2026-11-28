@@ -736,13 +736,13 @@ async def place_order(
                     )
                 else:
                     try:
-                        from app.services.invoice import generate_invoice_pdf
+                        from app.services.invoice import generate_invoice_pdf, order_summary_filename
 
                         order_for_invoice = order if getattr(order, "items", None) is not None else (
                             await db.order.find_unique(where={"id": order.id}, include={"items": True})
                         )
                         invoice_pdf_bytes = generate_invoice_pdf(order_for_invoice)
-                        invoice_attachment = [(f"invoice-{order.orderNumber}.pdf", invoice_pdf_bytes, "pdf")]
+                        invoice_attachment = [(order_summary_filename(order), invoice_pdf_bytes, "pdf")]
                     except Exception as invoice_err:
                         logger.error(
                             f"Order {order.orderNumber} placed, but invoice PDF generation failed: {invoice_err}"
@@ -1391,7 +1391,7 @@ async def get_order_invoice(
                 detail=f"Order summary is not available for orders in '{order_status}' status.",
             )
 
-        from app.services.invoice import generate_invoice_pdf
+        from app.services.invoice import generate_invoice_pdf, order_summary_filename
 
         try:
             pdf_bytes = generate_invoice_pdf(order)
@@ -1403,9 +1403,7 @@ async def get_order_invoice(
             logger.error(f"Order summary generator returned invalid payload for order {order_id}")
             raise server_error(500, "Failed to generate order summary PDF")
 
-        order_num = getattr(order, "orderNumber", None) or order.id
-        safe_order_num = re.sub(r'[^a-zA-Z0-9_\-\.]', '_', str(order_num)).strip("._-") or "order"
-        filename = f"order-summary-{safe_order_num}.pdf"
+        filename = order_summary_filename(order)
 
         return Response(
             content=pdf_bytes,
@@ -1853,10 +1851,10 @@ async def _email_production_handoff(order: typing.Any, current_user: dict) -> bo
 
     invoice_attachment = None
     try:
-        from app.services.invoice import generate_invoice_pdf
+        from app.services.invoice import generate_invoice_pdf, order_summary_filename
 
         invoice_pdf_bytes = generate_invoice_pdf(order)
-        invoice_attachment = [(f"invoice-{order.orderNumber}.pdf", invoice_pdf_bytes, "pdf")]
+        invoice_attachment = [(order_summary_filename(order), invoice_pdf_bytes, "pdf")]
     except Exception as invoice_err:
         # Best-effort, same spirit as the order-confirmation email's own
         # invoice generation -- a PDF failure must never block the actual
