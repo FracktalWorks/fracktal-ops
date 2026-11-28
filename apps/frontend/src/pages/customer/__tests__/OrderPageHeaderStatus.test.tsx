@@ -71,7 +71,7 @@ describe('OrderPage — Dynamic Header Status', () => {
     vi.mocked(axios.get).mockResolvedValueOnce({
       data: mockOrderData({
         status: 'cancelled',
-        notes: 'CAD model has 0.3mm walls below 0.8mm minimum tolerance',
+        notes: '3D model has 0.3mm walls below 0.8mm minimum tolerance',
       }),
     });
 
@@ -80,7 +80,7 @@ describe('OrderPage — Dynamic Header Status', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Order Cancelled' })).toBeInTheDocument();
     expect(screen.getByText(getOrderStatusCopy({ status: 'cancelled' }).subtitle)).toBeInTheDocument();
     expect(screen.queryByText('Order Placed Successfully!')).not.toBeInTheDocument();
-    expect(screen.getByText(/CAD model has 0.3mm walls/)).toBeInTheDocument();
+    expect(screen.getByText(/3D model has 0.3mm walls/)).toBeInTheDocument();
   });
 
   it('renders "Order Refunded" header on refunded order', async () => {
