@@ -16,7 +16,7 @@ from app.services.customer_snapshot import resolve_order_customer_identity
 from app.services.file_links import StoredFileUrl, canonical_file_url
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
-from app.services.money import to_paise, DEFAULT_GST_RATE
+from app.services.money import to_paise, DEFAULT_GST_RATE, calculate_order_delivery_cost
 from starlette.concurrency import run_in_threadpool
 from app.services.storage_service import key_from_file_url, storage_service
 from app.services.file_names import resolve_file_names, snapshot_file_name
@@ -197,7 +197,8 @@ async def _sync_order_pricing_from_quotes(
         subtotal += (ql.calculatedPrice or 0.0) * (ql.quantity or 1)
 
     tax = round(subtotal * DEFAULT_GST_RATE, 2)
-    delivery_cost = order.deliveryCost or 0.0
+    # Shipping follows the accepted parts' weight, like checkout (#480).
+    delivery_cost = calculate_order_delivery_cost(order, active_quote_lines)
     total = round(subtotal + tax + delivery_cost, 2)
 
     order_update_data: typing.Dict[str, typing.Any] = {
@@ -205,6 +206,8 @@ async def _sync_order_pricing_from_quotes(
         "subtotalPaise": to_paise(subtotal),
         "taxAmount": tax,
         "taxAmountPaise": to_paise(tax),
+        "deliveryCost": delivery_cost,
+        "deliveryCostPaise": to_paise(delivery_cost),
         "totalAmount": total,
         "totalAmountPaise": to_paise(total),
     }

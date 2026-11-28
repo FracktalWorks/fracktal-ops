@@ -372,16 +372,40 @@ def slice_object(stl_path: str, config: dict[str, Any], mesh: Optional[Any] = No
             )
         except subprocess.TimeoutExpired:
             if os.path.exists(gcode_path):
-                os.remove(gcode_path)
+                try:
+                    os.remove(gcode_path)
+                except OSError:
+                    pass
+            detail_payload = {
+                "error_code": "SLICER_TIMEOUT",
+                "message": f"CuraEngine did not finish within {timeout_s}s -- the model is likely too complex or the geometry has a problem.",
+                "detail": f"CuraEngine did not finish within {timeout_s}s -- the model is likely too complex or the geometry has a "
+                       "problem (e.g. degenerate faces from format conversion).",
+                "measured_values": {
+                    "slice_timeout_seconds": timeout_s,
+                },
+                "configured_limits": {
+                    "slice_timeout_seconds": timeout_s,
+                },
+                "complexity_classification": "high",
+                "remediation": "Try disabling supports or simplifying intricate features that may cause the slicer to stall.",
+            }
+            logger.error(
+                "CuraEngine timed out after %ds for command: %s",
+                timeout_s,
+                generated.command_line,
+            )
             raise HTTPException(
                 status_code=504,
-                detail=f"CuraEngine did not finish within {timeout_s}s -- the model is likely too complex or the geometry has a "
-                       f"problem (e.g. degenerate faces from format conversion). Command: {generated.command_line}"
+                detail=detail_payload,
             )
 
         if result.returncode != 0:
             if os.path.exists(gcode_path):
-                os.remove(gcode_path)
+                try:
+                    os.remove(gcode_path)
+                except OSError:
+                    pass
             error_details = (result.stderr or result.stdout or f"Process exited with code {result.returncode}").strip()
             # Previously never logged server-side -- the only trace of a
             # real failure was uvicorn's bare "500 Internal Server Error"
@@ -403,7 +427,7 @@ def slice_object(stl_path: str, config: dict[str, Any], mesh: Optional[Any] = No
             )
             raise HTTPException(
                 status_code=500,
-                detail=f"CuraEngine error: {error_details}\nCommand: {generated.command_line}"
+                detail=f"CuraEngine failed (exit code {result.returncode}): geometry or slicing settings could not be processed."
             )
 
         return {

@@ -26,20 +26,22 @@ from app.services.checkout_mode import review_before_payment
 from app.services.file_links import StoredFileUrl
 from app.services.project_lifecycle import settle_project_after_order
 from app.services.project_names import project_display_name
+import re
 from typing import List, Optional
 from pydantic import BaseModel, EmailStr, Field
-from fastapi import APIRouter, HTTPException, status, Depends
+from fastapi import APIRouter, HTTPException, status, Depends, Response
 from app.api.core.db import db
 from app.api.routes.auth import get_current_user_optional, require_role, get_current_user
-from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price
+from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price, calculate_order_delivery_cost
 from app.services.workflow_service import allowed_next_order_statuses
 from app.services.production_gate import has_succeeded_payment, production_block_reason
-from app.services.email_claims import email_claim_window
+from app.services.email_claims import email_claim_window, is_guest_order_owner
+from app.services.guest_security import mask_order_response
 from app.services.workflow_service import validate_order_transition
 from prisma import Json
 from prisma.enums import OrderStatus
 from app.services.order_drafts import has_parts, prices_expired_at
-from app.services.review_stage import review_stage
+from app.services.review_stage import review_stage, is_unprintable
 from app.services.dfm_findings import summarize as summarize_dfm
 from app.services.file_names import resolve_file_names
 from app.api.core.errors import server_error
@@ -1181,6 +1183,8 @@ async def list_orders(
             if status_filter == "model_confirmed":
                 expired = prices_expired_at(expiry_by_order.get(o.id, []))
                 o_dict["pricesExpiredAt"] = expired.isoformat() if expired else None
+            if o.userId is None and not is_staff and not is_guest_order_owner(o, current_user):
+                o_dict = mask_order_response(o_dict)
             orders_dicts.append(o_dict)
         return {"orders": orders_dicts, "total": total}
     except Exception as e:
@@ -1220,8 +1224,8 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Order '{order_id}' not found.",
             )
+        is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
         if order.userId:
-            is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
             if not is_staff and (not current_user or current_user.get("id") != order.userId):
                 raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to view this order.")
         o_dict = order.model_dump() if hasattr(order, "model_dump") else order.dict()
@@ -1313,11 +1317,114 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
             order, paid=await has_succeeded_payment(order.id)
         )
         o_dict["paymentRecord"] = await _latest_payment_record(order.id)
+        if order.userId is None and not is_staff and not is_guest_order_owner(order, current_user):
+            return mask_order_response(o_dict)
         return o_dict
     except HTTPException:
         raise
     except Exception:
         raise server_error(500, "Failed to fetch order")
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# GET /api/customers/orders/{order_id}/invoice  — download order invoice PDF
+# ──────────────────────────────────────────────────────────────────────────────
+
+# Statuses eligible for downloading an order summary PDF.
+# Excludes pre-checkout drafts (draft, model_confirmed), pending_payment, cancelled, and refunded.
+# Note: unpaid `placed` (e.g. pay_later / review) and `quote_approved` are currently included
+# pending product confirmation on whether unpaid orders should be downloadable.
+ORDER_SUMMARY_ELIGIBLE_STATUSES = {
+    "placed",
+    "quote_approved",
+    "paid",
+    "confirmed",
+    "in_production",
+    "quality_check",
+    "ready",
+    "shipped",
+    "delivered",
+}
+
+
+@router.get("/orders/{order_id}/invoice")
+async def get_order_invoice(
+    order_id: str,
+    current_user: Optional[dict] = Depends(get_current_user_optional),
+):
+    """Generate and return an order summary PDF for an eligible order.
+
+    Ownership & authorization check:
+    - Requires an authenticated caller (401 Unauthorized otherwise), including for guest orders.
+    - Staff (internal or admin) -> allowed for any eligible order.
+    - Customer -> allowed only when order.userId matches current_user.id (403 Forbidden otherwise,
+      including for unlinked guest orders).
+    - Order status must be in ORDER_SUMMARY_ELIGIBLE_STATUSES (409 Conflict otherwise).
+    """
+    try:
+        if not current_user:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Authentication required to download this order summary.",
+            )
+
+        order = await db.order.find_unique(
+            where={"id": order_id},
+            include={
+                "customer": True,
+                "items": True,
+            },
+        )
+        if not order:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Order '{order_id}' not found.",
+            )
+
+        is_staff = bool(current_user.get("role") in ("admin", "internal"))
+        if not is_staff:
+            if not order.userId or current_user.get("id") != order.userId:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="You do not have permission to download this order summary.",
+                )
+
+        order_status = str(getattr(order, "status", "") or "")
+        if order_status not in ORDER_SUMMARY_ELIGIBLE_STATUSES:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Order summary is not available for orders in '{order_status}' status.",
+            )
+
+        from app.services.invoice import generate_invoice_pdf
+
+        try:
+            pdf_bytes = generate_invoice_pdf(order)
+        except Exception as invoice_err:
+            logger.error(f"Failed to generate order summary PDF for order {order_id}: {invoice_err}")
+            raise server_error(500, "Failed to generate order summary PDF")
+
+        if not pdf_bytes or not isinstance(pdf_bytes, bytes):
+            logger.error(f"Order summary generator returned invalid payload for order {order_id}")
+            raise server_error(500, "Failed to generate order summary PDF")
+
+        order_num = getattr(order, "orderNumber", None) or order.id
+        safe_order_num = re.sub(r'[^a-zA-Z0-9_\-\.]', '_', str(order_num)).strip("._-") or "order"
+        filename = f"order-summary-{safe_order_num}.pdf"
+
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Content-Type": "application/pdf",
+            },
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to fetch order summary {order_id}: {e}")
+        raise server_error(500, "Failed to download order summary")
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1380,22 +1487,17 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
         
         # Recalculate totals
         remaining_items = await db.orderitem.find_many(
-            where={"orderId": order_id}
+            where={"orderId": order_id},
+            include={"quoteLine": True},
         )
-        
-        new_subtotal = round(sum(item.totalPrice for item in remaining_items), 2)
+        printable_items = [it for it in remaining_items if not is_unprintable(it)]
+        new_subtotal = round(sum((item.totalPrice or 0.0) for item in printable_items), 2)
+        new_delivery_cost = calculate_order_delivery_cost(order, printable_items)
         new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
-        new_total = round(new_subtotal + order.deliveryCost + new_tax, 2)
+        new_total = round(new_subtotal + new_delivery_cost + new_tax, 2)
 
         # Update order with new totals — including the integer-paise
-        # counterparts, same formula create_order_from_quote_lines/
-        # place_order use at order-creation time. payments.py's
-        # create_payment_intent reads totalAmountPaise FIRST (falling back
-        # to to_paise(totalAmount) only if it's unset) for the actual
-        # Razorpay charge amount -- leaving these stale after a removal
-        # meant a payment intent could be created for the pre-removal
-        # (higher) amount even though the displayed float total was
-        # already correct and lower. Found/fixed 2026-08-20.
+        # counterparts and recalculated deliveryCost/deliveryCostPaise.
         updated_order = await db.order.update(
             where={"id": order_id},
             data=typing.cast(typing.Any, {
@@ -1403,6 +1505,8 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
                 "subtotalPaise": to_paise(new_subtotal),
                 "taxAmount": new_tax,
                 "taxAmountPaise": to_paise(new_tax),
+                "deliveryCost": new_delivery_cost,
+                "deliveryCostPaise": to_paise(new_delivery_cost),
                 "totalAmount": new_total,
                 "totalAmountPaise": to_paise(new_total),
             })
