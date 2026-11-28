@@ -1,3 +1,4 @@
+from typing import Optional, List, Dict, Any
 from pydantic import BaseModel
 
 class SlicerOutput(BaseModel):
@@ -27,8 +28,19 @@ class GeometryOutput(BaseModel):
     boundingBox: list[float]
     triangleCount: int
     isManifold: bool
+    vertexCount: Optional[int] = None
+    fileSizeBytes: Optional[int] = None
 
 class AnalyzeResponse(BaseModel):
     geometry: GeometryOutput
     slicer: SlicerOutput
+
+class MeshComplexityErrorPayload(BaseModel):
+    error_code: str
+    message: str
+    detail: Optional[str] = None
+    measured_values: Dict[str, Any]
+    configured_limits: Dict[str, Any]
+    complexity_classification: str
+    remediation: str
 

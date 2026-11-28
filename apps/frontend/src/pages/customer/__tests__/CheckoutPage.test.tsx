@@ -163,4 +163,84 @@ describe('CheckoutPage — field-level validation errors & disabled submit gate'
 
     expect(placeOrderBtn).toBeDisabled();
   });
+
+  it('does not prefill customer or delivery fields when fetched order is masked', async () => {
+    mockGet.mockResolvedValueOnce({
+      data: {
+        id: 'guest-ord-1',
+        orderNumber: 'FW-GUEST-1',
+        status: 'model_confirmed',
+        subtotal: 500,
+        deliveryCost: 0,
+        taxAmount: 90,
+        totalAmount: 590,
+        masked: true,
+        customer: {
+          name: 'A*** W***',
+          company: 'C***',
+          email: 'a***@e***.com',
+          phone: '******3210',
+          address: 'Hidden: log in to see',
+          city: 'Hidden',
+          state: 'Hidden',
+          pincode: '000000',
+        },
+        items: [
+          { id: 'item-1', quantity: 1, material: 'PLA', unitPrice: 500, totalPrice: 500 },
+        ],
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/checkout?orderId=guest-ord-1']}>
+        <CheckoutPage />
+      </MemoryRouter>
+    );
+
+    await screen.findByText('3D model file');
+    expect((screen.getByPlaceholderText('Enter full name') as HTMLInputElement).value).toBe('');
+    expect((screen.getByPlaceholderText('name@company.com') as HTMLInputElement).value).toBe('');
+    expect((screen.getByPlaceholderText('Phone number') as HTMLInputElement).value).toBe('');
+    expect(useCheckoutFormStore.getState().customer.fullName).toBe('');
+    expect(useCheckoutFormStore.getState().delivery.address.line1).toBe('');
+  });
+
+  it('prefills customer and delivery fields normally when fetched order is unmasked', async () => {
+    mockGet.mockResolvedValueOnce({
+      data: {
+        id: 'owner-ord-1',
+        orderNumber: 'FW-OWNER-1',
+        status: 'model_confirmed',
+        subtotal: 500,
+        deliveryCost: 0,
+        taxAmount: 90,
+        totalAmount: 590,
+        customer: {
+          name: 'Alice Walker',
+          company: 'Walker Labs',
+          email: 'alice@example.com',
+          phone: '9876543210',
+          address: '42 Tech Park',
+          city: 'Bengaluru',
+          state: 'Karnataka',
+          pincode: '560001',
+        },
+        items: [
+          { id: 'item-1', fileName: 'bracket.stl', quantity: 1, materialName: 'PLA', unitPrice: 500, totalPrice: 500 },
+        ],
+      },
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/checkout?orderId=owner-ord-1']}>
+        <CheckoutPage />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByDisplayValue('Alice Walker')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('alice@example.com')).toBeInTheDocument();
+    expect(screen.getByDisplayValue('9876543210')).toBeInTheDocument();
+    expect(useCheckoutFormStore.getState().delivery.address.line1).toBe('42 Tech Park');
+    expect(useCheckoutFormStore.getState().delivery.address.postalCode).toBe('560001');
+  });
 });
