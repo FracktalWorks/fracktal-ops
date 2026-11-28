@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { useInternalQuoteStore, pricingConfigKey, rotationOf } from '@/store/internalQuoteStore';
+import { useInternalQuoteStore, pricingConfigKey, rotationOf, isPriceStale } from '@/store/internalQuoteStore';
 import { useStaffAuthStore } from '@/store/authStore';
 import { InternalJobCard } from '@/components/internal/InternalJobCard';
 import { LeaveOutPartDialog, type ExcludedPart } from '@/components/internal/LeaveOutPartDialog';
@@ -744,11 +744,7 @@ export default function InternalQuoteBuilder() {
     && printableQuoteItems.every((i) => (i.pricing.calculatedPrice || 0) > 0);
   // Parts whose settings changed since their price was made: their price is
   // out of date until Calculate, and a quote never goes out with one.
-  const stalePriceParts = (currentInternalQuote?.items ?? []).filter((item) =>
-    !item.cannotPrint
-    && item.slicerOutput && !item.slicerOutput.estimate
-    && item.pricing.overridePrice == null
-    && item.pricedConfigKey !== pricingConfigKey(item.config));
+  const stalePriceParts = (currentInternalQuote?.items ?? []).filter(isPriceStale);
 
   const handleCalculate = async () => {
     if (!currentInternalQuote) return;
