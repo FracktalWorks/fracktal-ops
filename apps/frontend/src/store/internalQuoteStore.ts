@@ -124,6 +124,27 @@ export const pricingConfigKey = (config: InternalJobItemConfig): string => JSON.
   config.rotationXDeg ?? 0, config.rotationYDeg ?? 0, config.rotationZDeg ?? 0,
 ]);
 
+// A part's price is out of date when its settings changed after the price
+// was made from a real slice. Cannot Print parts and hand-set prices are
+// never stale. The builder blocks Send while any part is stale.
+export const isPriceStale = (item: InternalQuoteItem): boolean =>
+  !item.cannotPrint
+  && !!item.slicerOutput && !item.slicerOutput.estimate
+  && item.pricing.overridePrice == null
+  && item.pricedConfigKey !== pricingConfigKey(item.config);
+
+// A slice result can come back after staff marked the part Cannot Print.
+// Keep the part at ₹0 then, and keep the new price as the one Cannot Print
+// restores when it is switched off (#486).
+const withSlicedPrice = (
+  item: InternalQuoteItem,
+  slicerOutput: SlicerOutput,
+  pricing: InternalPricing,
+  pricedConfigKey: string | undefined,
+): InternalQuoteItem => (item.cannotPrint
+  ? { ...item, slicerOutput, previousPricing: pricing, previousPricingError: undefined, pricedConfigKey }
+  : { ...item, slicerOutput, pricing, pricingError: undefined, pricedConfigKey });
+
 // The part's orientation, as the customer priced it: re-pricing without it
 // sliced the part as uploaded, a different price (and never a cached slice).
 export const rotationOf = (config: InternalJobItemConfig) => ({
@@ -342,7 +363,7 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
         ...latest,
         items: latest.items.map((i) =>
           i.id === itemId
-            ? { ...i, slicerOutput, pricing, pricingError: undefined, pricedConfigKey: pricingConfigKey(item.config) }
+            ? withSlicedPrice(i, slicerOutput, pricing, pricingConfigKey(item.config))
             : i
         ),
         updatedAt: new Date(),
@@ -420,7 +441,7 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
         ...latest,
         items: latest.items.map((i) =>
           i.id === itemId
-            ? { ...i, slicerOutput, pricing, pricingError: undefined, pricedConfigKey: pricingConfigKey(item.config) }
+            ? withSlicedPrice(i, slicerOutput, pricing, pricingConfigKey(item.config))
             : i
         ),
         updatedAt: new Date(),
