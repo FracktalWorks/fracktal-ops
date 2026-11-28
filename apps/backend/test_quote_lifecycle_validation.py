@@ -52,6 +52,23 @@ def mock_quote_line(i=1, **kw):
     return SimpleNamespace(**base)
 
 
+def _order(status, **kw):
+    base = dict(id=ORDER_ID, orderNumber="FW-ORD-1", status=status, userId=USER_A["id"], items=[],
+                customer=SimpleNamespace(email=USER_A["email"]))
+    base.update(kw)
+    return SimpleNamespace(**base)
+
+
+def _tx(mock_db, changed=1):
+    """db.tx() as an async context manager whose conditional line updates
+    report `changed` rows; returns the transaction client."""
+    tx = MagicMock()
+    tx.quotelineitem.update_many = AsyncMock(return_value=changed)
+    mock_db.tx.return_value.__aenter__ = AsyncMock(return_value=tx)
+    mock_db.tx.return_value.__aexit__ = AsyncMock(return_value=None)
+    return tx
+
+
 class QuoteLifecycleValidationTests(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         app.dependency_overrides.pop(get_current_user, None)
@@ -85,7 +102,7 @@ class QuoteLifecycleValidationTests(unittest.IsolatedAsyncioTestCase):
 
         res = await self._patch_group_status(GID, "accepted")
         self.assertEqual(res.status_code, 409, res.text)
-        self.assertIn("Cannot approve quote for order 'FW-ORD-1' in 'cancelled' status", res.text)
+        self.assertIn("cancelled", res.text)
 
     @patch("app.api.routes.quotes.db")
     async def test_accept_quote_group_rejects_in_production_order(self, mock_db):
@@ -143,17 +160,18 @@ class QuoteLifecycleValidationTests(unittest.IsolatedAsyncioTestCase):
             customer=SimpleNamespace(email=USER_A["email"]),
         )
         mock_db.order.find_unique = AsyncMock(return_value=mock_order)
-        mock_tx = MagicMock()
-        mock_tx.quotelineitem.update = AsyncMock()
-        mock_db.tx.return_value.__aenter__ = AsyncMock(return_value=mock_tx)
-        mock_db.tx.return_value.__aexit__ = AsyncMock(return_value=None)
+        mock_tx = _tx(mock_db)
         mock_sync.return_value = None
 
         with patch("app.api.routes.quotes._serialize_line_item", return_value={"id": items[0].id, "status": "accepted"}):
             res = await self._patch_group_status(GID, "accepted")
 
         self.assertEqual(res.status_code, 200, res.text)
-        mock_sync.assert_awaited_once_with(ORDER_ID, new_status="quote_approved", accepted_lines=items)
+        # The order is re-priced inside the same transaction as the accept.
+        mock_sync.assert_awaited_once_with(ORDER_ID, new_status="quote_approved", accepted_lines=items, client=mock_tx)
+        # Each line is accepted only if its status is still the one read.
+        mock_tx.quotelineitem.update_many.assert_awaited_once()
+        self.assertEqual(mock_tx.quotelineitem.update_many.await_args.kwargs["where"], {"id": items[0].id, "status": "sent"})
 
     @patch("app.api.routes.quotes.db")
     async def test_accept_single_quote_rejects_cancelled_order(self, mock_db):
@@ -246,14 +264,78 @@ class QuoteLifecycleValidationTests(unittest.IsolatedAsyncioTestCase):
             customer=SimpleNamespace(email=USER_A["email"]),
         )
         mock_db.order.find_unique = AsyncMock(return_value=mock_order)
-        mock_tx = MagicMock()
-        mock_tx.quotelineitem.update = AsyncMock()
-        mock_db.tx.return_value.__aenter__ = AsyncMock(return_value=mock_tx)
-        mock_db.tx.return_value.__aexit__ = AsyncMock(return_value=None)
+        _tx(mock_db)
 
         res = await self._patch_group_status(GID, "accepted")
         self.assertEqual(res.status_code, 500, res.text)
-        self.assertIn("Failed to synchronize order pricing", res.text)
+        # No internal error text reaches the customer (#429).
+        self.assertNotIn("deadlocked", res.text)
+        # The sync ran inside the transaction, so its failure rolls the
+        # accepted lines back: nothing is left half-accepted.
+        exc_type = mock_db.tx.return_value.__aexit__.await_args.args[0]
+        self.assertIs(exc_type, Exception)
+
+    @patch("app.api.routes.quotes._sync_order_pricing_from_quotes")
+    @patch("app.api.routes.quotes.db")
+    async def test_a_line_that_changed_meanwhile_is_not_accepted(self, mock_db, mock_sync):
+        """Two accepts at once, or a staff cancel in between: the conditional
+        update matches nothing, the request is a 409 and the order isn't touched."""
+        self.as_user(USER_A)
+        items = [mock_quote_line(1)]
+        mock_db.quotelineitem.find_many = AsyncMock(return_value=items)
+        mock_db.order.find_unique = AsyncMock(return_value=_order("placed"))
+        _tx(mock_db, changed=0)
+
+        res = await self._patch_group_status(GID, "accepted")
+        self.assertEqual(res.status_code, 409, res.text)
+        mock_sync.assert_not_awaited()
+
+    @patch("app.api.routes.quotes._sync_order_pricing_from_quotes")
+    @patch("app.api.routes.quotes.db")
+    async def test_a_zero_rupee_line_is_accepted_when_the_quote_total_is_positive(self, mock_db, mock_sync):
+        """Rs 0 lines are allowed on purpose (validate_quote_invariants); only an
+        all-zero quote is refused."""
+        self.as_user(USER_A)
+        items = [mock_quote_line(1, calculatedPrice=0.0), mock_quote_line(2, calculatedPrice=400.0)]
+        mock_db.quotelineitem.find_many = AsyncMock(return_value=items)
+        mock_db.order.find_unique = AsyncMock(return_value=_order("placed"))
+        _tx(mock_db)
+
+        with patch("app.api.routes.quotes._serialize_line_item", return_value={"id": "x"}):
+            res = await self._patch_group_status(GID, "accepted")
+        self.assertEqual(res.status_code, 200, res.text)
+        mock_sync.assert_awaited_once()
+
+    @patch("app.api.routes.quotes._sync_order_pricing_from_quotes")
+    @patch("app.api.routes.quotes.db")
+    async def test_guest_order_from_the_callers_own_project_can_be_accepted(self, mock_db, mock_sync):
+        """A guest order (no userId) whose email doesn't match still falls
+        through to the project check, as on main: the caller owns the project."""
+        self.as_user(USER_A)
+        items = [mock_quote_line(1, projectId="proj-1", customerId=None)]
+        mock_db.quotelineitem.find_many = AsyncMock(return_value=items)
+        guest = _order("placed", userId=None, customer=SimpleNamespace(email="someone-else@example.com"))
+        mock_db.order.find_unique = AsyncMock(return_value=guest)
+        mock_db.project.find_unique = AsyncMock(return_value=SimpleNamespace(id="proj-1", userId=USER_A["id"], customerEmail=None))
+        _tx(mock_db)
+
+        with patch("app.api.routes.quotes._serialize_line_item", return_value={"id": "x"}):
+            res = await self._patch_group_status(GID, "accepted")
+        self.assertEqual(res.status_code, 200, res.text)
+
+    @patch("app.api.routes.quotes._sync_order_pricing_from_quotes")
+    @patch("app.api.routes.quotes.db")
+    async def test_guest_order_with_no_matching_owner_is_refused(self, mock_db, mock_sync):
+        self.as_user(USER_A)
+        items = [mock_quote_line(1, customerId=None)]
+        mock_db.quotelineitem.find_many = AsyncMock(return_value=items)
+        guest = _order("placed", userId=None, customer=SimpleNamespace(email="someone-else@example.com"))
+        mock_db.order.find_unique = AsyncMock(return_value=guest)
+        _tx(mock_db)
+
+        res = await self._patch_group_status(GID, "accepted")
+        self.assertEqual(res.status_code, 403, res.text)
+        mock_sync.assert_not_awaited()
 
 
 if __name__ == "__main__":
