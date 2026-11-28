@@ -66,8 +66,9 @@ describe('getOrderStatusCopy (#476, #485)', () => {
     }
   });
 
-  it('a sent quote links to My Quotes, where it can be accepted', () => {
-    expect(getOrderStatusCopy({ status: 'placed', reviewStage: 'quote_sent' }).action).toEqual({ label: 'Review quote', to: '/quotes' });
-    expect(getOrderStatusCopy({ status: 'placed' }).action).toBeUndefined();
+  it('a sent quote is accepted on the order page itself, so no link elsewhere', () => {
+    const copy = getOrderStatusCopy({ status: 'placed', reviewStage: 'quote_sent' });
+    expect(copy.nextStep).toMatch(/Accept Quote & Pay/);
+    expect(copy.action).toBeUndefined();
   });
 });

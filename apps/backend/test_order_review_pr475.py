@@ -339,29 +339,18 @@ class TestPR475OrderReviewFixes(unittest.IsolatedAsyncioTestCase):
     # ──────────────────────────────────────────────────────────────────────────
 
     def test_structured_cannot_print_identification(self):
-        """Pavan C: is_unprintable checks structured fields (cannotPrint=True, reasonCode='cannot_print'),
-        never matching arbitrary free-text comments.
+        """is_unprintable reads the one structured marker an OrderItem has,
+        reviewReason == "cannot_print" (what update_order_item_review writes),
+        on a model or on the dict the API builds from it. Free text never counts.
         """
-        # Structured flag
-        self.assertTrue(is_unprintable(SimpleNamespace(cannotPrint=True)))
-        self.assertTrue(is_unprintable({"cannotPrint": True}))
-
-        # Reason code
-        self.assertTrue(is_unprintable(SimpleNamespace(reasonCode="cannot_print")))
-        self.assertTrue(is_unprintable(SimpleNamespace(reviewCode="cannot_print")))
         self.assertTrue(is_unprintable(SimpleNamespace(reviewReason="cannot_print")))
-        self.assertTrue(is_unprintable({"reasonCode": "cannot_print"}))
         self.assertTrue(is_unprintable({"reviewReason": "cannot_print"}))
 
-        # Explicit unprintable code
-        self.assertTrue(is_unprintable(SimpleNamespace(reasonCode="unprintable")))
-        self.assertTrue(is_unprintable(SimpleNamespace(reviewReason="unprintable")))
-
-        # General review reasons must NOT be detected as unprintable
+        # General review reasons and notes must NOT be detected as unprintable
         self.assertFalse(is_unprintable(SimpleNamespace(reviewReason="Needs a manual review")))
-        self.assertFalse(is_unprintable(SimpleNamespace(reviewReason="Pending engineer assessment")))
+        self.assertFalse(is_unprintable(SimpleNamespace(reviewReason="Cannot be printed: thin walls")))
         self.assertFalse(is_unprintable(SimpleNamespace(operatorNotes="Wall thickness 1.2mm looks ok")))
-        self.assertFalse(is_unprintable(SimpleNamespace(cannotPrint=False, reviewReason="Custom color check")))
+        self.assertFalse(is_unprintable({"reviewReason": "Custom color check"}))
         self.assertFalse(is_unprintable(None))
 
     def test_unprintable_note_preserves_engineer_feedback(self):
@@ -490,8 +479,8 @@ class TestPR475OrderReviewFixes(unittest.IsolatedAsyncioTestCase):
             "order_status": "placed",
             "subtotal": 1000.0,
             "taxAmount": 180.0,
-            "deliveryCost": 100.0,
-            "totalAmount": 1280.0,
+            "deliveryCost": 40.0,
+            "totalAmount": 1220.0,
             "quotes": [],
             "items": [
                 SimpleNamespace(
@@ -513,6 +502,7 @@ class TestPR475OrderReviewFixes(unittest.IsolatedAsyncioTestCase):
                 subtotal=state["subtotal"],
                 taxAmount=state["taxAmount"],
                 deliveryCost=state["deliveryCost"],
+                deliveryMethod="standard",
                 totalAmount=state["totalAmount"],
                 reviewBeforePayment=True,
                 userId="cust-1",
@@ -614,11 +604,12 @@ class TestPR475OrderReviewFixes(unittest.IsolatedAsyncioTestCase):
              patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False)), \
              patch("app.api.routes.customer.has_pending_payment", AsyncMock(return_value=False)), \
              patch("app.services.email.send_email_async", AsyncMock(return_value=True)):
-            # 1. Send initial quote (1000 + 100 + 180 = 1280) & customer approves
+            # 1. Send initial quote & customer approves. The part has no weight,
+            #    so delivery is the Rs 40 minimum (#480): 1000 + 40 + 180 = 1220.
             await send_order_quote("ord-loop", current_user=self.staff_user)
             await approve_order_quote("ord-loop", current_user={"id": "cust-1", "role": "customer"})
             self.assertEqual(state["order_status"], "quote_approved")
-            self.assertAlmostEqual(state["totalAmount"], 1280.0)
+            self.assertAlmostEqual(state["totalAmount"], 1220.0)
 
             # 2. Staff recalls quote -> back to placed, old quote lines cancelled
             await recall_order_quote("ord-loop", current_user=self.staff_user)
@@ -631,10 +622,10 @@ class TestPR475OrderReviewFixes(unittest.IsolatedAsyncioTestCase):
             res = await approve_order_quote("ord-loop", current_user={"id": "cust-1", "role": "customer"})
 
             self.assertEqual(state["order_status"], "quote_approved")
-            # 1500 + 100 delivery + 270 GST (18% of 1500) = 1870.0
+            # 1500 + 40 delivery + 270 GST (18% of 1500) = 1810.0
             self.assertAlmostEqual(state["subtotal"], 1500.0)
             self.assertAlmostEqual(state["taxAmount"], 270.0)
-            self.assertAlmostEqual(state["totalAmount"], 1870.0)
+            self.assertAlmostEqual(state["totalAmount"], 1810.0)
             self.assertTrue(res["success"])
             self.assertEqual(res["status"], "quote_approved")
 
