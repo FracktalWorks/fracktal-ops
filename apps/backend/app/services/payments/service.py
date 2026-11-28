@@ -89,11 +89,18 @@ async def create_payment_intent(order_id: str) -> dict:
     if not amount_paise or amount_paise <= 0:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Order has no valid total to charge.")
 
+    claimed_from_quote_approved = False
     if order.status == "quote_approved":
-        await db.order.update_many(
+        claimed = await db.order.update_many(
             where={"id": order.id, "status": "quote_approved"},
             data={"status": "pending_payment"},
         )
+        if not claimed:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"Order '{order_id}' is no longer eligible for payment (quote may have been recalled).",
+            )
+        claimed_from_quote_approved = True
 
     provider = get_provider()
 
@@ -109,7 +116,15 @@ async def create_payment_intent(order_id: str) -> dict:
         if intent:
             return _intent_response(order, intent)
 
-    intent = await provider.create_intent(order_id=order.id, amount_paise=amount_paise, receipt=order.orderNumber)
+    try:
+        intent = await provider.create_intent(order_id=order.id, amount_paise=amount_paise, receipt=order.orderNumber)
+    except Exception:
+        if claimed_from_quote_approved:
+            await db.order.update_many(
+                where={"id": order.id, "status": "pending_payment"},
+                data={"status": "quote_approved"},
+            )
+        raise
     created = await db.payment.create(
         data=typing.cast(
             typing.Any,

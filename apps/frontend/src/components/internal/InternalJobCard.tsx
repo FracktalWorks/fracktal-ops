@@ -16,6 +16,7 @@ import {
   AlertTriangle,
   Loader2,
   Eye,
+  XCircle,
 } from 'lucide-react';
 import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
 import { ModelViewer } from '@/components/quote/ModelViewer';
@@ -31,6 +32,7 @@ interface InternalJobCardProps {
   onAnalyze?: () => Promise<void>;
   /** Staff set this part's unit price by hand. */
   onOverridePrice?: (unitPrice: number) => void;
+  onToggleCannotPrint?: (cannotPrint: boolean) => void;
   isDuplicate?: boolean;
   duplicateOf?: string;
 }
@@ -43,6 +45,7 @@ export function InternalJobCard({
   onUpdateConfig,
   onAnalyze,
   onOverridePrice,
+  onToggleCannotPrint,
   isDuplicate = false,
   duplicateOf,
 }: InternalJobCardProps) {
@@ -68,10 +71,22 @@ export function InternalJobCard({
   return (
     <div
       className={cn(
-        'card-industrial overflow-hidden',
-        isDuplicate && 'border-amber-500/50'
+        'card-industrial overflow-hidden transition-all',
+        isDuplicate && 'border-amber-500/50',
+        item.cannotPrint && 'opacity-60 bg-muted/20 border-destructive/40 grayscale-[25%]'
       )}
     >
+      {/* Cannot print warning banner */}
+      {item.cannotPrint && (
+        <div className="px-4 py-2 bg-destructive/10 border-b border-destructive/20 flex items-center justify-between text-destructive text-xs" data-testid={`cannot-print-banner-${item.id}`}>
+          <div className="flex items-center gap-1.5 font-medium">
+            <XCircle className="h-3.5 w-3.5 shrink-0" />
+            <span>Cannot be printed: {item.cannotPrintReason || 'Excluded from quote'}</span>
+          </div>
+          <span className="font-mono text-muted-foreground font-semibold shrink-0">₹0.00 (Excluded)</span>
+        </div>
+      )}
+
       {/* Duplicate warning */}
       {isDuplicate && (
         <div className="px-4 py-2 bg-amber-500/10 border-b border-amber-500/20 flex items-center gap-2 text-amber-700 dark:text-amber-400 text-xs">
@@ -168,6 +183,7 @@ export function InternalJobCard({
             {onAnalyze && (
               <button
                 onClick={async () => {
+                  if (item.cannotPrint) return;
                   setIsAnalyzing(true);
                   try {
                     await onAnalyze();
@@ -175,8 +191,12 @@ export function InternalJobCard({
                     setIsAnalyzing(false);
                   }
                 }}
-                disabled={isAnalyzing}
-                className="btn-primary py-1 px-3 text-xs rounded-lg whitespace-nowrap"
+                disabled={isAnalyzing || Boolean(item.cannotPrint)}
+                title={item.cannotPrint ? 'Part cannot be printed' : undefined}
+                className={cn(
+                  "btn-primary py-1 px-3 text-xs rounded-lg whitespace-nowrap",
+                  item.cannotPrint && "opacity-50 cursor-not-allowed"
+                )}
               >
                 {isAnalyzing ? (
                   <span className="flex items-center gap-2">
@@ -213,6 +233,23 @@ export function InternalJobCard({
           </button>
 
           <div className="flex gap-2">
+            {onToggleCannotPrint && (
+              <button
+                type="button"
+                onClick={() => onToggleCannotPrint(!item.cannotPrint)}
+                className={cn(
+                  "btn-secondary text-xs px-2.5 flex items-center gap-1 transition-colors",
+                  item.cannotPrint
+                    ? "bg-destructive/15 text-destructive border-destructive/30 font-semibold hover:bg-destructive/25"
+                    : "hover:text-destructive hover:border-destructive/30"
+                )}
+                title={item.cannotPrint ? "Mark part as printable" : "Mark part as cannot be printed"}
+                data-testid={`cannot-print-toggle-${item.id}`}
+              >
+                <XCircle className="h-3 w-3" />
+                {item.cannotPrint ? "Cannot Print ✓" : "Cannot Print"}
+              </button>
+            )}
             <button
               onClick={() => setShowPricingDebug(!showPricingDebug)}
               className="btn-secondary text-xs px-2"
@@ -229,7 +266,7 @@ export function InternalJobCard({
         {/* Price: automatic, or entered by staff (a part that couldn't be
             priced automatically must get one before the quote is sent). */}
         <div className="mt-3 pt-3 border-t border-border space-y-1.5" data-testid={`part-price-${item.id}`}>
-          {item.pricingError && (
+          {item.pricingError && !item.cannotPrint && (
             <p className="text-xs text-amber-700 dark:text-amber-400">
               Couldn't be priced automatically: {item.pricingError}. Enter a price.
             </p>
@@ -243,19 +280,28 @@ export function InternalJobCard({
                 min="0"
                 step="0.01"
                 inputMode="decimal"
-                value={priceDraft}
+                value={item.cannotPrint ? '0.00' : priceDraft}
                 onChange={(e) => setPriceDraft(e.target.value)}
                 onBlur={commitPrice}
                 onKeyDown={(e) => { if (e.key === 'Enter') commitPrice(); }}
-                disabled={!onOverridePrice}
-                className="input-field w-28 py-1 font-mono text-sm"
+                disabled={!onOverridePrice || Boolean(item.cannotPrint)}
+                className={cn(
+                  "input-field w-28 py-1 font-mono text-sm",
+                  item.cannotPrint && "opacity-50 cursor-not-allowed bg-muted/50"
+                )}
                 aria-label={`Unit price for ${item.file.name}`}
               />
             </label>
             <span className="font-mono font-semibold text-foreground">
-              {unitPrice > 0
-                ? `× ${item.config.quantity || 1} = ₹${(item.pricing.finalPrice || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-                : <span className="text-amber-700 dark:text-amber-400 text-xs font-sans font-medium">Needs a price</span>}
+              {item.cannotPrint ? (
+                <span className="text-destructive font-mono font-semibold text-xs bg-destructive/10 px-2 py-1 rounded border border-destructive/20" data-testid={`cannot-print-price-${item.id}`}>
+                  Cannot Print · ₹0.00 (Excluded)
+                </span>
+              ) : unitPrice > 0 ? (
+                `× ${item.config.quantity || 1} = ₹${(item.pricing.finalPrice || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+              ) : (
+                <span className="text-amber-700 dark:text-amber-400 text-xs font-sans font-medium">Needs a price</span>
+              )}
             </span>
           </div>
         </div>

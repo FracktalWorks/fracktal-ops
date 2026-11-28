@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { apiClient, DEFAULT_API_TIMEOUT_MS, getAuthHeaders } from '../api';
+import { apiClient, DEFAULT_API_TIMEOUT_MS, getAuthHeaders, extractErrorMessage } from '../api';
 import { useCustomerAuthStore, useStaffAuthStore } from '@/store/authStore';
 
 describe('API Client Configuration (#195)', () => {
@@ -52,5 +52,27 @@ describe('which session a request carries', () => {
       window.history.pushState({}, '', path);
       expect(getAuthHeaders().Authorization).toBeUndefined();
     }
+  });
+});
+
+describe('extractErrorMessage', () => {
+  it('extracts backend 413 message when detail string is provided', () => {
+    const err = {
+      response: {
+        status: 413,
+        data: { detail: 'File is larger than 50MB. Please upload a smaller file.' },
+      },
+    };
+    expect(extractErrorMessage(err)).toBe('File is larger than 50MB. Please upload a smaller file.');
+  });
+
+  it('provides friendly 50MB message on 413 even if detail is missing', () => {
+    const err = {
+      response: {
+        status: 413,
+        data: {},
+      },
+    };
+    expect(extractErrorMessage(err)).toBe('File is larger than 50MB. Please upload a smaller file.');
   });
 });
