@@ -22,10 +22,12 @@ import {
   Download,
   ShoppingCart,
   XCircle,
+  type LucideIcon
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import axios from 'axios';
 import { getAuthHeaders, extractErrorMessage, downloadOrderInvoice } from '@/lib/api';
+import { getOrderStatusCopy, type OrderStatusIcon, type OrderStatusTone } from '@/lib/orderStatusCopy';
 import {
   Dialog,
   DialogContent,
@@ -67,6 +69,27 @@ const statusSteps: Array<{
     { key: 'shipped', label: 'Shipped', icon: Truck },
     { key: 'delivered', label: 'Delivered', icon: CheckCircle },
   ];
+
+
+// Header icon and colours for each status (copy lives in lib/orderStatusCopy).
+const STATUS_ICONS: Record<OrderStatusIcon, LucideIcon> = {
+  stopped: XCircle,
+  quote: FileText,
+  review: Clock,
+  payment: CreditCard,
+  production: Factory,
+  shipped: Truck,
+  delivered: Package,
+  placed: CheckCircle,
+};
+
+const TONE_CLASSES: Record<OrderStatusTone, { circle: string; icon: string }> = {
+  danger: { circle: 'bg-destructive/10', icon: 'text-destructive' },
+  info: { circle: 'bg-primary/10', icon: 'text-primary' },
+  pending: { circle: 'bg-amber-500/10', icon: 'text-amber-600 dark:text-amber-400' },
+  warning: { circle: 'bg-warning/10', icon: 'text-warning' },
+  success: { circle: 'bg-success/10', icon: 'text-success' },
+};
 
 export default function OrderPage() {
   const { id } = useParams();
@@ -317,76 +340,22 @@ export default function OrderPage() {
     );
   }
 
-  const getOrderHeaderInfo = () => {
-    if (order.status === 'cancelled') {
-      return {
-        icon: XCircle,
-        iconColor: 'text-destructive',
-        iconBg: 'bg-destructive/10',
-        title: 'Order Cancelled',
-        subtitle: 'This order has been cancelled and will not proceed to manufacturing.',
-      };
-    }
-    if (order.status === 'refunded') {
-      return {
-        icon: XCircle,
-        iconColor: 'text-muted-foreground',
-        iconBg: 'bg-muted',
-        title: 'Order Refunded',
-        subtitle: 'This order has been cancelled and any payments have been refunded.',
-      };
-    }
-    if (order.reviewStage === 'quote_rejected') {
-      return {
-        icon: XCircle,
-        iconColor: 'text-destructive',
-        iconBg: 'bg-destructive/10',
-        title: 'Quote Declined',
-        subtitle: 'You declined this quote. Our engineering team has been notified.',
-      };
-    }
-    if (order.reviewStage === 'quote_sent' && order.status !== 'quote_approved' && order.status !== 'paid') {
-      return {
-        icon: FileText,
-        iconColor: 'text-primary',
-        iconBg: 'bg-primary/10',
-        title: 'Custom Quote Ready',
-        subtitle: 'Our engineering team has reviewed your 3D models and prepared a custom quote.',
-      };
-    }
-    if (order.reviewStage === 'needs_quote' && order.status === 'placed') {
-      return {
-        icon: Clock,
-        iconColor: 'text-amber-600 dark:text-amber-400',
-        iconBg: 'bg-amber-500/10',
-        title: 'Order Under Review',
-        subtitle: 'Our engineering team is currently reviewing your 3D models and preparing custom pricing.',
-      };
-    }
-    return {
-      icon: CheckCircle,
-      iconColor: 'text-success',
-      iconBg: 'bg-success/10',
-      title: 'Order Placed Successfully!',
-      subtitle: "Thank you for your order. We'll send you updates via email.",
-    };
-  };
-
-  const headerInfo = getOrderHeaderInfo();
-  const HeaderIcon = headerInfo.icon;
+  const statusCopy = getOrderStatusCopy(order);
+  const HeaderIcon = STATUS_ICONS[statusCopy.icon];
+  const tone = TONE_CLASSES[statusCopy.tone];
 
   return (
     <div className="max-w-4xl mx-auto space-y-8">
-      {/* Header */}
+      {/* Order Status Header */}
       <div className="text-center animate-fade-in">
-        <div className={cn("inline-flex h-20 w-20 items-center justify-center rounded-full mb-6", headerInfo.iconBg)}>
-          <HeaderIcon className={cn("h-10 w-10", headerInfo.iconColor)} />
+        <div className={cn('inline-flex h-20 w-20 items-center justify-center rounded-full mb-6', tone.circle)}>
+          <HeaderIcon className={cn('h-10 w-10', tone.icon)} />
         </div>
         <h1 className="text-3xl font-bold text-foreground">
-          {headerInfo.title}
+          <span data-testid="order-status-title">{statusCopy.title}</span>
         </h1>
         <p className="mt-2 text-muted-foreground">
-          {headerInfo.subtitle}
+          {statusCopy.subtitle}
         </p>
 
         {/* Order number */}
@@ -793,14 +762,18 @@ export default function OrderPage() {
       </div>
 
       {/* Next Steps */}
-      <div className="card-industrial p-6 text-center">
+      <div className="card-industrial p-6 text-center" data-testid="whats-next-card">
         <h3 className="font-semibold text-foreground mb-2">What's Next?</h3>
-        <p className="text-sm text-muted-foreground mb-4">
-          Our team will review your order and begin production. You'll receive
-          email updates at each stage.
+        <p className="text-sm text-muted-foreground mb-4" data-testid="whats-next-message">
+          {statusCopy.nextStep}
         </p>
         <div className="flex justify-center gap-4">
-          <Link to="/" className="btn-primary group">
+          {statusCopy.action && (
+            <Link to={statusCopy.action.to} className="btn-primary" data-testid="whats-next-action">
+              {statusCopy.action.label}
+            </Link>
+          )}
+          <Link to="/" className={statusCopy.action ? 'btn-secondary group' : 'btn-primary group'}>
             Start New Order
             <ArrowRight className="h-4 w-4 group-hover:translate-x-1 transition-transform" />
           </Link>
