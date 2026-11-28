@@ -420,6 +420,10 @@ export default function InternalOrderDetail() {
 
   const [sendingQuote, setSendingQuote] = useState(false);
   const [approvingQuote, setApprovingQuote] = useState(false);
+  // Staff approving on the customer's behalf say how the customer agreed (#487).
+  const [isAgreedOpen, setIsAgreedOpen] = useState(false);
+  const [agreedVia, setAgreedVia] = useState('');
+  const [agreedNote, setAgreedNote] = useState('');
 
   const handleSendQuoteToCustomer = async () => {
     if (!id) return;
@@ -447,14 +451,19 @@ export default function InternalOrderDetail() {
       alert("Cannot approve order: The order subtotal is ₹0 or printable parts have no price. Please price the parts or cancel the order.");
       return;
     }
-    if (!window.confirm(`Mark this quote as approved on behalf of the customer? This unlocks payment and production for order ${order?.orderNumber}.`)) {
-      return;
-    }
+    setAgreedVia('');
+    setAgreedNote('');
+    setIsAgreedOpen(true);
+  };
+
+  const confirmDirectApproveQuote = async () => {
+    if (!id || !agreedVia) return;
     try {
       setApprovingQuote(true);
       const res = await fetch(`${BACKEND}/api/customers/orders/${id}/approve-quote`, {
         method: 'POST',
-        headers: getAuthHeaders(),
+        headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agreedVia, note: agreedNote.trim() || undefined }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -1297,6 +1306,56 @@ export default function InternalOrderDetail() {
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction onClick={() => navigate(`/dashboard/quote/new?orderId=${order.id}`)}>
               {existingStaffQuotes > 0 ? 'Build another quote' : 'Approve & build quote'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={isAgreedOpen} onOpenChange={setIsAgreedOpen}>
+        <AlertDialogContent className="bg-card border-border text-foreground shadow-elevated rounded-2xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-foreground">Mark {order.orderNumber} approved for the customer</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-3 text-sm text-muted-foreground">
+                <p>This accepts {formatINR(order.totalAmount, false)} on the customer's behalf and unlocks payment. It is recorded on the order.</p>
+                <label htmlFor="agreed-via" className="block">How did the customer agree?</label>
+                <select
+                  id="agreed-via"
+                  data-testid="agreed-via"
+                  value={agreedVia}
+                  onChange={(e) => setAgreedVia(e.target.value)}
+                  className="input-field w-full"
+                >
+                  <option value="">Choose…</option>
+                  <option value="phone">Phone call</option>
+                  <option value="email">Email</option>
+                  <option value="whatsapp">WhatsApp</option>
+                  <option value="in_person">In person</option>
+                  <option value="other">Other</option>
+                </select>
+                <label htmlFor="agreed-note" className="block">
+                  Note {agreedVia === 'other' ? '(required)' : '(optional)'}
+                </label>
+                <input
+                  id="agreed-note"
+                  data-testid="agreed-note"
+                  value={agreedNote}
+                  onChange={(e) => setAgreedNote(e.target.value)}
+                  maxLength={500}
+                  className="input-field w-full"
+                  placeholder="e.g. Agreed on a call with Priya, 28 Nov"
+                />
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              data-testid="confirm-agreed"
+              disabled={!agreedVia || (agreedVia === 'other' && !agreedNote.trim()) || approvingQuote}
+              onClick={confirmDirectApproveQuote}
+            >
+              Mark approved
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

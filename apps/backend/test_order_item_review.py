@@ -433,7 +433,9 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         tx_mock.__aenter__ = AsyncMock(return_value=tx_mock)
         tx_mock.__aexit__ = AsyncMock(return_value=None)
         tx_mock.quotelineitem = MagicMock()
-        tx_mock.quotelineitem.update = AsyncMock()
+        tx_mock.quotelineitem.update_many = AsyncMock(return_value=1)
+        tx_mock.order.update_many = AsyncMock(return_value=1)  # the conditional claim (#487)
+        tx_mock.activitylog.create = AsyncMock()
         mock_db.tx = MagicMock(return_value=tx_mock)
 
         result = await approve_order_quote(
@@ -443,8 +445,9 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(result["success"])
         self.assertEqual(result["status"], "quote_approved")
-        tx_mock.quotelineitem.update.assert_awaited_once()
+        tx_mock.quotelineitem.update_many.assert_awaited_once()
         mock_sync_pricing.assert_awaited_once()
+        self.assertIs(mock_sync_pricing.await_args.kwargs["client"], tx_mock)
 
     @patch("app.api.routes.customer.db")
     async def test_approve_order_quote_rejects_without_staff_quote(self, mock_db):

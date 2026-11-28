@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from fastapi import HTTPException
 
 from app.api.routes.customer import (
+    ApproveQuoteBody,
     send_order_quote,
     approve_order_quote,
     recall_order_quote,
@@ -129,7 +130,9 @@ class TestPR475OrderReviewFixes(unittest.IsolatedAsyncioTestCase):
         tx_approve_mock.__aenter__ = AsyncMock(return_value=tx_approve_mock)
         tx_approve_mock.__aexit__ = AsyncMock(return_value=None)
         tx_approve_mock.quotelineitem = MagicMock()
-        tx_approve_mock.quotelineitem.update = AsyncMock()
+        tx_approve_mock.quotelineitem.update_many = AsyncMock(return_value=1)
+        tx_approve_mock.order.update_many = AsyncMock(return_value=1)
+        tx_approve_mock.activitylog.create = AsyncMock()
         db_mock.tx = MagicMock(return_value=tx_approve_mock)
 
         with patch("app.api.routes.customer.db", db_mock), \
@@ -139,12 +142,13 @@ class TestPR475OrderReviewFixes(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(approve_res["status"], "quote_approved")
 
             # Only new_line (500.0) was accepted
-            tx_approve_mock.quotelineitem.update.assert_called_once_with(
-                where={"id": "ql-orderpage-2"},
+            # Accepted only if its status is still the one read (#488/#487).
+            tx_approve_mock.quotelineitem.update_many.assert_called_once_with(
+                where={"id": "ql-orderpage-2", "status": new_line.status},
                 data={"status": QuoteStatus.accepted, "statusActorId": "cust-1", "statusUpdatedAt": unittest.mock.ANY}
             )
             # Sync pricing is called with the accepted line, NOT double-counting
-            mock_sync.assert_awaited_once_with("ord-1", new_status="quote_approved", accepted_lines=[new_line])
+            mock_sync.assert_awaited_once_with("ord-1", new_status="quote_approved", accepted_lines=[new_line], client=tx_approve_mock)
 
     async def test_send_quote_preserves_decided_quote_lines(self):
         """Pavan E: send_order_quote must not overwrite or mutate quote lines that were already
@@ -364,6 +368,145 @@ class TestPR475OrderReviewFixes(unittest.IsolatedAsyncioTestCase):
         item3 = SimpleNamespace(reviewReason="cannot_print")
         self.assertEqual(unprintable_note(item3), "Did not meet manufacturing specifications.")
 
+    # ──────────────────────────────────────────────────────────────────────────
+    # Issue #487: Staff "Mark Approved (Customer Agreed)" before quote is sent
+    # ──────────────────────────────────────────────────────────────────────────
+
+    async def test_staff_mark_approved_without_sent_quote_succeeds_and_sends_no_email(self):
+        """Issue #487: Staff can approve a priced order without a prior sent/viewed quote line.
+        Creates accepted QuoteLineItems with sentAt=None, updates order to quote_approved,
+        records offlineApproval in activity log, and sends NO customer quote email.
+        """
+        item = SimpleNamespace(
+            id="item-487",
+            orderId="ord-487",
+            quantity=2,
+            unitPrice=250.0,
+            totalPrice=500.0,
+            fileName="bracket.stl",
+            folderPath="uploads/bracket.stl",
+            color="black",
+            quoteLineId=None,
+        )
+        order = SimpleNamespace(
+            id="ord-487",
+            orderNumber="FW-487",
+            status="placed",
+            userId="cust-1",
+            customerId="cust-1",
+            customer=SimpleNamespace(id="cust-1", email="customer@example.com", name="Customer"),
+            items=[item],
+            subtotal=500.0,
+            totalAmount=590.0,
+        )
+        created_line = SimpleNamespace(id="ql-offline-1", status="accepted", calculatedPrice=250.0, quantity=2)
+
+        db_mock = MagicMock()
+        db_mock.order.find_unique = AsyncMock(return_value=order)
+        db_mock.quotelineitem.find_many = AsyncMock(return_value=[])
+
+        tx_mock = MagicMock()
+        tx_mock.__aenter__ = AsyncMock(return_value=tx_mock)
+        tx_mock.__aexit__ = AsyncMock(return_value=None)
+        tx_mock.quotelineitem = MagicMock()
+        tx_mock.quotelineitem.update_many = AsyncMock()
+        tx_mock.quotelineitem.create = AsyncMock(return_value=created_line)
+        tx_mock.orderitem = MagicMock()
+        tx_mock.orderitem.update = AsyncMock()
+        tx_mock.activitylog = MagicMock()
+        tx_mock.activitylog.create = AsyncMock()
+        tx_mock.order.update_many = AsyncMock(return_value=1)  # the conditional claim
+        db_mock.tx = MagicMock(return_value=tx_mock)
+
+        mock_send_email = AsyncMock()
+        with patch("app.api.routes.customer.db", db_mock), \
+             patch("app.api.routes.quotes._sync_order_pricing_from_quotes", new_callable=AsyncMock) as mock_sync, \
+             patch("app.services.email.send_email_async", mock_send_email):
+
+            res = await approve_order_quote(
+                order_id="ord-487", body=ApproveQuoteBody(agreedVia="phone", note="Call with buyer"),
+                current_user=self.staff_user,
+            )
+
+        self.assertTrue(res["success"])
+        self.assertEqual(res["status"], "quote_approved")
+        tx_mock.quotelineitem.create.assert_awaited_once()
+        create_data = tx_mock.quotelineitem.create.call_args[1]["data"]
+        self.assertEqual(create_data["status"], QuoteStatus.accepted)
+        self.assertIsNone(create_data["sentAt"])
+        self.assertTrue(create_data["configJson"].data["approvedOffline"])
+        tx_mock.orderitem.update.assert_awaited_once_with(
+            where={"id": "item-487"},
+            data={"quoteLineId": "ql-offline-1"},
+        )
+        tx_mock.activitylog.create.assert_awaited_once()
+        log_details = tx_mock.activitylog.create.call_args[1]["data"]["details"].data
+        self.assertTrue(log_details["offlineApproval"])
+        self.assertEqual(log_details["agreedVia"], "phone")
+        self.assertEqual(log_details["note"], "Call with buyer")
+        # The order is re-priced inside the same transaction.
+        mock_sync.assert_awaited_once_with("ord-487", new_status="quote_approved", accepted_lines=[created_line], client=tx_mock)
+        mock_send_email.assert_not_called()
+
+    def _priced_placed_order(self, order_id="ord-487b"):
+        item = SimpleNamespace(
+            id="item-b", orderId=order_id, quantity=1, unitPrice=300.0, totalPrice=300.0,
+            fileName="clip.stl", folderPath="uploads/clip.stl", color="black", quoteLineId=None,
+            reviewReason=None, operatorNotes=None,
+        )
+        return SimpleNamespace(
+            id=order_id, orderNumber="FW-487B", status="placed", userId="cust-1", customerId="cust-1",
+            customer=None, items=[item], subtotal=300.0, totalAmount=354.0,
+        )
+
+    async def test_staff_mark_approved_needs_to_say_how_the_customer_agreed(self):
+        """#487: staff approving for the customer must record how they agreed;
+        "other" also needs a note. Nothing is written otherwise."""
+        db_mock = MagicMock()
+        db_mock.order.find_unique = AsyncMock(return_value=self._priced_placed_order())
+        db_mock.quotelineitem.find_many = AsyncMock(return_value=[])
+        db_mock.tx = MagicMock()
+        with patch("app.api.routes.customer.db", db_mock):
+            for body in (None, ApproveQuoteBody(), ApproveQuoteBody(agreedVia="other")):
+                with self.assertRaises(HTTPException) as ctx:
+                    await approve_order_quote(order_id="ord-487b", body=body, current_user=self.staff_user)
+                self.assertEqual(ctx.exception.status_code, 400)
+        db_mock.tx.assert_not_called()
+
+    async def test_staff_mark_approved_twice_at_once_writes_once(self):
+        """#487: the order is claimed with a conditional status update first; if
+        another approval already moved it, this one is a 409 and creates nothing."""
+        db_mock = MagicMock()
+        db_mock.order.find_unique = AsyncMock(return_value=self._priced_placed_order())
+        db_mock.quotelineitem.find_many = AsyncMock(return_value=[])
+        tx_mock = MagicMock()
+        tx_mock.__aenter__ = AsyncMock(return_value=tx_mock)
+        tx_mock.__aexit__ = AsyncMock(return_value=None)
+        tx_mock.order.update_many = AsyncMock(return_value=0)  # someone else got there first
+        tx_mock.quotelineitem.create = AsyncMock()
+        tx_mock.activitylog.create = AsyncMock()
+        db_mock.tx = MagicMock(return_value=tx_mock)
+        with patch("app.api.routes.customer.db", db_mock), \
+             patch("app.api.routes.quotes._sync_order_pricing_from_quotes", new_callable=AsyncMock) as mock_sync:
+            with self.assertRaises(HTTPException) as ctx:
+                await approve_order_quote(
+                    order_id="ord-487b", body=ApproveQuoteBody(agreedVia="email"), current_user=self.staff_user,
+                )
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertEqual(tx_mock.order.update_many.await_args.kwargs["where"], {"id": "ord-487b", "status": "placed"})
+        tx_mock.quotelineitem.create.assert_not_called()
+        tx_mock.activitylog.create.assert_not_called()
+        mock_sync.assert_not_awaited()
+
+    async def test_staff_mark_approved_retry_is_idempotent(self):
+        """Issue #487: Retrying approve_order_quote on an already quote_approved order is a safe no-op."""
+        order = SimpleNamespace(
+            id="ord-487-retry",
+            orderNumber="FW-487-R",
+            status="quote_approved",
+            userId="cust-1",
+            items=[],
+        )
     async def test_update_order_item_review_and_get_order_expose_cannot_print_boolean(self):
         from app.api.routes.customer import OrderItemReviewUpdate, get_order, update_order_item_review
 
@@ -438,6 +581,45 @@ class TestPR475OrderReviewFixes(unittest.IsolatedAsyncioTestCase):
         db_mock.order.find_unique = AsyncMock(return_value=order)
         db_mock.tx = MagicMock()
 
+        with patch("app.api.routes.customer.db", db_mock):
+            res = await approve_order_quote(order_id="ord-487-retry", current_user=self.staff_user)
+
+        self.assertTrue(res["success"])
+        self.assertEqual(res["status"], "quote_approved")
+        db_mock.tx.assert_not_called()
+
+    async def test_staff_mark_approved_rejects_unpriced_or_empty_order_without_partial_records(self):
+        """Issue #487: Unpriced or empty orders fail with 400 and leave no quote/activity records."""
+        empty_order = SimpleNamespace(
+            id="ord-empty",
+            orderNumber="FW-EMPTY",
+            status="placed",
+            userId="cust-1",
+            items=[],
+        )
+        db_mock = MagicMock()
+        db_mock.order.find_unique = AsyncMock(return_value=empty_order)
+        db_mock.quotelineitem.find_many = AsyncMock(return_value=[])
+        db_mock.tx = MagicMock()
+
+        with patch("app.api.routes.customer.db", db_mock):
+            with self.assertRaises(HTTPException) as ctx:
+                await approve_order_quote(order_id="ord-empty", current_user=self.staff_user)
+            self.assertEqual(ctx.exception.status_code, 400)
+            db_mock.tx.assert_not_called()
+
+        unpriced_item = SimpleNamespace(
+            id="item-unp", orderId="ord-unp", quantity=1, unitPrice=0.0, totalPrice=0.0, fileName="part.stl"
+        )
+        unpriced_order = SimpleNamespace(
+            id="ord-unp", orderNumber="FW-UNP", status="placed", userId="cust-1", items=[unpriced_item], subtotal=0.0, totalAmount=0.0
+        )
+        db_mock.order.find_unique = AsyncMock(return_value=unpriced_order)
+        with patch("app.api.routes.customer.db", db_mock):
+            with self.assertRaises(HTTPException) as ctx2:
+                await approve_order_quote(order_id="ord-unp", current_user=self.staff_user)
+            self.assertEqual(ctx2.exception.status_code, 400)
+            db_mock.tx.assert_not_called()
         with patch("app.api.routes.customer.db", db_mock), \
              patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(side_effect=RuntimeError("db down"))):
             with self.assertRaises(HTTPException) as ctx:
@@ -551,7 +733,19 @@ class TestPR475OrderReviewFixes(unittest.IsolatedAsyncioTestCase):
             return ql
 
         async def _update_ql_many(where=None, data=None):
-            statuses = [str(s.value if hasattr(s, "value") else s) for s in (where or {}).get("status", {}).get("in", [])]
+            st = (where or {}).get("status", {})
+            if isinstance(st, dict):
+                statuses = [str(s.value if hasattr(s, "value") else s) for s in st.get("in", [])]
+            else:
+                statuses = [str(st.value if hasattr(st, "value") else st)]
+            if (where or {}).get("id"):
+                wanted = where["id"]
+                count = 0
+                for q in state["quotes"]:
+                    if q.id == wanted and (not statuses or q.status in statuses):
+                        q.status = str(data.get("status").value if hasattr(data.get("status"), "value") else data.get("status"))
+                        count += 1
+                return count
             new_st = str(data.get("status").value if hasattr(data.get("status"), "value") else data.get("status"))
             count = 0
             for q in state["quotes"]:
