@@ -1914,9 +1914,20 @@ async def send_order_quote(
 # POST /api/customers/orders/{order_id}/approve-quote — accept / approve quote
 # ──────────────────────────────────────────────────────────────────────────────
 
+# How a customer agreed when staff approve on their behalf (#487). Kept on
+# the activity log, so there is a record of who agreed to what, and how.
+AGREED_VIA = ("phone", "email", "whatsapp", "in_person", "other")
+
+
+class ApproveQuoteBody(BaseModel):
+    agreedVia: Optional[typing.Literal["phone", "email", "whatsapp", "in_person", "other"]] = None
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
 @router.post("/orders/{order_id}/approve-quote")
 async def approve_order_quote(
     order_id: str,
+    body: Optional[ApproveQuoteBody] = None,
     current_user: dict = Depends(get_current_user),
 ):
     """Approve the quote for an order.
@@ -2004,9 +2015,25 @@ async def approve_order_quote(
                 detail="Cannot approve an order with no items.",
             )
 
+        # Staff approve on the customer's behalf: say how the customer agreed.
+        # Checked after the order checks, so a staff member fixes those first.
+        agreed_via = body.agreedVia if body else None
+        agreed_note = (body.note or "").strip() if body and body.note else ""
+        if is_staff:
+            if not agreed_via:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Say how the customer agreed: phone, email, WhatsApp, in person or other.",
+                )
+            if agreed_via == "other" and not agreed_note:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Add a note saying how the customer agreed.",
+                )
+
         actor_id = user_id
         now = datetime.now(timezone.utc)
-        from app.api.routes.quotes import _sync_order_pricing_from_quotes
+        from app.api.routes.quotes import _sync_order_pricing_from_quotes, _accept_lines
 
         if sent_lines:
             # Validate quote line transitions and invariants
@@ -2021,41 +2048,51 @@ async def approve_order_quote(
                 except (ValueError, KeyError) as e:
                     raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
-            async with db.tx() as tx:
-                for line in sent_lines:
-                    await tx.quotelineitem.update(
-                        where={"id": line.id},
-                        data={"status": QuoteStatus.accepted, "statusActorId": actor_id, "statusUpdatedAt": now}
-                    )
-            await _sync_order_pricing_from_quotes(order_id, new_status="quote_approved", accepted_lines=sent_lines)
+        approval_details: typing.Dict[str, typing.Any] = {
+            "approvedBy": "staff" if is_staff else "customer",
+            "actorEmail": current_user.get("email"),
+        }
+        if is_staff:
+            approval_details["agreedVia"] = agreed_via
+            if agreed_note:
+                approval_details["note"] = agreed_note
 
-            await db.activitylog.create(
-                data=typing.cast(typing.Any, {
-                    "orderId": order_id,
-                    "action": "quote_approved",
-                    "userId": user_id,
-                    "details": Json({
-                        "approvedBy": "staff" if is_staff else "customer",
-                        "actorEmail": current_user.get("email"),
-                    })
-                })
+        # One transaction (#487): the order is claimed with a conditional
+        # status update first, so a double click or a retry can't create a
+        # second set of lines; the lines, the activity log and the re-priced
+        # order then commit together, or not at all.
+        async with db.tx() as tx:
+            claimed = await tx.order.update_many(
+                where={"id": order_id, "status": order.status},
+                data=typing.cast(typing.Any, {"status": OrderStatus.quote_approved}),
             )
-        else:
-            # Staff offline approval ("Mark Approved (Customer Agreed)" before sending a formal quote):
-            # Create accepted QuoteLineItems directly (with sentAt=None so we don't pretend a quote was sent)
-            # and never trigger customer quote emails.
-            excluded = [
-                {
-                    "fileName": item.fileName,
-                    "folderPath": item.folderPath,
-                    "reason": unprintable_note(item),
-                }
-                for item in order_items if is_unprintable(item)
-            ]
-            group_id = str(uuid.uuid4())
-            created_lines = []
+            if claimed != 1:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="This order changed while it was being approved. Refresh the page and try again.",
+                )
 
-            async with db.tx() as tx:
+            if sent_lines:
+                await _accept_lines(tx, sent_lines, actor_id, now)
+                accepted = sent_lines
+            else:
+                # Staff offline approval ("Mark Approved (Customer Agreed)"
+                # before a formal quote was sent): accepted lines with
+                # sentAt=None, so nothing pretends a quote was sent, and no
+                # customer quote email.
+                excluded = [
+                    {
+                        "fileName": item.fileName,
+                        "folderPath": item.folderPath,
+                        "reason": unprintable_note(item),
+                    }
+                    for item in order_items if is_unprintable(item)
+                ]
+                group_id = str(uuid.uuid4())
+                approval_details["offlineApproval"] = True
+                approval_details["quoteGroupId"] = group_id
+                accepted = []
+
                 await tx.quotelineitem.update_many(
                     where={"orderId": order_id, "status": QuoteStatus.draft},
                     data=typing.cast(typing.Any, {"status": QuoteStatus.cancelled, "statusUpdatedAt": now, "statusActorId": actor_id}),
@@ -2082,6 +2119,7 @@ async def approve_order_quote(
                         merged_config.pop("excludedParts", None)
                     merged_config["priceSource"] = "manual"
                     merged_config["approvedOffline"] = True
+                    merged_config["agreedVia"] = agreed_via
                     if current_user.get("email"):
                         merged_config["pricedBy"] = current_user.get("email")
 
@@ -2107,24 +2145,20 @@ async def approve_order_quote(
                             "configJson": Json(merged_config),
                         })
                     )
-                    created_lines.append(new_line)
+                    accepted.append(new_line)
                     await tx.orderitem.update(where={"id": item.id}, data={"quoteLineId": new_line.id})
 
-                await tx.activitylog.create(
-                    data=typing.cast(typing.Any, {
-                        "orderId": order_id,
-                        "action": "quote_approved",
-                        "userId": user_id,
-                        "details": Json({
-                            "approvedBy": "staff",
-                            "offlineApproval": True,
-                            "quoteGroupId": group_id,
-                            "actorEmail": current_user.get("email"),
-                        })
-                    })
-                )
-
-            await _sync_order_pricing_from_quotes(order_id, new_status="quote_approved", accepted_lines=created_lines)
+            await tx.activitylog.create(
+                data=typing.cast(typing.Any, {
+                    "orderId": order_id,
+                    "action": "quote_approved",
+                    "userId": user_id,
+                    "details": Json(approval_details),
+                })
+            )
+            await _sync_order_pricing_from_quotes(
+                order_id, new_status="quote_approved", accepted_lines=accepted, client=tx,
+            )
 
         return {
             "success": True,

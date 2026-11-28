@@ -336,7 +336,9 @@ class TestQuoteApprovalValidation(unittest.IsolatedAsyncioTestCase):
         tx_mock.__aenter__ = AsyncMock(return_value=tx_mock)
         tx_mock.__aexit__ = AsyncMock(return_value=None)
         tx_mock.quotelineitem = MagicMock()
-        tx_mock.quotelineitem.update = AsyncMock()
+        tx_mock.quotelineitem.update_many = AsyncMock(return_value=1)
+        tx_mock.order.update_many = AsyncMock(return_value=1)  # the conditional claim (#487)
+        tx_mock.activitylog.create = AsyncMock()
         db_mock.tx = MagicMock(return_value=tx_mock)
 
         with patch.object(customer, "db", db_mock), \
@@ -347,7 +349,7 @@ class TestQuoteApprovalValidation(unittest.IsolatedAsyncioTestCase):
             )
             self.assertTrue(res["success"])
             self.assertEqual(res["status"], "quote_approved")
-            tx_mock.quotelineitem.update.assert_awaited_once()
+            tx_mock.quotelineitem.update_many.assert_awaited_once()
             mock_sync.assert_awaited_once()
 
     async def test_send_quote_preserves_existing_config_json(self):

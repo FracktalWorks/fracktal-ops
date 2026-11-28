@@ -67,7 +67,6 @@ describe('Approve & Create Quote (#370) and Mark Approved (#487)', () => {
 
   it('allows staff to Mark Approved (Customer Agreed) before a quote is sent and refetches on success', async () => {
     currentOrder = { ...currentOrder, quoteLineItems: [] };
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
       ok: true,
       json: async () => ({ success: true, status: 'quote_approved' }),
@@ -85,19 +84,42 @@ describe('Approve & Create Quote (#370) and Mark Approved (#487)', () => {
     expect(markApprovedBtn).toBeEnabled();
     fireEvent.click(markApprovedBtn);
 
+    // Staff must say how the customer agreed before anything is sent (#487).
+    const confirm = screen.getByTestId('confirm-agreed');
+    expect(confirm).toBeDisabled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByTestId('agreed-via'), { target: { value: 'phone' } });
+    fireEvent.change(screen.getByTestId('agreed-note'), { target: { value: 'Call with buyer' } });
+    fireEvent.click(confirm);
+
     await waitFor(() => {
       expect(fetchSpy).toHaveBeenCalledWith(
         expect.stringContaining('/api/customers/orders/o1/approve-quote'),
-        expect.objectContaining({ method: 'POST' }),
+        expect.objectContaining({ method: 'POST', body: JSON.stringify({ agreedVia: 'phone', note: 'Call with buyer' }) }),
       );
     });
     await waitFor(() => expect(mockInvalidateOrder).toHaveBeenCalledWith('o1'));
     expect(mockInvalidateOrders).toHaveBeenCalled();
   });
 
+  it('"Other" needs a note before staff can confirm', () => {
+    currentOrder = { ...currentOrder, quoteLineItems: [] };
+    render(
+      <MemoryRouter initialEntries={['/dashboard/orders/o1']}>
+        <Routes>
+          <Route path="/dashboard/orders/:id" element={<InternalOrderDetail />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /mark approved \(customer agreed\)/i }));
+    fireEvent.change(screen.getByTestId('agreed-via'), { target: { value: 'other' } });
+    expect(screen.getByTestId('confirm-agreed')).toBeDisabled();
+    fireEvent.change(screen.getByTestId('agreed-note'), { target: { value: 'Agreed at the trade show' } });
+    expect(screen.getByTestId('confirm-agreed')).toBeEnabled();
+  });
+
   it('shows server error alert and re-enables Mark Approved button when approval fails', async () => {
     currentOrder = { ...currentOrder, quoteLineItems: [] };
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
     const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {});
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
       ok: false,
@@ -115,6 +137,8 @@ describe('Approve & Create Quote (#370) and Mark Approved (#487)', () => {
 
     const markApprovedBtn = screen.getByRole('button', { name: /mark approved \(customer agreed\)/i });
     fireEvent.click(markApprovedBtn);
+    fireEvent.change(screen.getByTestId('agreed-via'), { target: { value: 'email' } });
+    fireEvent.click(screen.getByTestId('confirm-agreed'));
 
     await waitFor(() => {
       expect(alertSpy).toHaveBeenCalledWith('Order has 1 unpriced printable part(s).');
