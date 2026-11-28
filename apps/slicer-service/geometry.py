@@ -45,7 +45,7 @@ _RELATIVE_EXTRUSION_RE = re.compile(r'^M83(\s|;|$)', re.IGNORECASE)
 # can stall CuraEngine (>180s timeout on Cloud Run) during support generation.
 #
 # FC-2 Mesh Gate Configuration & Typed Defaults:
-# - max_triangles: 3,000,000 (env: SLICER_MAX_TRIANGLES / MAX_TRIANGLES)
+# - max_triangles: 3,000,000 (env: SLICER_MAX_TRIANGLES)
 # - max_file_size_bytes: 50,000,000 (50MB, env: SLICER_MAX_FILE_SIZE_BYTES / MAX_UPLOAD_BYTES)
 # - max_vertices: 1,500,000 (env: SLICER_MAX_VERTICES / MAX_VERTICES)
 # - non_watertight_triangle_limit: 20,000 (env: SLICER_NON_WATERTIGHT_TRIANGLES / NON_WATERTIGHT_TRIANGLE_LIMIT)
@@ -139,29 +139,29 @@ class MeshGateConfig:
 
 def get_mesh_gate_config() -> MeshGateConfig:
     """
-    Resolves the active MeshGateConfig from environment variables with conservative defaults.
+    Resolves the active MeshGateConfig from SLICER_* / SUPPORT_COMPLEXITY_*
+    environment variables with conservative defaults.
     """
-    def _env_int(keys: list[str], default: int, min_val: Optional[int] = None) -> int:
-        for k in keys:
-            raw = os.environ.get(k)
-            if raw is not None:
-                try:
-                    v = int(raw)
-                    if min_val is None or v >= min_val:
-                        return v
-                except (ValueError, TypeError):
-                    pass
+    def _env_int(key: str, default: int, min_val: Optional[int] = None) -> int:
+        raw = os.environ.get(key)
+        if raw is not None:
+            try:
+                v = int(raw)
+                if min_val is None or v >= min_val:
+                    return v
+            except (ValueError, TypeError):
+                pass
         return default
 
     support_cfg = parse_support_complexity_config()
 
     return MeshGateConfig(
-        max_triangles=_env_int(["SLICER_MAX_TRIANGLES", "MAX_TRIANGLES"], 3_000_000, min_val=1),
-        max_file_size_bytes=_env_int(["SLICER_MAX_FILE_SIZE_BYTES", "MAX_FILE_SIZE_BYTES", "MAX_UPLOAD_BYTES"], 50 * 1000 * 1000, min_val=1),
-        max_vertices=_env_int(["SLICER_MAX_VERTICES", "MAX_VERTICES"], 1_500_000, min_val=1),
-        non_watertight_triangle_limit=_env_int(["SLICER_NON_WATERTIGHT_TRIANGLES", "NON_WATERTIGHT_TRIANGLE_LIMIT"], 20_000, min_val=1),
-        slice_timeout_s=_env_int(["SLICER_TIMEOUT_S", "SLICE_TIMEOUT_S"], 60, min_val=1),
-        slice_timeout_support_s=_env_int(["SLICE_TIMEOUT_SUPPORT_S"], 180, min_val=1),
+        max_triangles=_env_int("SLICER_MAX_TRIANGLES", 3_000_000, min_val=1),
+        max_file_size_bytes=_env_int("SLICER_MAX_FILE_SIZE_BYTES", 50 * 1000 * 1000, min_val=1),
+        max_vertices=_env_int("SLICER_MAX_VERTICES", 1_500_000, min_val=1),
+        non_watertight_triangle_limit=_env_int("SLICER_NON_WATERTIGHT_TRIANGLES", 20_000, min_val=1),
+        slice_timeout_s=_env_int("SLICER_TIMEOUT_S", 60, min_val=1),
+        slice_timeout_support_s=_env_int("SLICER_TIMEOUT_SUPPORT_S", 180, min_val=1),
         support_complexity_mode=support_cfg["mode"],
         support_complexity_score_threshold=support_cfg["score_threshold"],
         support_complexity_min_triangles=support_cfg["min_triangles"],
@@ -286,43 +286,6 @@ def classify_mesh_complexity(
         return COMPLEXITY_HIGH
 
     return COMPLEXITY_NORMAL
-    """
-    Parses environment variables for support complexity thresholds with safe fallbacks.
-    Guarantees invalid or negative values do not disable safety.
-    """
-    def _float(name: str, default: float, min_val: Optional[float] = None) -> float:
-        raw = os.environ.get(name)
-        if raw is None:
-            return default
-        try:
-            v = float(raw)
-            if min_val is not None and v < min_val:
-                return default
-            return v
-        except (ValueError, TypeError):
-            return default
-
-    def _int(name: str, default: int, min_val: Optional[int] = None) -> int:
-        raw = os.environ.get(name)
-        if raw is None:
-            return default
-        try:
-            v = int(raw)
-            if min_val is not None and v < min_val:
-                return default
-            return v
-        except (ValueError, TypeError):
-            return default
-
-    return {
-        "mode": parse_support_complexity_mode(),
-        "score_threshold": _float("SUPPORT_COMPLEXITY_SCORE_THRESHOLD", SUPPORT_COMPLEXITY_DEFAULT_SCORE_THRESHOLD, min_val=0.0),
-        "min_triangles": _int("SUPPORT_COMPLEXITY_MIN_TRIANGLES", SUPPORT_COMPLEXITY_DEFAULT_MIN_TRIANGLES, min_val=0),
-        "min_overhang_faces": _int("SUPPORT_COMPLEXITY_MIN_OVERHANG_FACES", SUPPORT_COMPLEXITY_DEFAULT_MIN_OVERHANG_FACES, min_val=0),
-        "min_boundary_edges": _int("SUPPORT_COMPLEXITY_MIN_BOUNDARY_EDGES", SUPPORT_COMPLEXITY_DEFAULT_MIN_BOUNDARY_EDGES, min_val=0),
-        "min_roughness": _float("SUPPORT_COMPLEXITY_MIN_ROUGHNESS", SUPPORT_COMPLEXITY_DEFAULT_MIN_ROUGHNESS, min_val=0.0),
-        "hard_reject_threshold": _float("SUPPORT_COMPLEXITY_HARD_REJECT_THRESHOLD", SUPPORT_COMPLEXITY_DEFAULT_HARD_REJECT_THRESHOLD, min_val=0.0),
-    }
 
 
 def _scan_ascii_stream(stream: BinaryIO, max_triangles: int) -> int:
@@ -426,7 +389,7 @@ def _check_stream_complexity_preload(
 
 def check_mesh_complexity_preload(
     source: Union[str, Path, bytes, BinaryIO],
-    max_triangles: int = MAX_TRIANGLE_COUNT,
+    max_triangles: Optional[int] = None,
 ) -> Optional[int]:
     """
     Inspects an STL file, bytes, or buffer to reject oversized meshes BEFORE
@@ -435,6 +398,9 @@ def check_mesh_complexity_preload(
     Guards the parent process against out-of-memory (OOM) crashes by reading only
     the binary STL header (84 bytes) or streaming ASCII records line-by-line.
     """
+    effective_max_triangles = (
+        max_triangles if max_triangles is not None else get_mesh_gate_config().max_triangles
+    )
     if isinstance(source, (str, Path)):
         file_path = Path(source)
         if not file_path.exists():
@@ -446,7 +412,7 @@ def check_mesh_complexity_preload(
                 "re-export the STL and try again."
             )
         with open(file_path, "rb") as f:
-            return _check_stream_complexity_preload(f, file_size, max_triangles)
+            return _check_stream_complexity_preload(f, file_size, effective_max_triangles)
     elif isinstance(source, (bytes, bytearray)):
         file_size = len(source)
         if file_size == 0:
@@ -455,7 +421,7 @@ def check_mesh_complexity_preload(
                 "re-export the STL and try again."
             )
         bio = io.BytesIO(source)
-        return _check_stream_complexity_preload(bio, file_size, max_triangles)
+        return _check_stream_complexity_preload(bio, file_size, effective_max_triangles)
     elif hasattr(source, "read") and hasattr(source, "seek"):
         pos = source.tell()
         source.seek(0, 2)
@@ -466,20 +432,22 @@ def check_mesh_complexity_preload(
                 "The STL file has no valid geometry (empty or corrupted mesh) — "
                 "re-export the STL and try again."
             )
-        result = _check_stream_complexity_preload(source, file_size, max_triangles)
+        result = _check_stream_complexity_preload(source, file_size, effective_max_triangles)
         source.seek(pos)
         return result
     return None
 
 
-def load_mesh(stl_path: str) -> "trimesh.Trimesh":
+def load_mesh(stl_path: str, config: Optional[MeshGateConfig] = None) -> "trimesh.Trimesh":
     """
     Loads and validates an STL mesh with pre-load complexity protection.
-    Rejects oversized meshes (exceeding MAX_TRIANGLE_COUNT) BEFORE calling
+    Rejects oversized meshes (exceeding cfg.max_triangles) BEFORE calling
     trimesh.load() to protect the parent process from memory exhaustion.
     """
+    cfg = config or get_mesh_gate_config()
+
     # 1. Pre-load check: reject oversized binary or ASCII STLs before full parsing
-    check_mesh_complexity_preload(stl_path, max_triangles=MAX_TRIANGLE_COUNT)
+    check_mesh_complexity_preload(stl_path, max_triangles=cfg.max_triangles)
 
     # 2. Parse mesh with trimesh
     mesh = trimesh.load(stl_path, force='mesh')
@@ -497,10 +465,10 @@ def load_mesh(stl_path: str) -> "trimesh.Trimesh":
         )
 
     # 4. Post-load defense-in-depth: verify face count under limit
-    if len(mesh.faces) > MAX_TRIANGLE_COUNT:
+    if len(mesh.faces) > cfg.max_triangles:
         raise MeshTooComplexError(
             f"This mesh has {len(mesh.faces):,} triangles, above the "
-            f"{MAX_TRIANGLE_COUNT:,}-triangle limit this service can slice — "
+            f"{cfg.max_triangles:,}-triangle limit this service can slice — "
             "please simplify/decimate the mesh, or contact support if this "
             "is a legitimate part that needs to be quoted."
         )
@@ -518,7 +486,7 @@ def analyze_geometry_from_mesh(mesh: "trimesh.Trimesh", file_size_bytes: Optiona
     watertight/manifold status, and volume when available.
     """
     try:
-        volume = abs(float(mesh.volume)) if mesh.is_watertight else 0.0
+        volume = float(mesh.volume)
     except Exception:
         volume = 0.0
 
@@ -533,11 +501,11 @@ def analyze_geometry_from_mesh(mesh: "trimesh.Trimesh", file_size_bytes: Optiona
     }
 
 
-def analyze_geometry(stl_path: str) -> dict:
+def analyze_geometry(stl_path: str, config: Optional[MeshGateConfig] = None) -> dict:
     """
     Analyzes an STL mesh and returns geometric properties.
     """
-    mesh = load_mesh(stl_path)
+    mesh = load_mesh(stl_path, config=config)
     file_size = os.path.getsize(stl_path) if os.path.exists(stl_path) else None
     return analyze_geometry_from_mesh(mesh, file_size_bytes=file_size)
 
@@ -715,6 +683,7 @@ def attempt_bounded_repair(
     mesh: "trimesh.Trimesh",
     *,
     force: bool = False,
+    config: Optional[MeshGateConfig] = None,
 ) -> Optional["trimesh.Trimesh"]:
     """
     Attempts bounded in-memory repair of small topological boundary defects.
@@ -768,7 +737,8 @@ def attempt_bounded_repair(
     if not repaired.is_watertight:
         return None
 
-    if len(repaired.faces) > MAX_TRIANGLE_COUNT:
+    cfg = config or get_mesh_gate_config()
+    if len(repaired.faces) > cfg.max_triangles:
         return None
 
     # Post-condition validations

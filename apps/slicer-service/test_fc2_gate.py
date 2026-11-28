@@ -448,6 +448,203 @@ class TestFC2PreGate(unittest.TestCase):
         self.assertIn("outcome=success", slice_logs[0])
 
 
+class TestFC2PR473ReviewFixes(unittest.TestCase):
+    """Regression tests for Pavan's review items on PR #473."""
+
+    def test_slicer_max_triangles_rejects_binary_stl_before_trimesh_load(self):
+        with tempfile.NamedTemporaryFile(suffix=".stl", delete=False) as tmp:
+            tmp.write(b"Binary STL header".ljust(80, b"\0") + struct.pack("<I", 1_000_000))
+            tmp_path = tmp.name
+        try:
+            with patch.dict(os.environ, {"SLICER_MAX_TRIANGLES": "500000"}), \
+                 patch("geometry.trimesh.load") as mock_trimesh_load:
+                from geometry import MeshTooComplexError, load_mesh
+                with self.assertRaises(MeshTooComplexError) as ctx:
+                    load_mesh(tmp_path)
+                mock_trimesh_load.assert_not_called()
+                self.assertIn("500,000", str(ctx.exception))
+        finally:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+
+    def test_slicer_max_triangles_rejects_ascii_stl_before_trimesh_load(self):
+        # 500,001 facet lines > 500,000 limit (use a smaller limit or real 1,000,000?
+        # Wait: let's test SLICER_MAX_TRIANGLES=500000 with 500,001 or 1,000,000 facet lines?
+        # Building 1,000,000 "facet normal 0 0 1\n" lines in memory is only ~24 MB and takes ~0.1s!)
+        ascii_header = b"solid large_part\n"
+        ascii_facets = b"facet normal 0 0 1\n" * 1_000_000
+        with tempfile.NamedTemporaryFile(suffix=".stl", delete=False) as tmp:
+            tmp.write(ascii_header + ascii_facets + b"endsolid large_part\n")
+            tmp_path = tmp.name
+        try:
+            with patch.dict(os.environ, {"SLICER_MAX_TRIANGLES": "500000"}), \
+                 patch("geometry.trimesh.load") as mock_trimesh_load:
+                from geometry import MeshTooComplexError, load_mesh
+                with self.assertRaises(MeshTooComplexError) as ctx:
+                    load_mesh(tmp_path)
+                mock_trimesh_load.assert_not_called()
+                self.assertIn("500,000", str(ctx.exception))
+        finally:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+
+    def test_post_load_face_count_uses_configured_max_triangles(self):
+        fake_mesh = MagicMock()
+        fake_mesh.extents = np.array([10.0, 10.0, 10.0])
+        fake_mesh.vertices = np.zeros((10, 3))
+        fake_mesh.faces = np.zeros((60, 3), dtype=int)
+
+        with tempfile.NamedTemporaryFile(suffix=".stl", delete=False) as tmp:
+            tmp.write(b"solid ok\nendsolid ok\n")
+            tmp_path = tmp.name
+        try:
+            with patch.dict(os.environ, {"SLICER_MAX_TRIANGLES": "50"}), \
+                 patch("geometry.check_mesh_complexity_preload", return_value=50), \
+                 patch("geometry.trimesh.load", return_value=fake_mesh):
+                from geometry import MeshTooComplexError, load_mesh
+                with self.assertRaises(MeshTooComplexError) as ctx:
+                    load_mesh(tmp_path)
+                self.assertIn("50-triangle", str(ctx.exception))
+        finally:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+
+    def test_bounded_repair_uses_configured_max_triangles(self):
+        from geometry import attempt_bounded_repair
+
+        fake_mesh = MagicMock()
+        fake_mesh.is_watertight = False
+        repaired_mesh = MagicMock()
+        repaired_mesh.is_watertight = True
+        repaired_mesh.faces = np.zeros((60, 3), dtype=int)
+        fake_mesh.copy.return_value = repaired_mesh
+
+        cfg = MeshGateConfig(max_triangles=50)
+        with patch("geometry.inspect_mesh_diagnostics", return_value={
+            "nonManifoldEdgeCount": 0,
+            "bodyCount": 1,
+            "openEdgeRatio": 0.0001,
+            "openEdgeCount": 2,
+        }), patch("geometry.fill_mesh_holes", return_value=True):
+            result = attempt_bounded_repair(fake_mesh, force=True, config=cfg)
+        self.assertIsNone(result)
+
+    def test_generic_env_fallbacks_are_ignored_and_slicer_vars_apply(self):
+        generic_env = {
+            "MAX_TRIANGLES": "111",
+            "MAX_FILE_SIZE_BYTES": "222",
+            "MAX_UPLOAD_BYTES": "333",
+            "MAX_VERTICES": "444",
+            "NON_WATERTIGHT_TRIANGLE_LIMIT": "555",
+            "SLICE_TIMEOUT_S": "99",
+        }
+        slicer_keys = [
+            "SLICER_MAX_TRIANGLES",
+            "SLICER_MAX_FILE_SIZE_BYTES",
+            "SLICER_MAX_VERTICES",
+            "SLICER_NON_WATERTIGHT_TRIANGLES",
+            "SLICER_TIMEOUT_S",
+            "SLICER_TIMEOUT_SUPPORT_S",
+        ]
+        with patch.dict(os.environ, generic_env, clear=False):
+            for k in slicer_keys:
+                os.environ.pop(k, None)
+            cfg = get_mesh_gate_config()
+            self.assertEqual(cfg.max_triangles, 3_000_000)
+            self.assertEqual(cfg.max_file_size_bytes, 50 * 1000 * 1000)
+            self.assertEqual(cfg.max_vertices, 1_500_000)
+            self.assertEqual(cfg.non_watertight_triangle_limit, 20_000)
+            self.assertEqual(cfg.slice_timeout_s, 60)
+
+        namespaced_env = {
+            "SLICER_MAX_TRIANGLES": "500000",
+            "SLICER_MAX_FILE_SIZE_BYTES": "12345678",
+            "SLICER_MAX_VERTICES": "250000",
+            "SLICER_NON_WATERTIGHT_TRIANGLES": "10000",
+            "SLICER_TIMEOUT_S": "45",
+            "SLICER_TIMEOUT_SUPPORT_S": "120",
+        }
+        with patch.dict(os.environ, namespaced_env, clear=False):
+            cfg = get_mesh_gate_config()
+            self.assertEqual(cfg.max_triangles, 500_000)
+            self.assertEqual(cfg.max_file_size_bytes, 12_345_678)
+            self.assertEqual(cfg.max_vertices, 250_000)
+            self.assertEqual(cfg.non_watertight_triangle_limit, 10_000)
+            self.assertEqual(cfg.slice_timeout_s, 45)
+            self.assertEqual(cfg.slice_timeout_support_s, 120)
+
+        invalid_env = {
+            "SLICER_MAX_TRIANGLES": "not-an-int",
+            "SLICER_MAX_FILE_SIZE_BYTES": "-10",
+            "SLICER_MAX_VERTICES": "0",
+            "SLICER_NON_WATERTIGHT_TRIANGLES": "abc",
+            "SLICER_TIMEOUT_S": "-5",
+            "SLICER_TIMEOUT_SUPPORT_S": "bad",
+        }
+        with patch.dict(os.environ, invalid_env, clear=False):
+            cfg = get_mesh_gate_config()
+            self.assertEqual(cfg.max_triangles, 3_000_000)
+            self.assertEqual(cfg.max_file_size_bytes, 50 * 1000 * 1000)
+            self.assertEqual(cfg.max_vertices, 1_500_000)
+            self.assertEqual(cfg.non_watertight_triangle_limit, 20_000)
+            self.assertEqual(cfg.slice_timeout_s, 60)
+            self.assertEqual(cfg.slice_timeout_support_s, 180)
+
+    def test_non_watertight_volume_behavior_preserved(self):
+        from geometry import analyze_geometry_from_mesh
+
+        non_watertight = MagicMock()
+        non_watertight.is_watertight = False
+        non_watertight.volume = 1234.5
+        non_watertight.area = 500.0
+        non_watertight.extents = np.array([10.0, 10.0, 10.0])
+        non_watertight.faces = np.zeros((10, 3), dtype=int)
+        non_watertight.vertices = np.zeros((8, 3))
+
+        geom = analyze_geometry_from_mesh(non_watertight, file_size_bytes=512)
+        self.assertFalse(geom["isManifold"])
+        self.assertAlmostEqual(geom["volumeMm3"], 1234.5)
+
+    def test_slicer_timeout_and_error_hide_command_line_but_log_it(self):
+        import subprocess
+        from fastapi import HTTPException
+        import slicer
+
+        fake_cmd = MagicMock()
+        fake_cmd.command_line = "/app/bin/CuraEngine slice -j /tmp/secret_def.json -l /tmp/slicer_upload_xyz.stl"
+        fake_cmd.args = ["/app/bin/CuraEngine", "slice"]
+        fake_cmd.temp_files = []
+
+        with patch("slicer.build_cura_command", return_value=fake_cmd), \
+             patch("slicer.subprocess.run", side_effect=subprocess.TimeoutExpired(cmd="CuraEngine", timeout=60)), \
+             self.assertLogs("uvicorn", level="ERROR") as timeout_logs:
+            with self.assertRaises(HTTPException) as ctx:
+                slicer.slice_object(TEST_STL_PATH, {"material": "PLA"})
+
+        self.assertEqual(ctx.exception.status_code, 504)
+        self.assertNotIn("CuraEngine slice", str(ctx.exception.detail))
+        self.assertNotIn("/tmp/slicer_upload_xyz.stl", str(ctx.exception.detail))
+        self.assertIn(fake_cmd.command_line, "\n".join(timeout_logs.output))
+
+        failed_proc = MagicMock(returncode=1, stderr="bad mesh at /tmp/slicer_upload_xyz.stl", stdout="")
+        with patch("slicer.build_cura_command", return_value=fake_cmd), \
+             patch("slicer.subprocess.run", return_value=failed_proc), \
+             self.assertLogs("uvicorn", level="ERROR") as err_logs:
+            with self.assertRaises(HTTPException) as err_ctx:
+                slicer.slice_object(TEST_STL_PATH, {"material": "PLA"})
+
+        self.assertEqual(err_ctx.exception.status_code, 500)
+        self.assertNotIn("CuraEngine slice", str(err_ctx.exception.detail))
+        self.assertNotIn("/tmp/slicer_upload_xyz.stl", str(err_ctx.exception.detail))
+        self.assertIn(fake_cmd.command_line, "\n".join(err_logs.output))
+
+    def test_unreachable_config_parser_block_removed_from_geometry(self):
+        geometry_path = os.path.join(os.path.dirname(__file__), "geometry.py")
+        with open(geometry_path, encoding="utf-8") as f:
+            source = f.read()
+        self.assertEqual(source.count("Parses environment variables for support complexity thresholds"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
 

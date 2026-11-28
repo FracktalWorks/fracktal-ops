@@ -248,9 +248,9 @@ async def analyze_file(
         support_analysis = None
         classification = COMPLEXITY_NORMAL
         try:
-            mesh = load_mesh(temp_path)
+            mesh = load_mesh(temp_path, config=cfg)
             if ENABLE_MESH_BOUNDED_REPAIR and not mesh.is_watertight:
-                repaired = attempt_bounded_repair(mesh)
+                repaired = attempt_bounded_repair(mesh, config=cfg)
                 if repaired is not None:
                     mesh = repaired
             geometry_data = analyze_geometry_from_mesh(mesh, file_size_bytes=size)
