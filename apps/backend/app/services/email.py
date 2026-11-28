@@ -5,18 +5,18 @@ Every caller goes through send_email()/send_email_async(); which service
 actually delivers is chosen once, from the environment, by
 get_email_provider():
 
-- ``BrevoApiProvider``  — BREVO_API_KEY set. Brevo's HTTP API: no SMTP
-  session from Cloud Run, a message id back for every send, and HTTP status
-  codes the notification retry logic already understands (429/5xx retry,
-  other 4xx don't).
-- ``SmtpProvider``      — SMTP_HOST set. Any SMTP relay (Brevo's
-  smtp-relay.brevo.com, SES, a Workspace relay).
-- ``LogOnlyProvider``   — neither set (local dev, tests). Logs the email and
-  reports it as not sent, so no caller ever claims an email went out.
+- ``SmtpProvider``      — default when ``EMAIL_PROVIDER`` is unset (or ``smtp``)
+  and ``SMTP_HOST`` is set. Any SMTP relay (SES, Workspace relay, etc.).
+- ``BrevoApiProvider``  — used ONLY when explicitly selected via
+  ``EMAIL_PROVIDER=brevo`` and ``BREVO_API_KEY`` is set. Never selected
+  implicitly just because ``BREVO_API_KEY`` exists in the environment.
+- ``LogOnlyProvider``   — ``EMAIL_PROVIDER=log``, unconfigured environment,
+  missing credentials for the selected provider, or unsupported
+  ``EMAIL_PROVIDER`` value. Logs the email and reports it as not sent, so no
+  caller ever claims an email went out.
 
-EMAIL_PROVIDER=brevo|smtp|log forces one. Adding a provider means one new
-EmailProvider subclass and one line in get_email_provider(); callers don't
-change.
+Adding a provider means one new EmailProvider subclass and one branch in
+get_email_provider(); callers don't change.
 """
 
 import base64
@@ -163,17 +163,31 @@ def get_email_provider() -> EmailProvider:
 
     if forced == "log":
         return LogOnlyProvider()
-    if api_key and forced in ("", "brevo"):
-        return BrevoApiProvider(api_key)
-    if smtp_host and forced in ("", "smtp"):
-        return SmtpProvider(
-            smtp_host,
-            int(os.environ.get("SMTP_PORT", "587")),
-            os.environ.get("SMTP_USER"),
-            os.environ.get("SMTP_PASSWORD"),
-        )
-    if forced and forced != "log":
-        logger.error(f"EMAIL_PROVIDER={forced} is set but its credentials are missing; logging emails instead.")
+
+    if forced == "brevo":
+        if api_key:
+            return BrevoApiProvider(api_key)
+        logger.error("EMAIL_PROVIDER=brevo is set but BREVO_API_KEY is missing; logging emails instead.")
+        return LogOnlyProvider()
+
+    if forced in ("", "smtp"):
+        if smtp_host:
+            return SmtpProvider(
+                smtp_host,
+                int(os.environ.get("SMTP_PORT", "587")),
+                os.environ.get("SMTP_USER"),
+                os.environ.get("SMTP_PASSWORD"),
+            )
+        if forced == "smtp":
+            logger.error("EMAIL_PROVIDER=smtp is set but SMTP_HOST is missing; logging emails instead.")
+        elif api_key:
+            logger.warning(
+                "BREVO_API_KEY is set without EMAIL_PROVIDER=brevo and SMTP_HOST is unset; "
+                "logging emails instead (Brevo is never selected implicitly)."
+            )
+        return LogOnlyProvider()
+
+    logger.error(f"Unsupported EMAIL_PROVIDER={forced!r}; logging emails instead.")
     return LogOnlyProvider()
 
 

@@ -1,14 +1,15 @@
 """
 app/services/email.py — which provider sends, and what each one does.
 
-The provider is chosen from the environment (Brevo API, then SMTP, then
-log-only), and a failed or log-only send is never reported as sent. Brevo
-errors come back in the shapes the notification retry logic classifies:
-network failures and 429/5xx are retried, other 4xx are not.
+SMTP is the default when configured (`SMTP_HOST`); Brevo requires explicit
+`EMAIL_PROVIDER=brevo` and is never activated implicitly by `BREVO_API_KEY`
+alone. Unconfigured or invalid provider configurations fall back to
+`LogOnlyProvider`, and a failed or log-only send is never reported as sent.
 """
 
 import base64
 import os
+from pathlib import Path
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -50,22 +51,63 @@ class ChoosingTheProvider(unittest.TestCase):
     def test_nothing_configured_only_logs(self):
         self.assertIsInstance(self.provider(), LogOnlyProvider)
 
-    def test_a_brevo_key_uses_the_brevo_api(self):
-        self.assertIsInstance(self.provider(BREVO_API_KEY="xkeysib-1"), BrevoApiProvider)
+    def test_brevo_key_without_explicit_provider_does_not_select_brevo(self):
+        with self.assertLogs("uvicorn", level="WARNING"):
+            self.assertIsInstance(self.provider(BREVO_API_KEY="xkeysib-1"), LogOnlyProvider)
 
-    def test_brevo_wins_over_smtp_when_both_are_set(self):
-        self.assertIsInstance(self.provider(BREVO_API_KEY="xkeysib-1", SMTP_HOST="smtp-relay.brevo.com"), BrevoApiProvider)
+    def test_smtp_wins_over_brevo_key_when_email_provider_is_unset(self):
+        self.assertIsInstance(
+            self.provider(BREVO_API_KEY="xkeysib-1", SMTP_HOST="email-smtp.ap-south-1.amazonaws.com"),
+            SmtpProvider,
+        )
 
     def test_smtp_host_alone_uses_smtp(self):
-        self.assertIsInstance(self.provider(SMTP_HOST="smtp-relay.brevo.com"), SmtpProvider)
+        self.assertIsInstance(self.provider(SMTP_HOST="email-smtp.ap-south-1.amazonaws.com"), SmtpProvider)
 
-    def test_email_provider_can_force_smtp_or_log(self):
-        both = dict(BREVO_API_KEY="xkeysib-1", SMTP_HOST="smtp-relay.brevo.com")
+    def test_email_provider_smtp_uses_smtp(self):
+        both = dict(BREVO_API_KEY="xkeysib-1", SMTP_HOST="email-smtp.ap-south-1.amazonaws.com")
         self.assertIsInstance(self.provider(EMAIL_PROVIDER="smtp", **both), SmtpProvider)
+
+    def test_email_provider_brevo_uses_brevo(self):
+        both = dict(BREVO_API_KEY="xkeysib-1", SMTP_HOST="email-smtp.ap-south-1.amazonaws.com")
+        self.assertIsInstance(self.provider(EMAIL_PROVIDER="brevo", **both), BrevoApiProvider)
+
+    def test_email_provider_log_forces_log_only(self):
+        both = dict(BREVO_API_KEY="xkeysib-1", SMTP_HOST="email-smtp.ap-south-1.amazonaws.com")
         self.assertIsInstance(self.provider(EMAIL_PROVIDER="log", **both), LogOnlyProvider)
 
-    def test_a_forced_provider_without_credentials_falls_back_to_logging(self):
-        self.assertIsInstance(self.provider(EMAIL_PROVIDER="brevo"), LogOnlyProvider)
+    def test_unsupported_email_provider_logs_error_and_falls_back_to_logging(self):
+        with self.assertLogs("uvicorn", level="ERROR"):
+            self.assertIsInstance(
+                self.provider(
+                    EMAIL_PROVIDER="sendgrid",
+                    BREVO_API_KEY="xkeysib-1",
+                    SMTP_HOST="email-smtp.ap-south-1.amazonaws.com",
+                ),
+                LogOnlyProvider,
+            )
+
+    def test_forced_provider_without_credentials_logs_error_and_falls_back_to_logging(self):
+        with self.assertLogs("uvicorn", level="ERROR"):
+            self.assertIsInstance(self.provider(EMAIL_PROVIDER="brevo"), LogOnlyProvider)
+        with self.assertLogs("uvicorn", level="ERROR"):
+            self.assertIsInstance(self.provider(EMAIL_PROVIDER="smtp"), LogOnlyProvider)
+
+
+class ScheduledRetryWorkerWorkflow(unittest.TestCase):
+    def test_retry_worker_workflow_is_scheduled_and_authenticated(self):
+        repo_root = Path(__file__).resolve().parents[2]
+        workflow_path = repo_root / ".github" / "workflows" / "notifications-retry-worker.yml"
+        self.assertTrue(workflow_path.exists(), f"Missing workflow file: {workflow_path}")
+        content = workflow_path.read_text(encoding="utf-8")
+        self.assertIn("schedule:", content)
+        self.assertIn("cron:", content)
+        self.assertIn("/internal/notifications/process-pending", content)
+        self.assertIn("X-Internal-Service-Token", content)
+        self.assertIn("secrets.INTERNAL_SERVICE_TOKEN", content)
+        self.assertIn("317797157742", content)
+        self.assertIn("asia-south1", content)
+        self.assertIn('SERVICE_NAME="backend"', content)
 
 
 class TheBrevoProvider(unittest.TestCase):

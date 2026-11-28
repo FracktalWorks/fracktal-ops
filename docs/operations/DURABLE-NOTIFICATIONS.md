@@ -122,17 +122,15 @@ Staff recipients for internal events are resolved by querying users with `role I
 
 ---
 
-## 5. Worker Operation & Cloud Scheduler Setup
+## 5. Worker Operation & Scheduled Retry Setup
 
-The dispatcher can be executed via authenticated HTTP endpoints triggered by Cloud Tasks, Google Cloud Scheduler, or an internal cron:
+Normal deliveries run **immediately post-commit** inside the originating request (`await process_event(event.id)` in a non-fatal `try...except`). The scheduled worker is the **retry backstop** for deliveries that encountered transient failures or stale locks (>5 minutes).
 
 ### Worker Endpoints
 
 - `POST /internal/notifications/process-pending`
-  - Claims and processes pending events and eligible retry deliveries.
-  - Query parameters:
-    - `limit`: Max events to claim (default: 20)
-    - `lock_owner`: Worker identifier (default: `worker-<pid>`)
+  - Claims and processes up to 20 pending events and up to 30 eligible retry deliveries per invocation.
+  - Request parameters: None (no query parameters or request body are accepted).
   - Authentication: Requires `X-Internal-Service-Token` header matching `INTERNAL_SERVICE_TOKEN`, or an authenticated user with `admin` or `internal` role. Constant-time comparison (`hmac.compare_digest`) prevents timing attacks.
 
 - `POST /internal/notifications/process/{event_id}`
@@ -142,15 +140,24 @@ The dispatcher can be executed via authenticated HTTP endpoints triggered by Clo
 - `GET /internal/notifications/dead-letters`
   - Returns a list of exhausted deliveries in `dead_letter` status with error messages and attempt counts.
 
-### Scheduled Cloud Tasks / Cloud Scheduler Setup
+### Scheduled Retry Worker
 
-Set up a recurring Cloud Scheduler job:
+The repository includes a scheduled GitHub Actions workflow ([`.github/workflows/notifications-retry-worker.yml`](../../.github/workflows/notifications-retry-worker.yml)) that invokes `POST /internal/notifications/process-pending` every 5 minutes (`*/5 * * * *`), matching the 5-minute stale-lock threshold and `1m / 5m / 30m` retry backoff schedule:
+- Target production URL: `https://backend-317797157742.asia-south1.run.app/internal/notifications/process-pending`
+- Authentication header: `X-Internal-Service-Token: ${{ secrets.INTERNAL_SERVICE_TOKEN }}`
+
+#### Required Deployment Secrets (Manual Infrastructure Step)
+1. Generate a long random secret for `INTERNAL_SERVICE_TOKEN`.
+2. Set `INTERNAL_SERVICE_TOKEN` on the Cloud Run `backend` service (and `backend-staging` if testing staging).
+3. Add the matching `INTERNAL_SERVICE_TOKEN` secret to GitHub repository secrets (**Settings → Secrets and variables → Actions**).
+
+If you prefer Google Cloud Scheduler over GitHub Actions, create an HTTP job referencing the same runtime secret (do not embed raw tokens in commands or source files):
 ```bash
 gcloud scheduler jobs create http process-notifications \
-  --schedule="* * * * *" \
-  --uri="https://backend-service-url/internal/notifications/process-pending" \
+  --schedule="*/5 * * * *" \
+  --uri="https://backend-317797157742.asia-south1.run.app/internal/notifications/process-pending" \
   --http-method=POST \
-  --headers="X-Internal-Service-Token=YOUR_INTERNAL_SERVICE_TOKEN"
+  --headers="X-Internal-Service-Token=${INTERNAL_SERVICE_TOKEN}"
 ```
 
 ---
@@ -179,11 +186,17 @@ Deliveries follow bounded exponential backoff:
   - Authentication / credential rejection
   - Unsupported channel
 
-### SMTP Result Handling
+### Email Provider Selection & Result Handling
+
+`get_email_provider()` in `apps/backend/app/services/email.py` selects the provider deterministically:
+1. `EMAIL_PROVIDER=log` → `LogOnlyProvider` (logs email, returns `sent=False`).
+2. `EMAIL_PROVIDER=brevo` → `BrevoApiProvider` if `BREVO_API_KEY` is set; otherwise logs an error and falls back to `LogOnlyProvider`. **Brevo is never selected implicitly** merely because `BREVO_API_KEY` is present.
+3. `EMAIL_PROVIDER` unset or `smtp` → `SmtpProvider` if `SMTP_HOST` is set (**production default**, e.g. AWS SES over SMTP); otherwise falls back to `LogOnlyProvider`.
+4. Any other unsupported `EMAIL_PROVIDER` value → logs an error and falls back to `LogOnlyProvider`.
 
 The email channel wraps `send_email_async`:
 - `True` → Marked as `sent`
-- `False` → Marked as `logged_only` (indicating SMTP is not configured or in log-only dev mode; **never** falsely reported as `sent`)
+- `False` → Marked as `logged_only` (indicating email sending is unconfigured or in log-only mode; **never** falsely reported as `sent`)
 - `Exception` → Classified as retryable or permanent failure
 
 ---
@@ -193,6 +206,8 @@ The email channel wraps `send_email_async`:
 | Variable | Required | Default | Description |
 |---|---|---|---|
 | `INTERNAL_SERVICE_TOKEN` | Yes (for worker) | `""` | Secret token required by `/internal/notifications/*` worker endpoints |
+| `EMAIL_PROVIDER` | Optional | `""` (SMTP) | Explicit email provider (`smtp`, `brevo`, or `log`). SMTP is the default when unset. |
+| `BREVO_API_KEY` | Only if `EMAIL_PROVIDER=brevo` | `""` | Brevo HTTP API key. Ignored unless `EMAIL_PROVIDER=brevo`. |
 | `SLACK_WEBHOOK_URL` | Optional | `""` | Slack incoming webhook URL for internal operational alerts. If unset, Slack delivery is cleanly `skipped`. |
 | `FRONTEND_URL` | Optional | `http://localhost:5173` | Base URL used to construct customer and staff action URLs. |
 | `SMTP_HOST` | Optional | `""` | SMTP mail server hostname |
