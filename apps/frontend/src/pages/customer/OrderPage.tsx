@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import axios from 'axios';
-import { getAuthHeaders, extractErrorMessage } from '@/lib/api';
+import { getAuthHeaders, extractErrorMessage, downloadOrderInvoice } from '@/lib/api';
 
 // The real fulfillment sequence (schema.prisma's OrderStatus). 'paid' sits
 // before 'placed' is reached by internal staff, so it's treated as
@@ -54,6 +54,23 @@ export default function OrderPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isRetrying, setIsRetrying] = useState(false);
+  const [isDownloadingInvoice, setIsDownloadingInvoice] = useState(false);
+
+  const handleDownloadInvoice = async () => {
+    if (!order || isDownloadingInvoice) return;
+    try {
+      setIsDownloadingInvoice(true);
+      await downloadOrderInvoice(order.id, order.orderNumber);
+    } catch (err: any) {
+      toast({
+        title: 'Download failed',
+        description: extractErrorMessage(err, 'Failed to download order summary. Please try again.'),
+        variant: 'destructive',
+      });
+    } finally {
+      setIsDownloadingInvoice(false);
+    }
+  };
 
   const handleRetryPayment = async () => {
     if (!order) return;
@@ -129,6 +146,20 @@ export default function OrderPage() {
 
   const isPaymentPending = order.status === 'pending_payment';
   const isTerminalException = order.status === 'cancelled' || order.status === 'refunded';
+  const isInvoiceEligible = Boolean(
+    order &&
+      [
+        'placed',
+        'quote_approved',
+        'paid',
+        'confirmed',
+        'in_production',
+        'quality_check',
+        'ready',
+        'shipped',
+        'delivered',
+      ].includes(order.status),
+  );
   // 'paid' hasn't reached a fulfillment stage yet -- show it at the same
   // point as 'placed' rather than -1 (not found).
   // An approved quote (#321) sits at the same point as a staff confirmation.
@@ -218,6 +249,22 @@ export default function OrderPage() {
             <p className="text-sm font-semibold text-[#ff5b43] mt-1">
               Project: {order.projectName}
             </p>
+          )}
+          {isInvoiceEligible && (
+            <button
+              type="button"
+              onClick={handleDownloadInvoice}
+              disabled={isDownloadingInvoice}
+              className="btn-secondary inline-flex items-center gap-2 text-sm mt-2"
+              data-testid="download-invoice-btn"
+            >
+              {isDownloadingInvoice ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Download className="h-4 w-4" />
+              )}
+              {isDownloadingInvoice ? 'Downloading...' : 'Download Order Summary'}
+            </button>
           )}
         </div>
       </div>

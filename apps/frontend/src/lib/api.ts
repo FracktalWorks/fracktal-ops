@@ -652,3 +652,56 @@ export const updateAppSettingApi = async (key: string, value: string): Promise<{
   const response = await apiClient.patch(`/internal/app-settings/${encodeURIComponent(key)}`, { value });
   return response.data;
 };
+
+/**
+ * Request and trigger download of an order summary PDF as a browser blob download.
+ */
+export async function downloadOrderInvoice(orderId: string, fallbackOrderNumber?: string): Promise<void> {
+  const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
+  let response;
+  try {
+    response = await axios.get(`${BACKEND}/api/customers/orders/${orderId}/invoice`, {
+      headers: getAuthHeaders(),
+      responseType: 'blob',
+    });
+  } catch (err: any) {
+    if (err?.response?.data instanceof Blob) {
+      try {
+        const text = await err.response.data.text();
+        err.response.data = JSON.parse(text);
+      } catch {
+        // Fall back to original error
+      }
+    }
+    throw err;
+  }
+
+  let filename = `order-summary-${fallbackOrderNumber || orderId}.pdf`;
+  const disposition = response.headers?.['content-disposition'] || response.headers?.['Content-Disposition'];
+  if (typeof disposition === 'string') {
+    const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+    const regularMatch = disposition.match(/filename="?([^";]+)"?/i);
+    if (utf8Match && utf8Match[1]) {
+      try {
+        filename = decodeURIComponent(utf8Match[1].trim());
+      } catch {
+        filename = utf8Match[1].trim();
+      }
+    } else if (regularMatch && regularMatch[1]) {
+      filename = regularMatch[1].trim();
+    }
+  }
+
+  const blob = response.data instanceof Blob ? response.data : new Blob([response.data], { type: 'application/pdf' });
+  const objectUrl = window.URL.createObjectURL(blob);
+  try {
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  } finally {
+    window.URL.revokeObjectURL(objectUrl);
+  }
+}
