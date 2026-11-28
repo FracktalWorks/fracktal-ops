@@ -63,10 +63,9 @@ const COPY: Record<string, Omit<OrderStatusCopy, 'key'>> = {
   quote_sent: {
     title: 'Your Quote Is Ready',
     subtitle: 'Our engineers have prepared a quote for your parts.',
-    nextStep: 'Review it in My Quotes and accept it to continue to payment. Production starts once payment is confirmed.',
+    nextStep: 'Accept it above with Accept Quote & Pay, or decline it. Production starts once payment is confirmed.',
     tone: 'info',
     icon: 'quote',
-    action: { label: 'Review quote', to: '/quotes' },
   },
   needs_quote: {
     title: 'Order Under Review',

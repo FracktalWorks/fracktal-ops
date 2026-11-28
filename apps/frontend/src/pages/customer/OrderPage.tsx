@@ -27,6 +27,26 @@ import { cn } from '@/lib/utils';
 import axios from 'axios';
 import { getAuthHeaders, extractErrorMessage, downloadOrderInvoice } from '@/lib/api';
 import { getOrderStatusCopy, type OrderStatusIcon, type OrderStatusTone } from '@/lib/orderStatusCopy';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
+
+// Must match apps/backend/app/services/quote_rejection.py REJECTION_REASONS.
+const REJECTION_REASONS: Array<{ code: string; label: string }> = [
+  { code: 'price_too_high', label: 'Price too high' },
+  { code: 'lead_time_too_long', label: 'Lead time too long' },
+  { code: 'requirements_changed', label: 'Requirements changed' },
+  { code: 'ordered_elsewhere', label: 'Ordered elsewhere' },
+  { code: 'other', label: 'Other' },
+];
 
 // The real fulfillment sequence (schema.prisma's OrderStatus). 'paid' sits
 // before 'placed' is reached by internal staff, so it's treated as
@@ -125,22 +145,101 @@ export default function OrderPage() {
     }
   };
 
+  const [isApprovingQuote, setIsApprovingQuote] = useState(false);
+  const [isRejectingQuote, setIsRejectingQuote] = useState(false);
+  const [rejectDialogOpen, setRejectDialogOpen] = useState(false);
+  const [rejectCode, setRejectCode] = useState('');
+  const [rejectText, setRejectText] = useState('');
+
+  const fetchOrder = async () => {
+    if (!id) return;
+    try {
+      setLoading(true);
+      const BACKEND = import.meta.env.VITE_BACKEND_URL || '';
+      const res = await axios.get(`${BACKEND}/api/customers/orders/${id}`, { headers: getAuthHeaders() });
+      setOrder(res.data);
+    } catch (err: any) {
+      setError(extractErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
-    const fetchOrder = async () => {
-      if (!id) return;
-      try {
-        setLoading(true);
-        const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
-        const res = await axios.get(`${BACKEND}/api/customers/orders/${id}`, { headers: getAuthHeaders() });
-        setOrder(res.data);
-      } catch (err: any) {
-        setError(extractErrorMessage(err));
-      } finally {
-        setLoading(false);
-      }
-    };
     fetchOrder();
   }, [id]);
+
+  const handleApproveQuoteAndPay = async () => {
+    if (!order) return;
+    try {
+      setIsApprovingQuote(true);
+      const BACKEND = import.meta.env.VITE_BACKEND_URL || '';
+      const res = await fetch(`${BACKEND}/api/customers/orders/${order.id}/approve-quote`, {
+        method: 'POST',
+        headers: {
+          ...getAuthHeaders(),
+          'Content-Type': 'application/json',
+        },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      toast({
+        title: 'Quote Approved!',
+        description: 'Launching payment checkout...',
+      });
+      await fetchOrder();
+      await handleRetryPayment();
+    } catch (err: any) {
+      toast({
+        title: 'Could not approve quote',
+        description: err.message || 'Please try again',
+        variant: 'destructive',
+      });
+    } finally {
+      setIsApprovingQuote(false);
+    }
+  };
+
+  const handleRejectQuote = async () => {
+    if (!order || !rejectCode) return;
+    try {
+      setIsRejectingQuote(true);
+      const BACKEND = import.meta.env.VITE_BACKEND_URL || '';
+      const res = await fetch(`${BACKEND}/api/customers/orders/${order.id}/reject-quote`, {
+        method: 'POST',
+        headers: {
+          ...getAuthHeaders(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          reasonCode: rejectCode,
+          reason: rejectText.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      toast({
+        title: 'Quote Declined',
+        description: 'Our engineering team has been notified.',
+      });
+      setRejectDialogOpen(false);
+      setRejectCode('');
+      setRejectText('');
+      await fetchOrder();
+    } catch (err: any) {
+      toast({
+        title: 'Could not decline quote',
+        description: err.message || 'Please try again',
+        variant: 'destructive',
+      });
+    } finally {
+      setIsRejectingQuote(false);
+    }
+  };
 
   if (loading) {
     return (
@@ -168,7 +267,7 @@ export default function OrderPage() {
     );
   }
 
-  const isPaymentPending = order.status === 'pending_payment';
+  const isPaymentPending = order.status === 'pending_payment' || order.status === 'quote_approved';
   const isTerminalException = order.status === 'cancelled' || order.status === 'refunded';
   const isInvoiceEligible = Boolean(
     order &&
@@ -300,6 +399,73 @@ export default function OrderPage() {
       {/* Status Timeline */}
       <div className="card-industrial p-6">
         <h2 className="font-semibold text-foreground mb-6">Order Status</h2>
+
+        {/* Custom Quote Ready for Review & Acceptance */}
+        {order.reviewStage === 'quote_sent' && order.status !== 'quote_approved' && order.status !== 'paid' && (
+          <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-xl border border-primary/30 bg-primary/10 p-5 shadow-sm">
+            <div className="flex items-center gap-3.5">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary/20 text-primary">
+                <FileText className="h-6 w-6" />
+              </div>
+              <div>
+                <p className="font-semibold text-base text-foreground">Custom Quote Ready for Approval</p>
+                <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
+                  Our engineering team has reviewed and priced your CAD models. Total: <span className="font-semibold font-mono text-foreground">₹{(order.totalAmount || 0).toLocaleString('en-IN')}</span>. Accept the quote to proceed directly to payment.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setRejectDialogOpen(true)}
+                disabled={isApprovingQuote || isRejectingQuote}
+                className="btn-secondary px-4 py-2.5 text-sm flex items-center gap-2 border border-border hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
+              >
+                <XCircle className="h-4 w-4 text-destructive" />
+                Decline Quote
+              </button>
+              <button
+                type="button"
+                onClick={handleApproveQuoteAndPay}
+                disabled={isApprovingQuote || isRejectingQuote}
+                className="btn-primary shrink-0 flex items-center gap-2 shadow-md px-5 py-2.5"
+              >
+                {isApprovingQuote ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle className="h-4 w-4" />}
+                Accept Quote & Pay
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Quote Declined by Customer / Under Re-review */}
+        {order.reviewStage === 'quote_rejected' && (
+          <div className="mb-6 flex items-start gap-3.5 rounded-xl border border-destructive/30 bg-destructive/10 p-5 text-destructive dark:text-destructive">
+            <XCircle className="h-5 w-5 shrink-0 mt-0.5" />
+            <div className="text-xs leading-relaxed space-y-1">
+              <span className="font-semibold block text-sm text-foreground">Quote Declined</span>
+              <p className="text-muted-foreground">
+                You declined this quote
+                {order.quoteRejection?.reasonLabel ? ` (${order.quoteRejection.reasonLabel})` : ''}.
+                {order.quoteRejection?.reason ? ` Note: “${order.quoteRejection.reason}”` : ''}
+              </p>
+              <p className="text-xs text-muted-foreground/80 mt-1">
+                Our engineering team has been notified and will either review and send an updated quote or close the order.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Waiting for Engineering Review */}
+        {order.reviewStage === 'needs_quote' && order.status === 'placed' && (
+          <div className="mb-6 flex items-start gap-3.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-amber-700 dark:text-amber-400">
+            <Clock className="h-5 w-5 shrink-0 mt-0.5" />
+            <div className="text-xs leading-relaxed">
+              <span className="font-semibold block text-sm">Under Engineering Review</span>
+              Our engineering team is currently reviewing your 3D models and preparing custom pricing. You will be notified with your custom quote as soon as it is ready.
+            </div>
+          </div>
+        )}
+
         {isPaymentPending && (
           <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-lg border border-warning/30 bg-warning/10 p-4">
             <div className="flex items-center gap-3 text-warning">
@@ -323,9 +489,16 @@ export default function OrderPage() {
           </div>
         )}
         {isTerminalException && (
-          <div className="mb-6 flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-            <Package className="h-4 w-4 shrink-0" />
-            This order was {order.status} — it will not proceed further.
+          <div className="mb-6 rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive space-y-2">
+            <div className="flex items-center gap-2 font-semibold">
+              <XCircle className="h-4 w-4 shrink-0" />
+              This order was {order.status} — it will not proceed further.
+            </div>
+            {order.notes && (
+              <p className="text-xs text-muted-foreground leading-relaxed pl-6">
+                <span className="font-medium text-foreground">Reason / Note:</span> {order.notes}
+              </p>
+            )}
           </div>
         )}
         <div className={cn('flex items-center justify-between', isTerminalException && 'opacity-50')}>
@@ -445,11 +618,27 @@ export default function OrderPage() {
                   <p className="text-xs text-muted-foreground">
                     Qty: {item.quantity} {item.materialName && `· ${item.materialName}`}
                   </p>
+                  {(item.reviewReason || item.operatorNotes) && (
+                    <div className={cn(
+                      "mt-1.5 text-xs rounded-md px-2.5 py-1.5 leading-relaxed",
+                      item.cannotPrint === true
+                        ? "bg-destructive/10 text-destructive border border-destructive/20 font-medium"
+                        : "bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20"
+                    )}>
+                      {item.operatorNotes || item.reviewReason}
+                    </div>
+                  )}
                 </div>
-                <div className="text-right">
-                  <p className="font-mono font-semibold">
-                    ₹{item.totalPrice.toLocaleString()}
-                  </p>
+                <div className="text-right shrink-0">
+                  {item.cannotPrint === true ? (
+                    <span className="text-xs font-semibold text-destructive">Cannot be printed</span>
+                  ) : item.totalPrice > 0 ? (
+                    <p className="font-mono font-semibold">
+                      ₹{item.totalPrice.toLocaleString()}
+                    </p>
+                  ) : (
+                    <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">Needs a quote</p>
+                  )}
                   {item.folderPath && (
                     <a
                       href={withDownloadName(getCleanModelUrl(item.folderPath) || item.folderPath, item.fileName)}
@@ -471,22 +660,22 @@ export default function OrderPage() {
           <div className="pt-4 border-t border-border space-y-2 text-sm">
             <div className="flex justify-between">
               <span className="text-muted-foreground">Subtotal</span>
-              <span className="font-mono">₹{order.subtotal.toLocaleString()}</span>
+              <span className="font-mono">₹{(order.subtotal || 0).toLocaleString()}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-muted-foreground">Shipping</span>
               <span className="font-mono">
-                ₹{order.deliveryCost.toLocaleString()}
+                ₹{(order.deliveryCost || 0).toLocaleString()}
               </span>
             </div>
             <div className="flex justify-between">
               <span className="text-muted-foreground">GST</span>
-              <span className="font-mono">₹{order.taxAmount.toLocaleString()}</span>
+              <span className="font-mono">₹{(order.taxAmount || 0).toLocaleString()}</span>
             </div>
             <div className="flex justify-between pt-2 border-t border-border">
               <span className="font-semibold">Total</span>
               <span className="font-mono font-bold text-lg">
-                ₹{order.totalAmount.toLocaleString()}
+                ₹{(order.totalAmount || 0).toLocaleString()}
               </span>
             </div>
           </div>
@@ -592,6 +781,55 @@ export default function OrderPage() {
           </Link>
         </div>
       </div>
+
+      {/* Decline Quote Modal */}
+      <Dialog open={rejectDialogOpen} onOpenChange={setRejectDialogOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Decline Quote</DialogTitle>
+            <DialogDescription>
+              Tell us why, so our engineering team can revise the quote or cancel the order. Nothing has been charged.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="py-2 space-y-4">
+            <RadioGroup value={rejectCode} onValueChange={setRejectCode} aria-label="Reason">
+              {REJECTION_REASONS.map((r) => (
+                <div key={r.code} className="flex items-center gap-2">
+                  <RadioGroupItem id={`order-reject-${r.code}`} value={r.code} />
+                  <Label htmlFor={`order-reject-${r.code}`} className="text-sm cursor-pointer">{r.label}</Label>
+                </div>
+              ))}
+            </RadioGroup>
+            <Textarea
+              value={rejectText}
+              onChange={(e) => setRejectText(e.target.value)}
+              maxLength={1000}
+              placeholder={rejectCode === 'other' ? 'Tell us briefly why (required)' : 'Anything else we should know? (optional)'}
+              aria-label="Details"
+              className="resize-none h-24 text-sm"
+            />
+          </div>
+          <DialogFooter className="gap-2 sm:gap-0">
+            <button
+              type="button"
+              className="btn-secondary px-4 py-2 text-sm"
+              onClick={() => setRejectDialogOpen(false)}
+              disabled={isRejectingQuote}
+            >
+              Keep Quote
+            </button>
+            <button
+              type="button"
+              className="btn-primary bg-destructive hover:bg-destructive/90 text-destructive-foreground px-4 py-2 text-sm flex items-center gap-2"
+              disabled={isRejectingQuote || !rejectCode || (rejectCode === 'other' && !rejectText.trim())}
+              onClick={handleRejectQuote}
+            >
+              {isRejectingQuote && <Loader2 className="h-4 w-4 animate-spin" />}
+              Decline Quote
+            </button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

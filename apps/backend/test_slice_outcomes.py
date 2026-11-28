@@ -82,7 +82,8 @@ class PricingRoute(unittest.IsolatedAsyncioTestCase):
                     await self._calculate(stack, mock_post)
             self.assertEqual(e.exception.status_code, 422)
             self.assertNotIn("CuraEngine", e.exception.detail)
-            self.assertIn("needs a manual review", e.exception.detail)
+            self.assertNotIn("/tmp/", e.exception.detail)
+            self.assertEqual(e.exception.detail, "This model took too long to process. Our engineers will review it.")
         self.assertEqual(mock_post.await_count, 1, "the second attempt must not slice again")
         breaker.record_failure.assert_not_called()
 
@@ -112,8 +113,55 @@ class PricingRoute(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(HTTPException) as e:
                     await self._calculate(stack, mock_post)
             self.assertEqual(e.exception.status_code, 422)
-            self.assertIn("needs a manual review", e.exception.detail)
+            self.assertEqual(e.exception.detail, "This model took too long to process. Our engineers will review it.")
         self.assertEqual(mock_post.await_count, 1, "the second attempt must not slice again")
+        breaker.record_failure.assert_not_called()
+
+
+    async def test_slicer_error_strips_internal_computer_paths_and_commands(self):
+        leaky_500 = MagicMock(status_code=500)
+        leaky_500.json.return_value = {
+            "detail": "CuraEngine error: crashed\nCommand: /app/bin/CuraEngine slice -v -j /tmp/def.json -l /tmp/slicer_upload_492.stl"
+        }
+        mock_post = AsyncMock(return_value=leaky_500)
+        breaker = MagicMock()
+        with ExitStack() as stack:
+            stack.enter_context(patch("app.api.routes.pricing.SLICER_SERVICE_BREAKER", breaker))
+            with self.assertRaises(HTTPException) as e:
+                await self._calculate(stack, mock_post)
+        self.assertNotIn("/tmp/", e.exception.detail)
+        self.assertNotIn("/app/bin/", e.exception.detail)
+        self.assertNotIn("slicer_upload_", e.exception.detail)
+        self.assertNotIn("Command:", e.exception.detail)
+
+
+    async def test_slicer_file_too_large_413_returns_friendly_error_without_tripping_breaker(self):
+        too_large = MagicMock(status_code=413)
+        too_large.json.return_value = {
+            "error_code": "FILE_TOO_LARGE",
+            "detail": "File exceeds the 50MB limit.",
+        }
+        mock_post = AsyncMock(return_value=too_large)
+        breaker = MagicMock()
+        with ExitStack() as stack:
+            stack.enter_context(patch("app.api.routes.pricing.SLICER_SERVICE_BREAKER", breaker))
+            with self.assertRaises(HTTPException) as e:
+                await self._calculate(stack, mock_post)
+        self.assertEqual(e.exception.status_code, 413)
+        self.assertEqual(e.exception.detail, "File is larger than 50MB. Please upload a smaller file.")
+        breaker.record_failure.assert_not_called()
+
+    async def test_slicer_unsupported_format_415_returns_415(self):
+        unsupported = MagicMock(status_code=415)
+        unsupported.json.return_value = {"detail": "unsupported format"}
+        mock_post = AsyncMock(return_value=unsupported)
+        breaker = MagicMock()
+        with ExitStack() as stack:
+            stack.enter_context(patch("app.api.routes.pricing.SLICER_SERVICE_BREAKER", breaker))
+            with self.assertRaises(HTTPException) as e:
+                await self._calculate(stack, mock_post)
+        self.assertEqual(e.exception.status_code, 415)
+        self.assertIn("Unsupported 3D file format", e.exception.detail)
         breaker.record_failure.assert_not_called()
 
 

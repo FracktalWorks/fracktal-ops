@@ -102,6 +102,10 @@ export interface InternalQuoteItem {
   isDuplicate?: boolean;
   duplicateOf?: string;
   addedAt: Date;
+  cannotPrint?: boolean;
+  cannotPrintReason?: string;
+  previousPricing?: InternalPricing;
+  previousPricingError?: string;
 }
 
 // Custom line item (design fee, rush fee, etc.)
@@ -264,6 +268,10 @@ export interface OrderItem {
   rotationZDeg?: number | null;
   /** Why this part needs our engineers (DFM verdict, no automatic price, ...) */
   reviewReason?: string | null;
+  /** Whether staff marked this item as cannot be printed */
+  cannotPrint?: boolean;
+  /** Internal engineering/operator notes explaining review findings or why a model cannot be printed */
+  operatorNotes?: string | null;
   /** What the automatic DFM check measured, worst first (services/dfm_findings.py). */
   dfmFindings?: DfmFinding[];
   /** The priced quote line this part came from (DFM verdict and score) */

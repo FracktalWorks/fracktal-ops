@@ -83,13 +83,14 @@ describe("OrderPage What's Next banner (#485)", () => {
     expect(message.textContent).not.toMatch(/production/i);
   });
 
-  it('a sent quote links to My Quotes, where it can be accepted', async () => {
+  it('a sent quote points at the Accept button on this page', async () => {
     vi.mocked(axios.get).mockResolvedValueOnce({ data: makeOrder({ status: 'placed', reviewStage: 'quote_sent' }) });
     renderOrderPage();
 
-    const link = await screen.findByTestId('whats-next-action');
-    expect(link).toHaveAttribute('href', '/quotes');
-    expect(link).toHaveTextContent('Review quote');
+    const message = await screen.findByTestId('whats-next-message');
+    expect(message).toHaveTextContent('Accept Quote & Pay');
+    expect(screen.getByRole('button', { name: /Accept Quote & Pay/i })).toBeInTheDocument();
+    expect(screen.queryByTestId('whats-next-action')).not.toBeInTheDocument();
   });
 
   it('other orders show no extra link', async () => {

@@ -805,13 +805,38 @@ async def calculate_price_endpoint(
                         f"Slicer failed for {uploaded_file.originalName} "
                         f"(HTTP {slicer_response.status_code}): {detail}"
                     )
+                    if slicer_response.status_code == 413:
+                        logger.warning(
+                            f"Slice rejected for {uploaded_file.originalName} "
+                            f"(HTTP 413): file exceeds size limit"
+                        )
+                        raise HTTPException(
+                            status.HTTP_413_CONTENT_TOO_LARGE,
+                            "File is larger than 50MB. Please upload a smaller file.",
+                        )
+                    if slicer_response.status_code == 415:
+                        raise HTTPException(
+                            status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+                            "Unsupported 3D file format. Please upload a valid STL or OBJ file.",
+                        )
                     if slicer_response.status_code == 422:
-                        if "too long to slice" in str(detail).lower() or slicer_response.headers.get("x-slicer-reason") == "support_complexity":
+                        if (
+                            "too long to slice" in str(detail).lower()
+                            or "too long to process" in str(detail).lower()
+                            or slicer_response.headers.get("x-slicer-reason") == "support_complexity"
+                        ):
                             slice_outcomes.TOO_COMPLEX.remember(too_complex_key)
+                            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, slice_outcomes.TOO_COMPLEX_MESSAGE)
                         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail)
                     if slicer_response.status_code == 400:
                         raise HTTPException(status.HTTP_400_BAD_REQUEST, detail)
-                    raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer failed: {detail}")
+                    clean_detail = str(detail)
+                    if "Command:" in clean_detail or "/tmp/" in clean_detail or "CuraEngine" in clean_detail:
+                        if "finish" in clean_detail.lower() or "timeout" in clean_detail.lower() or "too long" in clean_detail.lower():
+                            clean_detail = slice_outcomes.TOO_COMPLEX_MESSAGE
+                        else:
+                            clean_detail = "CuraEngine error: slice failed. Our engineers will review it."
+                    raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer failed: {clean_detail}")
                 SLICER_SERVICE_BREAKER.record_success()
                 result = slicer_response.json()
                 if result.get("geometry") or result.get("slicer"):

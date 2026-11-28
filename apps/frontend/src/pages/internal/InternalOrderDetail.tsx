@@ -4,6 +4,7 @@ import {
   Package, ArrowLeft, User, Building2, Mail, Phone,
   Truck, CreditCard, Clock,
   Loader2, AlertCircle, MapPin, Eye, Factory, Download,
+  IndianRupee, XCircle, AlertTriangle, Send, CheckCircle, Lock, RotateCcw,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { getAuthHeaders, downloadOrderInvoice, extractErrorMessage } from '@/lib/api';
@@ -54,6 +55,34 @@ export function itemRotationDeg(item: OrderItem): [number, number, number] | und
   ];
   return r.some((v) => v !== 0) ? r : undefined;
 }
+
+const CANNOT_PRINT_PRESETS = [
+  {
+    id: 'thin-walls',
+    label: 'Thin walls (< 0.8mm)',
+    text: 'Wall thickness is below the 0.8mm minimum manufacturing threshold for FDM printing; features may collapse or fail slicing.',
+  },
+  {
+    id: 'non-manifold',
+    label: 'Non-manifold mesh',
+    text: 'Mesh contains non-manifold edges, inverted surface normals, or open boundaries that prevent slicing into valid toolpaths.',
+  },
+  {
+    id: 'build-volume',
+    label: 'Exceeds build volume',
+    text: 'Part dimensions exceed the printable build envelope of the selected machine profile.',
+  },
+  {
+    id: 'overhangs',
+    label: 'Extreme overhangs',
+    text: 'Geometry contains severe steep overhangs (> 65°) without feasible anchor points for support material.',
+  },
+  {
+    id: 'slice-timeout',
+    label: 'Mesh too complex / timeout',
+    text: 'Pathological mesh complexity or micro-lattice density caused slicing timeout; model needs decimation or simplification.',
+  },
+];
 
 interface Order {
   id: string;
@@ -204,6 +233,14 @@ export default function InternalOrderDetail() {
       setIsShipOpen(true);
       return;
     }
+    if (newStatus === 'cancelled') {
+      const confirmMsg = unprintableItems.length > 0
+        ? `Cancel order ${order?.orderNumber}? The customer will receive an email explaining why the part(s) could not be manufactured, along with the engineer review notes and CAD fix recommendations.`
+        : `Are you sure you want to cancel order ${order?.orderNumber}? This action cannot be undone.`;
+      if (!window.confirm(confirmMsg)) {
+        return;
+      }
+    }
     try {
       setUpdating(true);
       const res = await fetch(`${BACKEND}/api/customers/orders/${id}/status`, {
@@ -276,9 +313,185 @@ export default function InternalOrderDetail() {
     // window.confirm (#370). The duplicate-quote warning is in the dialog.
     setIsApproveOpen(true);
   };
+  const isItemUnprintable = (item: OrderItem) => item.cannotPrint === true;
+
   const existingStaffQuotes = order?.quoteLineItems?.filter((q) => q.statusActorId).length || 0;
-  // Same rule as each item's "Needs a quote" label below.
-  const unpricedItems = (order?.items ?? []).filter((item) => !item.quoteLine && !(item.totalPrice > 0));
+  const unprintableItems = (order?.items ?? []).filter(isItemUnprintable);
+  const printableItems = (order?.items ?? []).filter((item) => !isItemUnprintable(item));
+  // Printable items that still need an engineering review / price quote.
+  const unpricedItems = printableItems.filter((item) => !item.quoteLine && !(item.totalPrice > 0));
+  const hasPrintableParts = printableItems.length > 0;
+  const orderSubtotal = (order?.subtotal ?? order?.items?.reduce((sum: number, it: OrderItem) => sum + (it.totalPrice || 0), 0)) || 0;
+  const orderTotal = (order?.totalAmount ?? orderSubtotal) || 0;
+  const isOrderPriced = hasPrintableParts && unpricedItems.length === 0 && orderSubtotal > 0 && orderTotal > 0;
+
+  // Per-item pricing dialog state
+  const [pricingItem, setPricingItem] = useState<OrderItem | null>(null);
+  const [unitPriceDraft, setUnitPriceDraft] = useState('');
+  const [savingPrice, setSavingPrice] = useState(false);
+  const [priceError, setPriceError] = useState<string | null>(null);
+
+  // Per-item cannot print dialog state
+  const [cannotPrintItem, setCannotPrintItem] = useState<OrderItem | null>(null);
+  const [cannotPrintNoteDraft, setCannotPrintNoteDraft] = useState('');
+  const [savingCannotPrint, setSavingCannotPrint] = useState(false);
+  const [cannotPrintError, setCannotPrintError] = useState<string | null>(null);
+
+  const handleOpenPricingModal = (item: OrderItem) => {
+    setPricingItem(item);
+    setUnitPriceDraft(item.unitPrice && item.unitPrice > 0 ? String(item.unitPrice) : '');
+    setPriceError(null);
+  };
+
+  const handleOpenCannotPrintModal = (item: OrderItem) => {
+    setCannotPrintItem(item);
+    const existing = item.operatorNotes || (item.reviewReason?.startsWith('Cannot be printed: ') ? item.reviewReason.replace('Cannot be printed: ', '') : '');
+    setCannotPrintNoteDraft(existing);
+    setCannotPrintError(null);
+  };
+
+  const handleSavePrice = async () => {
+    if (!id || !pricingItem) return;
+    const priceVal = parseFloat(unitPriceDraft);
+    if (isNaN(priceVal) || priceVal < 0) {
+      setPriceError('Please enter a valid unit price (₹0 or greater).');
+      return;
+    }
+    try {
+      setSavingPrice(true);
+      setPriceError(null);
+      const res = await fetch(`${BACKEND}/api/customers/orders/${id}/items/${pricingItem.id}`, {
+        method: 'PATCH',
+        headers: {
+          ...getAuthHeaders(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          unitPrice: priceVal,
+          cannotPrint: false,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      setPricingItem(null);
+      refetchOrder();
+    } catch (err: any) {
+      setPriceError(err.message || 'Failed to update item price');
+    } finally {
+      setSavingPrice(false);
+    }
+  };
+
+  const handleSaveCannotPrint = async () => {
+    if (!id || !cannotPrintItem) return;
+    const note = cannotPrintNoteDraft.trim();
+    if (!note) {
+      setCannotPrintError('Please provide a note or description explaining why the part cannot be printed.');
+      return;
+    }
+    try {
+      setSavingCannotPrint(true);
+      setCannotPrintError(null);
+      const res = await fetch(`${BACKEND}/api/customers/orders/${id}/items/${cannotPrintItem.id}`, {
+        method: 'PATCH',
+        headers: {
+          ...getAuthHeaders(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          cannotPrint: true,
+          note: note,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      setCannotPrintItem(null);
+      refetchOrder();
+    } catch (err: any) {
+      setCannotPrintError(err.message || 'Failed to mark item as unprintable');
+    } finally {
+      setSavingCannotPrint(false);
+    }
+  };
+
+  const [sendingQuote, setSendingQuote] = useState(false);
+  const [approvingQuote, setApprovingQuote] = useState(false);
+
+  const handleSendQuoteToCustomer = async () => {
+    if (!id) return;
+    try {
+      setSendingQuote(true);
+      const res = await fetch(`${BACKEND}/api/customers/orders/${id}/send-quote`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      refetchOrder();
+    } catch (err: any) {
+      alert(err.message || 'Failed to send quote');
+    } finally {
+      setSendingQuote(false);
+    }
+  };
+
+  const handleDirectApproveQuote = async () => {
+    if (!id) return;
+    if (!isOrderPriced) {
+      alert("Cannot approve order: The order subtotal is ₹0 or printable parts have no price. Please price the parts or cancel the order.");
+      return;
+    }
+    if (!window.confirm(`Mark this quote as approved on behalf of the customer? This unlocks payment and production for order ${order?.orderNumber}.`)) {
+      return;
+    }
+    try {
+      setApprovingQuote(true);
+      const res = await fetch(`${BACKEND}/api/customers/orders/${id}/approve-quote`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      refetchOrder();
+    } catch (err: any) {
+      alert(err.message || 'Failed to approve quote');
+    } finally {
+      setApprovingQuote(false);
+    }
+  };
+
+  const [recallingQuote, setRecallingQuote] = useState(false);
+
+  const handleRecallQuote = async () => {
+    if (!id) return;
+    if (!window.confirm(`Recall the quote for order ${order?.orderNumber} to revise prices or review notes?`)) {
+      return;
+    }
+    try {
+      setRecallingQuote(true);
+      const res = await fetch(`${BACKEND}/api/customers/orders/${id}/recall-quote`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      refetchOrder();
+    } catch (err: any) {
+      alert(err.message || 'Failed to recall quote');
+    } finally {
+      setRecallingQuote(false);
+    }
+  };
 
   if (loading) {
     return (
@@ -323,6 +536,9 @@ export default function InternalOrderDetail() {
   // as sent instead, whatever its status.
   const pastHandoff = !order.sentToProductionAt
     && ['in_production', 'quality_check', 'ready', 'shipped', 'delivered', 'cancelled', 'refunded'].includes(order.status);
+  const isPaidOrFulfilling = order.status === 'paid' || !!order.sentToProductionAt || ['confirmed', 'in_production', 'quality_check', 'ready', 'shipped', 'delivered', 'cancelled', 'refunded'].includes(order.status);
+  const isQuoteDeclared = order.reviewStage === 'quote_sent' || order.status === 'quote_approved';
+  const isPriceLocked = isPaidOrFulfilling || isQuoteDeclared;
 
   return (
     <div className="space-y-6">
@@ -606,7 +822,8 @@ export default function InternalOrderDetail() {
                   // orders saved before names were snapshotted have none).
                   const fileName = item.fileName || item.jobItem?.file?.originalName || `Part ${index + 1}`;
                   const verdict = item.quoteLine?.dfmVerdict || null;
-                  const needsQuote = unpricedItems.includes(item);
+                  const isUnprintable = isItemUnprintable(item);
+                  const needsQuote = unpricedItems.includes(item) && !isUnprintable;
                   const material = item.materialName || item.jobItem?.material?.name;
                   const color    = item.color || item.jobItem?.color;
                   const process   = item.processName || item.jobItem?.processName || 'FDM';
@@ -616,12 +833,18 @@ export default function InternalOrderDetail() {
                   const rotationDeg = itemRotationDeg(item);
 
                   return (
-                    <div key={item.id} className="flex items-center gap-4 p-4">
+                    <div
+                      key={item.id}
+                      className={cn(
+                        "flex items-start gap-4 p-4 transition-all rounded-xl",
+                        isUnprintable && "opacity-60 bg-muted/20 border border-destructive/20 grayscale-[25%]"
+                      )}
+                    >
                       <div
                         onClick={() => modelUrl && setViewingModel({ url: modelUrl, name: fileName, rotationDeg })}
                         title={modelUrl ? 'Click to view 3D model' : undefined}
                         className={cn(
-                          'h-12 w-12 rounded-xl bg-card border border-border overflow-hidden shrink-0 flex items-center justify-center relative group',
+                          'h-12 w-12 rounded-xl bg-card border border-border overflow-hidden shrink-0 flex items-center justify-center relative group mt-0.5',
                           modelUrl && 'cursor-pointer hover:ring-2 hover:ring-primary/50 transition-all'
                         )}
                       >
@@ -675,7 +898,7 @@ export default function InternalOrderDetail() {
                             )}
                           </p>
                         )}
-                        {/* DFM result for staff review (it was not shown at all) */}
+                        {/* DFM result and review status */}
                         <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
                           {verdict && (
                             <span
@@ -690,8 +913,34 @@ export default function InternalOrderDetail() {
                               DFM {verdict}{item.quoteLine?.dfmScore != null ? ` · ${item.quoteLine.dfmScore}` : ''}
                             </span>
                           )}
-                          {item.reviewReason && <span className="text-amber-700 dark:text-amber-400">{plainText(item.reviewReason)}</span>}
+                          {isUnprintable ? (
+                            <span
+                              data-testid={`unprintable-badge-${item.id}`}
+                              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-semibold text-xs bg-destructive/10 text-destructive border border-destructive/20"
+                            >
+                              <XCircle className="h-3 w-3" /> Cannot be printed
+                            </span>
+                          ) : item.reviewReason ? (
+                            <span className="text-amber-700 dark:text-amber-400">{plainText(item.reviewReason)}</span>
+                          ) : null}
                         </div>
+
+                        {/* Unprintable note callout box */}
+                        {isUnprintable && (item.operatorNotes || item.reviewReason) && (
+                          <div
+                            data-testid={`cannot-print-note-${item.id}`}
+                            className="mt-3 rounded-xl border border-destructive/30 bg-destructive/5 p-3.5 text-xs text-foreground"
+                          >
+                            <div className="flex items-center gap-1.5 font-semibold text-destructive mb-1">
+                              <AlertTriangle className="h-4 w-4 shrink-0" />
+                              <span>Review Note (Why it cannot be printed):</span>
+                            </div>
+                            <p className="text-foreground/90 leading-relaxed whitespace-pre-line pl-5">
+                              {item.operatorNotes || (item.reviewReason?.startsWith('Cannot be printed: ') ? item.reviewReason.replace('Cannot be printed: ', '') : item.reviewReason)}
+                            </p>
+                          </div>
+                        )}
+
                         {/* What the automatic check measured, worst first */}
                         {Array.isArray(item.dfmFindings) && item.dfmFindings.length > 0 && (
                           <ul className="mt-1.5 space-y-0.5 text-[11px]" data-testid={`dfm-findings-${item.id}`}>
@@ -712,15 +961,65 @@ export default function InternalOrderDetail() {
                           </ul>
                         )}
                       </div>
-                      <div className="text-right shrink-0">
-                        {needsQuote ? (
-                          <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">Needs a quote</p>
-                        ) : (
-                          <p className="font-mono font-semibold text-foreground">
-                            {formatINR((item.totalPrice || 0), false)}
+                      <div className="text-right shrink-0 flex flex-col items-end justify-between min-h-[4.5rem]">
+                        <div>
+                          {isUnprintable ? (
+                            <p className="text-xs font-semibold text-destructive">Cannot Print · ₹0.00</p>
+                          ) : needsQuote ? (
+                            <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">Needs a quote</p>
+                          ) : (
+                            <p className="font-mono font-semibold text-foreground">
+                              {formatINR((item.totalPrice || 0), false)}
+                            </p>
+                          )}
+                          <p className="text-xs text-muted-foreground">
+                            Qty: {item.quantity}
+                            {item.unitPrice > 0 && !isUnprintable ? ` · ${formatINR(item.unitPrice, false)}/ea` : ''}
                           </p>
-                        )}
-                        <p className="text-xs text-muted-foreground">Qty: {item.quantity}</p>
+                        </div>
+                        <div className="flex items-center gap-2 mt-2.5">
+                          {isPriceLocked ? (
+                            <span
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-muted-foreground bg-muted/60 rounded-lg border border-border/70 cursor-not-allowed font-medium"
+                              title={
+                                isPaidOrFulfilling
+                                  ? "Pricing is locked: this order is already paid / in production."
+                                  : "Pricing is locked: quote has already been declared to the customer. Click 'Recall Quote to Revise' below to make changes."
+                              }
+                            >
+                              <Lock className="h-3.5 w-3.5" />
+                              {isPaidOrFulfilling ? "Pricing Locked" : "Quote Declared"}
+                            </span>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                data-testid={`price-item-btn-${item.id}`}
+                                onClick={() => handleOpenPricingModal(item)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-primary/30 bg-primary/10 text-primary hover:bg-primary/20 hover:border-primary/50 transition-all shadow-sm"
+                                title="Set or update part price after engineering review"
+                              >
+                                <IndianRupee className="h-3.5 w-3.5" />
+                                {item.totalPrice > 0 ? 'Edit Price' : 'Price Part'}
+                              </button>
+                              <button
+                                type="button"
+                                data-testid={`cannot-print-btn-${item.id}`}
+                                onClick={() => handleOpenCannotPrintModal(item)}
+                                className={cn(
+                                  "inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border transition-all shadow-sm",
+                                  isUnprintable
+                                    ? "border-destructive/40 bg-destructive/10 text-destructive hover:bg-destructive/20 hover:border-destructive/60"
+                                    : "border-border bg-background text-muted-foreground hover:text-destructive hover:border-destructive/30 hover:bg-destructive/5"
+                                )}
+                                title="Mark part as unprintable and provide explanation note"
+                              >
+                                <XCircle className="h-3.5 w-3.5" />
+                                {isUnprintable ? 'Edit Note' : 'Cannot Print'}
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </div>
                     </div>
                   );
@@ -737,14 +1036,74 @@ export default function InternalOrderDetail() {
             {/* Not while a quote is with the customer: a second one would be a
                 duplicate (#433). After a rejection, it's the revised quote. */}
             {order.reviewStage === 'quote_sent' ? (
-              <div className="p-4 bg-muted/30 border-t border-border text-right text-sm text-muted-foreground" data-testid="quote-with-customer">
-                The quote is with the customer. If they reject it, you can send a revised one here.
+              <div className="p-4 bg-muted/30 border-t border-border flex flex-col sm:flex-row items-center justify-between gap-3 text-sm" data-testid="quote-with-customer">
+                <span className="flex items-center gap-2 text-primary font-medium">
+                  <Clock className="h-4 w-4" /> Quote has been declared to customer ({formatINR(order.totalAmount, false)}). Waiting for customer acceptance.
+                </span>
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleRecallQuote}
+                    disabled={recallingQuote}
+                    className="btn-secondary text-xs flex items-center gap-1.5 shrink-0"
+                    title="Recall the quote to edit prices or part review notes"
+                  >
+                    {recallingQuote ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
+                    Recall Quote to Revise
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDirectApproveQuote}
+                    disabled={approvingQuote || !isOrderPriced}
+                    className="btn-primary text-xs flex items-center gap-1.5 shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
+                    title={!isOrderPriced ? "Cannot approve an order with ₹0 subtotal or unpriced printable parts" : "Customer approved price verbally or via email"}
+                  >
+                    {approvingQuote ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle className="h-3.5 w-3.5 text-emerald-600" />}
+                    Mark Approved (Customer Agreed)
+                  </button>
+                </div>
               </div>
             ) : order.items.length > 0 && (order.status === 'placed' || order.status === 'model_confirmed' || order.status === 'confirmed') && (
-              <div className="p-4 bg-muted/30 border-t border-border flex justify-end">
-                <button onClick={handleApprove} className="btn-primary">
-                  {order.reviewStage === 'quote_rejected' ? 'Create Revised Quote' : 'Approve & Create Quote'}
-                </button>
+              <div className="p-4 bg-muted/30 border-t border-border flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs text-muted-foreground">
+                  {unpricedItems.length > 0 ? (
+                    <span className="text-amber-700 dark:text-amber-400 font-medium">
+                      {unpricedItems.length} unpriced part(s) remaining. Price all parts to send the quote.
+                    </span>
+                  ) : (
+                    <span className="text-emerald-700 dark:text-emerald-400 font-medium flex items-center gap-1">
+                      <CheckCircle className="h-3.5 w-3.5" /> All parts reviewed{unprintableItems.length > 0 ? '' : ' & priced'}! Ready to send to customer.
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2.5">
+                  {unpricedItems.length === 0 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleDirectApproveQuote}
+                        disabled={approvingQuote || !isOrderPriced}
+                        className="btn-secondary text-xs flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                        title={!isOrderPriced ? "Cannot approve an order with ₹0 subtotal or unpriced printable parts" : "If the customer already agreed to this price verbally or via email"}
+                      >
+                        {approvingQuote ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle className="h-3.5 w-3.5 text-emerald-600" />}
+                        Mark Approved (Customer Agreed)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSendQuoteToCustomer}
+                        disabled={sendingQuote}
+                        className="btn-primary flex items-center gap-2 shadow-sm disabled:opacity-50"
+                      >
+                        {sendingQuote ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                        Send Quote to Customer
+                      </button>
+                    </>
+                  )}
+                  <button onClick={handleApprove} className={unpricedItems.length === 0 ? "btn-secondary text-xs" : "btn-primary"}>
+                    {order.reviewStage === 'quote_rejected' ? 'Create Revised Quote' : 'Approve & Create Quote'}
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -760,9 +1119,17 @@ export default function InternalOrderDetail() {
                 FW-1A139B59292: 4 parts, total of 3). */}
             {unpricedItems.length > 0 && (
               <p className="text-xs text-amber-700 dark:text-amber-400" data-testid="unpriced-parts-note">
-                {order.items.length - unpricedItems.length} of {order.items.length} parts priced.{' '}
+                {printableItems.length - unpricedItems.length} of {printableItems.length} {unprintableItems.length > 0 ? 'printable ' : ''}parts priced.{' '}
                 {unpricedItems.map((i) => i.fileName || 'A part').join(', ')}{' '}
                 {unpricedItems.length === 1 ? 'needs' : 'need'} a price in the quote and {unpricedItems.length === 1 ? 'is' : 'are'} not in the total below.
+              </p>
+            )}
+            {unprintableItems.length > 0 && (
+              <p className="text-xs text-destructive flex items-center gap-1.5" data-testid="unprintable-parts-note">
+                <XCircle className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {unprintableItems.length} {unprintableItems.length === 1 ? 'part marked' : 'parts marked'} as cannot print (excluded from total).
+                </span>
               </p>
             )}
             <div className="space-y-3 text-sm">
@@ -909,7 +1276,8 @@ export default function InternalOrderDetail() {
                   <dt>Parts</dt>
                   <dd className="text-foreground">
                     {order.items.length}
-                    {unpricedItems.length > 0 && ` (${order.items.length - unpricedItems.length} priced)`}
+                    {unpricedItems.length > 0 && ` (${printableItems.length - unpricedItems.length} priced)`}
+                    {unprintableItems.length > 0 && ` (${unprintableItems.length} cannot print)`}
                   </dd>
                   {/* Unpriced parts aren't in the total yet: "Total" read as final. */}
                   <dt>{unpricedItems.length > 0 ? 'Total so far' : 'Total'}</dt>
@@ -988,6 +1356,248 @@ export default function InternalOrderDetail() {
           </DialogContent>
         </Dialog>
       )}
+
+      {/* Price Part Dialog */}
+      <Dialog open={!!pricingItem} onOpenChange={(open) => !open && setPricingItem(null)}>
+        <DialogContent className="max-w-lg bg-card border-border text-foreground shadow-elevated rounded-2xl p-6 sm:p-7">
+          <div className="space-y-5">
+            {/* Header */}
+            <div className="flex items-start gap-3.5">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary/15 text-primary ring-4 ring-primary/10">
+                <IndianRupee className="h-6 w-6" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <h3 className="text-lg font-semibold text-foreground tracking-tight">
+                    {pricingItem && pricingItem.totalPrice > 0 ? 'Update Part Price' : 'Set Part Price'}
+                  </h3>
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-mono font-medium bg-muted text-muted-foreground border border-border">
+                    {pricingItem?.fileName}
+                  </span>
+                </div>
+                <p className="text-xs text-muted-foreground mt-1 leading-normal">
+                  Enter unit price after manual CAD inspection. Order totals and 18% GST will be recalculated automatically.
+                </p>
+              </div>
+            </div>
+
+            {/* Part Specs card */}
+            <div className="rounded-xl bg-muted/30 border border-border/70 p-3.5 text-xs grid grid-cols-3 gap-2">
+              <div>
+                <span className="text-muted-foreground block text-[11px]">Quantity</span>
+                <span className="font-semibold text-foreground text-sm">{pricingItem?.quantity || 1} unit(s)</span>
+              </div>
+              <div>
+                <span className="text-muted-foreground block text-[11px]">Material</span>
+                <span className="font-medium text-foreground truncate block">{pricingItem?.materialName || 'Standard PLA'}</span>
+              </div>
+              <div>
+                <span className="text-muted-foreground block text-[11px]">Infill / Precision</span>
+                <span className="font-medium text-foreground truncate block">{pricingItem?.infillLabel || 'Standard'}</span>
+              </div>
+            </div>
+
+            {pricingItem && isItemUnprintable(pricingItem) && (
+              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-amber-400 flex items-start gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <p className="leading-relaxed">
+                  <strong>Notice:</strong> This part is currently marked as unprintable. Saving a unit price will clear the unprintable flag and restore it to regular production flow.
+                </p>
+              </div>
+            )}
+
+            {/* Input */}
+            <div className="space-y-1.5">
+              <label htmlFor="unit-price-input" className="text-xs font-medium text-foreground flex justify-between">
+                <span>Unit Price (₹ per unit, excl. GST)</span>
+                <span className="text-primary text-[11px] font-medium">Required</span>
+              </label>
+              <div className="relative">
+                <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground font-mono text-base font-semibold">₹</span>
+                <input
+                  id="unit-price-input"
+                  data-testid="unit-price-input"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={unitPriceDraft}
+                  onChange={(e) => setUnitPriceDraft(e.target.value)}
+                  placeholder="0.00"
+                  className="input-field w-full pl-9 pr-4 py-2.5 font-mono text-base font-semibold text-foreground"
+                  autoFocus
+                />
+              </div>
+            </div>
+
+            {/* Computed Item Total preview card */}
+            <div className="rounded-xl border border-border/80 bg-muted/20 p-4 space-y-2 text-xs">
+              <div className="flex justify-between text-muted-foreground">
+                <span>Item Subtotal ({pricingItem?.quantity || 1} × ₹{parseFloat(unitPriceDraft) || 0})</span>
+                <span className="font-mono font-medium text-foreground">
+                  {formatINR(((parseFloat(unitPriceDraft) || 0) * (pricingItem?.quantity || 1)), false)}
+                </span>
+              </div>
+              <div className="flex justify-between text-muted-foreground">
+                <span>Estimated 18% GST</span>
+                <span className="font-mono">
+                  {formatINR(((parseFloat(unitPriceDraft) || 0) * (pricingItem?.quantity || 1) * 0.18), false)}
+                </span>
+              </div>
+              <div className="flex justify-between pt-2 border-t border-border font-semibold text-foreground text-sm">
+                <span>Item Total (incl. GST)</span>
+                <span className="font-mono text-primary font-bold text-base">
+                  {formatINR(((parseFloat(unitPriceDraft) || 0) * (pricingItem?.quantity || 1) * 1.18), false)}
+                </span>
+              </div>
+            </div>
+
+            {priceError && (
+              <p className="text-xs text-destructive rounded-lg bg-destructive/10 border border-destructive/20 p-3" role="alert">
+                {priceError}
+              </p>
+            )}
+
+            {/* Footer */}
+            <div className="pt-3 border-t border-border flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setPricingItem(null)}
+                disabled={savingPrice}
+                className="btn-secondary text-sm px-4 py-2"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="save-price-btn"
+                onClick={handleSavePrice}
+                disabled={savingPrice || !unitPriceDraft.trim()}
+                className="btn-primary text-sm px-5 py-2 flex items-center gap-2 shadow-sm"
+              >
+                {savingPrice ? <Loader2 className="h-4 w-4 animate-spin" /> : <IndianRupee className="h-4 w-4" />}
+                Save Price
+              </button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Cannot Print / Review Failed Dialog */}
+      <Dialog open={!!cannotPrintItem} onOpenChange={(open) => !open && setCannotPrintItem(null)}>
+        <DialogContent className="max-w-xl bg-card border-border text-foreground shadow-elevated rounded-2xl p-6 sm:p-7">
+          <div className="space-y-5">
+            {/* Header with visual anchor */}
+            <div className="flex items-start gap-3.5">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-destructive/15 text-destructive ring-4 ring-destructive/10">
+                <XCircle className="h-6 w-6" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <h3 className="text-lg font-semibold text-foreground tracking-tight">
+                    Mark Model as Cannot Print
+                  </h3>
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-mono font-medium bg-muted text-muted-foreground border border-border">
+                    {cannotPrintItem?.fileName}
+                  </span>
+                </div>
+                <p className="text-xs text-muted-foreground mt-1 leading-normal">
+                  Describe why this model cannot be printed. This note is permanently saved on the order item and displayed to both staff and the customer.
+                </p>
+              </div>
+            </div>
+
+            {/* Preset reason tags */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-foreground">Common Failure Reasons</span>
+                <span className="text-[11px] text-muted-foreground">Click to insert explanation</span>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {CANNOT_PRINT_PRESETS.map((preset) => {
+                  const isSelected = cannotPrintNoteDraft.includes(preset.text);
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        setCannotPrintNoteDraft((prev) => {
+                          if (!prev.trim()) return preset.text;
+                          if (prev.includes(preset.text)) return prev;
+                          return `${prev.trim()}\n• ${preset.text}`;
+                        });
+                      }}
+                      className={cn(
+                        "text-xs px-3 py-1.5 rounded-lg border transition-all text-left flex items-center gap-1.5 select-none",
+                        isSelected
+                          ? "border-destructive/40 bg-destructive/10 text-destructive font-medium shadow-sm"
+                          : "border-border/80 bg-muted/40 hover:bg-muted text-muted-foreground hover:text-foreground hover:border-border"
+                      )}
+                    >
+                      <span className="text-destructive font-bold text-xs">{isSelected ? "✓" : "+"}</span>
+                      <span>{preset.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Note textarea */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label htmlFor="cannot-print-note" className="text-xs font-medium text-foreground">
+                  Reason &amp; Guidance for Customer
+                </label>
+                <span className="text-destructive text-xs font-medium">Required</span>
+              </div>
+              <textarea
+                id="cannot-print-note"
+                data-testid="cannot-print-note-input"
+                rows={5}
+                maxLength={1000}
+                value={cannotPrintNoteDraft}
+                onChange={(e) => setCannotPrintNoteDraft(e.target.value)}
+                placeholder="Explain why this model cannot be printed and what the customer should adjust (e.g. Wall thickness at base is under 0.4mm, causing slicer toolpath failures; customer needs to thicken walls to at least 0.8mm)..."
+                className="input-field w-full min-h-[140px] p-3.5 text-sm font-sans leading-relaxed resize-none focus:ring-2 focus:ring-destructive/30 focus:border-destructive"
+                autoFocus
+              />
+              <div className="flex items-center justify-between text-[11px] text-muted-foreground pt-0.5">
+                <span>Provide actionable details so the customer knows how to fix their CAD model.</span>
+                <span className={cn(cannotPrintNoteDraft.length >= 900 ? "text-amber-500 font-semibold" : "")}>
+                  {cannotPrintNoteDraft.length} / 1000
+                </span>
+              </div>
+            </div>
+
+            {cannotPrintError && (
+              <p className="text-xs text-destructive rounded-lg bg-destructive/10 border border-destructive/20 p-3" role="alert">
+                {cannotPrintError}
+              </p>
+            )}
+
+            {/* Footer */}
+            <div className="pt-3 border-t border-border flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setCannotPrintItem(null)}
+                disabled={savingCannotPrint}
+                className="btn-secondary text-sm px-4 py-2"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                data-testid="confirm-cannot-print-btn"
+                onClick={handleSaveCannotPrint}
+                disabled={savingCannotPrint || !cannotPrintNoteDraft.trim()}
+                className="bg-destructive hover:bg-destructive/90 text-destructive-foreground rounded-lg px-5 py-2 font-medium text-sm flex items-center gap-2 shadow-sm transition-all disabled:opacity-50"
+              >
+                {savingCannotPrint ? <Loader2 className="h-4 w-4 animate-spin" /> : <XCircle className="h-4 w-4" />}
+                Confirm Cannot Print
+              </button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
