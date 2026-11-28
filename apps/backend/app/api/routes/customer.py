@@ -35,7 +35,8 @@ from app.api.routes.auth import get_current_user_optional, require_role, get_cur
 from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price
 from app.services.workflow_service import allowed_next_order_statuses
 from app.services.production_gate import has_succeeded_payment, production_block_reason
-from app.services.email_claims import email_claim_window
+from app.services.email_claims import email_claim_window, is_guest_order_owner
+from app.services.guest_security import mask_order_response
 from app.services.workflow_service import validate_order_transition
 from prisma import Json
 from prisma.enums import OrderStatus
@@ -1182,6 +1183,8 @@ async def list_orders(
             if status_filter == "model_confirmed":
                 expired = prices_expired_at(expiry_by_order.get(o.id, []))
                 o_dict["pricesExpiredAt"] = expired.isoformat() if expired else None
+            if o.userId is None and not is_staff and not is_guest_order_owner(o, current_user):
+                o_dict = mask_order_response(o_dict)
             orders_dicts.append(o_dict)
         return {"orders": orders_dicts, "total": total}
     except Exception as e:
@@ -1221,8 +1224,8 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Order '{order_id}' not found.",
             )
+        is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
         if order.userId:
-            is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
             if not is_staff and (not current_user or current_user.get("id") != order.userId):
                 raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to view this order.")
         o_dict = order.model_dump() if hasattr(order, "model_dump") else order.dict()
@@ -1314,6 +1317,8 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
             order, paid=await has_succeeded_payment(order.id)
         )
         o_dict["paymentRecord"] = await _latest_payment_record(order.id)
+        if order.userId is None and not is_staff and not is_guest_order_owner(order, current_user):
+            return mask_order_response(o_dict)
         return o_dict
     except HTTPException:
         raise
