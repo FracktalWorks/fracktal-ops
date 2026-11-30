@@ -392,6 +392,7 @@ describe('InternalOrderDetail — Issue #338', () => {
           unitPrice: 0,
           totalPrice: 0,
           fileName: 'broken_part.stl',
+          cannotPrint: true,
           reviewReason: 'Cannot be printed: Wall thickness at the base is only 0.4mm',
           operatorNotes: 'Wall thickness at the base is only 0.4mm',
         },
@@ -437,6 +438,7 @@ describe('InternalOrderDetail — Issue #338', () => {
           unitPrice: 0,
           totalPrice: 0,
           fileName: 'broken_part.stl',
+          cannotPrint: true,
           reviewReason: 'Cannot be printed: Shell is non-manifold',
         },
         {

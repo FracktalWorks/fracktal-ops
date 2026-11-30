@@ -3,11 +3,12 @@ import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
   Package, ArrowLeft, User, Building2, Mail, Phone,
   Truck, CreditCard, Clock,
-  Loader2, AlertCircle, MapPin, Eye, Factory,
+  Loader2, AlertCircle, MapPin, Eye, Factory, Download,
   IndianRupee, XCircle, AlertTriangle, Send, CheckCircle, Lock, RotateCcw,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { getAuthHeaders } from '@/lib/api';
+import { getAuthHeaders, downloadOrderInvoice, extractErrorMessage } from '@/lib/api';
+import { toast } from '@/hooks/use-toast';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { ReviewStageBadge } from '@/components/internal/ReviewStageBadge';
 import { RecordPaymentDialog } from '@/components/internal/RecordPaymentDialog';
@@ -192,6 +193,23 @@ export default function InternalOrderDetail() {
     invalidateOrders();
   };
 
+  const [isDownloadingInvoice, setIsDownloadingInvoice] = useState(false);
+  const handleDownloadInvoice = async () => {
+    if (!order || isDownloadingInvoice) return;
+    try {
+      setIsDownloadingInvoice(true);
+      await downloadOrderInvoice(order.id, order.orderNumber);
+    } catch (err: any) {
+      toast({
+        title: 'Download failed',
+        description: extractErrorMessage(err, 'Failed to download order summary. Please try again.'),
+        variant: 'destructive',
+      });
+    } finally {
+      setIsDownloadingInvoice(false);
+    }
+  };
+
   const [isRecordPaymentOpen, setIsRecordPaymentOpen] = useState(false);
   const handleRecordPayment = async (payment: { method: string; reference: string; amount: number }) => {
     const res = await fetch(`${BACKEND}/api/customers/orders/${id}/payments/manual`, {
@@ -295,12 +313,7 @@ export default function InternalOrderDetail() {
     // window.confirm (#370). The duplicate-quote warning is in the dialog.
     setIsApproveOpen(true);
   };
-  const isItemUnprintable = (item: OrderItem) => {
-    return !!(
-      item.reviewReason?.toLowerCase().includes('cannot be printed') ||
-      item.reviewReason?.toLowerCase().includes('unprintable')
-    );
-  };
+  const isItemUnprintable = (item: OrderItem) => item.cannotPrint === true;
 
   const existingStaffQuotes = order?.quoteLineItems?.filter((q) => q.statusActorId).length || 0;
   const unprintableItems = (order?.items ?? []).filter(isItemUnprintable);
@@ -407,6 +420,10 @@ export default function InternalOrderDetail() {
 
   const [sendingQuote, setSendingQuote] = useState(false);
   const [approvingQuote, setApprovingQuote] = useState(false);
+  // Staff approving on the customer's behalf say how the customer agreed (#487).
+  const [isAgreedOpen, setIsAgreedOpen] = useState(false);
+  const [agreedVia, setAgreedVia] = useState('');
+  const [agreedNote, setAgreedNote] = useState('');
 
   const handleSendQuoteToCustomer = async () => {
     if (!id) return;
@@ -434,14 +451,19 @@ export default function InternalOrderDetail() {
       alert("Cannot approve order: The order subtotal is ₹0 or printable parts have no price. Please price the parts or cancel the order.");
       return;
     }
-    if (!window.confirm(`Mark this quote as approved on behalf of the customer? This unlocks payment and production for order ${order?.orderNumber}.`)) {
-      return;
-    }
+    setAgreedVia('');
+    setAgreedNote('');
+    setIsAgreedOpen(true);
+  };
+
+  const confirmDirectApproveQuote = async () => {
+    if (!id || !agreedVia) return;
     try {
       setApprovingQuote(true);
       const res = await fetch(`${BACKEND}/api/customers/orders/${id}/approve-quote`, {
         method: 'POST',
-        headers: getAuthHeaders(),
+        headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agreedVia, note: agreedNote.trim() || undefined }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -568,6 +590,34 @@ export default function InternalOrderDetail() {
             just as a redundant shortcut with a confusingly similar name to
             the real "Send to Production" handoff. One action, one button. */}
         <div className="flex items-center gap-3">
+          {order &&
+            [
+              'placed',
+              'quote_approved',
+              'paid',
+              'confirmed',
+              'in_production',
+              'quality_check',
+              'ready',
+              'shipped',
+              'delivered',
+            ].includes(order.status) && (
+            <button
+              type="button"
+              onClick={handleDownloadInvoice}
+              disabled={isDownloadingInvoice}
+              className="btn-secondary flex items-center gap-2 text-sm"
+              data-testid="download-invoice-btn"
+              title="Download Order Summary PDF"
+            >
+              {isDownloadingInvoice ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Download className="h-4 w-4" />
+              )}
+              {isDownloadingInvoice ? 'Downloading...' : 'Download Order Summary'}
+            </button>
+          )}
           {/* Nothing goes to production before the customer has accepted
               the quote and paid (#433): offered here, it skipped both. */}
           {pastHandoff ? null : !order.sentToProductionAt && order.reviewStage ? (
@@ -1256,6 +1306,56 @@ export default function InternalOrderDetail() {
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction onClick={() => navigate(`/dashboard/quote/new?orderId=${order.id}`)}>
               {existingStaffQuotes > 0 ? 'Build another quote' : 'Approve & build quote'}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog open={isAgreedOpen} onOpenChange={setIsAgreedOpen}>
+        <AlertDialogContent className="bg-card border-border text-foreground shadow-elevated rounded-2xl">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="text-foreground">Mark {order.orderNumber} approved for the customer</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-3 text-sm text-muted-foreground">
+                <p>This accepts {formatINR(order.totalAmount, false)} on the customer's behalf and unlocks payment. It is recorded on the order.</p>
+                <label htmlFor="agreed-via" className="block">How did the customer agree?</label>
+                <select
+                  id="agreed-via"
+                  data-testid="agreed-via"
+                  value={agreedVia}
+                  onChange={(e) => setAgreedVia(e.target.value)}
+                  className="input-field w-full"
+                >
+                  <option value="">Choose…</option>
+                  <option value="phone">Phone call</option>
+                  <option value="email">Email</option>
+                  <option value="whatsapp">WhatsApp</option>
+                  <option value="in_person">In person</option>
+                  <option value="other">Other</option>
+                </select>
+                <label htmlFor="agreed-note" className="block">
+                  Note {agreedVia === 'other' ? '(required)' : '(optional)'}
+                </label>
+                <input
+                  id="agreed-note"
+                  data-testid="agreed-note"
+                  value={agreedNote}
+                  onChange={(e) => setAgreedNote(e.target.value)}
+                  maxLength={500}
+                  className="input-field w-full"
+                  placeholder="e.g. Agreed on a call with Priya, 28 Nov"
+                />
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              data-testid="confirm-agreed"
+              disabled={!agreedVia || (agreedVia === 'other' && !agreedNote.trim()) || approvingQuote}
+              onClick={confirmDirectApproveQuote}
+            >
+              Mark approved
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

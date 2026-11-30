@@ -8,12 +8,10 @@ means one new class implementing PaymentProvider and one new line in
 _PROVIDERS; this file does not change.
 """
 
-import logging
 import os
 import typing
 
 from fastapi import HTTPException, status
-from prisma import Json
 from starlette.datastructures import Headers
 
 from app.api.core.db import db
@@ -21,18 +19,6 @@ from app.api.core.db import db
 from .base import PaymentProvider
 from .pinelabs_provider import PineLabsProvider
 from .razorpay_provider import RazorpayProvider
-
-logger = logging.getLogger(__name__)
-
-_POST_PAYMENT_STATUSES = {
-    "paid",
-    "confirmed",
-    "in_production",
-    "quality_check",
-    "ready",
-    "shipped",
-    "delivered",
-}
 
 _GATEWAY_METHODS = {"card", "upi"}
 
@@ -103,8 +89,6 @@ async def create_payment_intent(order_id: str) -> dict:
     if not amount_paise or amount_paise <= 0:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Order has no valid total to charge.")
 
-    from app.services.production_gate import is_pending_payment_active
-
     claimed_from_quote_approved = False
     if order.status == "quote_approved":
         claimed = await db.order.update_many(
@@ -122,12 +106,12 @@ async def create_payment_intent(order_id: str) -> dict:
 
     # #208: a retried checkout (double click, back button, page reload)
     # reuses the order's open intent instead of piling up pending rows.
-    # Only an active intent from the same gateway for the same amount qualifies:
+    # Only an intent from the same gateway for the same amount qualifies:
     # a Razorpay order is locked to the amount it was created with, and a
     # PAYMENT_PROVIDER switch must not hand one gateway's id to another.
     reusable = {"orderId": order.id, "status": "pending", "gateway": provider.name, "amount": amount_paise}
     existing = await db.payment.find_first(where=reusable, order={"createdAt": "asc"})
-    if existing and is_pending_payment_active(existing):
+    if existing:
         intent = await provider.reuse_intent(existing.intentId, amount_paise=amount_paise)
         if intent:
             return _intent_response(order, intent)
@@ -141,7 +125,6 @@ async def create_payment_intent(order_id: str) -> dict:
                 data={"status": "quote_approved"},
             )
         raise
-
     created = await db.payment.create(
         data=typing.cast(
             typing.Any,
@@ -214,76 +197,11 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
     if outcome.result == "captured":
         # where-guarded update is naturally idempotent: a replay/duplicate
         # finds the Order already "paid", matches zero rows, and no-ops.
-        # If the order was recalled or cancelled while checkout was in flight,
-        # keep the succeeded Payment intact and record a durable, idempotent
-        # reconciliation flag for staff rather than silently dropping it.
-        moved = await db.order.update_many(
+        # A failed outcome deliberately never touches Order.status -- a
+        # failed attempt doesn't mean the customer won't retry, and the
+        # actual disposition (retry vs. cancel) is a staff call, not this
+        # webhook's to make.
+        await db.order.update_many(
             where={"id": payment.orderId, "status": "pending_payment"},
             data={"status": "paid"},
         )
-        if not moved:
-            await _record_late_captured_payment(payment, outcome, provider.name)
-
-
-async def _record_late_captured_payment(payment: typing.Any, outcome: typing.Any, provider_name: str) -> None:
-    """Record a durable, idempotent staff reconciliation flag when a captured
-    payment arrives for an order that is no longer pending_payment (e.g. recalled
-    to placed or cancelled). Preserves the succeeded Payment and quote revision links."""
-    order = await db.order.find_unique(
-        where={"id": payment.orderId},
-        include={"quoteLineItems": True},
-    )
-    if not order:
-        return
-
-    order_status = str(getattr(order, "status", "") or "")
-    quote_lines = getattr(order, "quoteLineItems", None) or []
-    quote_line_ids = [q.id for q in quote_lines if getattr(q, "id", None)]
-    cancelled_quote_line_ids = [
-        q.id for q in quote_lines
-        if getattr(q, "id", None) and str(getattr(q, "status", "")) == "cancelled"
-    ]
-
-    if order_status in _POST_PAYMENT_STATUSES and not cancelled_quote_line_ids:
-        return
-
-    existing_logs = await db.activitylog.find_many(
-        where={"orderId": order.id, "action": "payment_reconciliation_required"},
-    )
-    for log in (existing_logs or []):
-        details = getattr(log, "details", None)
-        if isinstance(details, dict):
-            if details.get("paymentId") == payment.id:
-                return
-            if outcome.event_id and details.get("eventId") == outcome.event_id:
-                return
-
-    reason = (
-        f"Captured payment received after quote recall/cancellation while order status was '{order_status}'."
-        if cancelled_quote_line_ids
-        else f"Captured payment received while order status was '{order_status}'."
-    )
-    logger.warning(
-        "Late captured payment requires staff reconciliation: order=%s payment=%s intent=%s status=%s",
-        order.id,
-        payment.id,
-        getattr(payment, "intentId", outcome.intent_id),
-        order_status,
-    )
-    await db.activitylog.create(
-        data=typing.cast(typing.Any, {
-            "orderId": order.id,
-            "action": "payment_reconciliation_required",
-            "details": Json({
-                "paymentId": payment.id,
-                "intentId": getattr(payment, "intentId", outcome.intent_id),
-                "gateway": getattr(payment, "gateway", provider_name),
-                "amount": getattr(payment, "amount", None),
-                "eventId": outcome.event_id,
-                "orderStatus": order_status,
-                "quoteLineIds": quote_line_ids,
-                "cancelledQuoteLineIds": cancelled_quote_line_ids,
-                "reason": reason,
-            }),
-        })
-    )
