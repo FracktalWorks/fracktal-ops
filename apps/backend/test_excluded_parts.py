@@ -23,6 +23,7 @@ from main import app
 from app.api.core.db import db
 from app.api.routes.auth import create_access_token
 from local_db_guard import require_local_database
+from money_fixtures import paise_rows
 
 A = "http://test/api/files/quote/" + "a" * 64 + ".stl"
 B = "http://test/api/files/quote/" + "b" * 64 + ".stl"
@@ -48,7 +49,7 @@ class TestExcludedParts(unittest.IsolatedAsyncioTestCase):
         self.staff_h = {"Authorization": f"Bearer {create_access_token(data={'sub': self.staff.id, 'role': 'internal'})}"}
         self.buyer_h = {"Authorization": f"Bearer {create_access_token(data={'sub': self.buyer.id, 'role': 'customer'})}"}
         self.order_id = str(uuid.uuid4())
-        await db.order.create(data=cast(Any, {
+        await db.order.create(data=paise_rows(cast(Any, {
             "id": self.order_id, "orderNumber": f"FW-T-{tag}", "userId": self.buyer.id,
             "status": OrderStatus.placed, "reviewBeforePayment": True,
             "deliveryMethod": "pickup", "deliveryCost": 0.0, "estimatedDays": 3, "paymentMethod": "pay_later",
@@ -57,7 +58,7 @@ class TestExcludedParts(unittest.IsolatedAsyncioTestCase):
                 {"quantity": 1, "unitPrice": 100.0, "totalPrice": 100.0, "folderPath": A, "fileName": "bracket.stl"},
                 {"quantity": 1, "unitPrice": 0.0, "totalPrice": 0.0, "folderPath": B, "fileName": "ratata.stl"},
             ]},
-        }))
+        })))
 
     async def asyncTearDown(self):
         await db.orderitem.delete_many(where={"orderId": self.order_id})

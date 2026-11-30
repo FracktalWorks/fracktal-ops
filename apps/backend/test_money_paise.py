@@ -50,6 +50,16 @@ class TestWithPaise(unittest.TestCase):
         self.assertNotIn("subtotalPaise", data)
 
 
+class TestFixtureHelper(unittest.TestCase):
+    def test_fills_nested_order_items(self):
+        from money_fixtures import paise_rows
+
+        data = paise_rows({"totalAmount": 618.94,
+                           "items": {"create": [{"unitPrice": 490.63, "totalPrice": 490.63}]}})
+        self.assertEqual(data["totalAmountPaise"], 61894)
+        self.assertEqual(data["items"]["create"][0]["totalPricePaise"], 49063)
+
+
 class TestReadPaise(unittest.TestCase):
     def test_reads_the_paise_column(self):
         order = SimpleNamespace(totalAmount=600.0, totalAmountPaise=61894)

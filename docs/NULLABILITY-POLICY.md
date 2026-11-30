@@ -274,30 +274,11 @@ All backend endpoints must adhere to standard nullability handling rules:
      ALTER TABLE "order_items" ALTER COLUMN "fileName" SET NOT NULL;
      ```
 
-2. **Transitional Paise Fields (`*Paise`):**
-   - `Order`: `deliveryCostPaise`, `subtotalPaise`, `taxAmountPaise`, `totalAmountPaise`.
-   - `OrderItem`: `unitPricePaise`, `totalPricePaise`.
-   - `QuoteLineItem`: `materialCostPaise`, `machineTimeCostPaise`, `supportCostPaise`, `laborCostPaise`, `calculatedPricePaise`, `taxAmountPaise`, `shippingPricePaise`.
-   - **Backfill Strategy:**
-     ```sql
-     UPDATE "orders"
-     SET "deliveryCostPaise" = ROUND("deliveryCost" * 100),
-         "subtotalPaise" = ROUND("subtotal" * 100),
-         "taxAmountPaise" = ROUND("taxAmount" * 100),
-         "totalAmountPaise" = ROUND("totalAmount" * 100)
-     WHERE "totalAmountPaise" IS NULL;
-
-     UPDATE "order_items"
-     SET "unitPricePaise" = ROUND("unitPrice" * 100),
-         "totalPricePaise" = ROUND("totalPrice" * 100)
-     WHERE "totalPricePaise" IS NULL;
-
-     UPDATE "quote_line_items"
-     SET "calculatedPricePaise" = ROUND("calculatedPrice" * 100),
-         "taxAmountPaise" = ROUND("taxAmount" * 100),
-         "shippingPricePaise" = ROUND("shippingPrice" * 100)
-     WHERE "calculatedPricePaise" IS NULL;
-     ```
+2. **Paise Fields (`*Paise`), #449 M2:**
+   - Every money column has an integer paise twin, written together with it through `app/services/money.with_paise` (a written rupee value writes its paise from the same value). Code that charges or compares money reads the paise (`money.paise_of` / `rupees_of`).
+   - `NOT NULL` where the rupee column is: `Order` (`deliveryCostPaise`, `subtotalPaise`, `taxAmountPaise`, `totalAmountPaise`), `OrderItem` (`unitPricePaise`, `totalPricePaise`), `QuoteLineItem` (`calculatedPricePaise`, `taxAmountPaise` default 0, `shippingPricePaise` default 15000, mirroring the rupee defaults).
+   - Nullable where the rupee column is: the `QuoteLineItem` cost breakdown, `Project.totalPricePaise`, `ProjectItem.unitPricePaise` / `totalPricePaise`.
+   - Backfill and constraints: migration `20261130120000_money_paise_not_null`. It stops if a stored pair differs by more than one paisa, rather than choosing a side.
 
 ---
 
