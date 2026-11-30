@@ -1341,7 +1341,11 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
         o_dict["paymentRecord"] = await _latest_payment_record(order.id)
         if is_staff:
             from app.services.payments.service import get_payment_reconciliation
-            o_dict["paymentReconciliation"] = await get_payment_reconciliation(order.id, client=db)
+            try:
+                o_dict["paymentReconciliation"] = await get_payment_reconciliation(order.id, client=db)
+            except Exception as e:
+                logger.warning(f"Could not load payment reconciliation for order {order.id}: {e}")
+                o_dict["paymentReconciliation"] = []
         if order.userId is None and not is_staff and not is_guest_order_owner(order, current_user):
             return mask_order_response(o_dict)
         return o_dict
