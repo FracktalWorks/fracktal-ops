@@ -1726,7 +1726,7 @@ export default function CustomerHomePage() {
                 isDragging && 'border-primary bg-primary/5'
               )}
             >
-              {/* Laser Scan Line when processing CAD files */}
+              {/* Laser Scan Line while uploaded 3D models are processed */}
               {isProcessing && <div className="scan-laser" />}
 
               <input
@@ -2172,7 +2172,7 @@ export default function CustomerHomePage() {
                       No Files Uploaded Yet
                     </h3>
                     <p className="text-sm text-muted-foreground max-w-sm">
-                      Upload your 3D CAD files above to begin instant AI manufacturing analysis and pricing.
+                      Upload your STL files above to begin instant AI manufacturing analysis and pricing.
                     </p>
                   </div>
                 </div>

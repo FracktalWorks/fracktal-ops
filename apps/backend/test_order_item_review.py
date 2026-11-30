@@ -12,7 +12,9 @@ from app.api.routes.customer import (
 from fastapi import HTTPException
 
 class DummyItem:
-    def __init__(self, id, orderId, quantity, unitPrice=0.0, totalPrice=0.0, fileName="part.stl", reviewReason=None, operatorNotes=None):
+    def __init__(self, id, orderId, quantity, unitPrice=0.0, totalPrice=0.0, fileName="part.stl", reviewReason=None, operatorNotes=None, cannotPrint=False, grams=None):
+        # An order item's weight comes from its quote line (filamentGrams).
+        self.quoteLine = SimpleNamespace(filamentGrams=grams) if grams is not None else None
         self.id = id
         self.orderId = orderId
         self.quantity = quantity
@@ -21,6 +23,7 @@ class DummyItem:
         self.fileName = fileName
         self.reviewReason = reviewReason
         self.operatorNotes = operatorNotes
+        self.cannotPrint = cannotPrint
 
     def dict(self):
         return {
@@ -35,8 +38,9 @@ class DummyItem:
         }
 
 class DummyOrder:
-    def __init__(self, id, items=None, subtotal=0.0, taxAmount=0.0, totalAmount=0.0, deliveryCost=0.0, status="placed", orderNumber="FW-1", quoteLineItems=None, reviewBeforePayment=True):
+    def __init__(self, id, items=None, subtotal=0.0, taxAmount=0.0, totalAmount=0.0, deliveryCost=0.0, status="placed", orderNumber="FW-1", quoteLineItems=None, reviewBeforePayment=True, deliveryMethod="standard"):
         self.id = id
+        self.deliveryMethod = deliveryMethod
         self.items = items or []
         self.subtotal = subtotal
         self.taxAmount = taxAmount
@@ -48,7 +52,15 @@ class DummyOrder:
         self.reviewBeforePayment = reviewBeforePayment
 
 class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
-    @patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
+    def _no_payment_by_default(self):
+        # The payment lookup reads its own db handle: no payment unless a test
+        # says so (an error there now stops the request instead of passing).
+        p = patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def setUp(self):
+        self._no_payment_by_default()
     @patch("app.api.routes.customer.db.activitylog")
     @patch("app.api.routes.customer.db.orderitem")
     @patch("app.api.routes.customer.db.order")
@@ -84,12 +96,14 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(update_data["reviewReason"])
         self.assertIsNone(update_data["operatorNotes"])
 
-        # Check order update (subtotal=500, tax=90, total=500+50+90=640)
+        # Check order update (subtotal=500, tax=90; the part has no weight, so
+        # delivery is the Rs 40 minimum, as at checkout: total 500+40+90=630)
         mock_order.update.assert_called_once()
         order_update_data = mock_order.update.call_args[1]["data"]
         self.assertEqual(order_update_data["subtotal"], 500.0)
         self.assertEqual(order_update_data["taxAmount"], 90.0)
-        self.assertEqual(order_update_data["totalAmount"], 640.0)
+        self.assertEqual(order_update_data["deliveryCost"], 40.0)
+        self.assertEqual(order_update_data["totalAmount"], 630.0)
 
         # Check activity log created
         mock_activitylog.create.assert_called_once()
@@ -117,7 +131,8 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
             unitPrice=0.0,
             totalPrice=0.0,
             fileName="fragile.stl",
-            reviewReason="Cannot be printed: Thin walls below 0.8mm",
+            cannotPrint=True,
+            reviewReason="cannot_print",
             operatorNotes="Thin walls below 0.8mm"
         )
         mock_orderitem.find_unique = AsyncMock(return_value=updated_item)
@@ -134,7 +149,7 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["success"])
         mock_orderitem.update.assert_called_once()
         item_data = mock_orderitem.update.call_args[1]["data"]
-        self.assertEqual(item_data["reviewReason"], "Cannot be printed: Thin walls below 0.8mm")
+        self.assertEqual(item_data["reviewReason"], "cannot_print")
         self.assertEqual(item_data["operatorNotes"], "Thin walls below 0.8mm")
         self.assertEqual(item_data["unitPrice"], 0.0)
         self.assertEqual(item_data["totalPrice"], 0.0)
@@ -160,8 +175,8 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
     @patch("app.api.routes.customer.db.order")
     async def test_cannot_print_deducts_price_from_multi_item_order(self, mock_order, mock_orderitem, mock_activitylog):
         # Order with 2 items: item 1 (₹1000) and item 2 (₹500), delivery ₹50
-        item1 = DummyItem(id="item_1", orderId="ord_1", quantity=1, unitPrice=1000.0, totalPrice=1000.0, fileName="broken.stl")
-        item2 = DummyItem(id="item_2", orderId="ord_1", quantity=1, unitPrice=500.0, totalPrice=500.0, fileName="ok.stl")
+        item1 = DummyItem(id="item_1", orderId="ord_1", quantity=1, unitPrice=1000.0, totalPrice=1000.0, fileName="broken.stl", grams=5000.0)
+        item2 = DummyItem(id="item_2", orderId="ord_1", quantity=1, unitPrice=500.0, totalPrice=500.0, fileName="ok.stl", grams=1000.0)
         order = DummyOrder(
             id="ord_1",
             items=[item1, item2],
@@ -177,7 +192,8 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         mock_activitylog.create = AsyncMock()
 
         # After item 1 is marked cannot print, item 1 has totalPrice 0.0, item 2 retains 500.0
-        item1_zeroed = DummyItem(id="item_1", orderId="ord_1", quantity=1, unitPrice=0.0, totalPrice=0.0, fileName="broken.stl")
+        item1_zeroed = DummyItem(id="item_1", orderId="ord_1", quantity=1, unitPrice=0.0, totalPrice=0.0, fileName="broken.stl",
+                                 reviewReason="cannot_print", grams=5000.0)
         mock_orderitem.find_many = AsyncMock(return_value=[item1_zeroed, item2])
         mock_orderitem.find_unique = AsyncMock(return_value=item1_zeroed)
 
@@ -195,15 +211,19 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(item_data["unitPrice"], 0.0)
         self.assertEqual(item_data["totalPrice"], 0.0)
 
-        # Check order recalculated: subtotal was 1500, now 500. Tax is 90. Delivery is 50. Total is 640.
+        # Subtotal 1500 -> 500, tax 90. Delivery follows the printable parts'
+        # weight only: 1000 g x 1.2 / 1000 x Rs 80 = Rs 96 (the 5 kg part that
+        # can't be printed no longer ships). Total 500 + 90 + 96 = 686.
         mock_order.update.assert_called_once()
         order_update = mock_order.update.call_args[1]["data"]
         self.assertEqual(order_update["subtotal"], 500.0)
         self.assertEqual(order_update["subtotalPaise"], 50000)
         self.assertEqual(order_update["taxAmount"], 90.0)
         self.assertEqual(order_update["taxAmountPaise"], 9000)
-        self.assertEqual(order_update["totalAmount"], 640.0)
-        self.assertEqual(order_update["totalAmountPaise"], 64000)
+        self.assertEqual(order_update["deliveryCost"], 96.0)
+        self.assertEqual(order_update["deliveryCostPaise"], 9600)
+        self.assertEqual(order_update["totalAmount"], 686.0)
+        self.assertEqual(order_update["totalAmountPaise"], 68600)
 
     @patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
     @patch("app.api.routes.customer.db.order")
@@ -223,7 +243,7 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         item1.color = "black"
         item1.quoteLineId = None
 
-        item2 = DummyItem(id="item_2", orderId="ord_1", quantity=1, unitPrice=0.0, totalPrice=0.0, fileName="broken.stl", reviewReason="Cannot be printed: Thin wall")
+        item2 = DummyItem(id="item_2", orderId="ord_1", quantity=1, unitPrice=0.0, totalPrice=0.0, fileName="broken.stl", cannotPrint=True, reviewReason="cannot_print", operatorNotes="Thin wall")
         item2.folderPath = "uploads/broken.stl"
         item2.color = "white"
         item2.quoteLineId = None
@@ -376,6 +396,21 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         self.assertIn("still unpriced", ctx.exception.detail)
 
     @patch("app.api.routes.customer.db")
+    async def test_send_order_quote_stops_when_the_payment_lookup_fails(self, mock_db):
+        """A payment lookup that errors must not count as "not paid": the
+        quote isn't sent (no transaction starts) and the caller gets a 500."""
+        item1 = DummyItem(id="item_1", orderId="ord_1", quantity=1, unitPrice=100.0, totalPrice=100.0)
+        order = DummyOrder(id="ord_1", items=[item1])
+        mock_db.order.find_unique = AsyncMock(return_value=order)
+
+        with patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(side_effect=RuntimeError("db down"))), \
+             self.assertRaises(HTTPException) as ctx:
+            await send_order_quote(order_id="ord_1", current_user={"id": "staff_1", "role": "admin"})
+        self.assertEqual(ctx.exception.status_code, 500)
+        self.assertNotIn("db down", str(ctx.exception.detail))
+        mock_db.tx.assert_not_called()
+
+    @patch("app.api.routes.customer.db")
     @patch("app.api.routes.quotes._sync_order_pricing_from_quotes")
     async def test_approve_order_quote_updates_status(self, mock_sync_pricing, mock_db):
         order = DummyOrder(id="ord_1", items=[])
@@ -400,7 +435,9 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         tx_mock.__aenter__ = AsyncMock(return_value=tx_mock)
         tx_mock.__aexit__ = AsyncMock(return_value=None)
         tx_mock.quotelineitem = MagicMock()
-        tx_mock.quotelineitem.update = AsyncMock()
+        tx_mock.quotelineitem.update_many = AsyncMock(return_value=1)
+        tx_mock.order.update_many = AsyncMock(return_value=1)  # the conditional claim (#487)
+        tx_mock.activitylog.create = AsyncMock()
         mock_db.tx = MagicMock(return_value=tx_mock)
 
         result = await approve_order_quote(
@@ -410,8 +447,9 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(result["success"])
         self.assertEqual(result["status"], "quote_approved")
-        tx_mock.quotelineitem.update.assert_awaited_once()
+        tx_mock.quotelineitem.update_many.assert_awaited_once()
         mock_sync_pricing.assert_awaited_once()
+        self.assertIs(mock_sync_pricing.await_args.kwargs["client"], tx_mock)
 
     @patch("app.api.routes.customer.db")
     async def test_approve_order_quote_rejects_without_staff_quote(self, mock_db):
@@ -434,7 +472,7 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
     @patch("app.api.routes.customer.db")
     async def test_approve_order_quote_guards_against_zero_subtotal_and_unpriced(self, mock_db):
         # 1. Order with only unprintable items raises 400
-        unp_item = DummyItem(id="unp_1", orderId="ord_1", quantity=1, unitPrice=0.0, totalPrice=0.0, reviewReason="Cannot be printed: too thin")
+        unp_item = DummyItem(id="unp_1", orderId="ord_1", quantity=1, unitPrice=0.0, totalPrice=0.0, reviewReason="cannot_print", operatorNotes="too thin")
         order_unp = DummyOrder(id="ord_1", items=[unp_item], subtotal=0.0)
         mock_db.order.find_unique = AsyncMock(return_value=order_unp)
         with self.assertRaises(HTTPException) as ctx:
@@ -492,6 +530,7 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.status_code, 409)
         self.assertIn("already been declared", ctx.exception.detail)
 
+    @patch("app.api.routes.customer.has_pending_payment", AsyncMock(return_value=False))
     @patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
     @patch("app.api.routes.customer.db")
     async def test_recall_quote_cancels_sent_quote_lines(self, mock_db):
@@ -502,6 +541,7 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
 
         mock_tx = AsyncMock()
         mock_db.tx.return_value.__aenter__.return_value = mock_tx
+        mock_tx.order.find_unique = AsyncMock(return_value=order)
         mock_tx.quotelineitem.update_many = AsyncMock()
         mock_tx.activitylog.create = AsyncMock()
 

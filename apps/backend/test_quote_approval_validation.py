@@ -20,7 +20,15 @@ from prisma.enums import QuoteStatus, OrderStatus
 
 
 class TestQuoteApprovalValidation(unittest.IsolatedAsyncioTestCase):
+    def _no_payment_by_default(self):
+        # The payment lookup reads its own db handle: no payment unless a test
+        # says so (an error there now stops the request instead of passing).
+        p = patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
+        p.start()
+        self.addCleanup(p.stop)
+
     def setUp(self):
+        self._no_payment_by_default()
         self.staff_user = {"id": "staff-1", "role": "internal", "email": "engineer@fracktal.in"}
         self.owner_user = {"id": "cust-1", "role": "customer", "email": "customer@example.com"}
         self.other_user = {"id": "cust-2", "role": "customer", "email": "other@example.com"}
@@ -47,7 +55,9 @@ class TestQuoteApprovalValidation(unittest.IsolatedAsyncioTestCase):
             fileName="casing.stl",
             unitPrice=0.0,
             totalPrice=0.0,
-            reviewReason="Cannot be printed: Wall thickness too thin",
+            cannotPrint=True,
+            operatorNotes="Wall thickness too thin",
+            reviewReason="cannot_print",
             quantity=1,
             folderPath="http://storage/casing.stl"
         )
@@ -326,7 +336,9 @@ class TestQuoteApprovalValidation(unittest.IsolatedAsyncioTestCase):
         tx_mock.__aenter__ = AsyncMock(return_value=tx_mock)
         tx_mock.__aexit__ = AsyncMock(return_value=None)
         tx_mock.quotelineitem = MagicMock()
-        tx_mock.quotelineitem.update = AsyncMock()
+        tx_mock.quotelineitem.update_many = AsyncMock(return_value=1)
+        tx_mock.order.update_many = AsyncMock(return_value=1)  # the conditional claim (#487)
+        tx_mock.activitylog.create = AsyncMock()
         db_mock.tx = MagicMock(return_value=tx_mock)
 
         with patch.object(customer, "db", db_mock), \
@@ -337,7 +349,7 @@ class TestQuoteApprovalValidation(unittest.IsolatedAsyncioTestCase):
             )
             self.assertTrue(res["success"])
             self.assertEqual(res["status"], "quote_approved")
-            tx_mock.quotelineitem.update.assert_awaited_once()
+            tx_mock.quotelineitem.update_many.assert_awaited_once()
             mock_sync.assert_awaited_once()
 
     async def test_send_quote_preserves_existing_config_json(self):
@@ -381,7 +393,10 @@ class TestQuoteApprovalValidation(unittest.IsolatedAsyncioTestCase):
         tx_mock.quotelineitem = MagicMock()
         tx_mock.quotelineitem.update_many = AsyncMock()
         tx_mock.quotelineitem.find_unique = AsyncMock(return_value=existing_quote_line)
-        tx_mock.quotelineitem.update = AsyncMock()
+        created_quote_line = SimpleNamespace(id="new-ql-5")
+        tx_mock.quotelineitem.create = AsyncMock(return_value=created_quote_line)
+        tx_mock.orderitem = MagicMock()
+        tx_mock.orderitem.update = AsyncMock()
         tx_mock.activitylog = MagicMock()
         tx_mock.activitylog.create = AsyncMock()
         db_mock.tx = MagicMock(return_value=tx_mock)
@@ -393,8 +408,8 @@ class TestQuoteApprovalValidation(unittest.IsolatedAsyncioTestCase):
                 current_user=self.staff_user
             )
             self.assertTrue(res["success"])
-            tx_mock.quotelineitem.update.assert_awaited_once()
-            call_kwargs = tx_mock.quotelineitem.update.call_args[1]
+            tx_mock.quotelineitem.create.assert_awaited_once()
+            call_kwargs = tx_mock.quotelineitem.create.call_args[1]
             saved_config = call_kwargs["data"]["configJson"].data
 
             # Original slicing parameters must survive untouched

@@ -333,7 +333,7 @@ export default function CheckoutPage() {
           const res = await axios.get(`${BACKEND}/api/customers/orders/${orderId}`, { headers: getAuthHeaders() });
           setFetchedOrder(res.data);
           
-          if (res.data.customer) {
+          if (!res.data?.masked && res.data?.customer) {
             setCustomer({
               fullName: res.data.customer.name || '',
               company: res.data.customer.company || '',
@@ -398,9 +398,9 @@ export default function CheckoutPage() {
 
         return {
           id: i.id,
-          name: i.fileName,
+          name: i.fileName || '3D model file',
           quantity: i.quantity,
-          material: i.materialName || 'Unknown',
+          material: i.materialName || i.material || 'Unknown',
           color: i.color || 'White',
           totalPrice: i.totalPrice,
           reviewReason: i.reviewReason || null,

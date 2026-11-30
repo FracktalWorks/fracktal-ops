@@ -102,11 +102,18 @@ async def create_payment_intent(order_id: str) -> dict:
     if not amount_paise or amount_paise <= 0:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Order has no valid total to charge.")
 
+    claimed_from_quote_approved = False
     if order.status == "quote_approved":
-        await db.order.update_many(
+        claimed = await db.order.update_many(
             where={"id": order.id, "status": "quote_approved"},
             data={"status": "pending_payment"},
         )
+        if not claimed:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"Order '{order_id}' is no longer eligible for payment (quote may have been recalled).",
+            )
+        claimed_from_quote_approved = True
 
     provider = get_provider()
 
@@ -114,7 +121,15 @@ async def create_payment_intent(order_id: str) -> dict:
     if intent is not None:
         return _intent_response(order, intent)
 
-    intent = await provider.create_intent(order_id=order.id, amount_paise=amount_paise, receipt=order.orderNumber)
+    try:
+        intent = await provider.create_intent(order_id=order.id, amount_paise=amount_paise, receipt=order.orderNumber)
+    except Exception:
+        if claimed_from_quote_approved:
+            await db.order.update_many(
+                where={"id": order.id, "status": "pending_payment"},
+                data={"status": "quote_approved"},
+            )
+        raise
     created = await db.payment.create(
         data=typing.cast(
             typing.Any,
@@ -361,6 +376,108 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
             await _handle_post_pending_capture(provider, payment, outcome)
 
 
+def _parse_activity_details(raw: typing.Any) -> dict[str, typing.Any]:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                return parsed
+        except Exception:
+            return {}
+    return {}
+
+
+async def _flag_payment_reconciliation(
+    *,
+    order_id: str,
+    payment: typing.Any,
+    gateway: str,
+    reason: str,
+    instructions: str,
+    order_status: str,
+    amount_paise: typing.Optional[int] = None,
+    expected_order_total_paise: typing.Optional[int] = None,
+    gateway_payment_id: typing.Optional[str] = None,
+    event_id: typing.Optional[str] = None,
+    refund_required: bool = True,
+    extra: typing.Optional[dict[str, typing.Any]] = None,
+) -> bool:
+    """Create a deduplicated staff-visible payment reconciliation flag on the order.
+
+    Returns True if a new flag was created, False if an identical payment/event
+    was already flagged (preventing duplicate flags on repeat webhooks).
+    """
+    existing_logs = await db.activitylog.find_many(
+        where={"orderId": order_id, "action": "payment_reconciliation_required"},
+        order={"createdAt": "desc"},
+    ) or []
+    payment_id = getattr(payment, "id", None)
+    for log in existing_logs:
+        details = _parse_activity_details(getattr(log, "details", None))
+        if payment_id and details.get("paymentId") == payment_id:
+            return False
+        if event_id and details.get("eventId") == event_id:
+            return False
+
+    payload: dict[str, typing.Any] = {
+        "reason": reason,
+        "paymentId": payment_id,
+        "intentId": getattr(payment, "intentId", None),
+        "gateway": gateway,
+        "gatewayPaymentId": gateway_payment_id,
+        "eventId": event_id,
+        "amountPaise": amount_paise,
+        "expectedOrderTotalPaise": expected_order_total_paise,
+        "previousOrderStatus": order_status,
+        "refundRequired": refund_required,
+        "instructions": instructions,
+    }
+    if extra:
+        payload.update(extra)
+
+    await db.activitylog.create(
+        data=typing.cast(
+            typing.Any,
+            {
+                "orderId": order_id,
+                "action": "payment_reconciliation_required",
+                "details": Json(payload),
+            },
+        )
+    )
+    return True
+
+
+async def get_payment_reconciliation(order_id: str, *, client: typing.Any = None) -> list[dict[str, typing.Any]]:
+    """Return staff-facing payment reconciliation flags for an order."""
+    target_db = client or db
+    logs = await target_db.activitylog.find_many(
+        where={"orderId": order_id, "action": "payment_reconciliation_required"},
+        order={"createdAt": "desc"},
+    ) or []
+    items: list[dict[str, typing.Any]] = []
+    for log in logs:
+        details = _parse_activity_details(getattr(log, "details", None))
+        created_at = getattr(log, "createdAt", None)
+        items.append({
+            "id": getattr(log, "id", None),
+            "reason": details.get("reason") or "payment_reconciliation_required",
+            "paymentId": details.get("paymentId"),
+            "intentId": details.get("intentId"),
+            "gateway": details.get("gateway"),
+            "gatewayPaymentId": details.get("gatewayPaymentId"),
+            "amountPaise": details.get("amountPaise"),
+            "expectedOrderTotalPaise": details.get("expectedOrderTotalPaise"),
+            "orderStatus": details.get("previousOrderStatus") or details.get("orderStatus"),
+            "refundRequired": bool(details.get("refundRequired", True)),
+            "instructions": details.get("instructions") or "Review this captured payment in the gateway dashboard and issue a manual refund if needed.",
+            "createdAt": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
+        })
+    return items
+
+
 async def _handle_post_pending_capture(
     provider: PaymentProvider,
     payment: typing.Any,
@@ -380,90 +497,136 @@ async def _handle_post_pending_capture(
     expected_paise = _expected_order_total_paise(order)
 
     if order_status == "cancelled":
-        refund_id = await provider.refund_payment(
-            intent_id=getattr(payment, "intentId", ""),
-            amount_paise=captured_paise or 0,
+        instructions = (
+            f"Order {order_number} is already cancelled. Do not fulfill; issue a manual refund in the "
+            f"{provider.name} dashboard for paymentId={payment.id} (intentId={getattr(payment, 'intentId', None)})."
+        )
+        created = await _flag_payment_reconciliation(
+            order_id=payment.orderId,
+            payment=payment,
+            gateway=provider.name,
+            reason="late_capture_after_cancel",
+            instructions=instructions,
+            order_status=order_status,
+            amount_paise=captured_paise,
+            expected_order_total_paise=expected_paise,
             gateway_payment_id=outcome.gateway_payment_id,
-            reason=f"Late payment captured on cancelled order {order_number}",
+            event_id=outcome.event_id,
+            refund_required=True,
         )
-        if refund_id:
-            await db.payment.update(where={"id": payment.id}, data={"status": "refunded"})
-            action = "late_payment_refund_initiated"
-            subject = f"[Refunded] Late payment captured on cancelled order {order_number}"
-            body = (
-                f"A payment was captured after cancelled order {order_number} ({order.id}) was already cancelled.\n"
-                f"Automatic refund submitted: refundId={refund_id}, paymentId={payment.id}, "
-                f"gateway={provider.name}, amountPaise={captured_paise}.\n"
+        if created:
+            await _alert_staff_payment_issue(
+                subject=f"[ACTION REQUIRED] Manual refund needed — late payment on cancelled order {order_number}",
+                body=(
+                    f"URGENT: Payment was captured for already-cancelled order {order_number} ({order.id}).\n"
+                    f"Automatic refunds are disabled for late captures; please issue a manual refund immediately.\n"
+                    f"paymentId={payment.id}, intentId={getattr(payment, 'intentId', None)}, "
+                    f"gateway={provider.name}, gatewayPaymentId={outcome.gateway_payment_id}, amountPaise={captured_paise}.\n"
+                ),
             )
-        else:
-            action = "late_payment_refund_required"
-            subject = f"[ACTION REQUIRED] Refund needed — late payment on cancelled order {order_number}"
-            body = (
-                f"URGENT: Payment was captured for already-cancelled order {order_number} ({order.id}), "
-                f"and an automatic refund could not be submitted.\n"
-                f"Please issue a manual refund immediately.\n"
-                f"paymentId={payment.id}, intentId={getattr(payment, 'intentId', None)}, "
-                f"gateway={provider.name}, gatewayPaymentId={outcome.gateway_payment_id}, amountPaise={captured_paise}.\n"
-            )
-        await db.activitylog.create(
-            data=typing.cast(
-                typing.Any,
-                {
-                    "orderId": payment.orderId,
-                    "action": action,
-                    "details": Json({
-                        "paymentId": payment.id,
-                        "intentId": getattr(payment, "intentId", None),
-                        "gateway": provider.name,
-                        "gatewayPaymentId": outcome.gateway_payment_id,
-                        "amountPaise": captured_paise,
-                        "refundId": refund_id,
-                        "refundRequired": refund_id is None,
-                        "previousOrderStatus": "cancelled",
-                    }),
-                },
-            )
+        return
+
+    if order_status in ("paid", "confirmed", "in_production", "quality_check", "ready", "shipped", "delivered", "refunded"):
+        instructions = (
+            f"A second/late payment was captured while order {order_number} is already in '{order_status}' status. "
+            f"Verify in the {provider.name} dashboard and issue a manual refund if this is a duplicate capture."
         )
-        await _alert_staff_payment_issue(subject=subject, body=body)
+        created = await _flag_payment_reconciliation(
+            order_id=payment.orderId,
+            payment=payment,
+            gateway=provider.name,
+            reason="duplicate_capture_on_paid_order",
+            instructions=instructions,
+            order_status=order_status,
+            amount_paise=captured_paise,
+            expected_order_total_paise=expected_paise,
+            gateway_payment_id=outcome.gateway_payment_id,
+            event_id=outcome.event_id,
+            refund_required=True,
+        )
+        if created:
+            await _alert_staff_payment_issue(
+                subject=f"[ACTION REQUIRED] Duplicate/late capture on {order_status} order {order_number}",
+                body=(
+                    f"A payment was captured for order {order_number} ({order.id}) while it is already '{order_status}'.\n"
+                    f"Please verify in {provider.name} and issue a manual refund if needed.\n"
+                    f"paymentId={payment.id}, intentId={getattr(payment, 'intentId', None)}, amountPaise={captured_paise}.\n"
+                ),
+            )
         return
 
     if order_status not in ("quote_approved", "placed"):
         return
 
     if captured_paise is not None and expected_paise is not None and captured_paise != expected_paise:
-        await db.activitylog.create(
-            data=typing.cast(
-                typing.Any,
-                {
-                    "orderId": payment.orderId,
-                    "action": "late_payment_amount_mismatch",
-                    "details": Json({
-                        "paymentId": payment.id,
-                        "intentId": getattr(payment, "intentId", None),
-                        "gateway": provider.name,
-                        "capturedAmountPaise": captured_paise,
-                        "expectedOrderTotalPaise": expected_paise,
-                        "previousOrderStatus": order_status,
-                    }),
-                },
+        instructions = (
+            f"Captured amount ({captured_paise} paise) does not match current order total ({expected_paise} paise). "
+            f"Order remains '{order_status}' and quote lines were not auto-accepted; reconcile or issue a manual refund in {provider.name}."
+        )
+        created = await _flag_payment_reconciliation(
+            order_id=payment.orderId,
+            payment=payment,
+            gateway=provider.name,
+            reason="late_capture_amount_mismatch",
+            instructions=instructions,
+            order_status=order_status,
+            amount_paise=captured_paise,
+            expected_order_total_paise=expected_paise,
+            gateway_payment_id=outcome.gateway_payment_id,
+            event_id=outcome.event_id,
+            refund_required=True,
+        )
+        if created:
+            await _alert_staff_payment_issue(
+                subject=f"[ACTION REQUIRED] Payment amount mismatch on order {order_number}",
+                body=(
+                    f"Payment captured for order {order_number} ({order.id}) does not match the current order total "
+                    f"(captured={captured_paise} paise vs expected={expected_paise} paise).\n"
+                    f"Order status remains '{order_status}' and quote lines were NOT auto-accepted. Please review and reconcile or issue a manual refund.\n"
+                ),
             )
-        )
-        await _alert_staff_payment_issue(
-            subject=f"[ACTION REQUIRED] Payment amount mismatch on order {order_number}",
-            body=(
-                f"Payment captured for order {order_number} ({order.id}) does not match the current order total "
-                f"(captured={captured_paise} paise vs expected={expected_paise} paise).\n"
-                f"Order status remains '{order_status}' and quote lines were NOT auto-accepted. Please review and reconcile or refund.\n"
-            ),
-        )
         return
 
     if order_status == "quote_approved":
         await _mark_order_paid(db, payment.orderId, ["quote_approved"])
         return
 
-    # Late capture on a declined review order ('placed'): restore only the exact
-    # quote lines rejected by the corresponding decline after checking transitions.
+    # Late capture on a declined review order ('placed'): if a new quote has
+    # already been re-sent (sent/viewed lines exist), never revive the old
+    # declined checkout or mark the order paid with sent quote lines open.
+    active_sent_lines = await db.quotelineitem.find_many(
+        where={"orderId": payment.orderId, "status": {"in": ["sent", "viewed"]}},
+    ) or []
+    if any(getattr(line, "sentAt", None) is not None for line in active_sent_lines):
+        instructions = (
+            f"A payment from a previous checkout was captured after a new quote was re-sent on order {order_number}. "
+            f"The order was NOT marked paid and the active quote lines remain sent; issue a manual refund in {provider.name} or reconcile with the customer."
+        )
+        created = await _flag_payment_reconciliation(
+            order_id=payment.orderId,
+            payment=payment,
+            gateway=provider.name,
+            reason="late_capture_after_quote_resend",
+            instructions=instructions,
+            order_status=order_status,
+            amount_paise=captured_paise,
+            expected_order_total_paise=expected_paise,
+            gateway_payment_id=outcome.gateway_payment_id,
+            event_id=outcome.event_id,
+            refund_required=True,
+        )
+        if created:
+            await _alert_staff_payment_issue(
+                subject=f"[ACTION REQUIRED] Old checkout captured after quote re-send on order {order_number}",
+                body=(
+                    f"Payment was captured for order {order_number} ({order.id}) via an old checkout after a quote was re-sent.\n"
+                    f"Order remains 'placed' and quote lines remain 'sent'. Please review and issue a manual refund if needed.\n"
+                ),
+            )
+        return
+
+    # Otherwise restore only the exact quote lines rejected by the corresponding
+    # decline after checking transitions.
     decline_log = await db.activitylog.find_first(
         where={"orderId": payment.orderId, "action": {"in": ["quote_declined", "quote_rejected"]}},
         order={"createdAt": "desc"},
@@ -492,31 +655,33 @@ async def _handle_post_pending_capture(
                 continue
 
     if not restorable_ids:
-        await db.activitylog.create(
-            data=typing.cast(
-                typing.Any,
-                {
-                    "orderId": payment.orderId,
-                    "action": "late_payment_review_required",
-                    "details": Json({
-                        "paymentId": payment.id,
-                        "intentId": getattr(payment, "intentId", None),
-                        "gateway": provider.name,
-                        "amountPaise": captured_paise,
-                        "declinedLineIds": declined_line_ids,
-                        "previousOrderStatus": "placed",
-                    }),
-                },
+        instructions = (
+            f"Payment was captured on order {order_number} while status is 'placed', but the declined quote lines could not be safely auto-restored. "
+            f"Verify the quote state and issue a manual refund in {provider.name} if needed."
+        )
+        created = await _flag_payment_reconciliation(
+            order_id=payment.orderId,
+            payment=payment,
+            gateway=provider.name,
+            reason="late_capture_review_required",
+            instructions=instructions,
+            order_status=order_status,
+            amount_paise=captured_paise,
+            expected_order_total_paise=expected_paise,
+            gateway_payment_id=outcome.gateway_payment_id,
+            event_id=outcome.event_id,
+            refund_required=True,
+            extra={"declinedLineIds": declined_line_ids},
+        )
+        if created:
+            await _alert_staff_payment_issue(
+                subject=f"[ACTION REQUIRED] Late payment captured on declined order {order_number}",
+                body=(
+                    f"Payment was captured for order {order_number} ({order.id}) while status is 'placed', "
+                    f"but the declined quote lines could not be safely auto-restored.\n"
+                    f"Please verify the order quote state and reconcile manually.\n"
+                ),
             )
-        )
-        await _alert_staff_payment_issue(
-            subject=f"[ACTION REQUIRED] Late payment captured on declined order {order_number}",
-            body=(
-                f"Payment was captured for order {order_number} ({order.id}) while status is 'placed', "
-                f"but the declined quote lines could not be safely auto-restored.\n"
-                f"Please verify the order quote state and reconcile manually.\n"
-            ),
-        )
         return
 
     moved = await _mark_order_paid(db, payment.orderId, ["placed"])
