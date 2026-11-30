@@ -95,6 +95,16 @@ interface Order {
   productionBlockedReason?: string | null;
   /** The last payment staff recorded by hand. */
   paymentRecord?: { method: string; reference: string; amount: number; by: string | null; at: string | null } | null;
+  // A payment that arrived when the order couldn't take it (#481): staff only.
+  paymentReconciliation?: {
+    paymentId: string | null;
+    gateway: string | null;
+    intentId: string | null;
+    amountPaise: number | null;
+    orderStatus: string | null;
+    reason: 'second_payment' | 'order_not_awaiting_payment' | string | null;
+    at: string | null;
+  } | null;
   deliveryMethod: string;
   deliveryCost: number;
   estimatedDays: number;
@@ -687,6 +697,26 @@ export default function InternalOrderDetail() {
             {order.quoteRejection.at ? `${new Date(order.quoteRejection.at).toLocaleString()} · ` : ''}
             Revise and send a new quote with Approve &amp; Create Quote, or cancel the order.
           </p>
+        </div>
+      )}
+
+      {order.paymentReconciliation && (
+        <div className="card-industrial border-destructive/40 bg-destructive/5 p-4 text-sm" data-testid="payment-reconciliation">
+          <p className="font-semibold text-destructive flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            {order.paymentReconciliation.reason === 'second_payment'
+              ? 'A second payment was received for this order'
+              : `A payment was received after this order was ${order.paymentReconciliation.orderStatus || 'closed'}`}
+            {order.paymentReconciliation.amountPaise != null && <> ({formatINR(order.paymentReconciliation.amountPaise / 100, false)})</>}
+          </p>
+          <p className="mt-1 text-foreground">
+            The order was not marked paid. Check this payment in the {order.paymentReconciliation.gateway || 'payment gateway'} dashboard
+            {order.paymentReconciliation.intentId ? <> (order <span className="font-mono">{order.paymentReconciliation.intentId}</span>)</> : null}
+            {' '}and refund it there if the customer shouldn't be charged.
+          </p>
+          {order.paymentReconciliation.at && (
+            <p className="mt-1 text-xs text-muted-foreground">{new Date(order.paymentReconciliation.at).toLocaleString()}</p>
+          )}
         </div>
       )}
 

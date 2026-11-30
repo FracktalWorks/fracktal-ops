@@ -17,10 +17,24 @@ for payment" at In Production (2026-10-26), and a paid order moved to
 Confirmed from the status menu could never be sent.
 """
 
+import os
 import typing
+from datetime import datetime, timedelta, timezone
 
 from app.api.core.db import db
 from app.services.payments import is_gateway_method
+
+# A checkout the customer abandoned stops counting as "in flight" after this
+# long, so staff can recall the quote instead of the order being stuck in
+# pending_payment forever (#481). A late payment on it is still recorded
+# (handle_webhook flags it for staff). Env, not an EngineSetting: it's an
+# operational timeout, not a price.
+PENDING_PAYMENT_TTL_MINUTES = int(os.environ.get("PENDING_PAYMENT_TTL_MINUTES", "30"))
+
+
+def _stale_before(now: typing.Optional[datetime] = None) -> datetime:
+    current = now or datetime.now(timezone.utc)
+    return current - timedelta(minutes=PENDING_PAYMENT_TTL_MINUTES)
 
 
 async def has_succeeded_payment(order_id: str, client: typing.Any = None) -> bool:
@@ -28,9 +42,22 @@ async def has_succeeded_payment(order_id: str, client: typing.Any = None) -> boo
     return await target_db.payment.find_first(where={"orderId": order_id, "status": "succeeded"}) is not None
 
 
-async def has_pending_payment(order_id: str, client: typing.Any = None) -> bool:
+async def has_pending_payment(order_id: str, client: typing.Any = None, now: typing.Optional[datetime] = None) -> bool:
+    """A checkout still in flight: a pending payment younger than the TTL."""
     target_db = client or db
-    return await target_db.payment.find_first(where={"orderId": order_id, "status": "pending"}) is not None
+    return await target_db.payment.find_first(
+        where={"orderId": order_id, "status": "pending", "createdAt": {"gte": _stale_before(now)}}
+    ) is not None
+
+
+async def expire_stale_pending_payments(order_id: str, client: typing.Any = None, now: typing.Optional[datetime] = None) -> int:
+    """Mark pending payments older than the TTL failed, so they are neither
+    reused for a new checkout nor treated as in flight. Returns how many."""
+    target_db = client or db
+    return await target_db.payment.update_many(
+        where={"orderId": order_id, "status": "pending", "createdAt": {"lt": _stale_before(now)}},
+        data={"status": "failed"},
+    )
 
 
 def production_block_reason(order: typing.Any, paid: bool = False) -> typing.Optional[str]:

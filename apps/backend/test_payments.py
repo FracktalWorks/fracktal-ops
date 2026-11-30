@@ -362,6 +362,7 @@ class TestCreatePaymentIntentOrchestration(unittest.IsolatedAsyncioTestCase):
         with patch("app.services.payments.service.db") as mock_db, \
              patch("app.services.payments.service.get_provider", return_value=fake):
             mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.payment.update_many = AsyncMock(return_value=0)  # expiry of abandoned checkouts (#481)
             mock_db.payment.find_first = AsyncMock(return_value=None)
             mock_db.payment.create = AsyncMock()
 
@@ -421,6 +422,7 @@ class TestCreatePaymentIntentOrchestration(unittest.IsolatedAsyncioTestCase):
         with patch("app.services.payments.service.db") as mock_db, \
              patch("app.services.payments.service.get_provider", return_value=fake):
             mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.payment.update_many = AsyncMock(return_value=0)  # expiry of abandoned checkouts (#481)
             # First check for succeeded returns None; second check for pending returns pending_payment
             mock_db.payment.find_first = AsyncMock(side_effect=[None, pending_payment])
             mock_db.payment.create = AsyncMock()
@@ -439,6 +441,7 @@ class TestCreatePaymentIntentOrchestration(unittest.IsolatedAsyncioTestCase):
         with patch("app.services.payments.service.db") as mock_db, \
              patch("app.services.payments.service.get_provider", return_value=fake):
             mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.payment.update_many = AsyncMock(return_value=0)  # expiry of abandoned checkouts (#481)
             mock_db.payment.find_first = AsyncMock(return_value=None)
             mock_db.payment.create = AsyncMock()
 
@@ -457,6 +460,7 @@ class TestCreatePaymentIntentOrchestration(unittest.IsolatedAsyncioTestCase):
         mock_db.payment.create = AsyncMock(return_value=MagicMock(id="pay-new"))
         mock_db.payment.delete = AsyncMock()
         mock_db.payment.update = AsyncMock()
+        mock_db.payment.update_many = AsyncMock(return_value=0)  # expiry of abandoned checkouts (#481)
 
     async def test_retry_reuses_open_intent_without_a_new_row(self):
         order = make_mock_order()
@@ -522,10 +526,12 @@ class TestAcceptedQuoteIsPayable(unittest.IsolatedAsyncioTestCase):
     async def test_an_accepted_quote_becomes_pending_payment_and_gets_an_intent(self):
         order = make_mock_order(status="quote_approved")
         with patch("app.services.payments.service.db") as mock_db,              patch("app.services.payments.service.get_provider", return_value=FakeProvider()):
-            mock_db.order.find_unique = AsyncMock(return_value=order)
-            mock_db.order.update_many = AsyncMock()
+            # After the claim the order reads pending_payment, as the database would.
+            mock_db.order.find_unique = AsyncMock(side_effect=[order, make_mock_order(status="pending_payment")])
+            mock_db.order.update_many = AsyncMock(return_value=1)
             mock_db.payment.find_first = AsyncMock(return_value=None)
             mock_db.payment.create = AsyncMock()
+            mock_db.payment.update_many = AsyncMock(return_value=0)
             result = await create_payment_intent("order-1")
         mock_db.order.update_many.assert_awaited_once_with(
             where={"id": order.id, "status": "quote_approved"}, data={"status": "pending_payment"})

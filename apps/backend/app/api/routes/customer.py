@@ -34,7 +34,12 @@ from app.api.core.db import db
 from app.api.routes.auth import get_current_user_optional, require_role, get_current_user
 from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price, calculate_order_delivery_cost
 from app.services.workflow_service import allowed_next_order_statuses
-from app.services.production_gate import has_succeeded_payment, has_pending_payment, production_block_reason
+from app.services.production_gate import (
+    expire_stale_pending_payments,
+    has_pending_payment,
+    has_succeeded_payment,
+    production_block_reason,
+)
 from app.services.email_claims import email_claim_window, is_guest_order_owner
 from app.services.guest_security import mask_order_response
 from app.services.workflow_service import validate_order_transition
@@ -1321,6 +1326,8 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
             order, paid=await has_succeeded_payment(order.id)
         )
         o_dict["paymentRecord"] = await _latest_payment_record(order.id)
+        if is_staff:
+            o_dict["paymentReconciliation"] = await _payment_reconciliation(order.id)
         if order.userId is None and not is_staff and not is_guest_order_owner(order, current_user):
             return mask_order_response(o_dict)
         return o_dict
@@ -2317,7 +2324,11 @@ async def recall_order_quote(
                 detail=f"Cannot recall quote for order {order_number}: order is already {order_status}."
             )
 
-        has_pending = order_status == "pending_payment" or await has_pending_payment(order_id)
+        # Only a checkout still in flight blocks a recall. One abandoned
+        # longer than PENDING_PAYMENT_TTL_MINUTES doesn't, so the order isn't
+        # stuck in pending_payment (#481); a late payment on it is flagged
+        # for staff by the webhook.
+        has_pending = await has_pending_payment(order_id)
 
         if has_pending:
             raise HTTPException(
@@ -2338,7 +2349,8 @@ async def recall_order_quote(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=f"Cannot recall quote for order {order_number}: order is already {tx_status}."
                 )
-            if tx_status == "pending_payment" or await has_pending_payment(order_id, client=tx):
+            stale_closed = await expire_stale_pending_payments(order_id, client=tx, now=now)
+            if await has_pending_payment(order_id, client=tx, now=now):
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=f"Cannot recall quote for order {order_number}: a payment is currently pending or checkout is in flight."
@@ -2353,9 +2365,9 @@ async def recall_order_quote(
             # Atomically return quote_approved -> placed; if a concurrent checkout
             # claimed quote_approved -> pending_payment, update_many matches 0 rows
             # and rolls back this transaction with HTTP 409.
-            if tx_status == "quote_approved":
+            if tx_status in ("quote_approved", "pending_payment"):
                 moved = await tx.order.update_many(
-                    where={"id": order_id, "status": "quote_approved"},
+                    where={"id": order_id, "status": tx_status},
                     data=typing.cast(typing.Any, {"status": OrderStatus.placed}),
                 )
                 if not moved:
@@ -2372,6 +2384,7 @@ async def recall_order_quote(
                     "details": Json({
                         "recalledBy": current_user.get("email") if current_user else None,
                         "previousStatus": tx_status,
+                        "expiredCheckouts": stale_closed,
                     })
                 })
             )
@@ -2673,6 +2686,35 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
         }))
     logger.info(f"Order {order.orderNumber}: {body.method} payment {reference} recorded by {current_user.get('email')}")
     return {"orderId": order.id, "status": "paid", "paymentId": payment.id}
+
+
+async def _payment_reconciliation(order_id: str) -> typing.Optional[dict]:
+    """The latest payment that arrived when the order couldn't take it
+    (handle_webhook's flag, #481): staff check it and refund if needed.
+    Staff only: it carries gateway ids."""
+    from app.services.payments.service import RECONCILIATION_ACTION
+
+    try:
+        log = await db.activitylog.find_first(
+            where={"orderId": order_id, "action": RECONCILIATION_ACTION},
+            order={"createdAt": "desc"},
+        )
+    except Exception as e:  # a missing banner must not break the order page
+        logger.warning(f"Could not load payment reconciliation for order {order_id}: {e}")
+        return None
+    details = getattr(log, "details", None) if log else None
+    if not isinstance(details, dict):
+        return None
+    created_at = getattr(log, "createdAt", None)
+    return {
+        "paymentId": details.get("paymentId"),
+        "gateway": details.get("gateway"),
+        "intentId": details.get("intentId"),
+        "amountPaise": details.get("amountPaise"),
+        "orderStatus": details.get("orderStatus"),
+        "reason": details.get("reason"),
+        "at": created_at.isoformat() if created_at else None,
+    }
 
 
 async def _latest_payment_record(order_id: str) -> typing.Optional[dict]:

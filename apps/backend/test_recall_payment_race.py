@@ -1,4 +1,5 @@
-"""Regression tests for issue #481: concurrency race between quote recall and payment."""
+"""#481: quote recall vs. checkout, abandoned checkouts, and money that arrives
+when the order can't take it. Mocked DB, no network."""
 
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -10,13 +11,16 @@ from starlette.datastructures import Headers
 
 from app.api.routes.customer import get_order, recall_order_quote
 from app.services.payments.base import PaymentIntent, WebhookOutcome
-from app.services.payments.service import create_payment_intent, handle_webhook
+from app.services.payments.service import RECONCILIATION_ACTION, create_payment_intent, handle_webhook
 from app.services.production_gate import (
     PENDING_PAYMENT_TTL_MINUTES,
     expire_stale_pending_payments,
     has_pending_payment,
-    is_pending_payment_active,
 )
+
+NOW = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
+CUTOFF = NOW - timedelta(minutes=PENDING_PAYMENT_TTL_MINUTES)
+STAFF = {"id": "staff-1", "email": "staff@fracktal.in", "role": "internal"}
 
 
 class _TxCtx:
@@ -33,8 +37,8 @@ class _TxCtx:
 class _FakeProvider:
     name = "razorpay"
 
-    def __init__(self, *, intent=None, outcome=None):
-        self._intent = intent or PaymentIntent(intent_id="order_rzp_1", amount_paise=150000, currency="INR")
+    def __init__(self, *, outcome=None):
+        self._intent = PaymentIntent(intent_id="order_rzp_1", amount_paise=150000, currency="INR")
         self._outcome = outcome or WebhookOutcome(intent_id="order_rzp_1", event_id="evt_1", result="captured")
         self.create_calls = 0
 
@@ -49,269 +53,234 @@ class _FakeProvider:
         return self._outcome
 
 
-class TestPendingPaymentExpiry(unittest.IsolatedAsyncioTestCase):
-    def test_active_vs_stale_pending_payment(self):
-        now = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
-        fresh = SimpleNamespace(status="pending", createdAt=now - timedelta(minutes=5))
-        stale = SimpleNamespace(
-            status="pending",
-            createdAt=now - timedelta(minutes=PENDING_PAYMENT_TTL_MINUTES + 5),
-        )
-        self.assertTrue(is_pending_payment_active(fresh, now=now))
-        self.assertFalse(is_pending_payment_active(stale, now=now))
+class TTL(unittest.IsolatedAsyncioTestCase):
+    async def test_only_a_young_pending_payment_counts_as_in_flight(self):
+        client = MagicMock()
+        client.payment.find_first = AsyncMock(return_value=None)
+        self.assertFalse(await has_pending_payment("o1", client=client, now=NOW))
+        where = client.payment.find_first.await_args.kwargs["where"]
+        self.assertEqual(where, {"orderId": "o1", "status": "pending", "createdAt": {"gte": CUTOFF}})
 
-    async def test_has_pending_payment_ignores_stale_rows(self):
-        now = datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc)
-        stale = SimpleNamespace(
-            id="pay-stale",
-            status="pending",
-            createdAt=now - timedelta(minutes=PENDING_PAYMENT_TTL_MINUTES + 10),
-        )
-        mock_db = MagicMock()
-        mock_db.payment.find_many = AsyncMock(return_value=[stale])
-        mock_db.payment.update_many = AsyncMock(return_value=1)
-
-        self.assertFalse(await has_pending_payment("ord-1", client=mock_db, now=now))
-        expired = await expire_stale_pending_payments("ord-1", client=mock_db, now=now)
-        self.assertEqual(expired, 1)
-        mock_db.payment.update_many.assert_awaited_once_with(
-            where={"id": {"in": ["pay-stale"]}, "status": "pending"},
+    async def test_expiring_marks_only_old_pending_payments_failed(self):
+        client = MagicMock()
+        client.payment.update_many = AsyncMock(return_value=2)
+        self.assertEqual(await expire_stale_pending_payments("o1", client=client, now=NOW), 2)
+        client.payment.update_many.assert_awaited_once_with(
+            where={"orderId": "o1", "status": "pending", "createdAt": {"lt": CUTOFF}},
             data={"status": "failed"},
         )
 
 
-class TestRecallPaymentSerialization(unittest.IsolatedAsyncioTestCase):
-    def setUp(self):
-        self.staff_user = {"id": "staff-1", "email": "staff@fracktal.in", "role": "internal"}
+def _db_for_checkout(order, *, status_after_create="pending_payment", claimed=1):
+    """A db where the first pending-payment lookup finds nothing and later
+    ones find the row this checkout created. Records the order of calls."""
+    db = MagicMock()
+    calls = []
+    created = SimpleNamespace(id="pay-new", intentId="order_rzp_1")
+    after = SimpleNamespace(id=order.id, status=status_after_create)
+    db.order.find_unique = AsyncMock(side_effect=[order, after])
+    db.order.update_many = AsyncMock(return_value=claimed)
 
-    async def test_recall_succeeds_when_only_stale_pending_payment_exists(self):
-        now = datetime.now(timezone.utc)
-        stale_payment = SimpleNamespace(
-            id="pay-stale-1",
-            status="pending",
-            createdAt=now - timedelta(minutes=PENDING_PAYMENT_TTL_MINUTES + 15),
-        )
-        order = SimpleNamespace(
-            id="ord-stale",
-            orderNumber="FW-STALE-1",
-            status="pending_payment",
-            quoteLineItems=[],
-        )
+    async def update_many(where=None, data=None):
+        calls.append(("update_many", where))
+        return 0
 
-        mock_db = MagicMock()
-        mock_db.order.find_unique = AsyncMock(return_value=order)
-        mock_db.payment.find_first = AsyncMock(return_value=None)
-        mock_db.payment.find_many = AsyncMock(return_value=[stale_payment])
+    async def find_first(where=None, order=None):
+        calls.append(("find_first", where))
+        if where.get("status") == "succeeded":
+            return None
+        return created if db.payment.create.await_count else None
 
+    db.payment.update_many = AsyncMock(side_effect=update_many)
+    db.payment.find_first = AsyncMock(side_effect=find_first)
+    db.payment.create = AsyncMock(return_value=created)
+    return db, calls
+
+
+class Checkout(unittest.IsolatedAsyncioTestCase):
+    def _order(self, status="quote_approved"):
+        return SimpleNamespace(id="o1", orderNumber="FW-1", status=status, totalAmountPaise=150000, totalAmount=1500.0)
+
+    async def test_an_abandoned_checkout_is_closed_before_one_is_reused(self):
+        """Review point 1: neither reuse lookup may hand back a checkout older
+        than the TTL, so the expiry runs before them."""
+        db, calls = _db_for_checkout(self._order())
+        with patch("app.services.payments.service.db", db), \
+             patch("app.services.production_gate.db", db), \
+             patch("app.services.payments.service.get_provider", return_value=_FakeProvider()):
+            await create_payment_intent("o1")
+        expiry = next(i for i, c in enumerate(calls) if c[0] == "update_many" and "createdAt" in c[1])
+        reuse = [i for i, c in enumerate(calls) if c[0] == "find_first" and c[1].get("status") == "pending"]
+        self.assertTrue(reuse)
+        self.assertLess(expiry, reuse[0])
+
+    async def test_recall_during_checkout_start_closes_the_new_payment(self):
+        """Review point 4: if the order stopped awaiting payment while our row
+        was being created, close the row and refuse."""
+        db, calls = _db_for_checkout(self._order(status="pending_payment"), status_after_create="placed")
+        with patch("app.services.payments.service.db", db), \
+             patch("app.services.production_gate.db", db), \
+             patch("app.services.payments.service.get_provider", return_value=_FakeProvider()):
+            with self.assertRaises(HTTPException) as ctx:
+                await create_payment_intent("o1")
+        self.assertEqual(ctx.exception.status_code, 409)
+        closes = [c for c in db.payment.update_many.await_args_list if c.kwargs["where"].get("id") == "pay-new"]
+        self.assertEqual(len(closes), 1)
+        self.assertEqual(closes[0].kwargs["data"], {"status": "failed"})
+
+    async def test_a_recall_that_wins_the_claim_stops_checkout_before_the_gateway(self):
+        provider = _FakeProvider()
+        db, _ = _db_for_checkout(self._order(), claimed=0)
+        with patch("app.services.payments.service.db", db), \
+             patch("app.services.payments.service.get_provider", return_value=provider):
+            with self.assertRaises(HTTPException) as ctx:
+                await create_payment_intent("o1")
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertEqual(provider.create_calls, 0)
+        db.payment.create.assert_not_awaited()
+
+
+class Recall(unittest.IsolatedAsyncioTestCase):
+    def _dbs(self, status, *, live_pending=None, moved=1):
+        order = SimpleNamespace(id="o1", orderNumber="FW-1", status=status, quoteLineItems=[])
+        db = MagicMock()
+        db.order.find_unique = AsyncMock(return_value=order)
         tx = MagicMock()
         tx.order.find_unique = AsyncMock(return_value=order)
-        tx.order.update_many = AsyncMock(return_value=1)
-        tx.payment.find_first = AsyncMock(return_value=None)
-        tx.payment.find_many = AsyncMock(return_value=[stale_payment])
+        tx.order.update_many = AsyncMock(return_value=moved)
         tx.payment.update_many = AsyncMock(return_value=1)
         tx.quotelineitem.update_many = AsyncMock(return_value=1)
         tx.activitylog.create = AsyncMock()
-        mock_db.tx = MagicMock(return_value=_TxCtx(tx))
+        db.tx = MagicMock(return_value=_TxCtx(tx))
 
-        with patch("app.api.routes.customer.db", mock_db), \
-             patch("app.services.production_gate.db", mock_db):
-            res = await recall_order_quote(order_id="ord-stale", current_user=self.staff_user)
+        async def find_first(where=None, **kw):
+            if where.get("status") == "pending" and "createdAt" in where:
+                return live_pending
+            return None
 
-        self.assertTrue(res["success"])
+        db.payment.find_first = AsyncMock(side_effect=find_first)
+        tx.payment.find_first = AsyncMock(side_effect=find_first)
+        return db, tx
+
+    async def test_an_abandoned_checkout_no_longer_blocks_recall(self):
+        db, tx = self._dbs("pending_payment")
+        with patch("app.api.routes.customer.db", db), patch("app.services.production_gate.db", db):
+            res = await recall_order_quote(order_id="o1", current_user=STAFF)
         self.assertEqual(res["status"], "placed")
-        tx.payment.update_many.assert_awaited_once_with(
-            where={"id": {"in": ["pay-stale-1"]}, "status": "pending"},
-            data={"status": "failed"},
-        )
-        tx.order.update_many.assert_awaited_once()
+        expiry = tx.payment.update_many.await_args.kwargs
+        self.assertEqual(expiry["data"], {"status": "failed"})
+        self.assertIn("lt", expiry["where"]["createdAt"])
+        self.assertEqual(tx.order.update_many.await_args.kwargs["where"], {"id": "o1", "status": "pending_payment"})
 
-    async def test_recall_aborts_if_concurrent_payment_claims_order_before_tx_commit(self):
-        """If create_payment_intent moves quote_approved -> pending_payment while recall
-        is entering tx, recall's conditional update_many matches 0 rows and raises 409."""
-        order_before = SimpleNamespace(
-            id="ord-race",
-            orderNumber="FW-RACE-1",
-            status="quote_approved",
-            quoteLineItems=[],
-        )
-
-        mock_db = MagicMock()
-        mock_db.order.find_unique = AsyncMock(return_value=order_before)
-        mock_db.payment.find_first = AsyncMock(return_value=None)
-        mock_db.payment.find_many = AsyncMock(return_value=[])
-
-        tx = MagicMock()
-        tx.order.find_unique = AsyncMock(return_value=order_before)
-        tx.order.update_many = AsyncMock(return_value=0)
-        tx.payment.find_first = AsyncMock(return_value=None)
-        tx.payment.find_many = AsyncMock(return_value=[])
-        tx.quotelineitem.update_many = AsyncMock(return_value=1)
-        tx.activitylog.create = AsyncMock()
-        mock_db.tx = MagicMock(return_value=_TxCtx(tx))
-
-        with patch("app.api.routes.customer.db", mock_db), \
-             patch("app.services.production_gate.db", mock_db):
+    async def test_a_checkout_in_flight_still_blocks_recall(self):
+        db, tx = self._dbs("pending_payment", live_pending=SimpleNamespace(id="pay-live"))
+        with patch("app.api.routes.customer.db", db), patch("app.services.production_gate.db", db):
             with self.assertRaises(HTTPException) as ctx:
-                await recall_order_quote(order_id="ord-race", current_user=self.staff_user)
+                await recall_order_quote(order_id="o1", current_user=STAFF)
+        self.assertEqual(ctx.exception.status_code, 409)
+        tx.order.update_many.assert_not_awaited()
 
+    async def test_a_checkout_that_claimed_the_order_first_wins(self):
+        db, tx = self._dbs("quote_approved", moved=0)
+        with patch("app.api.routes.customer.db", db), patch("app.services.production_gate.db", db):
+            with self.assertRaises(HTTPException) as ctx:
+                await recall_order_quote(order_id="o1", current_user=STAFF)
         self.assertEqual(ctx.exception.status_code, 409)
         tx.activitylog.create.assert_not_awaited()
 
-    async def test_create_payment_intent_rejects_409_when_recall_wins_race(self):
-        """If recall moves quote_approved -> placed before create_payment_intent's
-        conditional update_many executes, create_payment_intent aborts with 409
-        and never calls the payment provider."""
-        order = SimpleNamespace(
-            id="ord-race-2",
-            orderNumber="FW-RACE-2",
-            status="quote_approved",
-            totalAmountPaise=150000,
-            totalAmount=1500.0,
-        )
-        provider = _FakeProvider()
 
-        mock_db = MagicMock()
-        mock_db.order.find_unique = AsyncMock(return_value=order)
-        mock_db.order.update_many = AsyncMock(return_value=0)
-        mock_db.payment.find_first = AsyncMock(return_value=None)
-        mock_db.payment.create = AsyncMock()
+class LateMoney(unittest.IsolatedAsyncioTestCase):
+    def _db(self, order, *, other_paid=None, existing_logs=()):
+        payment = SimpleNamespace(id="pay-1", orderId=order.id, intentId="order_rzp_1", gateway="razorpay",
+                                  amount=150000, eventId=None)
+        db = MagicMock()
 
-        with patch("app.services.payments.service.db", mock_db), \
-             patch("app.services.payments.service.get_provider", return_value=provider):
-            with self.assertRaises(HTTPException) as ctx:
-                await create_payment_intent("ord-race-2")
+        async def find_first(where=None, **kw):
+            if "intentId" in where:
+                return payment
+            return other_paid
 
-        self.assertEqual(ctx.exception.status_code, 409)
-        self.assertEqual(provider.create_calls, 0)
-        mock_db.payment.create.assert_not_awaited()
+        db.payment.find_first = AsyncMock(side_effect=find_first)
+        db.payment.update = AsyncMock()
+        db.order.update_many = AsyncMock(return_value=0)
+        db.order.find_unique = AsyncMock(return_value=order)
+        db.activitylog.find_many = AsyncMock(return_value=list(existing_logs))
+        db.activitylog.create = AsyncMock()
+        return db
 
-
-class TestLateCapturedWebhookReconciliation(unittest.IsolatedAsyncioTestCase):
-    async def test_late_captured_webhook_after_recall_creates_durable_reconciliation_log(self):
-        payment = SimpleNamespace(
-            id="pay-late-1",
-            orderId="ord-recalled",
-            intentId="order_rzp_late",
-            gateway="razorpay",
-            amount=150000,
-            eventId=None,
-        )
-        order = SimpleNamespace(
-            id="ord-recalled",
-            orderNumber="FW-REC-9",
-            status="placed",
-            quoteLineItems=[
-                SimpleNamespace(id="ql-1", status="cancelled"),
-                SimpleNamespace(id="ql-2", status="cancelled"),
-            ],
-        )
-        provider = _FakeProvider(
-            outcome=WebhookOutcome(intent_id="order_rzp_late", event_id="evt_late_1", result="captured")
-        )
-
-        mock_db = MagicMock()
-        mock_db.payment.find_first = AsyncMock(return_value=payment)
-        mock_db.payment.update = AsyncMock()
-        mock_db.order.update_many = AsyncMock(return_value=0)
-        mock_db.order.find_unique = AsyncMock(return_value=order)
-        mock_db.activitylog.find_many = AsyncMock(return_value=[])
-        mock_db.activitylog.create = AsyncMock()
-
-        with patch("app.services.payments.service.db", mock_db), \
-             patch("app.services.payments.service.get_provider", return_value=provider):
+    async def _webhook(self, db):
+        with patch("app.services.payments.service.db", db), \
+             patch("app.services.payments.service.get_provider", return_value=_FakeProvider()):
             await handle_webhook("razorpay", b"{}", Headers({}))
 
-        mock_db.payment.update.assert_awaited_once_with(
-            where={"id": "pay-late-1"},
-            data={"status": "succeeded", "eventId": "evt_late_1"},
-        )
-        mock_db.activitylog.create.assert_awaited_once()
-        created_data = mock_db.activitylog.create.call_args.kwargs["data"]
-        self.assertEqual(created_data["orderId"], "ord-recalled")
-        self.assertEqual(created_data["action"], "payment_reconciliation_required")
+    async def test_a_payment_after_recall_is_kept_and_flagged_for_staff(self):
+        db = self._db(SimpleNamespace(id="o1", status="placed"))
+        await self._webhook(db)
+        db.payment.update.assert_awaited_once()  # still recorded as succeeded
+        data = db.activitylog.create.await_args.kwargs["data"]
+        self.assertEqual(data["action"], RECONCILIATION_ACTION)
+        self.assertEqual(data["details"].data["reason"], "order_not_awaiting_payment")
+        self.assertEqual(data["details"].data["amountPaise"], 150000)
 
-    async def test_duplicate_late_webhook_is_idempotent(self):
-        payment = SimpleNamespace(
-            id="pay-late-2",
-            orderId="ord-cancelled",
-            intentId="order_rzp_cancel",
-            gateway="razorpay",
-            amount=220000,
-            eventId=None,
-        )
-        order = SimpleNamespace(
-            id="ord-cancelled",
-            orderNumber="FW-CAN-1",
-            status="cancelled",
-            quoteLineItems=[SimpleNamespace(id="ql-9", status="cancelled")],
-        )
-        existing_log = SimpleNamespace(
-            id="log-1",
-            details={"paymentId": "pay-late-2", "eventId": "evt_cancel_1"},
-        )
-        provider = _FakeProvider(
-            outcome=WebhookOutcome(intent_id="order_rzp_cancel", event_id="evt_cancel_2", result="captured")
-        )
+    async def test_a_second_payment_on_a_paid_order_is_flagged(self):
+        """Review point 5."""
+        db = self._db(SimpleNamespace(id="o1", status="paid"), other_paid=SimpleNamespace(id="pay-0"))
+        await self._webhook(db)
+        self.assertEqual(db.activitylog.create.await_args.kwargs["data"]["details"].data["reason"], "second_payment")
 
-        mock_db = MagicMock()
-        mock_db.payment.find_first = AsyncMock(return_value=payment)
-        mock_db.payment.update = AsyncMock()
-        mock_db.order.update_many = AsyncMock(return_value=0)
-        mock_db.order.find_unique = AsyncMock(return_value=order)
-        mock_db.activitylog.find_many = AsyncMock(return_value=[existing_log])
-        mock_db.activitylog.create = AsyncMock()
+    async def test_the_orders_own_payment_is_not_flagged(self):
+        db = self._db(SimpleNamespace(id="o1", status="paid"))
+        await self._webhook(db)
+        db.activitylog.create.assert_not_awaited()
 
-        with patch("app.services.payments.service.db", mock_db), \
-             patch("app.services.payments.service.get_provider", return_value=provider):
-            await handle_webhook("razorpay", b"{}", Headers({}))
+    async def test_a_payment_is_flagged_once(self):
+        db = self._db(SimpleNamespace(id="o1", status="cancelled"),
+                      existing_logs=[SimpleNamespace(details={"paymentId": "pay-1"})])
+        await self._webhook(db)
+        db.activitylog.create.assert_not_awaited()
 
-        mock_db.activitylog.create.assert_not_awaited()
 
-    async def test_get_order_exposes_payment_reconciliation_to_staff(self):
+class Visibility(unittest.IsolatedAsyncioTestCase):
+    """Review point 2: gateway ids reach staff, never customers."""
+
+    def _order(self):
         order = MagicMock()
-        order.id = "ord-recon"
-        order.orderNumber = "FW-RECON-1"
+        order.id = "o1"
+        order.orderNumber = "FW-1"
         order.projectName = "Bracket"
+        order.project = None
         order.userId = "cust-1"
         order.status = "placed"
         order.reviewBeforePayment = True
         order.sentToProductionAt = None
         order.quoteLineItems = []
         order.items = []
-        order.model_dump = MagicMock(return_value={
-            "id": "ord-recon",
-            "orderNumber": "FW-RECON-1",
-            "status": "placed",
-            "items": [],
-            "quoteLineItems": [],
-        })
+        order.model_dump = MagicMock(return_value={"id": "o1", "orderNumber": "FW-1", "status": "placed",
+                                                   "items": [], "quoteLineItems": []})
+        return order
 
-        recon_log = SimpleNamespace(
-            details={
-                "paymentId": "pay-late-1",
-                "intentId": "order_rzp_late",
-                "amount": 150000,
-                "orderStatus": "placed",
-                "cancelledQuoteLineIds": ["ql-1"],
-                "reason": "Captured payment received after quote recall/cancellation while order status was 'placed'.",
-            },
-            createdAt=datetime(2026, 11, 27, 12, 0, tzinfo=timezone.utc),
-        )
-
-        async def _find_log(where=None, order=None):
-            if where and where.get("action") == "payment_reconciliation_required":
-                return recon_log
-            return None
-
-        mock_db = MagicMock()
-        mock_db.order.find_unique = AsyncMock(return_value=order)
-        mock_db.activitylog.find_first = AsyncMock(side_effect=_find_log)
-
-        with patch("app.api.routes.customer.db", mock_db), \
-             patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=True)), \
+    async def _get(self, user):
+        log = SimpleNamespace(details={"paymentId": "pay-1", "gateway": "razorpay", "intentId": "order_rzp_1",
+                                       "amountPaise": 150000, "orderStatus": "placed",
+                                       "reason": "order_not_awaiting_payment"},
+                              createdAt=NOW)
+        db = MagicMock()
+        db.order.find_unique = AsyncMock(return_value=self._order())
+        db.activitylog.find_first = AsyncMock(return_value=log)
+        with patch("app.api.routes.customer.db", db), \
+             patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False)), \
              patch("app.api.routes.customer._latest_payment_record", AsyncMock(return_value=None)):
-            res = await get_order("ord-recon", current_user={"id": "staff-1", "role": "internal"})
+            return await get_order("o1", current_user=user)
 
-        self.assertIsNotNone(res["paymentReconciliation"])
-        self.assertEqual(res["paymentReconciliation"]["paymentId"], "pay-late-1")
-        self.assertEqual(res["paymentReconciliation"]["cancelledQuoteLineIds"], ["ql-1"])
+    async def test_staff_see_the_flag(self):
+        res = await self._get(STAFF)
+        self.assertEqual(res["paymentReconciliation"]["intentId"], "order_rzp_1")
+        self.assertEqual(res["paymentReconciliation"]["reason"], "order_not_awaiting_payment")
+
+    async def test_the_customer_never_does(self):
+        res = await self._get({"id": "cust-1", "email": "c@example.com", "role": "customer"})
+        self.assertNotIn("paymentReconciliation", res)
+
+
+if __name__ == "__main__":
+    unittest.main()

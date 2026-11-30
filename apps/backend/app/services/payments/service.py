@@ -8,10 +8,12 @@ means one new class implementing PaymentProvider and one new line in
 _PROVIDERS; this file does not change.
 """
 
+import logging
 import os
 import typing
 
 from fastapi import HTTPException, status
+from prisma import Json
 from starlette.datastructures import Headers
 
 from app.api.core.db import db
@@ -19,6 +21,11 @@ from app.api.core.db import db
 from .base import PaymentProvider
 from .pinelabs_provider import PineLabsProvider
 from .razorpay_provider import RazorpayProvider
+
+logger = logging.getLogger(__name__)
+
+# Statuses an order reaches only once it has been paid.
+_POST_PAYMENT_STATUSES = {"paid", "confirmed", "in_production", "quality_check", "ready", "shipped", "delivered"}
 
 _GATEWAY_METHODS = {"card", "upi"}
 
@@ -109,6 +116,11 @@ async def create_payment_intent(order_id: str) -> dict:
     # Only an intent from the same gateway for the same amount qualifies:
     # a Razorpay order is locked to the amount it was created with, and a
     # PAYMENT_PROVIDER switch must not hand one gateway's id to another.
+    # A checkout abandoned longer than the TTL is closed first (#481), so
+    # neither this lookup nor the one after creating a row hands it back.
+    from app.services.production_gate import expire_stale_pending_payments
+    await expire_stale_pending_payments(order.id, client=db)
+
     reusable = {"orderId": order.id, "status": "pending", "gateway": provider.name, "amount": amount_paise}
     existing = await db.payment.find_first(where=reusable, order={"createdAt": "asc"})
     if existing:
@@ -143,11 +155,24 @@ async def create_payment_intent(order_id: str) -> dict:
     # drops its own row and returns the oldest, so the customer only ever
     # holds one open intent. (Its unused gateway order simply expires.)
     oldest = await db.payment.find_first(where=reusable, order={"createdAt": "asc"})
+    held_id = created.id
     if oldest and oldest.id != created.id:
         reused = await provider.reuse_intent(oldest.intentId, amount_paise=amount_paise)
         if reused:
             await db.payment.delete(where={"id": created.id})
             intent = reused
+            held_id = oldest.id
+
+    # Staff may have recalled the quote while this checkout was starting
+    # (#481). Recall refuses while a live pending payment exists, so check
+    # the order once more now that ours does: if it moved, close ours.
+    current = await db.order.find_unique(where={"id": order.id})
+    if not current or str(current.status) != "pending_payment":
+        await db.payment.update_many(where={"id": held_id, "status": "pending"}, data={"status": "failed"})
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "This order changed while checkout was starting (the quote may have been recalled). Refresh the page.",
+        )
 
     return _intent_response(order, intent)
 
@@ -201,7 +226,54 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
         # failed attempt doesn't mean the customer won't retry, and the
         # actual disposition (retry vs. cancel) is a staff call, not this
         # webhook's to make.
-        await db.order.update_many(
+        moved = await db.order.update_many(
             where={"id": payment.orderId, "status": "pending_payment"},
             data={"status": "paid"},
         )
+        if not moved:
+            await _flag_payment_for_staff(payment, provider.name)
+
+
+RECONCILIATION_ACTION = "payment_reconciliation_required"
+
+
+async def _flag_payment_for_staff(payment: typing.Any, provider_name: str) -> None:
+    """Money arrived that the order can't take: it was recalled, cancelled
+    or declined while checkout was open, or it is a second payment on an
+    order that is already paid. The Payment row stays 'succeeded'; this adds
+    one activity-log entry per payment, which the staff order page shows as
+    a banner, so someone checks it and refunds in the gateway if needed."""
+    order = await db.order.find_unique(where={"id": payment.orderId})
+    if not order:
+        return
+    order_status = str(getattr(order, "status", "") or "")
+    other_paid = await db.payment.find_first(
+        where={"orderId": order.id, "status": "succeeded", "id": {"not": payment.id}}
+    )
+    if order_status in _POST_PAYMENT_STATUSES and not other_paid:
+        return  # this capture is the order's own payment; nothing to reconcile
+
+    for log in await db.activitylog.find_many(where={"orderId": order.id, "action": RECONCILIATION_ACTION}):
+        details = getattr(log, "details", None)
+        if isinstance(details, dict) and details.get("paymentId") == payment.id:
+            return  # already flagged (a second webhook for the same payment)
+
+    reason = "second_payment" if other_paid else "order_not_awaiting_payment"
+    logger.warning(
+        "Payment needs staff reconciliation: order=%s payment=%s status=%s reason=%s",
+        order.id, payment.id, order_status, reason,
+    )
+    await db.activitylog.create(
+        data=typing.cast(typing.Any, {
+            "orderId": order.id,
+            "action": RECONCILIATION_ACTION,
+            "details": Json({
+                "paymentId": payment.id,
+                "gateway": getattr(payment, "gateway", None) or provider_name,
+                "intentId": getattr(payment, "intentId", None),
+                "amountPaise": getattr(payment, "amount", None),
+                "orderStatus": order_status,
+                "reason": reason,
+            }),
+        })
+    )
