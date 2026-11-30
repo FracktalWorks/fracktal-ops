@@ -15,7 +15,7 @@ from app.services.customer_snapshot import resolve_order_customer_identity
 from app.services.file_links import StoredFileUrl, canonical_file_url
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
-from app.services.money import to_paise, DEFAULT_GST_RATE, calculate_order_delivery_cost
+from app.services.money import to_paise, with_paise, DEFAULT_GST_RATE, calculate_order_delivery_cost
 from app.services.production_gate import has_succeeded_payment
 from starlette.concurrency import run_in_threadpool
 from app.services.storage_service import key_from_file_url, storage_service
@@ -1062,7 +1062,7 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate], current_user:
                     data["machine"] = {"connect": {"id": item.machineId}}
                     
                 new_item = await tx.quotelineitem.create(
-                    data=typing.cast(typing.Any, data),
+                    data=typing.cast(typing.Any, with_paise(data)),
                     include={"customer": True, "material": True}
                 )
                 created.append(_serialize_line_item(new_item))
@@ -1088,7 +1088,8 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate], current_user:
 @router.patch("/{item_id}", dependencies=[Depends(require_role(["internal", "admin"]))])
 async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
     try:
-        update_data = body.model_dump(exclude_unset=True)
+        # A price edit writes its paise twin too (#449 M2).
+        update_data = with_paise(body.model_dump(exclude_unset=True))
         if not update_data:
             current = await db.quotelineitem.find_unique(
                 where={"id": item_id},

@@ -32,7 +32,7 @@ from pydantic import BaseModel, EmailStr, Field
 from fastapi import APIRouter, HTTPException, status, Depends, Response
 from app.api.core.db import db
 from app.api.routes.auth import get_current_user_optional, require_role, get_current_user
-from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price, calculate_order_delivery_cost
+from app.services.money import to_paise, rupees_of, DEFAULT_GST_RATE, compute_shipping_price, calculate_order_delivery_cost
 from app.services.workflow_service import allowed_next_order_statuses
 from app.services.production_gate import has_succeeded_payment, has_pending_payment, production_block_reason
 from app.services.email_claims import email_claim_window, is_guest_order_owner
@@ -1867,7 +1867,7 @@ async def send_order_quote(
                 from app.services.email_identity import support_identity
                 _from_addr, _from_name, _reply_to = await support_identity()
                 frontend_url = _os.environ.get("FRONTEND_URL", "http://localhost:5173")
-                total_display = f"₹{(order.totalAmount or 0):,.2f}"
+                total_display = f"₹{rupees_of(order, 'totalAmount'):,.2f}"
 
                 body = (
                     f"Hi {recipient_name},\n\n"
@@ -2634,7 +2634,7 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
     no record of who did it, and so let it go to production. The amount must
     be the order total; the Payment row and an ActivityLog entry (who, how,
     reference) are written with the status change, in one transaction."""
-    from app.services.money import to_paise
+    from app.services.money import paise_of, to_paise
     order = await db.order.find_unique(where={"id": order_id})
     if not order:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
@@ -2644,12 +2644,13 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
         validate_order_transition(order.status, OrderStatus.paid)
     except ValueError:
         raise HTTPException(status.HTTP_409_CONFLICT, f"An order in '{order.status}' can't be marked paid.")
-    expected = to_paise(order.totalAmount)
+    # The same paise total the card gateway charges (#449 M2).
+    expected = paise_of(order, "totalAmount")
     received = to_paise(body.amount)
     if received != expected:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            f"Amount Rs {body.amount:,.2f} doesn't match the order total Rs {order.totalAmount:,.2f}. "
+            f"Amount Rs {body.amount:,.2f} doesn't match the order total Rs {(expected or 0) / 100:,.2f}. "
             "Record the full payment once it has all arrived.",
         )
     reference = body.reference.strip()
