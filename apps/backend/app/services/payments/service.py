@@ -82,10 +82,8 @@ async def create_payment_intent(order_id: str) -> dict:
             f"Order '{order_id}' has already been paid."
         )
 
-    amount_paise = order.totalAmountPaise
-    if not amount_paise:
-        from app.services.money import to_paise
-        amount_paise = to_paise(order.totalAmount)
+    from app.services.money import paise_of
+    amount_paise = paise_of(order, "totalAmount")
     if not amount_paise or amount_paise <= 0:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Order has no valid total to charge.")
 
