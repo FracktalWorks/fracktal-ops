@@ -1,4 +1,5 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useMemo, useRef } from 'react';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
 import { apiClient } from '@/lib/api';
 import { useCustomerAuthStore, useStaffAuthStore } from '@/store/authStore';
 
@@ -48,22 +49,63 @@ export function useNotifications(params?: { unreadOnly?: boolean; category?: str
     staleTime: 10000,
   });
 
-  // 2. Notifications list query
-  const notificationsQuery = useQuery<NotificationListResponse>({
+  // 2. Notifications infinite list query (cursor-based pagination)
+  const notificationsQuery = useInfiniteQuery<
+    NotificationListResponse,
+    Error,
+    InfiniteData<NotificationListResponse, string | undefined>,
+    ReturnType<typeof NOTIFICATION_QUERY_KEYS.list>,
+    string | undefined
+  >({
     queryKey: NOTIFICATION_QUERY_KEYS.list(params),
-    queryFn: async () => {
+    initialPageParam: undefined,
+    queryFn: async ({ pageParam }) => {
       const res = await apiClient.get('/notifications', {
         params: {
           unread_only: params?.unreadOnly,
           category: params?.category,
           limit: params?.limit || 20,
+          ...(pageParam ? { cursor: pageParam } : {}),
         },
       });
       return res.data;
     },
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
     enabled: isAuthenticated,
     staleTime: 10000,
   });
+
+  const notifications = useMemo(() => {
+    const pages = notificationsQuery.data?.pages ?? [];
+    const seen = new Set<string>();
+    const merged: NotificationItem[] = [];
+    for (const page of pages) {
+      for (const item of page.items) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          merged.push(item);
+        }
+      }
+    }
+    return merged;
+  }, [notificationsQuery.data]);
+
+  const pages = notificationsQuery.data?.pages ?? [];
+  const nextCursor = pages.length > 0 ? pages[pages.length - 1].nextCursor : null;
+  const hasNextPage = Boolean(nextCursor);
+  const isFetchingNextPage = notificationsQuery.isFetchingNextPage;
+  const isFetchingNextPageRef = useRef(false);
+  isFetchingNextPageRef.current = isFetchingNextPage;
+
+  const fetchNextPage = useCallback(() => {
+    if (!hasNextPage || isFetchingNextPageRef.current) {
+      return;
+    }
+    isFetchingNextPageRef.current = true;
+    void notificationsQuery.fetchNextPage().finally(() => {
+      isFetchingNextPageRef.current = false;
+    });
+  }, [hasNextPage, notificationsQuery]);
 
   // 3. Mark single notification as read mutation
   const markAsReadMutation = useMutation({
@@ -88,10 +130,15 @@ export function useNotifications(params?: { unreadOnly?: boolean; category?: str
   });
 
   return {
-    notifications: notificationsQuery.data?.items || [],
+    notifications,
     unreadCount: unreadCountQuery.data?.count || 0,
+    nextCursor,
+    hasNextPage,
+    fetchNextPage,
+    isFetchingNextPage,
+    isLoadMoreError: notificationsQuery.isFetchNextPageError,
     isLoading: notificationsQuery.isLoading,
-    isError: notificationsQuery.isError,
+    isError: notificationsQuery.isError && notifications.length === 0,
     error: notificationsQuery.error,
     refetch: () => {
       notificationsQuery.refetch();
