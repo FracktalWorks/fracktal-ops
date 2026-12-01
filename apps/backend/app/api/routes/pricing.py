@@ -9,6 +9,7 @@ from app.api.core.gcp_auth import get_cloud_run_identity_token
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from app.services.file_links import canonical_file_url
+from app.services.money import with_paise
 from app.api.core.db import db
 from app.services.storage_service import storage_service, key_from_file_url
 from app.services.pricing_engine import (
@@ -1209,7 +1210,9 @@ async def calculate_price_endpoint(
             **({"code": dfm_error_code} if dfm_error_code else {}),
         })
 
-    quote_line = await db.quotelineitem.create(data=cast(QuoteLineItemCreateInput, quote_data))
+    # with_paise: the engine sends no tax paise, so taxAmountPaise was left
+    # empty while taxAmount was set (#449 M2).
+    quote_line = await db.quotelineitem.create(data=cast(QuoteLineItemCreateInput, with_paise(quote_data)))
 
     price_data["quoteLineId"] = quote_line.id
     price_data["dfmVerdict"] = dfm_verdict

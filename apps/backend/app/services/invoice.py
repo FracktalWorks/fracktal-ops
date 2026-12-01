@@ -35,6 +35,8 @@ from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, 
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.enums import TA_RIGHT
 
+from app.services.money import rupees_of
+
 COMPANY_NAME = "Fracktal Works"
 COMPANY_TAGLINE = "Automated 3D-Printing Manufacturing"
 
@@ -145,8 +147,8 @@ def generate_invoice_pdf(
         process = getattr(item, "processName", None)
         material_label = f"{material} ({process})" if process else material
         qty = getattr(item, "quantity", 0) or 0
-        unit_price = getattr(item, "unitPrice", 0.0)
-        total_price = getattr(item, "totalPrice", 0.0)
+        unit_price = rupees_of(item, "unitPrice")
+        total_price = rupees_of(item, "totalPrice")
         rows.append([part_name, material_label, str(qty), _money(unit_price), _money(total_price)])
 
     if len(rows) == 1:
@@ -174,10 +176,11 @@ def generate_invoice_pdf(
     elements.append(Spacer(1, 8 * mm))
 
     # ── Totals ───────────────────────────────────────────────────────
-    subtotal = getattr(order, "subtotal", 0.0)
-    tax_amount = getattr(order, "taxAmount", 0.0)
-    delivery_cost = getattr(order, "deliveryCost", 0.0)
-    total_amount = getattr(order, "totalAmount", 0.0)
+    # Read from the paise columns: the amounts the payment was taken for (#449 M2).
+    subtotal = rupees_of(order, "subtotal")
+    tax_amount = rupees_of(order, "taxAmount")
+    delivery_cost = rupees_of(order, "deliveryCost")
+    total_amount = rupees_of(order, "totalAmount")
 
     totals_data = [
         ["Subtotal:", _money(subtotal)],
