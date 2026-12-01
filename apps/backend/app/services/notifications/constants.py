@@ -126,6 +126,7 @@ INTERNAL_ONLY_EVENTS = {
 # Attempt 4: 30 minutes (1800s)
 # After attempt 4: dead_letter
 MAX_DELIVERY_ATTEMPTS = 4
+MAX_EVENT_ATTEMPTS = MAX_DELIVERY_ATTEMPTS
 RETRY_DELAYS_SECONDS = {
     1: 60,      # After attempt 1 fails, wait 60s for attempt 2
     2: 300,     # After attempt 2 fails, wait 300s for attempt 3

@@ -74,23 +74,27 @@ def is_retryable_error(exc: Exception) -> bool:
     return False
 
 
-def get_next_retry_delay(attempt_count: int) -> Optional[int]:
+def get_next_retry_delay(attempt_count: int, max_attempts: int = MAX_DELIVERY_ATTEMPTS) -> Optional[int]:
     """
     Returns delay in seconds for the next attempt.
     attempt_count is the number of attempts already made (1-indexed).
-    Returns None if attempt_count >= MAX_DELIVERY_ATTEMPTS (exhausted).
+    Returns None if attempt_count >= max_attempts (exhausted).
     """
-    if attempt_count >= MAX_DELIVERY_ATTEMPTS:
+    if attempt_count >= max_attempts:
         return None
     return RETRY_DELAYS_SECONDS.get(attempt_count, 1800)
 
 
-def calculate_next_attempt_at(attempt_count: int, from_time: Optional[datetime.datetime] = None) -> Optional[datetime.datetime]:
+def calculate_next_attempt_at(
+    attempt_count: int,
+    from_time: Optional[datetime.datetime] = None,
+    max_attempts: int = MAX_DELIVERY_ATTEMPTS,
+) -> Optional[datetime.datetime]:
     """
     Calculates the datetime of the next attempt based on the attempt count.
     Returns None if maximum retry limit has been reached.
     """
-    delay = get_next_retry_delay(attempt_count)
+    delay = get_next_retry_delay(attempt_count, max_attempts=max_attempts)
     if delay is None:
         return None
     now = from_time or datetime.datetime.now(datetime.timezone.utc)

@@ -91,7 +91,7 @@ async def deliver_email(
     if sent_result is True:
         return STATUS_SENT, None
     else:
-        return STATUS_LOGGED_ONLY, "SMTP server not configured; logged to console only"
+        return STATUS_LOGGED_ONLY, "Email logged only (EMAIL_PROVIDER=log)"
 
 
 async def deliver_in_app(
