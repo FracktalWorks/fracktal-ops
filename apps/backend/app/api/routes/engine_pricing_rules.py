@@ -19,6 +19,7 @@ from app.api.core.db import db
 from app.api.routes.auth import require_role
 from app.services import config as engine_config
 from prisma.enums import ProcessFamily
+from prisma.errors import UniqueViolationError
 from app.api.routes.engine_shared import (
     write_audit, resolve_process_family, require_finite, check_range,
     VALID_ACTIONS, VALID_SEVERITIES, VALID_CHECKS, VALID_TRIGGERS, VALID_CHARGE_TYPES,
@@ -100,10 +101,17 @@ async def list_process_parameters(processFamily: Optional[ProcessFamily] = None,
     return {"parameters": rows}
 
 
+def _conflict_on_duplicate(message: str):
+    """The unique keys on process_parameters and dfm_rules are NULLS NOT
+    DISTINCT (#449 M1), so two saves racing past the check below make the
+    second insert fail in the database. Report that as the same 409."""
+    return HTTPException(status.HTTP_409_CONFLICT, message)
+
+
 async def _assert_no_duplicate_parameter(process_family: Optional[ProcessFamily], process_id: Optional[str], key: str, exclude_id: Optional[str] = None):
-    """Same app-layer guard as _assert_no_duplicate_rule — the DB unique
-    constraint can't stop two processId=NULL rows for the same
-    family+key (NULLs are distinct in SQL), so enforce "at most one" here."""
+    """A friendly 409 before the insert. The database enforces the same
+    rule (unique on family + process + key, NULLs equal since #449 M1); this
+    check only gives a clearer message than the constraint error."""
     existing = await db.processparameter.find_many(where={"processFamily": process_family, "processId": process_id, "key": key}) # type: ignore
     existing = [r for r in existing if r.id != exclude_id]
     if existing:
@@ -125,7 +133,11 @@ async def create_process_parameter(body: ProcessParameterCreate, current_user: d
     await _assert_no_duplicate_parameter(family, body.processId, body.key)
     data = body.model_dump(exclude_none=False)
     data["processFamily"] = family
-    created = await db.processparameter.create(data=data) # type: ignore
+    try:
+        created = await db.processparameter.create(data=data) # type: ignore
+    except UniqueViolationError:
+        raise _conflict_on_duplicate(
+            f"A parameter for {family}/{body.key} with this process scope already exists — edit it instead of creating a duplicate.")
     engine_config.invalidate()
     await write_audit(current_user.get("id"), "create", [
         {"scope": "ProcessParameter", "key": f"{family}.{body.key}", "oldValue": None, "newValue": body.value},
@@ -161,10 +173,13 @@ async def list_dfm_rules(processId: Optional[str] = None):
 
 
 async def _assert_no_duplicate_rule(process_family: Optional[ProcessFamily], process_id: Optional[str], check: str, material_id: Optional[str], exclude_id: Optional[str] = None):
-    """App-layer guard for the documented DB gap: the unique constraint
-    can't stop two materialId=NULL rows for the same family+check (standard
-    SQL treats NULLs as distinct), so enforce "at most one" here instead."""
-    existing = await db.dfmrule.find_many(where={"processFamily": process_family, "check": check, "materialId": material_id}) # type: ignore
+    """A friendly 409 before the write. The database enforces the same rule
+    (unique on family + process + check + material, NULLs equal since #449
+    M1). processId is part of the key: a rule for one process is an
+    override of the family-wide rule, not a duplicate of it. Before #449
+    this lookup left processId out, so a per-process rule could never be
+    created once a family-wide one existed."""
+    existing = await db.dfmrule.find_many(where={"processFamily": process_family, "processId": process_id, "check": check, "materialId": material_id}) # type: ignore
     existing = [r for r in existing if r.id != exclude_id]
     if existing:
         scope = f"material {material_id}" if material_id else "all materials (no material override)"
@@ -195,10 +210,14 @@ async def create_dfm_rule(body: DfmRuleCreate, current_user: dict = Depends(requ
 
     data = body.model_dump(exclude_none=False)
     data["processFamily"] = family
-    created = await db.dfmrule.create(
-        data=data, # type: ignore
-        include={"material": True},
-    )
+    try:
+        created = await db.dfmrule.create(
+            data=data, # type: ignore
+            include={"material": True},
+        )
+    except UniqueViolationError:
+        raise _conflict_on_duplicate(
+            f"A rule for {family}/{body.check} with this process and material scope already exists — edit it instead of creating a duplicate.")
     engine_config.invalidate()
     await write_audit(current_user.get("id"), "create", [
         {"scope": "DfmRule", "key": f"{family}.{body.check}", "oldValue": None, "newValue": {"action": body.action, "threshold": body.threshold}},
@@ -228,7 +247,11 @@ async def update_dfm_rule(rule_id: str, body: DfmRuleUpdate, current_user: dict 
             if not material:
                 raise HTTPException(status.HTTP_404_NOT_FOUND, f"Unknown material '{data['materialId']}'")
         await _assert_no_duplicate_rule(row.processFamily, row.processId, row.check, data["materialId"], exclude_id=rule_id)
-    updated = await db.dfmrule.update(where={"id": rule_id}, data=cast(Any, data), include={"material": True})
+    try:
+        updated = await db.dfmrule.update(where={"id": rule_id}, data=cast(Any, data), include={"material": True})
+    except UniqueViolationError:
+        raise _conflict_on_duplicate(
+            f"A rule for {row.processFamily}/{row.check} with this material already exists — edit that one instead.")
     engine_config.invalidate()
     await write_audit(current_user.get("id"), "update", [
         {"scope": "DfmRule", "key": f"{row.processFamily}.{row.check}.{field}", "oldValue": getattr(row, field, None), "newValue": new_value}
