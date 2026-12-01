@@ -230,9 +230,15 @@ class TestRemoveItemPaiseRecompute(unittest.IsolatedAsyncioTestCase):
     async def test_remove_item_recomputes_paise_fields(self):
         order_id = str(uuid.uuid4())
         item_id = str(uuid.uuid4())
-        remaining_item = MagicMock(totalPrice=100.0)
+        remaining_item = MagicMock(
+            totalPrice=100.0,
+            quantity=1,
+            filamentGrams=None,
+            quoteLine=None,
+            reviewReason=None,
+        )
         # Parts come off only at checkout (2026-10-26 audit).
-        order_mock = MagicMock(id=order_id, userId=None, deliveryCost=50.0, items=[MagicMock(id=item_id)],
+        order_mock = MagicMock(id=order_id, userId=None, deliveryMethod="standard", deliveryCost=50.0, items=[MagicMock(id=item_id)],
                                status="model_confirmed")
 
         captured = {}
@@ -252,14 +258,16 @@ class TestRemoveItemPaiseRecompute(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(res.status_code, 200, res.text)
         data = captured["data"]
-        # subtotal = 100.0, tax = 18.0, delivery = 50.0 -> total = 168.0
+        # subtotal = 100.0, tax = 18.0, recalculated delivery = 40.0 (SHIPPING_MINIMUM) -> total = 158.0
         self.assertEqual(data["subtotal"], 100.0)
         self.assertEqual(data["taxAmount"], 18.0)
-        self.assertEqual(data["totalAmount"], 168.0)
+        self.assertEqual(data["deliveryCost"], 40.0)
+        self.assertEqual(data["deliveryCostPaise"], 4000)
+        self.assertEqual(data["totalAmount"], 158.0)
         self.assertEqual(data["subtotalPaise"], to_paise(100.0))
         self.assertEqual(data["taxAmountPaise"], to_paise(18.0))
-        self.assertEqual(data["totalAmountPaise"], to_paise(168.0))
-        self.assertEqual(data["totalAmountPaise"], 16800)
+        self.assertEqual(data["totalAmountPaise"], to_paise(158.0))
+        self.assertEqual(data["totalAmountPaise"], 15800)
 
 
 class TestCheckoutCreatePassword(unittest.IsolatedAsyncioTestCase):

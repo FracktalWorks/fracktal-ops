@@ -15,7 +15,8 @@ from app.services.customer_snapshot import resolve_order_customer_identity
 from app.services.file_links import StoredFileUrl, canonical_file_url
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
-from app.services.money import to_paise, DEFAULT_GST_RATE
+from app.services.money import to_paise, with_paise, DEFAULT_GST_RATE, calculate_order_delivery_cost
+from app.services.production_gate import has_succeeded_payment
 from starlette.concurrency import run_in_threadpool
 from app.services.storage_service import key_from_file_url, storage_service
 from app.services.file_names import resolve_file_names, snapshot_file_name
@@ -23,9 +24,9 @@ from app.services.project_names import project_display_name
 from types import SimpleNamespace
 import typing
 from prisma import Json
-from prisma.enums import QuoteStatus
+from prisma.enums import QuoteStatus, OrderStatus
 import json
-from app.services.workflow_service import validate_quote_transition, validate_quote_invariants
+from app.services.workflow_service import validate_quote_transition, validate_quote_invariants, validate_order_transition
 from app.services.quote_rejection import validate_rejection, record_rejection
 from app.api.core.errors import server_error
 from app.services.review_stage import review_stage
@@ -92,36 +93,48 @@ async def _assert_quote_owner(item, current_user):
     if not jwt_sub:
         raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
 
-    # If QuoteLineItem references a Customer, match by email (case-insensitive)
+    # If QuoteLineItem references an Order, check Order.userId or Order.customer.email
+    if getattr(item, "orderId", None):
+        order = await db.order.find_unique(where={"id": item.orderId}, include={"customer": True})
+        if order:
+            if order.userId:
+                if str(order.userId) == jwt_sub:
+                    return
+                # Registered user order: ownership strictly bound to order.userId;
+                # cannot be claimed by another user via email.
+                raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
+            else:
+                caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
+                if (order.customer and order.customer.email and caller_email
+                        and order.customer.email.strip().lower() == caller_email
+                        and may_claim_by_email(current_user, item.createdAt)):
+                    return
+                # A guest order: the caller may still own the project it came
+                # from (checked next), as on main.
+
+    # If QuoteLineItem references a Project, check Project.userId or Project.customerEmail
+    if getattr(item, "projectId", None):
+        project = await db.project.find_unique(where={"id": item.projectId})
+        if project:
+            if project.userId:
+                if str(project.userId) == jwt_sub:
+                    return
+                # Registered user project: ownership strictly bound to project.userId;
+                # cannot be claimed by another user via email.
+                raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
+            else:
+                caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
+                if (project.customerEmail and caller_email and project.customerEmail.strip().lower() == caller_email
+                        and may_claim_by_email(current_user, item.createdAt)):
+                    return
+
+    # If QuoteLineItem references an unlinked Customer (no order, no project), match by email (case-insensitive)
     if getattr(item, "customerId", None):
         customer = await db.customer.find_unique(where={"id": item.customerId})
         caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
         if (customer and customer.email and caller_email and customer.email.strip().lower() == caller_email
                 and may_claim_by_email(current_user, item.createdAt)):
             return
-
-    # If QuoteLineItem references a Project, check Project.userId or Project.customerEmail
-    if getattr(item, "projectId", None):
-        project = await db.project.find_unique(where={"id": item.projectId})
-        if project:
-            if project.userId and str(project.userId) == jwt_sub:
-                return
-            caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
-            if (project.customerEmail and caller_email and project.customerEmail.strip().lower() == caller_email
-                    and may_claim_by_email(current_user, item.createdAt)):
-                return
-
-    # If QuoteLineItem references an Order, check Order.userId or Order.customer.email
-    if getattr(item, "orderId", None):
-        order = await db.order.find_unique(where={"id": item.orderId}, include={"customer": True})
-        if order:
-            if order.userId and str(order.userId) == jwt_sub:
-                return
-            caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
-            if (order.customer and order.customer.email and caller_email
-                    and order.customer.email.strip().lower() == caller_email
-                    and may_claim_by_email(current_user, item.createdAt)):
-                return
 
     # No owner mapping → deny
     raise HTTPException(status_code=403, detail="Not authorized to modify this quote")
@@ -136,6 +149,7 @@ async def _sync_order_pricing_from_quotes(
     order_id: str,
     new_status: Optional[str] = None,
     accepted_lines: Optional[typing.List[typing.Any]] = None,
+    client: typing.Any = None,
 ):
     """
     Recalculate order totals and OrderItem prices from the latest quote line items
@@ -147,12 +161,16 @@ async def _sync_order_pricing_from_quotes(
     order's item count) is only for single-line quotes without a group: it
     priced 1 of 2 files for an order with no items yet, so the order charged
     less than the quote page showed.
-    """
-    order = await db.order.find_unique(where={"id": order_id}, include={"items": True})
-    if not order:
-        return
 
-    quote_lines = accepted_lines or await db.quotelineitem.find_many(
+    client: a transaction (db.tx()) to run in, so accepting a quote and
+    re-pricing its order commit together or not at all. Defaults to db.
+    """
+    client = client or db
+    order = await client.order.find_unique(where={"id": order_id}, include={"items": True})
+    if not order:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
+
+    quote_lines = accepted_lines or await client.quotelineitem.find_many(
         where={"orderId": order_id, "status": {"not_in": list(_NOT_PRICING_THE_ORDER)}},
         order={"createdAt": "desc"},
     )
@@ -162,25 +180,42 @@ async def _sync_order_pricing_from_quotes(
     order_items = order.items or []
 
     # An order can have multiple historical quotes/re-quotes over time.
-    # Group by folderPath (or pick the latest N lines matching order items)
-    # so we only price the active, latest revision of each part.
-    seen_keys: typing.Set[str] = set()
-    active_quote_lines: typing.List[typing.Any] = list(accepted_lines) if accepted_lines else []
-    num_expected = max(1, len(order_items) if order_items else 1)
-    for ql in ([] if accepted_lines else quote_lines):
-        key = ql.folderPath if ql.folderPath else f"quote_{len(active_quote_lines)}"
-        if key not in seen_keys:
-            seen_keys.add(key)
-            active_quote_lines.append(ql)
-        if len(active_quote_lines) >= num_expected:
-            break
+    # When a staff-sent quote group exists, price that complete group as the
+    # active revision so excluded parts or re-saved file paths never mix with
+    # the customer's earlier self-checkout lines. Otherwise fall back to the
+    # latest line per folderPath capped at order_items count.
+    active_group_id = None
+    if not accepted_lines:
+        for ql in quote_lines:
+            if getattr(ql, "sentAt", None) is not None and getattr(ql, "quoteGroupId", None):
+                active_group_id = ql.quoteGroupId
+                break
+
+    if accepted_lines:
+        active_quote_lines: typing.List[typing.Any] = list(accepted_lines)
+    elif active_group_id is not None:
+        active_quote_lines = [
+            ql for ql in quote_lines if getattr(ql, "quoteGroupId", None) == active_group_id
+        ]
+    else:
+        seen_keys: typing.Set[str] = set()
+        active_quote_lines = []
+        num_expected = max(1, len(order_items) if order_items else 1)
+        for ql in quote_lines:
+            key = ql.folderPath if ql.folderPath else f"quote_{len(active_quote_lines)}"
+            if key not in seen_keys:
+                seen_keys.add(key)
+                active_quote_lines.append(ql)
+            if len(active_quote_lines) >= num_expected:
+                break
 
     subtotal = 0.0
     for ql in active_quote_lines:
         subtotal += (ql.calculatedPrice or 0.0) * (ql.quantity or 1)
 
     tax = round(subtotal * DEFAULT_GST_RATE, 2)
-    delivery_cost = order.deliveryCost or 0.0
+    # Shipping follows the accepted parts' weight, like checkout (#480).
+    delivery_cost = calculate_order_delivery_cost(order, active_quote_lines)
     total = round(subtotal + tax + delivery_cost, 2)
 
     order_update_data: typing.Dict[str, typing.Any] = {
@@ -188,16 +223,28 @@ async def _sync_order_pricing_from_quotes(
         "subtotalPaise": to_paise(subtotal),
         "taxAmount": tax,
         "taxAmountPaise": to_paise(tax),
+        "deliveryCost": delivery_cost,
+        "deliveryCostPaise": to_paise(delivery_cost),
         "totalAmount": total,
         "totalAmountPaise": to_paise(total),
     }
     if new_status:
+        if getattr(order, "status", None):
+            try:
+                current_status = OrderStatus(order.status)
+                if current_status != OrderStatus(new_status):
+                    validate_order_transition(current_status, OrderStatus(new_status))
+            except (ValueError, KeyError) as e:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot transition order '{getattr(order, 'orderNumber', order_id)}' from '{order.status}' to '{new_status}'."
+                )
         order_update_data["status"] = new_status
 
-    await db.order.update(where={"id": order_id}, data=typing.cast(typing.Any, order_update_data))
+    await client.order.update(where={"id": order_id}, data=typing.cast(typing.Any, order_update_data))
 
     if accepted_lines:
-        order_items = await _drop_excluded_order_items(order_items, accepted_lines)
+        order_items = await _drop_excluded_order_items(order_items, accepted_lines, client)
 
     # Also update OrderItems if matching
     for ql in active_quote_lines:
@@ -216,7 +263,7 @@ async def _sync_order_pricing_from_quotes(
             matched_item = order_items[0]
 
         if matched_item:
-            await db.orderitem.update(
+            await client.orderitem.update(
                 where={"id": matched_item.id},
                 data=typing.cast(typing.Any, {
                     "unitPrice": ql.calculatedPrice or 0.0,
@@ -227,7 +274,7 @@ async def _sync_order_pricing_from_quotes(
                 }),
             )
 
-async def _drop_excluded_order_items(order_items: list, accepted_lines: list) -> list:
+async def _drop_excluded_order_items(order_items: list, accepted_lines: list, client: typing.Any = None) -> list:
     """Take off the order the parts the accepted quote says are not included;
     returns the items that stay.
 
@@ -245,17 +292,58 @@ async def _drop_excluded_order_items(order_items: list, accepted_lines: list) ->
     } - {None}
     if not excluded:
         return order_items
+    client = client or db
     kept = {canonical_file_url(getattr(line, "folderPath", None)) for line in accepted_lines}
     remaining = []
     for oi in order_items:
         path = canonical_file_url(oi.folderPath)
         if path in excluded and path not in kept:
-            await db.orderitem.delete(where={"id": oi.id})
+            await client.orderitem.delete(where={"id": oi.id})
             logger.info(f"Order {oi.orderId}: removed {oi.fileName or oi.id}, not included in the accepted quote")
         else:
             remaining.append(oi)
     return remaining
 
+
+
+async def _order_ready_for_accept(order_id: str, current_user: dict, user_role: Optional[str]):
+    """The order a quote line belongs to, checked before anything is written:
+    it exists, a customer may only accept for their own registered order, and
+    the order may move to quote_approved."""
+    order = await db.order.find_unique(where={"id": order_id}, include={"items": True, "customer": True})
+    if not order:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="The order for this quote was not found.")
+    if user_role == "customer" and order.userId:
+        caller = str(current_user.get("id") or current_user.get("sub") or "")
+        if str(order.userId) != caller:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                                detail="You do not have permission to approve quotes for this order.")
+    try:
+        current = OrderStatus(order.status)
+        if current != OrderStatus.quote_approved:
+            validate_order_transition(current, OrderStatus.quote_approved)
+    except (ValueError, KeyError):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"This quote can't be accepted while the order is '{order.status}'.",
+        )
+    return order
+
+
+async def _accept_lines(tx: typing.Any, items: list, actor_id: Optional[str], now: datetime) -> None:
+    """Mark the lines accepted, each only if its status is still the one we
+    read: a second accept, or a staff cancel in between, changes it, and then
+    nothing is written (#488)."""
+    for item in items:
+        changed = await tx.quotelineitem.update_many(
+            where={"id": item.id, "status": item.status},
+            data=typing.cast(typing.Any, {"status": QuoteStatus.accepted, "statusActorId": actor_id, "statusUpdatedAt": now}),
+        )
+        if changed != 1:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This quote changed while you were accepting it. Refresh the page and try again.",
+            )
 
 def excluded_parts(config: typing.Any) -> typing.List[dict]:
     """The parts a quote leaves out of an order: [{fileName, folderPath, reason}]."""
@@ -974,7 +1062,7 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate], current_user:
                     data["machine"] = {"connect": {"id": item.machineId}}
                     
                 new_item = await tx.quotelineitem.create(
-                    data=typing.cast(typing.Any, data),
+                    data=typing.cast(typing.Any, with_paise(data)),
                     include={"customer": True, "material": True}
                 )
                 created.append(_serialize_line_item(new_item))
@@ -1000,7 +1088,8 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate], current_user:
 @router.patch("/{item_id}", dependencies=[Depends(require_role(["internal", "admin"]))])
 async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
     try:
-        update_data = body.model_dump(exclude_unset=True)
+        # A price edit writes its paise twin too (#449 M2).
+        update_data = with_paise(body.model_dump(exclude_unset=True))
         if not update_data:
             current = await db.quotelineitem.find_unique(
                 where={"id": item_id},
@@ -1237,40 +1326,66 @@ async def send_quote_group(
         items = await db.quotelineitem.find_many(where={"quoteGroupId": group_id})
         if not items:
             raise HTTPException(status_code=404, detail="Group not found")
-            
+
+        order_ids = sorted({item.orderId for item in items if getattr(item, "orderId", None)})
+        if len(order_ids) > 1:
+            raise HTTPException(
+                status_code=400,
+                detail="Quote group spans multiple orders, which is not supported.",
+            )
+
+        # Sending re-prices the order and supersedes its earlier sent lines, so
+        # only an order still waiting for its quote may get one: not one the
+        # customer already approved, paid, or that is in production.
+        linked_order = None
+        if order_ids:
+            linked_order = await db.order.find_unique(where={"id": order_ids[0]})
+            if linked_order is None:
+                raise HTTPException(status_code=404, detail="Order not found")
+            if linked_order.status != "placed" or await has_succeeded_payment(linked_order.id):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"A quote can't be sent for an order in '{linked_order.status}' status.",
+                )
+
         actor_id = current_user.get("id") or current_user.get("sub") if current_user else None
         now = datetime.utcnow()
-        
+
+        pending_updates: typing.List[typing.Tuple[str, typing.Dict[str, typing.Any]]] = []
+        for item in items:
+            if item.status != "draft" and item.status != "sent":
+                raise HTTPException(status_code=400, detail=f"Cannot send quote in status: {item.status}")
+
+            data: typing.Dict[str, typing.Any] = {
+                "status": QuoteStatus.sent,
+                "statusUpdatedAt": now,
+                "statusActorId": actor_id,
+            }
+            # #297: My Quotes lists only lines with sentAt, so a grouped
+            # quote must be stamped exactly like a single /send. Set
+            # once: re-sending keeps the first send time.
+            if not getattr(item, "sentAt", None):
+                data["sentAt"] = now
+                data["sentById"] = actor_id
+
+            check_data = {
+                "sentAt": data.get("sentAt") or getattr(item, "sentAt", None),
+                "sentById": data.get("sentById") or getattr(item, "sentById", None) or actor_id,
+                "calculatedPrice": getattr(item, "calculatedPrice", None),
+            }
+            try:
+                validate_quote_invariants(check_data, QuoteStatus.sent)
+            except ValueError as e:
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+            pending_updates.append((item.id, data))
+
+        group_item_ids = [item.id for item in items]
+
         async with db.tx() as tx:
             updated_items = []
-            for item in items:
-                if item.status != "draft" and item.status != "sent":
-                    raise HTTPException(status_code=400, detail=f"Cannot send quote in status: {item.status}")
-                
-                data: typing.Dict[str, typing.Any] = {
-                    "status": QuoteStatus.sent,
-                    "statusUpdatedAt": now,
-                    "statusActorId": actor_id,
-                }
-                # #297: My Quotes lists only lines with sentAt, so a grouped
-                # quote must be stamped exactly like a single /send. Set
-                # once: re-sending keeps the first send time.
-                if not getattr(item, "sentAt", None):
-                    data["sentAt"] = now
-                    data["sentById"] = actor_id
-
-                check_data = {
-                    "sentAt": data.get("sentAt") or getattr(item, "sentAt", None),
-                    "sentById": data.get("sentById") or getattr(item, "sentById", None) or actor_id,
-                    "calculatedPrice": getattr(item, "calculatedPrice", None),
-                }
-                try:
-                    validate_quote_invariants(check_data, QuoteStatus.sent)
-                except ValueError as e:
-                    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
-
+            for item_id, data in pending_updates:
                 upd = await tx.quotelineitem.update(
-                    where={"id": item.id},
+                    where={"id": item_id},
                     data=typing.cast(typing.Any, data),
                     include={
                         "customer": True,
@@ -1280,25 +1395,76 @@ async def send_quote_group(
                     }
                 )
                 updated_items.append(upd)
-                
+
+            # Supersede earlier active quotes on the same order (from prior Quote
+            # Builder sends or order-page send-quote) so re-sending/accepting never
+            # double-counts stale sent lines alongside this group. Customer
+            # self-checkout lines have status="accepted" and sentAt=None.
+            for order_id in order_ids:
+                await tx.quotelineitem.update_many(
+                    where={
+                        "orderId": order_id,
+                        "id": {"not_in": group_item_ids},
+                        "status": {"in": [QuoteStatus.sent, QuoteStatus.viewed]},
+                    },
+                    data=typing.cast(typing.Any, {
+                        "status": QuoteStatus.cancelled,
+                        "statusUpdatedAt": now,
+                    }),
+                )
+                group_subtotal = round(
+                    sum((u.calculatedPrice or 0.0) * (u.quantity or 1) for u in updated_items),
+                    2,
+                )
+                await tx.activitylog.create(
+                    data=typing.cast(typing.Any, {
+                        "orderId": order_id,
+                        "action": "quote_sent",
+                        "userId": actor_id,
+                        "details": Json({
+                            "quoteGroupId": group_id,
+                            "itemCount": len(updated_items),
+                            "subtotal": group_subtotal,
+                            "sentBy": current_user.get("email") if current_user else None,
+                        }),
+                    })
+                )
+
+        # Sync the linked order's pricing outside db.tx() so the helper sees
+        # the committed sent lines, while leaving order.status untouched until
+        # customer acceptance (#477, #321).
+        for order_id in order_ids:
+            try:
+                await _sync_order_pricing_from_quotes(order_id)
+            except Exception as sync_err:
+                logger.warning(f"Failed to sync order {order_id} on quote group send: {sync_err}")
+
         # Send one email for the entire group
-        first_item = updated_items[0]
+        linked_customer = next(
+            (u.customer for u in updated_items if getattr(u, "customer", None) and getattr(u.customer, "email", None)),
+            None,
+        )
+        linked_order = next((u.order for u in updated_items if getattr(u, "order", None)), None) or linked_order
+        linked_project = next(
+            (u.project for u in updated_items if getattr(u, "project", None) and getattr(u.project, "customerEmail", None)),
+            None,
+        )
         recipient_email = None
         recipient_name = "there"
         recipient_company = None
-        if first_item.customer and first_item.customer.email:
-            recipient_email = first_item.customer.email
-            recipient_name = first_item.customer.name or recipient_name
-            recipient_company = getattr(first_item.customer, "company", None)
-        elif first_item.order and resolve_order_customer_identity(first_item.order)["email"]:
+        if linked_customer:
+            recipient_email = linked_customer.email
+            recipient_name = linked_customer.name or recipient_name
+            recipient_company = getattr(linked_customer, "company", None)
+        elif linked_order and resolve_order_customer_identity(linked_order)["email"]:
             # The order's own contact copy (#448), not today's profile.
-            order_contact = resolve_order_customer_identity(first_item.order)
+            order_contact = resolve_order_customer_identity(linked_order)
             recipient_email = order_contact["email"]
             recipient_name = order_contact["name"] or recipient_name
             recipient_company = order_contact["company"]
-        elif first_item.project and first_item.project.customerEmail:
-            recipient_email = first_item.project.customerEmail
-            recipient_name = first_item.project.customerName or recipient_name
+        elif linked_project:
+            recipient_email = linked_project.customerEmail
+            recipient_name = linked_project.customerName or recipient_name
             
         email_sent = False
         if recipient_email:
@@ -1335,8 +1501,14 @@ async def send_quote_group(
                 email_sent = True
             except Exception as e:
                 logger.error(f"Quote group {group_id} sent, but notification email failed: {e}")
-                
-        return {"items": [_serialize_line_item(item) for item in updated_items], "emailSent": email_sent}
+
+        response: typing.Dict[str, typing.Any] = {
+            "items": [_serialize_line_item(item) for item in updated_items],
+            "emailSent": email_sent,
+        }
+        if order_ids:
+            response["reviewStage"] = review_stage(linked_order, updated_items) if linked_order else None
+        return response
     except HTTPException:
         raise
     except Exception:
@@ -1398,6 +1570,13 @@ async def update_quote_group_status(
                 except ValueError as e:
                     raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
+            group_subtotal = sum((ql.calculatedPrice or 0.0) * (ql.quantity or 1) for ql in items)
+            if group_subtotal <= 0:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Cannot accept quote with zero or invalid subtotal."
+                )
+
             # Check if any item has an order ID
             order_ids = set(item.orderId for item in items if item.orderId)
             
@@ -1406,16 +1585,16 @@ async def update_quote_group_status(
                 
             if order_ids:
                 order_id = order_ids.pop()
+                await _order_ready_for_accept(order_id, current_user, user_role)
+                # One transaction: the lines are accepted and the order is
+                # re-priced and moved to quote_approved together, or not at
+                # all. A failed sync used to leave the lines accepted and the
+                # order untouched, and a retry returned early (#488).
                 async with db.tx() as tx:
-                    for item in items:
-                        await tx.quotelineitem.update(
-                            where={"id": item.id},
-                            data={"status": QuoteStatus.accepted, "statusActorId": actor_id, "statusUpdatedAt": now},
-                        )
-                try:
-                    await _sync_order_pricing_from_quotes(order_id, new_status="quote_approved", accepted_lines=items)
-                except Exception as sync_err:
-                    logger.warning(f"Failed to sync order {order_id} on group accept: {sync_err}")
+                    await _accept_lines(tx, items, actor_id, now)
+                    await _sync_order_pricing_from_quotes(
+                        order_id, new_status="quote_approved", accepted_lines=items, client=tx,
+                    )
             else:
                 from app.services.orders import create_order_from_quote_lines
                 
@@ -1525,15 +1704,11 @@ async def update_quote_status(
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
             if item.orderId:
-                # Quote was created against an existing order: accept quote, sync pricing, and confirm order
-                await db.quotelineitem.update(
-                    where={"id": item_id},
-                    data={"status": QuoteStatus.accepted, "statusActorId": actor_id, "statusUpdatedAt": datetime.utcnow()},
-                )
-                try:
-                    await _sync_order_pricing_from_quotes(item.orderId, new_status="quote_approved")
-                except Exception as sync_err:
-                    logger.warning(f"Failed to sync order {item.orderId} on accept: {sync_err}")
+                await _order_ready_for_accept(item.orderId, current_user, user_role)
+                # Accept the line and re-price/confirm the order together (#488).
+                async with db.tx() as tx:
+                    await _accept_lines(tx, [item], actor_id, datetime.utcnow())
+                    await _sync_order_pricing_from_quotes(item.orderId, new_status="quote_approved", client=tx)
             else:
                 from app.services.orders import create_order_from_quote_lines
 

@@ -7,7 +7,9 @@ plus standard INR formatting helpers.
 """
 
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Optional
+from typing import Any, Iterable, Optional
+
+from app.services.review_stage import is_unprintable
 
 # Flat placeholder rate -- real GST/place-of-supply tax logic isn't built
 # yet (tracked separately, P1-4). Was duplicated as a bare 0.18 literal in
@@ -51,6 +53,53 @@ def compute_shipping_price(
     return max(gross_weight_kg * rate_per_kg, minimum)
 
 
+def calculate_order_delivery_cost(
+    order: Any,
+    items_or_lines: Optional[Iterable[Any]],
+    *,
+    weight_buffer: float = SHIPPING_WEIGHT_BUFFER,
+    rate_per_kg: float = SHIPPING_RATE_PER_KG,
+    minimum: float = SHIPPING_MINIMUM,
+) -> float:
+    """Calculate delivery cost for an order from its remaining printable parts.
+
+    - Returns 0.0 if no printable parts remain.
+    - Returns 0.0 if order.deliveryMethod is 'pickup'.
+    - Excludes only parts marked Cannot Print (`is_unprintable`); a ₹0 part still counts.
+    - Uses `filamentGrams` (on the item/line or `item.quoteLine`) * `quantity` and passes the sum
+      to `compute_shipping_price`.
+    """
+    if not items_or_lines:
+        return 0.0
+
+    if str(getattr(order, "deliveryMethod", "") or "").strip().lower() == "pickup":
+        return 0.0
+
+    total_weight_grams = 0.0
+    printable_count = 0
+
+    for item in items_or_lines:
+        if is_unprintable(item):
+            continue
+        printable_count += 1
+
+        # A quote line has filamentGrams; an order item reads its quote line's.
+        grams = getattr(item, "filamentGrams", None)
+        if grams is None:
+            grams = getattr(getattr(item, "quoteLine", None), "filamentGrams", None)
+        total_weight_grams += max(float(grams or 0.0), 0.0) * max(int(item.quantity or 1), 1)
+
+    if printable_count == 0:
+        return 0.0
+
+    return compute_shipping_price(
+        total_weight_grams,
+        weight_buffer=weight_buffer,
+        rate_per_kg=rate_per_kg,
+        minimum=minimum,
+    )
+
+
 def to_paise(rupees: Optional[float]) -> Optional[int]:
     """Convert INR amount in Rupees to integer minor units (Paise). Rounding half up to nearest integer."""
     if rupees is None:
@@ -64,6 +113,58 @@ def from_paise(paise: Optional[int]) -> Optional[float]:
     if paise is None:
         return None
     return float(paise) / 100.0
+
+
+# Every money column is stored twice: a rupee Float and an integer paise twin
+# named `<field>Paise` (orders, order_items, quote_line_items, projects,
+# project_items). The two must never disagree (#449 M2): the card gateway
+# charges the paise value, while screens show the rupee one.
+MONEY_FIELDS = (
+    "totalAmount", "subtotal", "taxAmount", "deliveryCost",
+    "unitPrice", "totalPrice",
+    "calculatedPrice", "shippingPrice",
+    "materialCost", "machineTimeCost", "supportCost", "laborCost",
+)
+
+
+def with_paise(data: dict) -> dict:
+    """Keep each money field's paise twin in step in a create/update payload.
+
+    A rupee value that is written also writes its paise from that same value
+    (an explicit paise in the payload is overwritten, so the two can't
+    disagree). A paise value written alone writes its rupee twin. Atomic
+    operations such as {"increment": x} are left alone: the caller writes
+    both sides itself. Returns the same dict, changed in place."""
+    for field in MONEY_FIELDS:
+        paise_field = f"{field}Paise"
+        if field in data:
+            value = data[field]
+            if value is None:
+                data[paise_field] = None
+            elif isinstance(value, (int, float)) and not isinstance(value, bool):
+                data[paise_field] = to_paise(value)
+        elif paise_field in data:
+            value = data[paise_field]
+            if value is None:
+                data[field] = None
+            elif isinstance(value, int) and not isinstance(value, bool):
+                data[field] = from_paise(value)
+    return data
+
+
+def paise_of(record: Any, field: str) -> Optional[int]:
+    """A stored money value in paise: the paise column, or the rupee column
+    converted when a row from before the backfill has no paise yet."""
+    paise = getattr(record, f"{field}Paise", None)
+    if paise is not None:
+        return int(paise)
+    return to_paise(getattr(record, field, None))
+
+
+def rupees_of(record: Any, field: str, default: float = 0.0) -> float:
+    """The same stored value in rupees, read from its paise column."""
+    paise = paise_of(record, field)
+    return default if paise is None else paise / 100.0
 
 
 def format_inr(paise: Optional[int], show_symbol: bool = True) -> str:

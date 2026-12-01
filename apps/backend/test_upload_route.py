@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from httpx import ASGITransport, AsyncClient
+from fastapi import HTTPException
 
 from main import app
 
@@ -392,6 +393,18 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
         data = mock_db.uploadedfile.update.call_args.kwargs["data"]
         self.assertLess(datetime.now(timezone.utc) - data["uploadedAt"], timedelta(minutes=1))
         self.assertIsNone(data["retentionCheckedAt"])
+
+    async def test_upload_exceeding_size_limit_returns_friendly_413(self):
+        """A file over 50MB must be rejected with 413 and a clear, friendly error."""
+        with patch("app.api.routes.upload.read_upload_capped", side_effect=HTTPException(status_code=413, detail="File is larger than 50MB. Please upload a smaller file.")):
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.put(
+                    "/api/files/upload",
+                    files={"files": ("huge_model.stl", b"huge-bytes", "application/octet-stream")},
+                )
+        self.assertEqual(res.status_code, 413)
+        self.assertEqual(res.json()["detail"], "File is larger than 50MB. Please upload a smaller file.")
+
 
 if __name__ == "__main__":
     unittest.main()

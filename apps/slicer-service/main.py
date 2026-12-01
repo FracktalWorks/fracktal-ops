@@ -6,6 +6,7 @@ import tempfile
 import time
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
+from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from models import GeometryOutput, AnalyzeResponse
 from cura_command import CURA_ENGINE_BIN
@@ -20,6 +21,11 @@ from geometry import (
     MeshTooComplexError,
     SupportComplexityError,
     TOO_COMPLEX_MESSAGE,
+    get_mesh_gate_config,
+    classify_mesh_complexity,
+    COMPLEXITY_NORMAL,
+    COMPLEXITY_HIGH,
+    COMPLEXITY_REJECTED,
 )
 from materials import load_material
 from profiles import resolve_printer_profile
@@ -178,9 +184,20 @@ async def analyze_file(
         raise HTTPException(status_code=400, detail="Only STL files are supported")
 
 
+    cfg = get_mesh_gate_config()
+
     content_length = request.headers.get("content-length")
-    if content_length and content_length.isdigit() and int(content_length) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="File exceeds the 50MB limit.")
+    if content_length and content_length.isdigit() and int(content_length) > cfg.max_file_size_bytes:
+        payload = {
+            "error_code": "FILE_TOO_LARGE",
+            "message": f"File exceeds the {cfg.max_file_size_bytes // (1000 * 1000)}MB limit.",
+            "detail": f"File exceeds the {cfg.max_file_size_bytes // (1000 * 1000)}MB limit.",
+            "measured_values": {"file_size_bytes": int(content_length)},
+            "configured_limits": {"max_file_size_bytes": cfg.max_file_size_bytes},
+            "complexity_classification": COMPLEXITY_REJECTED,
+            "remediation": "Please compress or export the STL with coarser tolerances to reduce file size below 50MB.",
+        }
+        return JSONResponse(status_code=413, content=payload)
 
     # Validate and resolve printer profile according to Task 1 whitelist and defaults.
     # Both resolvers raise ValueError/FileNotFoundError on a bad/unknown id — caught
@@ -209,29 +226,35 @@ async def analyze_file(
         with os.fdopen(fd, 'wb') as f:
             while chunk := await file.read(1024 * 1024):
                 size += len(chunk)
-                if size > MAX_UPLOAD_BYTES:
-                    raise HTTPException(status_code=413, detail="File exceeds the 50MB limit.")
+                if size > cfg.max_file_size_bytes:
+                    payload = {
+                        "error_code": "FILE_TOO_LARGE",
+                        "message": f"File exceeds the {cfg.max_file_size_bytes // (1000 * 1000)}MB limit.",
+                        "detail": f"File exceeds the {cfg.max_file_size_bytes // (1000 * 1000)}MB limit.",
+                        "measured_values": {"file_size_bytes": size},
+                        "configured_limits": {"max_file_size_bytes": cfg.max_file_size_bytes},
+                        "complexity_classification": COMPLEXITY_REJECTED,
+                        "remediation": "Please compress or export the STL with coarser tolerances to reduce file size below 50MB.",
+                    }
+                    return JSONResponse(status_code=413, content=payload)
                 f.write(chunk)
 
-        # Loaded once here and threaded through to slice_object()/_rotate_stl()
-        # below, instead of _rotate_stl() re-parsing the same file from disk
-        # a second time moments later in the same request.
-        mesh = load_mesh(temp_path)
-        if ENABLE_MESH_BOUNDED_REPAIR and not mesh.is_watertight:
-            repaired = attempt_bounded_repair(mesh)
-            if repaired is not None:
-                mesh = repaired
-        geometry_data = analyze_geometry_from_mesh(mesh)
-
-        # Pre-gate (FC-2 / issues #219, #203): reject a mesh that would hit
-        # CuraEngine's pathological non-watertight contour-stitch phase
-        # (50-83 s, docs/FDM-COSTING-RESEARCH.md §3.1) or exceed the hard
-        # triangle ceiling, BEFORE the CuraEngine subprocess runs -- a fast,
-        # clear 4xx instead of a stall on this shared --concurrency=2 container.
-        # With supports on it also logs an overhang-complexity metric (#232,
+        # Pre-gate (FC-2 / issues #219, #203, #232):
+        # 1. Load the STL safely with pre-load triangle cap protection
+        # 2. Extract full geometry properties (triangles, vertices, bounding box, area, volume, watertightness, file size)
+        # 3. Classify complexity and evaluate feasibility BEFORE invoking CuraEngine
         request_id = request.headers.get("x-request-id", "")
+        geometry_data = {}
         support_analysis = None
+        classification = COMPLEXITY_NORMAL
         try:
+            mesh = load_mesh(temp_path, config=cfg)
+            if ENABLE_MESH_BOUNDED_REPAIR and not mesh.is_watertight:
+                repaired = attempt_bounded_repair(mesh, config=cfg)
+                if repaired is not None:
+                    mesh = repaired
+            geometry_data = analyze_geometry_from_mesh(mesh, file_size_bytes=size)
+
             support_analysis = check_slicing_feasibility(
                 geometry_data,
                 support_enabled=supportEnabled,
@@ -240,7 +263,28 @@ async def analyze_file(
                 rotation_y_deg=float(rotationYDeg or 0.0),
                 rotation_z_deg=float(rotationZDeg or 0.0),
                 request_id=request_id,
+                config=cfg,
             )
+
+            classification = classify_mesh_complexity(
+                geometry_data,
+                support_analysis=support_analysis,
+                file_size_bytes=size,
+                config=cfg,
+            )
+
+            logger.info(
+                "fc2_gate_evaluation request_id=%s file_name=%s triangles=%d vertices=%s "
+                "file_size=%d is_watertight=%s classification=%s decision=allow reason=\"Pre-gate passed\"",
+                request_id or "-",
+                file.filename or "-",
+                geometry_data.get("triangleCount", 0),
+                geometry_data.get("vertexCount", 0),
+                size,
+                geometry_data.get("isManifold", False),
+                classification,
+            )
+
         except SupportComplexityError as e:
             analysis = getattr(e, "analysis", {})
             decision = analysis.get("decision", "provisional")
@@ -255,16 +299,72 @@ async def analyze_file(
                 analysis.get("overhang_boundary_edge_count", 0),
                 analysis.get("reason", str(e)),
             )
-            raise HTTPException(
+            logger.info(
+                "fc2_gate_evaluation request_id=%s file_name=%s triangles=%d file_size=%d "
+                "classification=rejected decision=%s reason=\"%s\" cura_invoked=False",
+                request_id or "-",
+                file.filename or "-",
+                analysis.get("triangle_count", geometry_data.get("triangleCount", 0)),
+                size,
+                decision,
+                str(e),
+            )
+            payload = getattr(e, "payload", None) or {
+                "error_code": "SUPPORT_COMPLEXITY_EXCEEDED",
+                "message": str(e),
+                "detail": str(e),
+                "measured_values": {
+                    "triangle_count": analysis.get("triangle_count", geometry_data.get("triangleCount", 0)),
+                    "file_size_bytes": size,
+                    "complexity_score": analysis.get("complexity_score", 0.0),
+                },
+                "configured_limits": {
+                    "max_triangles": cfg.max_triangles,
+                    "support_complexity_score_threshold": cfg.support_complexity_score_threshold,
+                },
+                "complexity_classification": COMPLEXITY_REJECTED,
+                "remediation": "The part has intricate overhang surfaces that exceed the automated slicing budget. Consider re-orienting to reduce overhangs or contact support for manual review.",
+                "triangles": analysis.get("triangle_count", geometry_data.get("triangleCount", 0)),
+            }
+            return JSONResponse(
                 status_code=422,
-                detail=str(e),
+                content=payload,
                 headers={
                     "X-Slicer-Decision": decision,
                     "X-Slicer-Reason": "support_complexity",
                 },
             )
         except MeshTooComplexError as e:
-            raise HTTPException(status_code=422, detail=str(e))
+            triangles = geometry_data.get("triangleCount", 0) or getattr(e, "payload", {}).get("measured_values", {}).get("triangle_count", 0)
+            logger.info(
+                "fc2_gate_evaluation request_id=%s file_name=%s triangles=%d file_size=%d "
+                "classification=rejected decision=reject reason=\"%s\" cura_invoked=False",
+                request_id or "-",
+                file.filename or "-",
+                triangles,
+                size,
+                str(e),
+            )
+            payload = getattr(e, "payload", None) or {
+                "error_code": getattr(e, "error_code", "MESH_COMPLEXITY_LIMIT_EXCEEDED"),
+                "message": str(e),
+                "detail": str(e),
+                "measured_values": {
+                    "triangle_count": triangles,
+                    "file_size_bytes": size,
+                },
+                "configured_limits": {
+                    "max_triangles": cfg.max_triangles,
+                    "max_vertices": cfg.max_vertices,
+                    "max_file_size_bytes": cfg.max_file_size_bytes,
+                    "non_watertight_triangle_limit": cfg.non_watertight_triangle_limit,
+                },
+                "complexity_classification": COMPLEXITY_REJECTED,
+                "remediation": "Please simplify or decimate the mesh in your CAD or 3D modeling tool.",
+                "triangles": triangles,
+                "not watertight": "not watertight" in str(e).lower(),
+            }
+            return JSONResponse(status_code=422, content=payload)
 
         config = {
             "printerId": resolved_profile.definition_filename.replace(".def.json", ""),
@@ -286,16 +386,7 @@ async def analyze_file(
         # Slice the object (returns gcode path + raw logs). Offloaded to a
         # worker thread — slice_object() is a genuinely blocking, synchronous
         # subprocess.run() call against CuraEngine that can legitimately take
-        # up to the full 60s timeout. Running it inline on this single
-        # uvicorn worker's event loop previously blocked EVERY request,
-        # including /health, for that whole duration — indistinguishable
-        # from a hang to the hosting platform's own health check, which
-        # force-restarts the container once it goes dark for long enough.
-        # This doesn't cap how many slices can run at once — that's what
-        # Cloud Run's own `--concurrency`/`--max-instances` on this service
-        # bound instead (see docs/GCP-CLOUD-RUN-COST-ANALYSIS.md) — it only
-        # stops one slice from starving requests that don't need CuraEngine
-        # at all.
+        # up to the configured timeout.
         slice_start_time = time.time()
         try:
             slice_result = await asyncio.to_thread(slice_object, temp_path, config, mesh)
@@ -313,7 +404,20 @@ async def analyze_file(
             finally:
                 # Clean up the temporary G-code file
                 if os.path.exists(gcode_path):
-                    os.remove(gcode_path)
+                    try:
+                        os.remove(gcode_path)
+                    except OSError:
+                        pass
+
+            logger.info(
+                "fc2_slice_outcome request_id=%s outcome=success slice_duration_s=%.2f "
+                "triangles=%d file_size=%d classification=%s reason=\"Slice completed\"",
+                request_id or "-",
+                slice_duration,
+                geometry_data.get("triangleCount", 0),
+                size,
+                classification,
+            )
 
             if supportEnabled and support_analysis:
                 logger.info(
@@ -330,8 +434,19 @@ async def analyze_file(
                 )
         except HTTPException as e:
             slice_duration = time.time() - slice_start_time
+            outcome = "timeout" if e.status_code == 504 else "error"
+            logger.info(
+                "fc2_slice_outcome request_id=%s outcome=%s slice_duration_s=%.2f "
+                "triangles=%d file_size=%d classification=%s reason=\"%s\"",
+                request_id or "-",
+                outcome,
+                slice_duration,
+                geometry_data.get("triangleCount", 0),
+                size,
+                classification,
+                str(e.detail)[:200],
+            )
             if supportEnabled and support_analysis:
-                outcome = "timeout" if e.status_code == 504 else "error"
                 logger.info(
                     "support_complexity_outcome request_id=%s decision=%s outcome=%s "
                     "cura_invoked=True slice_duration_s=%.2f score=%.2f triangles=%d "
@@ -345,9 +460,41 @@ async def analyze_file(
                     support_analysis.get("overhang_boundary_edge_count", 0),
                     str(e.detail)[:200],
                 )
+            if e.status_code == 504:
+                clean_msg = "This model took too long to process. Our engineers will review it."
+                if isinstance(e.detail, dict):
+                    content = dict(e.detail)
+                    content["message"] = clean_msg
+                    content["detail"] = clean_msg
+                else:
+                    content = {
+                        "error_code": "SLICER_TIMEOUT",
+                        "message": clean_msg,
+                        "detail": clean_msg,
+                        "measured_values": {
+                            "slice_duration_s": slice_duration,
+                            "triangle_count": geometry_data.get("triangleCount", 0),
+                        },
+                        "configured_limits": {
+                            "slice_timeout_s": cfg.slice_timeout_support_s if supportEnabled else cfg.slice_timeout_s,
+                        },
+                        "complexity_classification": COMPLEXITY_HIGH,
+                        "remediation": "Try disabling support structures or simplifying intricate features that cause slow slicing.",
+                    }
+                return JSONResponse(status_code=504, content=content)
             raise
         except Exception as e:
             slice_duration = time.time() - slice_start_time
+            logger.info(
+                "fc2_slice_outcome request_id=%s outcome=error slice_duration_s=%.2f "
+                "triangles=%d file_size=%d classification=%s reason=\"%s\"",
+                request_id or "-",
+                slice_duration,
+                geometry_data.get("triangleCount", 0),
+                size,
+                classification,
+                str(e)[:200],
+            )
             if supportEnabled and support_analysis:
                 logger.info(
                     "support_complexity_outcome request_id=%s decision=%s outcome=error "

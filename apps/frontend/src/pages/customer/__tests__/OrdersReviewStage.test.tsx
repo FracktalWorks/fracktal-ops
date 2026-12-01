@@ -34,6 +34,6 @@ describe('My Orders while a submitted order waits for its quote (no email yet)',
     expect(screen.getAllByText('Priced in your quote')).toHaveLength(2);
 
     fireEvent.click(screen.getByTestId('view-quote-B'));
-    expect(mockNavigate).toHaveBeenCalledWith('/quotes');
+    expect(mockNavigate).toHaveBeenCalledWith('/order/B');
   });
 });

@@ -480,7 +480,7 @@ export default function ProjectsPage() {
                   No Saved Projects Yet
                 </h2>
                 <p className="text-sm text-muted-foreground mb-8 max-w-2xl leading-relaxed">
-                  Your workspace is ready. Upload your 3D CAD files, configure manufacturing parameters, and save your sessions here for instant quoting and ordering.
+                  Your workspace is ready. Upload your STL files, configure manufacturing parameters, and save your sessions here for instant quoting and ordering.
                 </p>
 
                 <button

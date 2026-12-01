@@ -159,7 +159,11 @@ export function friendlyReviewReason(reason: string): string {
   if (/not watertight/i.test(reason)) return `Couldn't be priced automatically: the mesh has gaps and is very detailed${count}`;
   if (/triangle/i.test(reason)) return `Couldn't be priced automatically: the mesh is very detailed${count}`;
   if (/too long to slice/i.test(reason)) return "Couldn't be priced automatically: slicing it takes too long with these settings";
-  const first = reason.split(/(?<=\.)\s| — /)[0].trim();
+  if (/took too long to process/i.test(reason) || /CuraEngine did not finish/i.test(reason)) {
+    return "This model took too long to process. Our engineers will review it.";
+  }
+  let first = reason.split(/(?<=\.)\s| — /)[0].trim();
+  first = first.replace(/Command:.*$/is, '').replace(/\/tmp\/[^\s]+/g, 'model file').trim();
   return `Couldn't be priced automatically: ${first}`;
 }
 
@@ -1722,7 +1726,7 @@ export default function CustomerHomePage() {
                 isDragging && 'border-primary bg-primary/5'
               )}
             >
-              {/* Laser Scan Line when processing CAD files */}
+              {/* Laser Scan Line while uploaded 3D models are processed */}
               {isProcessing && <div className="scan-laser" />}
 
               <input
@@ -2168,7 +2172,7 @@ export default function CustomerHomePage() {
                       No Files Uploaded Yet
                     </h3>
                     <p className="text-sm text-muted-foreground max-w-sm">
-                      Upload your 3D CAD files above to begin instant AI manufacturing analysis and pricing.
+                      Upload your STL files above to begin instant AI manufacturing analysis and pricing.
                     </p>
                   </div>
                 </div>

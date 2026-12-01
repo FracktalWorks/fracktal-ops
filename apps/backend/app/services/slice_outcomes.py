@@ -27,8 +27,7 @@ TOO_COMPLEX_TTL_S = 6 * 60 * 60
 TOO_COMPLEX_MAX_ENTRIES = 1000
 
 TOO_COMPLEX_MESSAGE = (
-    "This part takes too long to slice automatically with these settings, "
-    "so it needs a manual review."
+    "This model took too long to process. Our engineers will review it."
 )
 
 

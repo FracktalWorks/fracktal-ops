@@ -19,6 +19,7 @@ and a paid order moved to Confirmed from the status menu could never be sent.
 
 import typing
 
+from app.api.core.db import db
 from app.services.payments import is_gateway_method
 
 
@@ -31,6 +32,19 @@ def is_paid(order: typing.Any) -> bool:
     when money came in. Refunded and cancelled orders can't be sent to
     production anyway (customer.py's _NOT_SENDABLE is checked first)."""
     return getattr(order, "paidAt", None) is not None or order.status == "paid"
+
+
+# Payment-row lookups. Still right after paidAt (a succeeded row is what
+# writes paidAt); they take a transaction client where a caller must see its
+# own uncommitted writes, which is why they weren't folded into is_paid.
+async def has_succeeded_payment(order_id: str, client: typing.Any = None) -> bool:
+    target_db = client or db
+    return await target_db.payment.find_first(where={"orderId": order_id, "status": "succeeded"}) is not None
+
+
+async def has_pending_payment(order_id: str, client: typing.Any = None) -> bool:
+    target_db = client or db
+    return await target_db.payment.find_first(where={"orderId": order_id, "status": "pending"}) is not None
 
 
 def production_block_reason(order: typing.Any) -> typing.Optional[str]:

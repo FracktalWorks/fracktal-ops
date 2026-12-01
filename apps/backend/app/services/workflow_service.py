@@ -49,11 +49,11 @@ CUSTOMER_ALLOWED_QUOTE_TRANSITIONS = {
 
 # Order transitions
 VALID_ORDER_TRANSITIONS = {
-    OrderStatus.model_confirmed: {OrderStatus.pending_payment, OrderStatus.paid, OrderStatus.placed, OrderStatus.cancelled},
+    OrderStatus.model_confirmed: {OrderStatus.pending_payment, OrderStatus.paid, OrderStatus.placed, OrderStatus.cancelled, OrderStatus.quote_approved},
     OrderStatus.quote_approved: {OrderStatus.pending_payment, OrderStatus.paid, OrderStatus.confirmed, OrderStatus.cancelled},
     OrderStatus.pending_payment: {OrderStatus.paid, OrderStatus.cancelled},
     OrderStatus.paid: {OrderStatus.confirmed, OrderStatus.in_production, OrderStatus.cancelled, OrderStatus.refunded},
-    OrderStatus.placed: {OrderStatus.confirmed, OrderStatus.in_production, OrderStatus.cancelled, OrderStatus.pending_payment, OrderStatus.paid},
+    OrderStatus.placed: {OrderStatus.confirmed, OrderStatus.in_production, OrderStatus.cancelled, OrderStatus.pending_payment, OrderStatus.paid, OrderStatus.quote_approved},
     OrderStatus.confirmed: {OrderStatus.in_production, OrderStatus.cancelled, OrderStatus.refunded},
     OrderStatus.in_production: {OrderStatus.quality_check, OrderStatus.cancelled, OrderStatus.refunded},
     OrderStatus.quality_check: {OrderStatus.ready, OrderStatus.in_production, OrderStatus.cancelled},
@@ -104,6 +104,9 @@ def allowed_next_order_statuses(current, review_before_payment: bool = False) ->
     # (POST .../payments/manual: amount, reference, who), never from the
     # status menu, which marked orders paid with no record (2026-10-23).
     allowed.discard(OrderStatus.paid)
+    # "Quote Approved" comes from customer quote acceptance, never from
+    # the staff status dropdown menu.
+    allowed.discard(OrderStatus.quote_approved)
     return [s.value for s in OrderStatus if s in allowed]
 
 

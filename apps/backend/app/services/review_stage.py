@@ -26,3 +26,19 @@ def review_stage(order: typing.Any, quote_lines: typing.Iterable[typing.Any]) ->
     if "rejected" in statuses:
         return QUOTE_REJECTED
     return NEEDS_QUOTE
+
+
+
+CANNOT_PRINT = "cannot_print"
+
+
+def is_unprintable(item: typing.Any) -> bool:
+    """True when staff marked this order item Cannot Print.
+
+    That is stored as ``OrderItem.reviewReason == "cannot_print"`` (#475).
+    Free-text notes never count. Quote lines carry no such marker: a part
+    left out of a quote simply has no accepted line. Takes a model or the
+    dict the API builds from one.
+    """
+    reason = item.get("reviewReason") if isinstance(item, dict) else getattr(item, "reviewReason", None)
+    return reason == CANNOT_PRINT
