@@ -189,6 +189,12 @@ async def create_dfm_rule(body: DfmRuleCreate, current_user: dict = Depends(requ
         material = await db.material.find_unique(where={"id": body.materialId})
         if not material:
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"Unknown material '{body.materialId}'")
+    if body.surchargeId:
+        # The column has a foreign key now (#449 M4): an unknown id would fail
+        # the insert, so say which charge is missing instead of a 500.
+        charge = await db.postprocessingcharge.find_unique(where={"id": body.surchargeId})
+        if not charge:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"Unknown surcharge '{body.surchargeId}'")
 
     family = await resolve_process_family(body.processId, body.processFamily)
     await _assert_no_duplicate_rule(family, body.processId, body.check, body.materialId)
