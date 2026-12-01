@@ -793,7 +793,7 @@ class TestNotificationApi(unittest.IsolatedAsyncioTestCase):
             caller = MagicMock(id="user-alice", email="alice@example.com", role="customer", createdAt=account_time)
             mock_auth_db.user.find_unique = AsyncMock(return_value=caller)
             mock_notif_db.notification.find_unique = AsyncMock(return_value=post_account_notif)
-            mock_notif_db.notification.update = AsyncMock(return_value=post_account_notif)
+            mock_notif_db.notification.update_many = AsyncMock(return_value=1)
 
             token = create_access_token(data={"sub": "user-alice", "role": "customer"})
             headers = {"Authorization": f"Bearer {token}"}
@@ -837,6 +837,141 @@ class TestNotificationApi(unittest.IsolatedAsyncioTestCase):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
                 resp = await client.patch("/api/notifications/notif-two/read", headers=headers)
                 self.assertEqual(resp.status_code, 404)
+
+    async def test_admin_cannot_mark_customer_user_notification_as_read(self):
+        customer_notif = MagicMock(
+            id="notif-cust-1",
+            recipientUserId="user-cust-1",
+            recipientEmail="cust@example.com",
+            createdAt=datetime.now(timezone.utc),
+            readAt=None,
+        )
+        with patch("app.api.routes.auth.db") as mock_auth_db, \
+             patch("app.api.routes.notifications.db") as mock_notif_db:
+            admin = MagicMock(id="admin-1", email="admin@fracktal.in", role="admin", createdAt=datetime.now(timezone.utc))
+            mock_auth_db.user.find_unique = AsyncMock(return_value=admin)
+            mock_notif_db.notification.find_unique = AsyncMock(return_value=customer_notif)
+            mock_notif_db.notification.update_many = AsyncMock()
+            mock_notif_db.notification.update = AsyncMock()
+
+            token = create_access_token(data={"sub": "admin-1", "role": "admin"})
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                resp = await client.patch("/api/notifications/notif-cust-1/read", headers={"Authorization": f"Bearer {token}"})
+                self.assertEqual(resp.status_code, 404)
+            mock_notif_db.notification.update_many.assert_not_awaited()
+            mock_notif_db.notification.update.assert_not_awaited()
+
+    async def test_internal_staff_cannot_mark_customer_email_only_notification_as_read(self):
+        guest_notif = MagicMock(
+            id="notif-guest-1",
+            recipientUserId=None,
+            recipientEmail="guest@example.com",
+            createdAt=datetime.now(timezone.utc),
+            readAt=None,
+        )
+        with patch("app.api.routes.auth.db") as mock_auth_db, \
+             patch("app.api.routes.notifications.db") as mock_notif_db:
+            staff = MagicMock(id="staff-1", email="staff@fracktal.in", role="internal", createdAt=datetime.now(timezone.utc))
+            mock_auth_db.user.find_unique = AsyncMock(return_value=staff)
+            mock_notif_db.notification.find_unique = AsyncMock(return_value=guest_notif)
+            mock_notif_db.notification.update_many = AsyncMock()
+            mock_notif_db.notification.update = AsyncMock()
+
+            token = create_access_token(data={"sub": "staff-1", "role": "internal"})
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                resp = await client.patch("/api/notifications/notif-guest-1/read", headers={"Authorization": f"Bearer {token}"})
+                self.assertEqual(resp.status_code, 404)
+            mock_notif_db.notification.update_many.assert_not_awaited()
+            mock_notif_db.notification.update.assert_not_awaited()
+
+    async def test_staff_cannot_mark_other_staff_notification_as_read(self):
+        other_staff_notif = MagicMock(
+            id="notif-staff-2",
+            recipientUserId="staff-2",
+            recipientEmail="staff2@fracktal.in",
+            createdAt=datetime.now(timezone.utc),
+            readAt=None,
+        )
+        with patch("app.api.routes.auth.db") as mock_auth_db, \
+             patch("app.api.routes.notifications.db") as mock_notif_db:
+            staff1 = MagicMock(id="staff-1", email="staff1@fracktal.in", role="internal", createdAt=datetime.now(timezone.utc))
+            mock_auth_db.user.find_unique = AsyncMock(return_value=staff1)
+            mock_notif_db.notification.find_unique = AsyncMock(return_value=other_staff_notif)
+            mock_notif_db.notification.update_many = AsyncMock()
+
+            token = create_access_token(data={"sub": "staff-1", "role": "internal"})
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                resp = await client.patch("/api/notifications/notif-staff-2/read", headers={"Authorization": f"Bearer {token}"})
+                self.assertEqual(resp.status_code, 404)
+            mock_notif_db.notification.update_many.assert_not_awaited()
+
+    async def test_staff_can_mark_own_and_unassigned_system_notification_as_read(self):
+        now = datetime.now(timezone.utc)
+        own_notif = MagicMock(
+            id="notif-own",
+            recipientUserId="staff-1",
+            recipientEmail="staff1@fracktal.in",
+            eventType="order.created",
+            category="order",
+            title="New Order",
+            body="Body",
+            actionUrl=None,
+            entityType="order",
+            entityId="ord-1",
+            readAt=None,
+            createdAt=now,
+            expiresAt=None,
+        )
+        sys_notif = MagicMock(
+            id="notif-sys",
+            recipientUserId=None,
+            recipientEmail=None,
+            eventType="dfm.failed",
+            category="review",
+            title="System Alert",
+            body="Body",
+            actionUrl=None,
+            entityType="order",
+            entityId="ord-1",
+            readAt=None,
+            createdAt=now,
+            expiresAt=None,
+        )
+        with patch("app.api.routes.auth.db") as mock_auth_db, \
+             patch("app.api.routes.notifications.db") as mock_notif_db:
+            staff1 = MagicMock(id="staff-1", email="staff1@fracktal.in", role="internal", createdAt=now)
+            mock_auth_db.user.find_unique = AsyncMock(return_value=staff1)
+            mock_notif_db.notification.update_many = AsyncMock(return_value=1)
+
+            token = create_access_token(data={"sub": "staff-1", "role": "internal"})
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                mock_notif_db.notification.find_unique = AsyncMock(return_value=own_notif)
+                resp1 = await client.patch("/api/notifications/notif-own/read", headers={"Authorization": f"Bearer {token}"})
+                self.assertEqual(resp1.status_code, 200)
+                self.assertEqual(resp1.json()["id"], "notif-own")
+
+                # Verify authorization visibility predicate is included in update_many where
+                update_where = mock_notif_db.notification.update_many.call_args.kwargs["where"]
+                self.assertIn("AND", update_where)
+
+                mock_notif_db.notification.find_unique = AsyncMock(return_value=sys_notif)
+                resp2 = await client.patch("/api/notifications/notif-sys/read", headers={"Authorization": f"Bearer {token}"})
+                self.assertEqual(resp2.status_code, 200)
+                self.assertEqual(resp2.json()["id"], "notif-sys")
+
+    async def test_missing_notification_returns_404(self):
+        with patch("app.api.routes.auth.db") as mock_auth_db, \
+             patch("app.api.routes.notifications.db") as mock_notif_db:
+            staff1 = MagicMock(id="staff-1", email="staff1@fracktal.in", role="internal", createdAt=datetime.now(timezone.utc))
+            mock_auth_db.user.find_unique = AsyncMock(return_value=staff1)
+            mock_notif_db.notification.find_unique = AsyncMock(return_value=None)
+            mock_notif_db.notification.update_many = AsyncMock()
+
+            token = create_access_token(data={"sub": "staff-1", "role": "internal"})
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                resp = await client.patch("/api/notifications/nonexistent/read", headers={"Authorization": f"Bearer {token}"})
+                self.assertEqual(resp.status_code, 404)
+            mock_notif_db.notification.update_many.assert_not_awaited()
 
     async def test_cursor_pagination_tie_breaks_when_timestamps_are_equal(self):
         cursor_time = datetime(2026, 11, 2, 12, 0, 0, tzinfo=timezone.utc)
