@@ -872,6 +872,42 @@ class TestNotificationApi(unittest.IsolatedAsyncioTestCase):
             self.assertIsNotNone(cursor_condition)
             self.assertEqual(len(cursor_condition["OR"]), 2)
 
+    async def test_list_unread_count_and_read_all_exclude_expired_notifications(self):
+        now = datetime.now(timezone.utc)
+
+        def has_expiry_clause(where: dict) -> bool:
+            and_clauses = where.get("AND", [])
+            for clause in and_clauses:
+                opts = clause.get("OR", [])
+                if any(o.get("expiresAt") is None for o in opts) and any(
+                    isinstance(o.get("expiresAt"), dict) and "gt" in o["expiresAt"] for o in opts
+                ):
+                    return True
+            return False
+
+        with patch("app.api.routes.auth.db") as mock_auth_db, \
+             patch("app.api.routes.notifications.db") as mock_notif_db:
+            caller = MagicMock(id="user-alice", email="alice@example.com", role="customer", createdAt=now)
+            mock_auth_db.user.find_unique = AsyncMock(return_value=caller)
+            mock_notif_db.notification.find_many = AsyncMock(return_value=[])
+            mock_notif_db.notification.count = AsyncMock(return_value=0)
+            mock_notif_db.notification.update_many = AsyncMock(return_value=0)
+
+            token = create_access_token(data={"sub": "user-alice", "role": "customer"})
+            headers = {"Authorization": f"Bearer {token}"}
+
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                r1 = await client.get("/api/notifications", headers=headers)
+                r2 = await client.get("/api/notifications/unread-count", headers=headers)
+                r3 = await client.post("/api/notifications/read-all", headers=headers)
+                self.assertEqual(r1.status_code, 200)
+                self.assertEqual(r2.status_code, 200)
+                self.assertEqual(r3.status_code, 200)
+
+            self.assertTrue(has_expiry_clause(mock_notif_db.notification.find_many.call_args.kwargs["where"]))
+            self.assertTrue(has_expiry_clause(mock_notif_db.notification.count.call_args.kwargs["where"]))
+            self.assertTrue(has_expiry_clause(mock_notif_db.notification.update_many.call_args.kwargs["where"]))
+
 
 # ──────────────────────────────────────────────────────────────────────────────
 # 8. Immediate Processing & Quote API Response Contracts Tests
