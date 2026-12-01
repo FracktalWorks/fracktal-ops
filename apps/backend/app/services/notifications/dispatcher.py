@@ -180,6 +180,54 @@ async def execute_single_delivery(
         return final_status
 
 
+def _decode_event_payload(event: Any) -> Dict[str, Any]:
+    raw = getattr(event, "payloadJson", None)
+    if isinstance(raw, dict):
+        return raw
+    return json.loads(raw or "{}")
+
+
+def _match_notification_recipient(
+    notif: Any,
+    recipients: List[ResolvedRecipient],
+) -> Optional[ResolvedRecipient]:
+    """Match a persisted Notification row to the canonical ResolvedRecipient."""
+    target_user_id = getattr(notif, "recipientUserId", None)
+    if target_user_id:
+        for rec in recipients:
+            if rec.user_id == target_user_id:
+                return rec
+        return None
+
+    target_email = (getattr(notif, "recipientEmail", None) or "").strip().lower()
+    if not target_email:
+        return None
+
+    for rec in recipients:
+        if rec.user_id is None and rec.email and rec.email.strip().lower() == target_email:
+            return rec
+    for rec in recipients:
+        if rec.email and rec.email.strip().lower() == target_email:
+            return rec
+    return None
+
+
+async def _dead_letter_unrecoverable_delivery(delivery: Any, reason: str) -> str:
+    logger.error(f"Delivery {delivery.id} ({delivery.channel} to {delivery.destination}) DEAD LETTERED: {reason}")
+    await db.notificationdelivery.update(
+        where={"id": delivery.id},
+        data={
+            "status": STATUS_DEAD_LETTER,
+            "attemptCount": delivery.attemptCount + 1,
+            "nextAttemptAt": None,
+            "lastError": reason,
+            "lockedAt": None,
+            "lockedBy": None,
+        },
+    )
+    return STATUS_DEAD_LETTER
+
+
 async def process_event(event_id: str, worker_id: Optional[str] = None) -> Dict[str, Any]:
     """
     Processes a single notification event:
@@ -194,7 +242,7 @@ async def process_event(event_id: str, worker_id: Optional[str] = None) -> Dict[
     if not event:
         raise ValueError(f"Notification event '{event_id}' not found")
 
-    payload = event.payloadJson if isinstance(event.payloadJson, dict) else json.loads(event.payloadJson or "{}")
+    payload = _decode_event_payload(event)
     event_type = event.eventType
     entity_type = event.entityType
     entity_id = event.entityId
@@ -362,7 +410,7 @@ async def process_pending_deliveries(batch_size: int = 20, worker_id: Optional[s
                 }
             ],
         },
-        include={"notification": True},
+        include={"notification": {"include": {"event": True}}},
         take=batch_size,
     )
 
@@ -388,26 +436,45 @@ async def process_pending_deliveries(batch_size: int = 20, worker_id: Optional[s
         if claimed == 0:
             continue
 
-        # Build mock recipient and render content
-        rec = ResolvedRecipient(
-            email=d.notification.recipientEmail,
-            user_id=d.notification.recipientUserId,
-            name=None,
-            is_internal=not bool(d.notification.recipientEmail and "@" in d.notification.recipientEmail),
-        )
-        rendered = {
-            "title": d.notification.title,
-            "body": d.notification.body,
-            "subject": d.notification.title,
-            "action_url": d.notification.actionUrl,
-            "is_customer_facing": bool(d.notification.recipientEmail),
-        }
+        notif = d.notification
+        event = getattr(notif, "event", None)
+        if event is None and getattr(notif, "eventId", None):
+            event = await db.notificationevent.find_unique(where={"id": notif.eventId})
 
+        if event is None:
+            res = await _dead_letter_unrecoverable_delivery(
+                d, f"Missing source NotificationEvent for notification '{notif.id}' retry"
+            )
+            results[d.id] = res
+            attempted += 1
+            continue
+
+        try:
+            payload = _decode_event_payload(event)
+        except (ValueError, TypeError) as err:
+            res = await _dead_letter_unrecoverable_delivery(
+                d, f"Invalid event payloadJson for notification '{notif.id}' retry: {err}"
+            )
+            results[d.id] = res
+            attempted += 1
+            continue
+
+        recipients = await resolve_recipients(event.eventType, event.entityType, event.entityId, payload)
+        rec = _match_notification_recipient(notif, recipients)
+        if rec is None:
+            res = await _dead_letter_unrecoverable_delivery(
+                d, f"Unable to resolve recipient context for notification '{notif.id}' retry"
+            )
+            results[d.id] = res
+            attempted += 1
+            continue
+
+        rendered = render_notification(event.eventType, payload, rec)
         res = await execute_single_delivery(
             d,
             rendered,
-            payload={},
-            event_type=d.notification.eventType,
+            payload=payload,
+            event_type=event.eventType,
             recipient=rec,
         )
         results[d.id] = res

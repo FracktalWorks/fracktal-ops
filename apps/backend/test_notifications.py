@@ -60,6 +60,7 @@ from app.services.notifications.dispatcher import (
     execute_single_delivery,
     get_dead_letter_deliveries,
     process_event,
+    process_pending_deliveries,
 )
 from app.services.notifications.events import (
     publish_event,
@@ -623,6 +624,192 @@ class TestDispatcher(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(first_call_data["recipientUserId"], "usr-1")
             self.assertEqual(second_call_data["eventId"], "evt-200")
             self.assertEqual(second_call_data["recipientUserId"], "usr-2")
+
+    async def test_retry_order_created_email_keeps_payload_invoice_attachment_subject_and_support_sender(self):
+        payload = {
+            "orderId": "ord-519",
+            "orderNumber": "FW-519",
+            "customerName": "Asha",
+            "total": 1500.0,
+            "reviewBeforePayment": False,
+        }
+        event = MagicMock(
+            id="evt-519",
+            eventType=EVENT_ORDER_CREATED,
+            entityType="order",
+            entityId="ord-519",
+            payloadJson=payload,
+        )
+        notif = MagicMock(
+            id="notif-519",
+            eventId="evt-519",
+            event=event,
+            eventType=EVENT_ORDER_CREATED,
+            recipientUserId="cust-519",
+            recipientEmail="asha@example.com",
+            title="Short In-App Title",
+            body="Short body",
+            actionUrl="/order/ord-519",
+        )
+        delivery = MagicMock(
+            id="del-519",
+            notificationId="notif-519",
+            channel=CHANNEL_EMAIL,
+            destination="asha@example.com",
+            attemptCount=1,
+            notification=notif,
+        )
+        customer_rec = ResolvedRecipient(
+            email="asha@example.com",
+            user_id="cust-519",
+            name="Asha",
+            role="customer",
+            is_internal=False,
+        )
+        mock_order = MagicMock(id="ord-519", orderNumber="FW-519", items=[MagicMock()])
+
+        with patch("app.services.notifications.dispatcher.db") as mock_db, \
+             patch("app.services.notifications.channels.db") as mock_ch_db, \
+             patch("app.services.notifications.dispatcher.resolve_recipients", new_callable=AsyncMock, return_value=[customer_rec]), \
+             patch("app.services.invoice.generate_invoice_pdf", return_value=b"%PDF-INV") as mock_pdf, \
+             patch("app.services.notifications.channels.support_identity", new_callable=AsyncMock, return_value=("support@fracktal.in", "Fracktal Support", "support@fracktal.in")) as mock_support, \
+             patch("app.services.notifications.channels.no_reply_identity", new_callable=AsyncMock) as mock_noreply, \
+             patch("app.services.notifications.channels.send_email_async", new_callable=AsyncMock, return_value=True) as mock_send:
+            mock_db.notificationdelivery.find_many = AsyncMock(return_value=[delivery])
+            mock_db.notificationdelivery.update_many = AsyncMock(return_value=1)
+            mock_db.notificationdelivery.update = AsyncMock()
+            mock_ch_db.order.find_unique = AsyncMock(return_value=mock_order)
+
+            res = await process_pending_deliveries(batch_size=10, worker_id="w-519")
+
+        self.assertEqual(res["attempted"], 1)
+        self.assertEqual(res["results"]["del-519"], STATUS_SENT)
+        mock_pdf.assert_called_once()
+        mock_support.assert_awaited_once()
+        mock_noreply.assert_not_awaited()
+        send_kwargs = mock_send.call_args.kwargs
+        self.assertEqual(send_kwargs["to"], "asha@example.com")
+        self.assertNotEqual(send_kwargs["subject"], "Short In-App Title")
+        self.assertIn("FW-519", send_kwargs["subject"])
+        self.assertEqual(send_kwargs["attachments"], [("invoice-FW-519.pdf", b"%PDF-INV", "pdf")])
+        self.assertEqual(send_kwargs["from_address"], "support@fracktal.in")
+
+    async def test_retry_staff_email_retains_internal_template_and_noreply_sender(self):
+        payload = {"orderId": "ord-520", "orderNumber": "FW-520", "customerName": "Asha", "total": 2000.0}
+        event = MagicMock(
+            id="evt-520",
+            eventType=EVENT_ORDER_CREATED,
+            entityType="order",
+            entityId="ord-520",
+            payloadJson=json.dumps(payload),
+        )
+        notif = MagicMock(
+            id="notif-520",
+            eventId="evt-520",
+            event=event,
+            eventType=EVENT_ORDER_CREATED,
+            recipientUserId="staff-1",
+            recipientEmail="ops@fracktal.in",
+            title="New Order Placed: FW-520",
+            body="Body",
+            actionUrl="/internal/orders/ord-520",
+        )
+        delivery = MagicMock(
+            id="del-520",
+            notificationId="notif-520",
+            channel=CHANNEL_EMAIL,
+            destination="ops@fracktal.in",
+            attemptCount=1,
+            notification=notif,
+        )
+        staff_rec = ResolvedRecipient(
+            email="ops@fracktal.in",
+            user_id="staff-1",
+            name="Ops",
+            role="internal",
+            is_internal=True,
+        )
+
+        with patch("app.services.notifications.dispatcher.db") as mock_db, \
+             patch("app.services.notifications.dispatcher.resolve_recipients", new_callable=AsyncMock, return_value=[staff_rec]), \
+             patch("app.services.notifications.channels.support_identity", new_callable=AsyncMock) as mock_support, \
+             patch("app.services.notifications.channels.no_reply_identity", new_callable=AsyncMock, return_value=("noreply@fracktal.in", "Fracktal Ops", "noreply@fracktal.in")) as mock_noreply, \
+             patch("app.services.notifications.channels.send_email_async", new_callable=AsyncMock, return_value=True) as mock_send:
+            mock_db.notificationdelivery.find_many = AsyncMock(return_value=[delivery])
+            mock_db.notificationdelivery.update_many = AsyncMock(return_value=1)
+            mock_db.notificationdelivery.update = AsyncMock()
+
+            res = await process_pending_deliveries(batch_size=10, worker_id="w-520")
+
+        self.assertEqual(res["results"]["del-520"], STATUS_SENT)
+        mock_noreply.assert_awaited_once()
+        mock_support.assert_not_awaited()
+        send_kwargs = mock_send.call_args.kwargs
+        self.assertIn("[Internal]", send_kwargs["subject"])
+        self.assertEqual(send_kwargs["from_address"], "noreply@fracktal.in")
+
+    async def test_retry_missing_event_or_recipient_dead_letters_without_sending_email(self):
+        # 1. Missing NotificationEvent (legacy or deleted event)
+        notif_no_event = MagicMock(
+            id="notif-no-evt",
+            eventId=None,
+            event=None,
+            eventType=EVENT_ORDER_CREATED,
+            recipientUserId="cust-1",
+            recipientEmail="cust@example.com",
+        )
+        del_no_event = MagicMock(
+            id="del-no-evt",
+            notificationId="notif-no-evt",
+            channel=CHANNEL_EMAIL,
+            destination="cust@example.com",
+            attemptCount=1,
+            notification=notif_no_event,
+        )
+
+        # 2. Event present, but recipient cannot be resolved
+        event_ok = MagicMock(
+            id="evt-unmatched",
+            eventType=EVENT_ORDER_CREATED,
+            entityType="order",
+            entityId="ord-1",
+            payloadJson={"orderId": "ord-1"},
+        )
+        notif_no_rec = MagicMock(
+            id="notif-no-rec",
+            eventId="evt-unmatched",
+            event=event_ok,
+            eventType=EVENT_ORDER_CREATED,
+            recipientUserId="missing-user",
+            recipientEmail="missing@example.com",
+        )
+        del_no_rec = MagicMock(
+            id="del-no-rec",
+            notificationId="notif-no-rec",
+            channel=CHANNEL_EMAIL,
+            destination="missing@example.com",
+            attemptCount=1,
+            notification=notif_no_rec,
+        )
+
+        with patch("app.services.notifications.dispatcher.db") as mock_db, \
+             patch("app.services.notifications.dispatcher.resolve_recipients", new_callable=AsyncMock, return_value=[]), \
+             patch("app.services.notifications.channels.send_email_async", new_callable=AsyncMock) as mock_send:
+            mock_db.notificationdelivery.find_many = AsyncMock(return_value=[del_no_event, del_no_rec])
+            mock_db.notificationdelivery.update_many = AsyncMock(return_value=1)
+            mock_db.notificationdelivery.update = AsyncMock()
+
+            res = await process_pending_deliveries(batch_size=10, worker_id="w-err")
+
+        self.assertEqual(res["attempted"], 2)
+        self.assertEqual(res["results"]["del-no-evt"], STATUS_DEAD_LETTER)
+        self.assertEqual(res["results"]["del-no-rec"], STATUS_DEAD_LETTER)
+        mock_send.assert_not_awaited()
+        for call in mock_db.notificationdelivery.update.call_args_list:
+            data = call.kwargs["data"]
+            self.assertEqual(data["status"], STATUS_DEAD_LETTER)
+            self.assertIsNone(data["nextAttemptAt"])
+            self.assertTrue(data["lastError"])
 
     async def test_process_event_different_events_same_recipient_creates_separate_notifications(self):
         mock_event1 = MagicMock(
