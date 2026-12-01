@@ -166,14 +166,13 @@ is the 4-tab Pricing Engine page (`EngineSetting`/`ProcessParameter`/
 
 `/internal/*` and `/admin/*` redirect into the equivalent `/dashboard/*`
 path via `App.tsx`'s `ParamRedirect`/`Navigate` routes — bookmarks and
-any external links survive the merge. The standalone login/register pages
-were themselves consolidated 2026-09-12: `/staff/login` and
-`/staff/register` are now the only real pages (one login form for both
-roles; register has an explicit Internal/Admin choice on the form itself
-instead of the role being decided by which URL you opened) — the old
-`/internal/login`, `/admin/login`, `/internal/register`, `/admin/register`
-URLs still work too, as plain redirects into the two above, not separate
-pages anymore.
+any external links survive the merge. `/staff/login` is the one staff login
+page for both roles. Adding a teammate is the admin-only **Add staff** screen
+inside the dashboard (`/dashboard/staff/new`, #497), with an explicit
+Internal/Admin choice; it returns no login for the new account. The old
+`/internal/login` and `/admin/login` redirect to `/staff/login`;
+`/staff/register`, `/internal/register` and `/admin/register` redirect to
+Add staff.
 
 ---
 
@@ -282,7 +281,8 @@ Source of truth: `apps/frontend/src/App.tsx`.
 | `/dashboard/infill` (admin) | AdminInfill | Infill & precision |
 | `/dashboard/engine` (admin) | AdminEngine | Pricing Engine config (4 tabs) |
 | `/dashboard/settings` (admin) | AdminSettings | System settings |
-| `/staff/login`, `/staff/register` | Auth pages | Standalone (no layout), shared by internal + admin |
+| `/dashboard/staff/new` (admin) | AddStaffPage | Add a teammate (Internal or Admin) |
+| `/staff/login` | StaffLoginPage | Standalone (no layout), shared by internal + admin |
 
 All other `/internal/*` and `/admin/*` paths redirect to their `/dashboard/*`
 equivalent (see `App.tsx`'s `ParamRedirect` helper for param-carrying

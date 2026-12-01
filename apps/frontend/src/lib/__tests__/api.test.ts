@@ -32,9 +32,9 @@ describe('which session a request carries', () => {
     window.history.pushState({}, '', '/');
   });
 
-  it('sends the staff token from /staff/register (an admin creating a teammate)', () => {
+  it('sends the staff token from Add staff (an admin creating a teammate)', () => {
     useStaffAuthStore.getState().setCredentials(tokenFor('staff-1'), staffUser);
-    window.history.pushState({}, '', '/staff/register');
+    window.history.pushState({}, '', '/dashboard/staff/new');
 
     expect(getAuthHeaders().Authorization).toBe(`Bearer ${tokenFor('staff-1')}`);
   });

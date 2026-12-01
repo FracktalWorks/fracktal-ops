@@ -32,7 +32,7 @@ from pydantic import BaseModel, EmailStr, Field
 from fastapi import APIRouter, HTTPException, status, Depends, Response
 from app.api.core.db import db
 from app.api.routes.auth import get_current_user_optional, require_role, get_current_user
-from app.services.money import to_paise, DEFAULT_GST_RATE, compute_shipping_price, calculate_order_delivery_cost
+from app.services.money import to_paise, rupees_of, DEFAULT_GST_RATE, compute_shipping_price, calculate_order_delivery_cost
 from app.services.workflow_service import allowed_next_order_statuses
 from app.services.production_gate import (
     expire_stale_pending_payments,
@@ -46,6 +46,7 @@ from app.services.workflow_service import validate_order_transition
 from datetime import datetime, timezone
 from prisma import Json
 from prisma.enums import OrderStatus, QuoteStatus
+from prisma.errors import UniqueViolationError
 from app.services.order_drafts import has_parts, prices_expired_at
 from app.services.review_stage import review_stage, is_unprintable
 from app.services.dfm_findings import summarize as summarize_dfm
@@ -1874,7 +1875,7 @@ async def send_order_quote(
                 from app.services.email_identity import support_identity
                 _from_addr, _from_name, _reply_to = await support_identity()
                 frontend_url = _os.environ.get("FRONTEND_URL", "http://localhost:5173")
-                total_display = f"₹{(order.totalAmount or 0):,.2f}"
+                total_display = f"₹{rupees_of(order, 'totalAmount'):,.2f}"
 
                 body = (
                     f"Hi {recipient_name},\n\n"
@@ -2633,6 +2634,19 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
 # but no SMTP it reported success while nothing reached the factory.
 
 
+def _duplicate_reference_message(method: str, reference: str, existing: typing.Any) -> str:
+    """Why a manual payment reference was refused: it is already recorded."""
+    order = getattr(existing, "order", None) if existing else None
+    where = f"order {order.orderNumber}" if order and getattr(order, "orderNumber", None) else "another order"
+    # Name the method it was recorded under, not the one being typed now: the
+    # check spans every manual method, so they can differ.
+    gateway = getattr(existing, "gateway", None) if existing else None
+    if isinstance(gateway, str) and gateway.startswith("manual:"):
+        method = gateway.removeprefix("manual:")
+    return (f"Reference {reference} is already recorded as a {method.replace('_', ' ')} payment on {where}. "
+            "Check the reference: one payment can only be recorded once.")
+
+
 class ManualPayment(BaseModel):
     method: typing.Literal["bank_transfer", "upi", "cash", "cheque"]
     reference: str = Field(..., min_length=3, max_length=100)
@@ -2647,7 +2661,7 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
     no record of who did it, and so let it go to production. The amount must
     be the order total; the Payment row and an ActivityLog entry (who, how,
     reference) are written with the status change, in one transaction."""
-    from app.services.money import to_paise
+    from app.services.money import paise_of, to_paise
     order = await db.order.find_unique(where={"id": order_id})
     if not order:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
@@ -2657,33 +2671,58 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
         validate_order_transition(order.status, OrderStatus.paid)
     except ValueError:
         raise HTTPException(status.HTTP_409_CONFLICT, f"An order in '{order.status}' can't be marked paid.")
-    expected = to_paise(order.totalAmount)
+    # The same paise total the card gateway charges (#449 M2).
+    expected = paise_of(order, "totalAmount")
     received = to_paise(body.amount)
     if received != expected:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            f"Amount Rs {body.amount:,.2f} doesn't match the order total Rs {order.totalAmount:,.2f}. "
+            f"Amount Rs {body.amount:,.2f} doesn't match the order total Rs {(expected or 0) / 100:,.2f}. "
             "Record the full payment once it has all arrived.",
         )
     reference = body.reference.strip()
-    async with db.tx() as tx:
-        payment = await tx.payment.create(data=typing.cast(typing.Any, {
-            "order": {"connect": {"id": order.id}},
-            "gateway": f"manual:{body.method}",
-            "intentId": reference,
-            "amount": received,
-            "status": "succeeded",
-        }))
-        await tx.order.update(where={"id": order.id}, data={"status": typing.cast(typing.Any, "paid")})
-        await tx.activitylog.create(data=typing.cast(typing.Any, {
-            "action": "payment_recorded",
-            "orderId": order.id,
-            "userId": current_user.get("id"),
-            "details": Json({
-                "method": body.method, "reference": reference, "amountPaise": received,
-                "paymentId": payment.id, "by": current_user.get("name") or current_user.get("email"),
-            }),
-        }))
+    gateway = f"manual:{body.method}"
+    # One bank/UPI/cheque reference pays one order (#449 M5): payments is
+    # unique on (gateway, intentId). Cash has no real reference ("cash" on
+    # every order is fine), so its intentId is scoped to the order; the order
+    # page shows the reference from the activity log, not from intentId.
+    intent_id = f"cash:{order.id}:{reference}" if body.method == "cash" else reference
+    # Checked first so the message can name the order it is already on; the
+    # unique index catches a race. Broader than the index on purpose: the
+    # same UTR typed under another manual method, or in other letter case,
+    # is still the same money.
+    already = None
+    if body.method != "cash":
+        already = await db.payment.find_first(
+            where={
+                "AND": [{"gateway": {"startswith": "manual:"}}, {"gateway": {"not": "manual:cash"}}],
+                "intentId": {"equals": reference, "mode": "insensitive"},
+            },
+            include={"order": True},
+        )
+    if already:
+        raise HTTPException(status.HTTP_409_CONFLICT, _duplicate_reference_message(body.method, reference, already))
+    try:
+        async with db.tx() as tx:
+            payment = await tx.payment.create(data=typing.cast(typing.Any, {
+                "order": {"connect": {"id": order.id}},
+                "gateway": gateway,
+                "intentId": intent_id,
+                "amount": received,
+                "status": "succeeded",
+            }))
+            await tx.order.update(where={"id": order.id}, data={"status": typing.cast(typing.Any, "paid")})
+            await tx.activitylog.create(data=typing.cast(typing.Any, {
+                "action": "payment_recorded",
+                "orderId": order.id,
+                "userId": current_user.get("id"),
+                "details": Json({
+                    "method": body.method, "reference": reference, "amountPaise": received,
+                    "paymentId": payment.id, "by": current_user.get("name") or current_user.get("email"),
+                }),
+            }))
+    except UniqueViolationError:
+        raise HTTPException(status.HTTP_409_CONFLICT, _duplicate_reference_message(body.method, reference, None))
     logger.info(f"Order {order.orderNumber}: {body.method} payment {reference} recorded by {current_user.get('email')}")
     return {"orderId": order.id, "status": "paid", "paymentId": payment.id}
 

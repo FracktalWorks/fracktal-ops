@@ -294,7 +294,9 @@ class RegisterRequest(BaseModel):
 class StaffRegisterRequest(BaseModel):
     name: str
     email: EmailStr
-    phone: str
+    # Optional (#497): the dashboard has no use for a teammate's phone, and the
+    # planned internal_users table (#396) drops it.
+    phone: Optional[str] = None
     password: str
     confirm_password: str
     # Explicit, not inferred from which URL the caller happened to use --
@@ -354,9 +356,10 @@ class StaffRegisterUserOut(BaseModel):
     role: str
 
 class StaffRegisterResponse(BaseModel):
+    # No access_token (#497): this is an admin creating someone else's
+    # account, so a token here would be a working login for that teammate
+    # handed to whoever made or read the request.
     message: str
-    access_token: str
-    token_type: str
     user: StaffRegisterUserOut
 
 
@@ -479,18 +482,16 @@ async def staff_register(body: StaffRegisterRequest):
             detail="Email is already registered."
         )
 
-    new_user, access_token = await create_user_account(
+    new_user, _ = await create_user_account(
         name=body.name,
         email=str(body.email),
         password=body.password,
         role=body.role,
-        phone=body.phone,
+        phone=body.phone or None,
     )
 
     return {
         "message": f"{body.role.capitalize()} registration successful",
-        "access_token": access_token,
-        "token_type": "bearer",
         "user": {
             "id": new_user.id,
             "name": new_user.name,
