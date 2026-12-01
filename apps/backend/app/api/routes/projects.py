@@ -10,6 +10,7 @@ from app.api.core.rate_limit import ComputeRateLimit
 from pydantic import BaseModel, EmailStr
 from app.services.project_names import with_display_name
 from app.services.file_links import StoredFileUrl
+from app.services.money import with_paise
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role, get_current_user_optional
 from app.services import config as engine_config
@@ -182,10 +183,10 @@ async def create_project(
                     if quote_line.calculatedPrice is not None:
                         item_dict["unitPrice"] = quote_line.calculatedPrice
                         item_dict["totalPrice"] = quote_line.calculatedPrice * item.quantity
-            item_creates.append(item_dict)
+            item_creates.append(with_paise(item_dict))
 
         project = await db.project.create(
-            data=typing.cast(typing.Any, {
+            data=typing.cast(typing.Any, with_paise({
                 "name":                body.name,
                 "customerEmail":       body.customerEmail,
                 "userId":              user_id,
@@ -195,7 +196,7 @@ async def create_project(
                 "items": {
                     "create": item_creates
                 }
-            }),
+            })),
             include={"items": True}
         )
         return {
@@ -461,7 +462,7 @@ async def update_project(
     current_user: typing.Optional[dict] = Depends(get_current_user_optional),
 ):
     """Partially update an existing project (name, status, config, price, etc.)."""
-    update_data = body.model_dump(exclude_unset=True, exclude_none=True)
+    update_data = with_paise(body.model_dump(exclude_unset=True, exclude_none=True))
     items_to_create = update_data.pop("items", None)
     # Project status is the server's: the help endpoints, staff and checkout
     # set it. A customer's browser setting it (e.g. 'ordered' after checkout)
@@ -499,7 +500,7 @@ async def update_project(
                             qty = item_dict.get("quantity", 1)
                             item_dict["unitPrice"] = quote_line.calculatedPrice
                             item_dict["totalPrice"] = quote_line.calculatedPrice * qty
-                resolved_items.append(item_dict)
+                resolved_items.append(with_paise(item_dict))
             # Parts already on a placed order live there: a stale browser copy
             # must not put them back into the project.
             already_ordered = await placed_quote_line_ids(i.get("quoteLineId") for i in resolved_items)

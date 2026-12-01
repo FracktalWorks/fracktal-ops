@@ -470,6 +470,53 @@ class TestCreatePaymentIntentOrchestration(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(created_data["gateway"], "fake")
             self.assertEqual(created_data["status"], "pending")
 
+    async def test_gateway_repeating_an_intent_id_for_the_same_order_reuses_the_row(self):
+        # #449 M5: payments is unique on (gateway, intentId). A gateway that
+        # returns the same order id again must not turn checkout into a 500.
+        from prisma.errors import UniqueViolationError
+        order = make_mock_order()
+        fake = FakeProvider(intent=PaymentIntent(intent_id="same_1", amount_paise=150000, currency="INR"))
+        dup = UniqueViolationError({"user_facing_error": {"message": "Unique constraint failed", "error_code": "P2002"}})
+        with patch("app.services.payments.service.db") as mock_db,              patch("app.services.payments.service.get_provider", return_value=fake):
+            mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.payment.find_many = AsyncMock(return_value=[])
+            mock_db.payment.find_first = AsyncMock(side_effect=[None, None, MagicMock(orderId=order.id)])
+            mock_db.payment.create = AsyncMock(side_effect=dup)
+            result = await create_payment_intent("order-1")
+        self.assertEqual(result["intentId"], "same_1")
+
+    async def test_gateway_intent_id_already_on_another_order_is_502(self):
+        from prisma.errors import UniqueViolationError
+        order = make_mock_order()
+        fake = FakeProvider(intent=PaymentIntent(intent_id="same_1", amount_paise=150000, currency="INR"))
+        dup = UniqueViolationError({"user_facing_error": {"message": "Unique constraint failed", "error_code": "P2002"}})
+        with patch("app.services.payments.service.db") as mock_db,              patch("app.services.payments.service.get_provider", return_value=fake):
+            mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.payment.find_many = AsyncMock(return_value=[])
+            mock_db.payment.find_first = AsyncMock(side_effect=[None, None, MagicMock(orderId="someone-else")])
+            mock_db.payment.create = AsyncMock(side_effect=dup)
+            with self.assertRaises(HTTPException) as ctx:
+                await create_payment_intent("order-1")
+        self.assertEqual(ctx.exception.status_code, 502)
+
+    async def test_a_502_hands_a_claimed_order_back_to_quote_approved(self):
+        # No payment row was saved, so the order must not stay in pending_payment.
+        from prisma.errors import UniqueViolationError
+        order = make_mock_order(status="quote_approved")
+        fake = FakeProvider(intent=PaymentIntent(intent_id="same_1", amount_paise=150000, currency="INR"))
+        dup = UniqueViolationError({"user_facing_error": {"message": "Unique constraint failed", "error_code": "P2002"}})
+        with patch("app.services.payments.service.db") as mock_db, \
+             patch("app.services.payments.service.get_provider", return_value=fake):
+            mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.order.update_many = AsyncMock(return_value=1)
+            mock_db.payment.find_many = AsyncMock(return_value=[])
+            mock_db.payment.find_first = AsyncMock(side_effect=[None, None, MagicMock(orderId="someone-else")])
+            mock_db.payment.create = AsyncMock(side_effect=dup)
+            with self.assertRaises(HTTPException):
+                await create_payment_intent("order-1")
+        self.assertEqual(mock_db.order.update_many.await_args_list[-1].kwargs,
+                         {"where": {"id": order.id, "status": "pending_payment"}, "data": {"status": "quote_approved"}})
+
     async def test_missing_order_raises_404(self):
         with patch("app.services.payments.service.db") as mock_db:
             mock_db.order.find_unique = AsyncMock(return_value=None)

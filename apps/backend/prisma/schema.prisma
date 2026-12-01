@@ -154,13 +154,11 @@ model ProcessParameter {
   description   String
   updatedAt     DateTime       @updatedAt
 
-  // NOTE: same NULL-distinctness gap as DfmRule's @@unique below — Postgres
-  // doesn't dedupe across rows where processId is NULL, so this no longer
-  // fully prevents two family-wide (processId=NULL) rows for the same
-  // processFamily+key. Accepted for the same reason: config.py's resolver
-  // picks deterministically (most-recently-updated) rather than assuming
-  // exactly one row; the admin create endpoint guards against duplicates
-  // at the application layer.
+  // In the database this index is NULLS NOT DISTINCT (#449 M1, migration
+  // 20261123120000_schema_hygiene), so at most one family-wide
+  // (processId = NULL) row per processFamily + key. Prisma can't express
+  // that option: never let `migrate dev` regenerate this index, or it
+  // silently goes back to allowing NULL duplicates.
   @@unique([processFamily, processId, key])
   @@map("process_parameters")
 }
@@ -189,13 +187,10 @@ model DfmRule {
   isActive      Boolean        @default(true)
   updatedAt     DateTime       @updatedAt
 
-  // NOTE: standard SQL treats multiple NULLs as distinct for uniqueness
-  // purposes, so this does NOT prevent two materialId=NULL (material-agnostic)
-  // rows for the same processFamily+check from both existing. That's an
-  // accepted, documented gap for this additive migration — dfm_policy.py's
-  // resolver must pick deterministically (e.g. most-recently-updated) rather
-  // than assume exactly one row, and the admin create endpoint should guard
-  // against creating a duplicate at the application layer.
+  // In the database this index is NULLS NOT DISTINCT (#449 M1, migration
+  // 20261123120000_schema_hygiene), so at most one row per family + process
+  // + check + material, NULL scopes included. Prisma can't express that
+  // option: never let `migrate dev` regenerate this index.
   @@unique([processFamily, processId, check, materialId])
   @@map("dfm_rules")
 }
@@ -400,7 +395,8 @@ model UploadedFile {
   // geometryHash is retained as metadata / estimator-cache key.
   // Do NOT use it to resolve FK relations — it is not unique across customers.
   @@index([geometryHash])
-  @@index([fileUrl])
+  // (fileUrl) alone was dropped in #449 L2: this composite index starts with
+  // fileUrl, so it already serves lookups by fileUrl alone.
   @@index([fileUrl, originalName])
   @@map("uploaded_files")
 }
@@ -489,6 +485,8 @@ model Order {
   @@index([userId])
   @@index([projectId])
   @@index([customerId])
+  // The orders list filters by status and sorts newest first (#449 L2).
+  @@index([status, createdAt])
   @@map("orders")
 }
 
@@ -625,6 +623,9 @@ model QuoteLineItem {
   @@index([uploadedFileId])
   @@index([quoteGroupId])
   @@index([sentAt])
+  // The quotes list filters by status and sorts by createdAt (#449 L2).
+  @@index([status])
+  @@index([createdAt])
   @@map("quote_line_items")
 }
 
@@ -747,6 +748,9 @@ model Project {
   activityLogs   ActivityLog[]
 
   @@index([assignedToId])
+  // A customer's projects, and projects by status (#449 L2).
+  @@index([userId])
+  @@index([status])
   @@map("projects")
 }
 
@@ -851,6 +855,8 @@ model SliceCache {
   hitCount  Int      @default(0)
   lastAccessedAt DateTime @default(now()) @updatedAt
 
+  // The cleanup deletes entries not used since a cutoff (#449 L2).
+  @@index([lastAccessedAt])
   @@map("slice_cache")
 }
 
@@ -917,6 +923,10 @@ model Payment {
   // obvious next admin/support need once more than a handful of Payment
   // rows exist, and there's no reason to defer it to a second migration.
   @@index([orderId])
+  // One gateway intent, or one bank/UPI/cheque reference, is one payment
+  // (#449 M5). Cash has no real reference, so record_manual_payment stores
+  // its intentId as "cash:<orderId>:<reference>".
+  @@unique([gateway, intentId])
   @@map("payments")
 }
 
