@@ -149,7 +149,7 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
 
 
 
-    content = await read_upload_capped(file, MAX_FILE_SIZE, f"File {file.filename} exceeds the maximum size of {MAX_FILE_SIZE // (1024 * 1024)}MB.", request.headers.get("content-length"))
+    content = await read_upload_capped(file, MAX_FILE_SIZE, "File is larger than 50MB. Please upload a smaller file.", request.headers.get("content-length"))
 
     content_type = file.content_type or "application/octet-stream"
 
@@ -168,10 +168,20 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
             storage_service.store_deduped, content, ext, content_type
         )
     if not success or not stored_key:
-        status_code = status.HTTP_413_PAYLOAD_TOO_LARGE if (err_msg and ("413" in err_msg or "Payload too large" in err_msg or "maximum allowed size" in err_msg)) else status.HTTP_500_INTERNAL_SERVER_ERROR
+        is_413 = bool(
+            err_msg
+            and (
+                "413" in err_msg
+                or "Payload too large" in err_msg
+                or "maximum allowed size" in err_msg
+                or "too large" in err_msg.lower()
+            )
+        )
+        status_code = status.HTTP_413_CONTENT_TOO_LARGE if is_413 else status.HTTP_500_INTERNAL_SERVER_ERROR
+        detail = "File is larger than 50MB. Please upload a smaller file." if is_413 else f"Failed to store file {file.filename}: {err_msg}"
         raise HTTPException(
             status_code=status_code,
-            detail=f"Failed to store file {file.filename}: {err_msg}"
+            detail=detail,
         )
     unique_filename = stored_key
 

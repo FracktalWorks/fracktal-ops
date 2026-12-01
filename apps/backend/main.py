@@ -1,5 +1,5 @@
 from dotenv import load_dotenv
-load_dotenv(override=True) # reload check
+load_dotenv()
 
 from contextlib import asynccontextmanager
 import logging

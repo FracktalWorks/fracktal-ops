@@ -83,18 +83,23 @@ async def create_payment_intent(order_id: str) -> dict:
             f"Order '{order_id}' has already been paid."
         )
 
-    amount_paise = order.totalAmountPaise
-    if not amount_paise:
-        from app.services.money import to_paise
-        amount_paise = to_paise(order.totalAmount)
+    from app.services.money import paise_of
+    amount_paise = paise_of(order, "totalAmount")
     if not amount_paise or amount_paise <= 0:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Order has no valid total to charge.")
 
+    claimed_from_quote_approved = False
     if order.status == "quote_approved":
-        await db.order.update_many(
+        claimed = await db.order.update_many(
             where={"id": order.id, "status": "quote_approved"},
             data={"status": "pending_payment"},
         )
+        if not claimed:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"Order '{order_id}' is no longer eligible for payment (quote may have been recalled).",
+            )
+        claimed_from_quote_approved = True
 
     provider = get_provider()
 
@@ -110,7 +115,20 @@ async def create_payment_intent(order_id: str) -> dict:
         if intent:
             return _intent_response(order, intent)
 
-    intent = await provider.create_intent(order_id=order.id, amount_paise=amount_paise, receipt=order.orderNumber)
+    async def _release_claim():
+        # Nothing was charged and no payment row exists: hand the order back
+        # to quote_approved so the customer can try again.
+        if claimed_from_quote_approved:
+            await db.order.update_many(
+                where={"id": order.id, "status": "pending_payment"},
+                data={"status": "quote_approved"},
+            )
+
+    try:
+        intent = await provider.create_intent(order_id=order.id, amount_paise=amount_paise, receipt=order.orderNumber)
+    except Exception:
+        await _release_claim()
+        raise
     try:
         created = await db.payment.create(
             data=typing.cast(
@@ -132,6 +150,7 @@ async def create_payment_intent(order_id: str) -> dict:
         same = await db.payment.find_first(where={"gateway": provider.name, "intentId": intent.intent_id})
         if same and same.orderId == order.id:
             return _intent_response(order, intent)
+        await _release_claim()
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The payment gateway returned a payment id already in use. Try again.")
 
     # Two concurrent requests can both miss the lookup above and each

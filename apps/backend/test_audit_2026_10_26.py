@@ -32,7 +32,7 @@ class PartRemoval(unittest.IsolatedAsyncioTestCase):
         db = MagicMock()
         db.order.find_unique = AsyncMock(return_value=_order(status))
         db.orderitem.delete = AsyncMock()
-        db.orderitem.find_many = AsyncMock(return_value=[SimpleNamespace(totalPrice=50.0)])
+        db.orderitem.find_many = AsyncMock(return_value=[SimpleNamespace(totalPrice=50.0, quantity=1)])
         db.order.update = AsyncMock()
         with patch("app.api.routes.customer.db", db):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
