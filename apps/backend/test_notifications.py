@@ -919,24 +919,92 @@ class TestDispatcher(unittest.IsolatedAsyncioTestCase):
             notification=notif_no_rec,
         )
 
+        # 3. Same unresolvable recipient on the delivery's last allowed attempt
+        from app.services.notifications.constants import MAX_DELIVERY_ATTEMPTS
+        del_no_rec_last = MagicMock(
+            id="del-no-rec-last",
+            notificationId="notif-no-rec",
+            channel=CHANNEL_EMAIL,
+            destination="missing@example.com",
+            attemptCount=MAX_DELIVERY_ATTEMPTS - 1,
+            notification=notif_no_rec,
+        )
+
         with patch("app.services.notifications.dispatcher.db") as mock_db, \
              patch("app.services.notifications.dispatcher.resolve_recipients", new_callable=AsyncMock, return_value=[]), \
              patch("app.services.notifications.channels.send_email_async", new_callable=AsyncMock) as mock_send:
-            mock_db.notificationdelivery.find_many = AsyncMock(return_value=[del_no_event, del_no_rec])
+            mock_db.notificationdelivery.find_many = AsyncMock(return_value=[del_no_event, del_no_rec, del_no_rec_last])
             mock_db.notificationdelivery.update_many = AsyncMock(return_value=1)
             mock_db.notificationdelivery.update = AsyncMock()
 
             res = await process_pending_deliveries(batch_size=10, worker_id="w-err")
 
-        self.assertEqual(res["attempted"], 2)
-        self.assertEqual(res["results"]["del-no-evt"], STATUS_DEAD_LETTER)
-        self.assertEqual(res["results"]["del-no-rec"], STATUS_DEAD_LETTER)
+        self.assertEqual(res["attempted"], 3)
         mock_send.assert_not_awaited()
-        for call in mock_db.notificationdelivery.update.call_args_list:
-            data = call.kwargs["data"]
-            self.assertEqual(data["status"], STATUS_DEAD_LETTER)
-            self.assertIsNone(data["nextAttemptAt"])
+        updates = {c.kwargs["where"]["id"]: c.kwargs["data"] for c in mock_db.notificationdelivery.update.call_args_list}
+        for data in updates.values():
             self.assertTrue(data["lastError"])
+
+        # A missing event can't come back: dead-letter at once.
+        self.assertEqual(res["results"]["del-no-evt"], STATUS_DEAD_LETTER)
+        self.assertEqual(updates["del-no-evt"]["status"], STATUS_DEAD_LETTER)
+        self.assertIsNone(updates["del-no-evt"]["nextAttemptAt"])
+
+        # An unresolvable recipient may be a database error in the lookup
+        # (the lookups return None then): retry with backoff, not dead-letter.
+        self.assertEqual(res["results"]["del-no-rec"], STATUS_PENDING)
+        self.assertEqual(updates["del-no-rec"]["status"], STATUS_PENDING)
+        self.assertIsNotNone(updates["del-no-rec"]["nextAttemptAt"])
+        self.assertEqual(updates["del-no-rec"]["attemptCount"], 2)
+        self.assertIsNone(updates["del-no-rec"]["lockedAt"])
+
+        # ...until the attempt limit, then dead-letter.
+        self.assertEqual(res["results"]["del-no-rec-last"], STATUS_DEAD_LETTER)
+        self.assertEqual(updates["del-no-rec-last"]["status"], STATUS_DEAD_LETTER)
+        self.assertIsNone(updates["del-no-rec-last"]["nextAttemptAt"])
+
+    async def test_retry_preparation_errors_are_bounded_not_escaping_the_batch(self):
+        """An error while re-resolving or re-rendering a retry must not escape
+        process_pending_deliveries (it left the delivery locked as pending with
+        attemptCount unchanged, claimed again every 5 minutes forever, and
+        skipped the rest of the batch). A database error retries with backoff;
+        bad data and a non-object payload dead-letter."""
+        from prisma.errors import PrismaError
+
+        def delivery(did, payload_json):
+            event = MagicMock(id=f"evt-{did}", eventType=EVENT_ORDER_CREATED, entityType="order",
+                              entityId="ord-1", payloadJson=payload_json)
+            notif = MagicMock(id=f"notif-{did}", eventId=event.id, event=event, eventType=EVENT_ORDER_CREATED,
+                              recipientUserId="cust-1", recipientEmail="cust@example.com")
+            return MagicMock(id=did, notificationId=notif.id, channel=CHANNEL_EMAIL,
+                             destination="cust@example.com", attemptCount=1, notification=notif)
+
+        d_db = delivery("del-db", {"orderId": "ord-1"})
+        d_bad = delivery("del-bad", {"orderId": "ord-1"})
+        d_null = delivery("del-null", "null")
+        d_after = delivery("del-after", {"orderId": "ord-1"})
+        # del-null never reaches the lookup (its payload is rejected first).
+        lookups = [PrismaError("connection lost"), KeyError("orderNumber"), []]
+
+        with patch("app.services.notifications.dispatcher.db") as mock_db, \
+             patch("app.services.notifications.dispatcher.resolve_recipients", new_callable=AsyncMock, side_effect=lookups), \
+             patch("app.services.notifications.channels.send_email_async", new_callable=AsyncMock) as mock_send:
+            mock_db.notificationdelivery.find_many = AsyncMock(return_value=[d_db, d_bad, d_null, d_after])
+            mock_db.notificationdelivery.update_many = AsyncMock(return_value=1)
+            mock_db.notificationdelivery.update = AsyncMock()
+
+            res = await process_pending_deliveries(batch_size=10, worker_id="w-err")
+
+        mock_send.assert_not_awaited()
+        self.assertEqual(res["attempted"], 4)  # the batch carried on after each failure
+        updates = {c.kwargs["where"]["id"]: c.kwargs["data"] for c in mock_db.notificationdelivery.update.call_args_list}
+        self.assertEqual(res["results"]["del-db"], STATUS_PENDING)
+        self.assertIsNotNone(updates["del-db"]["nextAttemptAt"])
+        self.assertIn("connection lost", updates["del-db"]["lastError"])
+        self.assertEqual(res["results"]["del-bad"], STATUS_DEAD_LETTER)
+        self.assertEqual(res["results"]["del-null"], STATUS_DEAD_LETTER)
+        self.assertIn("not an object", updates["del-null"]["lastError"])
+        self.assertEqual(res["results"]["del-after"], STATUS_PENDING)  # no recipient: retried, not lost
     async def test_claim_events_enforces_attempt_limit_next_attempt_at_and_atomic_increment(self):
         from datetime import timedelta
 

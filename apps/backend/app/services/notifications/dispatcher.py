@@ -195,7 +195,12 @@ def _decode_event_payload(event: Any) -> Dict[str, Any]:
     raw = getattr(event, "payloadJson", None)
     if isinstance(raw, dict):
         return raw
-    return json.loads(raw or "{}")
+    decoded = json.loads(raw or "{}")
+    # Valid JSON that isn't an object ("null", "[]", "42") would fail later on
+    # payload.get(...); reject it here so the delivery dead-letters cleanly.
+    if not isinstance(decoded, dict):
+        raise ValueError(f"payloadJson is {type(decoded).__name__}, not an object")
+    return decoded
 
 
 def _match_notification_recipient(
@@ -237,6 +242,35 @@ async def _dead_letter_unrecoverable_delivery(delivery: Any, reason: str) -> str
         },
     )
     return STATUS_DEAD_LETTER
+
+
+async def _retry_later_or_dead_letter(delivery: Any, reason: str) -> str:
+    """A retry that couldn't be prepared (recipient lookup or rendering failed,
+    possibly on a passing database error): count the attempt and try again with
+    the delivery backoff, dead-lettering once MAX_DELIVERY_ATTEMPTS is reached.
+    Without this the delivery either dead-lettered at once or, when the error
+    escaped, stayed locked as pending with attemptCount unchanged and was
+    claimed again every 5 minutes forever."""
+    attempts = delivery.attemptCount + 1
+    next_attempt = calculate_next_attempt_at(attempts, from_time=datetime.now(timezone.utc))
+    if next_attempt is None:
+        return await _dead_letter_unrecoverable_delivery(delivery, reason)
+    logger.warning(
+        f"Delivery {delivery.id} ({delivery.channel} to {delivery.destination}) retry not prepared "
+        f"(attempt {attempts}/{MAX_DELIVERY_ATTEMPTS}), next at {next_attempt.isoformat()}: {reason}"
+    )
+    await db.notificationdelivery.update(
+        where={"id": delivery.id},
+        data={
+            "status": STATUS_PENDING,
+            "attemptCount": attempts,
+            "nextAttemptAt": next_attempt,
+            "lastError": reason,
+            "lockedAt": None,
+            "lockedBy": None,
+        },
+    )
+    return STATUS_PENDING
 
 
 async def process_event(event_id: str, worker_id: Optional[str] = None) -> Dict[str, Any]:
@@ -508,17 +542,32 @@ async def process_pending_deliveries(batch_size: int = 20, worker_id: Optional[s
             attempted += 1
             continue
 
-        recipients = await resolve_recipients(event.eventType, event.entityType, event.entityId, payload)
-        rec = _match_notification_recipient(notif, recipients)
+        try:
+            recipients = await resolve_recipients(event.eventType, event.entityType, event.entityId, payload)
+            rec = _match_notification_recipient(notif, recipients)
+            rendered = render_notification(event.eventType, payload, rec) if rec is not None else None
+        except Exception as err:
+            # Bad data fails the same way every time; anything else (a database
+            # error in the lookup) gets the delivery backoff. Same split as events.
+            reason = f"Could not prepare retry for notification '{notif.id}': {err}"
+            if is_retryable_event_error(err):
+                res = await _retry_later_or_dead_letter(d, reason)
+            else:
+                res = await _dead_letter_unrecoverable_delivery(d, reason)
+            results[d.id] = res
+            attempted += 1
+            continue
+
         if rec is None:
-            res = await _dead_letter_unrecoverable_delivery(
+            # The lookups return None on a database error too (#543), so this
+            # may be passing: retry with backoff, dead-letter at the limit.
+            res = await _retry_later_or_dead_letter(
                 d, f"Unable to resolve recipient context for notification '{notif.id}' retry"
             )
             results[d.id] = res
             attempted += 1
             continue
 
-        rendered = render_notification(event.eventType, payload, rec)
         res = await execute_single_delivery(
             d,
             rendered,
