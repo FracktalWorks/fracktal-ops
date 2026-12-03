@@ -22,6 +22,7 @@ from app.services.notifications.constants import (
     CHANNEL_IN_APP,
     CHANNEL_SLACK,
     MAX_DELIVERY_ATTEMPTS,
+    MAX_EVENT_ATTEMPTS,
     STATUS_DEAD_LETTER,
     STATUS_DELIVERED,
     STATUS_FAILED,
@@ -36,6 +37,7 @@ from app.services.notifications.recipients import ResolvedRecipient, resolve_rec
 from app.services.notifications.retry import (
     calculate_next_attempt_at,
     is_retryable_error,
+    is_retryable_event_error,
 )
 from app.services.notifications.templates import render_notification
 
@@ -44,21 +46,34 @@ logger = logging.getLogger("uvicorn")
 
 async def claim_events(batch_size: int = 10, worker_id: Optional[str] = None) -> List[Any]:
     """
-    Safely claims pending, unprocessed events using atomic database updates.
-    Handles stale locks (older than 5 minutes).
+    Safely claims pending, unprocessed, eligible events using atomic database updates.
+    Enforces MAX_EVENT_ATTEMPTS, nextAttemptAt backoff, and stale locks (> 5 minutes).
     """
     worker = worker_id or f"worker-{uuid.uuid4().hex[:8]}"
     now = datetime.now(timezone.utc)
     stale_cutoff = now - timedelta(minutes=5)
 
+    eligibility_filter: Dict[str, Any] = {
+        "processedAt": None,
+        "attemptCount": {"lt": MAX_EVENT_ATTEMPTS},
+        "AND": [
+            {
+                "OR": [
+                    {"nextAttemptAt": None},
+                    {"nextAttemptAt": {"lte": now}},
+                ]
+            },
+            {
+                "OR": [
+                    {"lockedAt": None},
+                    {"lockedAt": {"lt": stale_cutoff}},
+                ]
+            },
+        ],
+    }
+
     candidates = await db.notificationevent.find_many(
-        where={
-            "processedAt": None,
-            "OR": [
-                {"lockedAt": None},
-                {"lockedAt": {"lt": stale_cutoff}},
-            ],
-        },
+        where=eligibility_filter,
         order={"createdAt": "asc"},
         take=batch_size,
     )
@@ -68,11 +83,7 @@ async def claim_events(batch_size: int = 10, worker_id: Optional[str] = None) ->
         updated = await db.notificationevent.update_many(
             where={
                 "id": cand.id,
-                "processedAt": None,
-                "OR": [
-                    {"lockedAt": None},
-                    {"lockedAt": {"lt": stale_cutoff}},
-                ],
+                **eligibility_filter,
             },
             data={
                 "lockedAt": now,
@@ -145,7 +156,7 @@ async def execute_single_delivery(
             "lockedAt": None,
             "lockedBy": None,
         }
-        if status_result in (STATUS_SENT, STATUS_LOGGED_ONLY):
+        if status_result == STATUS_SENT and not getattr(delivery, "sentAt", None):
             update_data["sentAt"] = now
         elif status_result == STATUS_DELIVERED:
             update_data["deliveredAt"] = now
@@ -257,6 +268,7 @@ async def process_event(event_id: str, worker_id: Optional[str] = None) -> Dict[
             where={"id": event.id},
             data={
                 "processedAt": datetime.now(timezone.utc),
+                "nextAttemptAt": None,
                 "lockedAt": None,
                 "lockedBy": None,
             },
@@ -372,11 +384,48 @@ async def process_pending_events(batch_size: int = 10, worker_id: Optional[str] 
             await process_event(ev.id, worker_id=worker_id)
             processed_count += 1
         except Exception as err:
-            logger.error(f"Error processing event {ev.id}: {err}", exc_info=True)
-            errors.append({"eventId": ev.id, "error": str(err)})
+            err_str = str(err)
+            now = datetime.now(timezone.utc)
+            attempt_count = getattr(ev, "attemptCount", 1) or 1
+            # Event failures are mostly database errors, which the delivery
+            # rule would call permanent; see is_retryable_event_error.
+            is_retry = is_retryable_event_error(err)
+            next_attempt = (
+                calculate_next_attempt_at(attempt_count, from_time=now, max_attempts=MAX_EVENT_ATTEMPTS)
+                if is_retry
+                else None
+            )
+
+            if next_attempt is not None:
+                logger.warning(
+                    f"Notification event {ev.id} failed (attempt {attempt_count}/{MAX_EVENT_ATTEMPTS}); "
+                    f"scheduled next retry at {next_attempt.isoformat()}: {err_str}",
+                    exc_info=True,
+                )
+                update_data: Dict[str, Any] = {
+                    "lastError": err_str,
+                    "nextAttemptAt": next_attempt,
+                    "lockedAt": None,
+                    "lockedBy": None,
+                }
+            else:
+                logger.error(
+                    f"Notification event {ev.id} ({getattr(ev, 'eventType', 'unknown')}) terminally failed "
+                    f"after {attempt_count} attempt(s) and will not be retried: {err_str}",
+                    exc_info=True,
+                )
+                update_data = {
+                    "lastError": err_str,
+                    "nextAttemptAt": None,
+                    "attemptCount": max(attempt_count, MAX_EVENT_ATTEMPTS),
+                    "lockedAt": None,
+                    "lockedBy": None,
+                }
+
+            errors.append({"eventId": ev.id, "error": err_str})
             await db.notificationevent.update(
                 where={"id": ev.id},
-                data={"lastError": str(err), "lockedAt": None, "lockedBy": None},
+                data=update_data,
             )
 
     return {

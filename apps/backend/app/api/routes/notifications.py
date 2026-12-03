@@ -81,7 +81,14 @@ def _build_user_visibility_filter(current_user: dict) -> Dict[str, Any]:
         if user_id:
             conditions.append({"recipientUserId": user_id})
         if email:
-            conditions.append({"recipientEmail": {"equals": email, "mode": "insensitive"}})
+            # Email-only notifications. A notification addressed to a user
+            # (recipientUserId set) belongs to that user even when its email is
+            # a staff address: an order's contact email is whatever the
+            # customer typed at checkout (#520 review).
+            conditions.append({
+                "recipientUserId": None,
+                "recipientEmail": {"equals": email, "mode": "insensitive"},
+            })
         conditions.append({"AND": [{"recipientUserId": None}, {"recipientEmail": None}]})
         return {"OR": conditions}
     else:
@@ -98,6 +105,38 @@ def _build_user_visibility_filter(current_user: dict) -> Dict[str, Any]:
                     "createdAt": window,
                 })
         return {"OR": conditions} if conditions else {"id": "none"}
+
+
+def _is_notification_visible_to_user(notif: Any, current_user: dict) -> bool:
+    """
+    Mirrors _build_user_visibility_filter for a single Notification record.
+    Applies strict ownership checks for every role (including admin/internal).
+    """
+    from app.services.email_claims import may_claim_by_email
+
+    role = str(current_user.get("role", "customer"))
+    user_id = current_user.get("id")
+    raw_email = current_user.get("email")
+    email = raw_email.strip().lower() if raw_email else None
+    # Not stripped: the list filter compares the stored value as-is (equals,
+    # case-insensitive), and the two must agree or a row could pass this check
+    # and then match nothing in the update.
+    notif_email = notif.recipientEmail.lower() if getattr(notif, "recipientEmail", None) else None
+
+    is_user_owner = bool(notif.recipientUserId and user_id and notif.recipientUserId == user_id)
+    if role in ("admin", "internal"):
+        is_email_owner = bool(not notif.recipientUserId and notif_email and email and notif_email == email)
+        is_unassigned_system = notif.recipientUserId is None and notif.recipientEmail is None
+        return is_user_owner or is_email_owner or is_unassigned_system
+
+    is_email_owner = bool(
+        not notif.recipientUserId
+        and notif_email
+        and email
+        and notif_email == email
+        and may_claim_by_email(current_user, notif.createdAt)
+    )
+    return is_user_owner or is_email_owner
 
 
 def _serialize_notification(notif: Any) -> NotificationItemResponse:
@@ -204,38 +243,33 @@ async def mark_notification_as_read(
 ):
     """
     Marks a single notification as read.
-    Enforces ownership check: returns 404 if notification belongs to another user.
+    Enforces ownership/visibility check for all roles: returns 404 if notification
+    is missing or not visible to the caller.
     """
     notif = await db.notification.find_unique(where={"id": notification_id})
-    if not notif:
+    if not notif or not _is_notification_visible_to_user(notif, current_user):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
 
-    # Ownership check
-    from app.services.email_claims import may_claim_by_email
-
-    role = str(current_user.get("role", "customer"))
-    user_id = current_user.get("id")
-    raw_email = current_user.get("email")
-    email = raw_email.strip().lower() if raw_email else None
-
-    if role not in ("admin", "internal"):
-        is_user_owner = bool(notif.recipientUserId and user_id and notif.recipientUserId == user_id)
-        notif_email = notif.recipientEmail.strip().lower() if notif.recipientEmail else None
-        is_email_owner = bool(
-            not notif.recipientUserId
-            and notif_email
-            and email
-            and notif_email == email
-            and may_claim_by_email(current_user, notif.createdAt)
-        )
-        if not (is_user_owner or is_email_owner):
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
-
     if not notif.readAt:
-        notif = await db.notification.update(
-            where={"id": notification_id},
-            data={"readAt": datetime.now(timezone.utc)},
+        read_at = datetime.now(timezone.utc)
+        visibility_filter = _build_user_visibility_filter(current_user)
+        updated_count = await db.notification.update_many(
+            where={
+                "AND": [
+                    {"id": notification_id},
+                    visibility_filter,
+                    {"readAt": None},
+                ]
+            },
+            data={"readAt": read_at},
         )
+        if updated_count == 0:
+            refreshed = await db.notification.find_unique(where={"id": notification_id})
+            if not refreshed or not _is_notification_visible_to_user(refreshed, current_user):
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
+            notif = refreshed
+        else:
+            notif = await db.notification.find_unique(where={"id": notification_id}) or notif
 
     return _serialize_notification(notif)
 

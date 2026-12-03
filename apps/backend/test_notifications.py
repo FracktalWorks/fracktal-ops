@@ -44,6 +44,7 @@ from app.services.notifications.constants import (
     EVENT_MANUAL_REVIEW_REQUIRED,
     EVENT_SLICER_FAILED,
     EVENT_SLICER_MANUAL_REVIEW,
+    MAX_EVENT_ATTEMPTS,
     STATUS_DEAD_LETTER,
     STATUS_DELIVERED,
     STATUS_LOGGED_ONLY,
@@ -57,10 +58,12 @@ from app.services.notifications.channels import (
     deliver_slack,
 )
 from app.services.notifications.dispatcher import (
+    claim_events,
     execute_single_delivery,
     get_dead_letter_deliveries,
     process_event,
     process_pending_deliveries,
+    process_pending_events,
 )
 from app.services.notifications.events import (
     publish_event,
@@ -522,6 +525,130 @@ class TestDispatcher(unittest.IsolatedAsyncioTestCase):
             update_call = mock_db.notificationdelivery.update.call_args_list[-1][1]["data"]
             self.assertEqual(update_call["status"], STATUS_DEAD_LETTER)
             self.assertIsNone(update_call["nextAttemptAt"])
+            self.assertNotIn("sentAt", update_call)
+
+    async def test_execute_single_delivery_explicit_log_mode_does_not_set_sent_at(self):
+        mock_delivery = MagicMock(
+            id="del-log-1",
+            channel=CHANNEL_EMAIL,
+            destination="user@example.com",
+            attemptCount=0,
+            notificationId="notif-1",
+            sentAt=None,
+        )
+        rendered = {"title": "T", "body": "B", "subject": "S", "is_customer_facing": True}
+        rec = ResolvedRecipient(email="user@example.com", is_internal=False)
+
+        with patch.dict("os.environ", {"EMAIL_PROVIDER": "log", "SMTP_HOST": "", "BREVO_API_KEY": ""}), \
+             patch("app.services.notifications.channels.support_identity", new_callable=AsyncMock, return_value=(None, None, None)), \
+             patch("app.services.notifications.dispatcher.db") as mock_db:
+            mock_db.notificationdelivery.update = AsyncMock()
+
+            status_result = await execute_single_delivery(
+                mock_delivery, rendered, payload={}, event_type=EVENT_ORDER_CREATED, recipient=rec
+            )
+
+        self.assertEqual(status_result, STATUS_LOGGED_ONLY)
+        update_data = mock_db.notificationdelivery.update.call_args_list[-1][1]["data"]
+        self.assertEqual(update_data["status"], STATUS_LOGGED_ONLY)
+        self.assertNotIn("sentAt", update_data)
+
+    async def test_execute_single_delivery_misconfigured_providers_retry_then_dead_letter_without_sent_at(self):
+        rendered = {"title": "T", "body": "B", "subject": "S", "is_customer_facing": True}
+        rec = ResolvedRecipient(email="user@example.com", is_internal=False)
+
+        for env in (
+            {"EMAIL_PROVIDER": "smtp", "SMTP_HOST": "", "BREVO_API_KEY": ""},
+            {"EMAIL_PROVIDER": "brevo", "SMTP_HOST": "", "BREVO_API_KEY": ""},
+            {"EMAIL_PROVIDER": "sendgrid", "SMTP_HOST": "", "BREVO_API_KEY": ""},
+        ):
+            # First attempt -> pending with nextAttemptAt, no sentAt
+            first_delivery = MagicMock(
+                id="del-cfg-1",
+                channel=CHANNEL_EMAIL,
+                destination="user@example.com",
+                attemptCount=0,
+                notificationId="notif-1",
+                sentAt=None,
+            )
+            with patch.dict("os.environ", env), \
+                 patch("app.services.notifications.channels.support_identity", new_callable=AsyncMock, return_value=(None, None, None)), \
+                 patch("app.services.notifications.dispatcher.db") as mock_db:
+                mock_db.notificationdelivery.update = AsyncMock()
+                res1 = await execute_single_delivery(
+                    first_delivery, rendered, payload={}, event_type=EVENT_ORDER_CREATED, recipient=rec
+                )
+            self.assertEqual(res1, STATUS_PENDING, env)
+            data1 = mock_db.notificationdelivery.update.call_args_list[-1][1]["data"]
+            self.assertEqual(data1["status"], STATUS_PENDING)
+            self.assertIsNotNone(data1["nextAttemptAt"])
+            self.assertTrue(data1["lastError"])
+            self.assertNotIn("sentAt", data1)
+
+            # Exhausted attempt -> dead_letter with lastError, no sentAt
+            final_delivery = MagicMock(
+                id="del-cfg-1",
+                channel=CHANNEL_EMAIL,
+                destination="user@example.com",
+                attemptCount=3,
+                notificationId="notif-1",
+                sentAt=None,
+            )
+            with patch.dict("os.environ", env), \
+                 patch("app.services.notifications.channels.support_identity", new_callable=AsyncMock, return_value=(None, None, None)), \
+                 patch("app.services.notifications.dispatcher.db") as mock_db:
+                mock_db.notificationdelivery.update = AsyncMock()
+                res2 = await execute_single_delivery(
+                    final_delivery, rendered, payload={}, event_type=EVENT_ORDER_CREATED, recipient=rec
+                )
+            self.assertEqual(res2, STATUS_DEAD_LETTER, env)
+            data2 = mock_db.notificationdelivery.update.call_args_list[-1][1]["data"]
+            self.assertEqual(data2["status"], STATUS_DEAD_LETTER)
+            self.assertIsNone(data2["nextAttemptAt"])
+            self.assertTrue(data2["lastError"])
+            self.assertNotIn("sentAt", data2)
+
+    async def test_execute_single_delivery_sent_sets_sent_at_and_preserves_existing(self):
+        mock_delivery = MagicMock(
+            id="del-sent-1",
+            channel=CHANNEL_EMAIL,
+            destination="user@example.com",
+            attemptCount=0,
+            notificationId="notif-1",
+            sentAt=None,
+        )
+        rendered = {"title": "T", "body": "B", "subject": "S", "is_customer_facing": True}
+        rec = ResolvedRecipient(email="user@example.com", is_internal=False)
+
+        with patch("app.services.notifications.dispatcher.deliver_email", new_callable=AsyncMock, return_value=(STATUS_SENT, None)), \
+             patch("app.services.notifications.dispatcher.db") as mock_db:
+            mock_db.notificationdelivery.update = AsyncMock()
+            status_result = await execute_single_delivery(
+                mock_delivery, rendered, payload={}, event_type=EVENT_ORDER_CREATED, recipient=rec
+            )
+
+        self.assertEqual(status_result, STATUS_SENT)
+        update_data = mock_db.notificationdelivery.update.call_args_list[-1][1]["data"]
+        self.assertEqual(update_data["status"], STATUS_SENT)
+        self.assertIsNotNone(update_data["sentAt"])
+
+        # Existing sentAt is not overwritten
+        already_sent = MagicMock(
+            id="del-sent-2",
+            channel=CHANNEL_EMAIL,
+            destination="user@example.com",
+            attemptCount=1,
+            notificationId="notif-1",
+            sentAt=datetime(2026, 11, 30, 12, 0, 0, tzinfo=timezone.utc),
+        )
+        with patch("app.services.notifications.dispatcher.deliver_email", new_callable=AsyncMock, return_value=(STATUS_SENT, None)), \
+             patch("app.services.notifications.dispatcher.db") as mock_db:
+            mock_db.notificationdelivery.update = AsyncMock()
+            await execute_single_delivery(
+                already_sent, rendered, payload={}, event_type=EVENT_ORDER_CREATED, recipient=rec
+            )
+        update_data_2 = mock_db.notificationdelivery.update.call_args_list[-1][1]["data"]
+        self.assertNotIn("sentAt", update_data_2)
 
     async def test_get_dead_letter_deliveries(self):
         mock_dead_items = [
@@ -810,6 +937,149 @@ class TestDispatcher(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(data["status"], STATUS_DEAD_LETTER)
             self.assertIsNone(data["nextAttemptAt"])
             self.assertTrue(data["lastError"])
+    async def test_claim_events_enforces_attempt_limit_next_attempt_at_and_atomic_increment(self):
+        from datetime import timedelta
+
+        now = datetime(2026, 11, 30, 10, 0, 0, tzinfo=timezone.utc)
+        rows = [
+            MagicMock(id="ev-due", processedAt=None, attemptCount=1, nextAttemptAt=now - timedelta(seconds=1), lockedAt=None),
+            MagicMock(id="ev-future", processedAt=None, attemptCount=1, nextAttemptAt=now + timedelta(minutes=5), lockedAt=None),
+            MagicMock(id="ev-maxed", processedAt=None, attemptCount=MAX_EVENT_ATTEMPTS, nextAttemptAt=None, lockedAt=None),
+            MagicMock(id="ev-race", processedAt=None, attemptCount=0, nextAttemptAt=None, lockedAt=None),
+        ]
+
+        def matches_where(row, where):
+            if "id" in where and row.id != where["id"]:
+                return False
+            if where.get("processedAt") is None and row.processedAt is not None:
+                return False
+            if "attemptCount" in where and isinstance(where["attemptCount"], dict):
+                if row.attemptCount >= where["attemptCount"]["lt"]:
+                    return False
+            for clause in where.get("AND", []):
+                if "OR" in clause:
+                    ok = False
+                    for opt in clause["OR"]:
+                        if "nextAttemptAt" in opt:
+                            cond = opt["nextAttemptAt"]
+                            if cond is None and row.nextAttemptAt is None:
+                                ok = True
+                            elif isinstance(cond, dict) and row.nextAttemptAt is not None and row.nextAttemptAt <= cond["lte"]:
+                                ok = True
+                        if "lockedAt" in opt:
+                            cond = opt["lockedAt"]
+                            if cond is None and row.lockedAt is None:
+                                ok = True
+                            elif isinstance(cond, dict) and row.lockedAt is not None and row.lockedAt < cond["lt"]:
+                                ok = True
+                    if not ok:
+                        return False
+            return True
+
+        async def fake_find_many(where, order=None, take=10):
+            return [r for r in rows if matches_where(r, where)][:take]
+
+        async def fake_update_many(where, data):
+            target = next((r for r in rows if matches_where(r, where)), None)
+            if not target:
+                return 0
+            # Simulate concurrent worker claiming ev-race first
+            if target.id == "ev-race":
+                return 0
+            target.lockedAt = data["lockedAt"]
+            target.lockedBy = data["lockedBy"]
+            target.attemptCount = data["attemptCount"]
+            return 1
+
+        async def fake_find_unique(where):
+            return next((r for r in rows if r.id == where["id"]), None)
+
+        with patch("app.services.notifications.dispatcher.db") as mock_db, \
+             patch("app.services.notifications.dispatcher.datetime") as mock_dt:
+            mock_dt.now.return_value = now
+            mock_db.notificationevent.find_many = AsyncMock(side_effect=fake_find_many)
+            mock_db.notificationevent.update_many = AsyncMock(side_effect=fake_update_many)
+            mock_db.notificationevent.find_unique = AsyncMock(side_effect=fake_find_unique)
+
+            claimed = await claim_events(batch_size=10, worker_id="w-1")
+
+        self.assertEqual([e.id for e in claimed], ["ev-due"])
+        self.assertEqual(rows[0].attemptCount, 2)  # incremented once
+        self.assertEqual(rows[2].attemptCount, MAX_EVENT_ATTEMPTS)  # untouched
+
+        # Verify update_many repeats eligibility filters
+        first_update_where = mock_db.notificationevent.update_many.call_args_list[0].kwargs["where"]
+        self.assertEqual(first_update_where["attemptCount"], {"lt": MAX_EVENT_ATTEMPTS})
+        self.assertIn("AND", first_update_where)
+
+    async def test_process_pending_events_retryable_failure_schedules_backoff_and_clears_lock(self):
+        ev = MagicMock(id="ev-retry", eventType=EVENT_ORDER_CREATED, attemptCount=1)
+
+        with patch("app.services.notifications.dispatcher.claim_events", new_callable=AsyncMock, return_value=[ev]), \
+             patch("app.services.notifications.dispatcher.process_event", new_callable=AsyncMock, side_effect=ConnectionError("db blip")), \
+             patch("app.services.notifications.dispatcher.db") as mock_db:
+            mock_db.notificationevent.update = AsyncMock()
+
+            res = await process_pending_events(batch_size=10, worker_id="w-1")
+
+        self.assertEqual(res["claimed"], 1)
+        self.assertEqual(res["processed"], 0)
+        self.assertEqual(len(res["errors"]), 1)
+        update_data = mock_db.notificationevent.update.call_args.kwargs["data"]
+        self.assertEqual(update_data["lastError"], "db blip")
+        self.assertIsNone(update_data["lockedAt"])
+        self.assertIsNone(update_data["lockedBy"])
+        self.assertIsNotNone(update_data["nextAttemptAt"])
+        self.assertNotIn("processedAt", update_data)
+
+    async def test_process_pending_events_database_errors_are_retried_not_dropped(self):
+        """A Prisma error during an event (connection dropped, failover) is a
+        plain Exception subclass; it must get a backoff retry, not end the
+        event on its first attempt (review of PR 524)."""
+        from prisma.errors import ClientNotConnectedError, DataError, PrismaError
+
+        for err in (PrismaError("engine connection lost"), ClientNotConnectedError(), RuntimeError("pool exhausted")):
+            ev = MagicMock(id="ev-db", eventType=EVENT_ORDER_CREATED, attemptCount=1)
+            with patch("app.services.notifications.dispatcher.claim_events", new_callable=AsyncMock, return_value=[ev]), \
+                 patch("app.services.notifications.dispatcher.process_event", new_callable=AsyncMock, side_effect=err), \
+                 patch("app.services.notifications.dispatcher.db") as mock_db:
+                mock_db.notificationevent.update = AsyncMock()
+                await process_pending_events(batch_size=10, worker_id="w-1")
+            data = mock_db.notificationevent.update.call_args.kwargs["data"]
+            self.assertIsNotNone(data["nextAttemptAt"], type(err).__name__)
+            self.assertNotIn("attemptCount", data, type(err).__name__)
+        self.assertTrue(issubclass(DataError, PrismaError))
+
+    def test_event_retry_rule_ends_only_on_bad_payload_or_explicit_permanent(self):
+        from app.services.notifications.retry import PermanentDeliveryError, is_retryable_event_error
+        self.assertFalse(is_retryable_event_error(ValueError("bad payload")))
+        self.assertFalse(is_retryable_event_error(KeyError("missing")))
+        self.assertFalse(is_retryable_event_error(TypeError("wrong type")))
+        self.assertFalse(is_retryable_event_error(PermanentDeliveryError("no recipient")))
+        self.assertTrue(is_retryable_event_error(RuntimeError("unknown")))
+        self.assertTrue(is_retryable_event_error(ConnectionError("db blip")))
+
+    async def test_process_pending_events_permanent_or_exhausted_failure_becomes_terminal(self):
+        ev_perm = MagicMock(id="ev-perm", eventType=EVENT_ORDER_CREATED, attemptCount=1)
+        ev_exhausted = MagicMock(id="ev-max", eventType=EVENT_ORDER_CREATED, attemptCount=MAX_EVENT_ATTEMPTS)
+
+        with patch("app.services.notifications.dispatcher.claim_events", new_callable=AsyncMock, return_value=[ev_perm, ev_exhausted]), \
+             patch("app.services.notifications.dispatcher.process_event", new_callable=AsyncMock, side_effect=[ValueError("bad payload"), ConnectionError("still down")]), \
+             patch("app.services.notifications.dispatcher.db") as mock_db:
+            mock_db.notificationevent.update = AsyncMock()
+
+            res = await process_pending_events(batch_size=10, worker_id="w-1")
+
+        self.assertEqual(res["processed"], 0)
+        self.assertEqual(len(res["errors"]), 2)
+        for call_args, expected_err in zip(mock_db.notificationevent.update.call_args_list, ["bad payload", "still down"]):
+            data = call_args.kwargs["data"]
+            self.assertEqual(data["lastError"], expected_err)
+            self.assertIsNone(data["nextAttemptAt"])
+            self.assertEqual(data["attemptCount"], MAX_EVENT_ATTEMPTS)
+            self.assertIsNone(data["lockedAt"])
+            self.assertIsNone(data["lockedBy"])
+            self.assertNotIn("processedAt", data)
 
     async def test_process_event_different_events_same_recipient_creates_separate_notifications(self):
         mock_event1 = MagicMock(
@@ -980,7 +1250,7 @@ class TestNotificationApi(unittest.IsolatedAsyncioTestCase):
             caller = MagicMock(id="user-alice", email="alice@example.com", role="customer", createdAt=account_time)
             mock_auth_db.user.find_unique = AsyncMock(return_value=caller)
             mock_notif_db.notification.find_unique = AsyncMock(return_value=post_account_notif)
-            mock_notif_db.notification.update = AsyncMock(return_value=post_account_notif)
+            mock_notif_db.notification.update_many = AsyncMock(return_value=1)
 
             token = create_access_token(data={"sub": "user-alice", "role": "customer"})
             headers = {"Authorization": f"Bearer {token}"}
@@ -1001,6 +1271,28 @@ class TestNotificationApi(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(email_condition["recipientEmail"]["mode"], "insensitive")
         self.assertIsNone(email_condition["recipientUserId"])
         self.assertEqual(email_condition["createdAt"], {"gte": account_time})
+
+    async def test_staff_list_excludes_a_customers_notification_carrying_the_staff_email(self):
+        """A customer can type a staff address as the order contact email, so an
+        order notification may have recipientUserId=<customer> and
+        recipientEmail=<staff email>. The staff list, unread count and read-all
+        (which all use this filter) must not match it, and neither may the
+        single-record check (#520 review)."""
+        from app.api.routes.notifications import _build_user_visibility_filter, _is_notification_visible_to_user
+
+        for role in ("internal", "admin"):
+            staff = {"id": "staff-1", "email": "Ops@Fracktal.in", "role": role}
+            filt = _build_user_visibility_filter(staff)
+            email_conditions = [c for c in filt["OR"] if "recipientEmail" in c and isinstance(c["recipientEmail"], dict)]
+            self.assertEqual(len(email_conditions), 1, role)
+            self.assertIn("recipientUserId", email_conditions[0], role)
+            self.assertIsNone(email_conditions[0]["recipientUserId"], role)
+            self.assertEqual(email_conditions[0]["recipientEmail"], {"equals": "ops@fracktal.in", "mode": "insensitive"})
+
+            customers = MagicMock(recipientUserId="customer-9", recipientEmail="ops@fracktal.in")
+            email_only = MagicMock(recipientUserId=None, recipientEmail="OPS@fracktal.in")
+            self.assertFalse(_is_notification_visible_to_user(customers, staff), role)
+            self.assertTrue(_is_notification_visible_to_user(email_only, staff), role)
 
     async def test_customer_cannot_claim_another_users_notification_with_same_email(self):
         account_time = datetime(2026, 11, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -1024,6 +1316,141 @@ class TestNotificationApi(unittest.IsolatedAsyncioTestCase):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
                 resp = await client.patch("/api/notifications/notif-two/read", headers=headers)
                 self.assertEqual(resp.status_code, 404)
+
+    async def test_admin_cannot_mark_customer_user_notification_as_read(self):
+        customer_notif = MagicMock(
+            id="notif-cust-1",
+            recipientUserId="user-cust-1",
+            recipientEmail="cust@example.com",
+            createdAt=datetime.now(timezone.utc),
+            readAt=None,
+        )
+        with patch("app.api.routes.auth.db") as mock_auth_db, \
+             patch("app.api.routes.notifications.db") as mock_notif_db:
+            admin = MagicMock(id="admin-1", email="admin@fracktal.in", role="admin", createdAt=datetime.now(timezone.utc))
+            mock_auth_db.user.find_unique = AsyncMock(return_value=admin)
+            mock_notif_db.notification.find_unique = AsyncMock(return_value=customer_notif)
+            mock_notif_db.notification.update_many = AsyncMock()
+            mock_notif_db.notification.update = AsyncMock()
+
+            token = create_access_token(data={"sub": "admin-1", "role": "admin"})
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                resp = await client.patch("/api/notifications/notif-cust-1/read", headers={"Authorization": f"Bearer {token}"})
+                self.assertEqual(resp.status_code, 404)
+            mock_notif_db.notification.update_many.assert_not_awaited()
+            mock_notif_db.notification.update.assert_not_awaited()
+
+    async def test_internal_staff_cannot_mark_customer_email_only_notification_as_read(self):
+        guest_notif = MagicMock(
+            id="notif-guest-1",
+            recipientUserId=None,
+            recipientEmail="guest@example.com",
+            createdAt=datetime.now(timezone.utc),
+            readAt=None,
+        )
+        with patch("app.api.routes.auth.db") as mock_auth_db, \
+             patch("app.api.routes.notifications.db") as mock_notif_db:
+            staff = MagicMock(id="staff-1", email="staff@fracktal.in", role="internal", createdAt=datetime.now(timezone.utc))
+            mock_auth_db.user.find_unique = AsyncMock(return_value=staff)
+            mock_notif_db.notification.find_unique = AsyncMock(return_value=guest_notif)
+            mock_notif_db.notification.update_many = AsyncMock()
+            mock_notif_db.notification.update = AsyncMock()
+
+            token = create_access_token(data={"sub": "staff-1", "role": "internal"})
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                resp = await client.patch("/api/notifications/notif-guest-1/read", headers={"Authorization": f"Bearer {token}"})
+                self.assertEqual(resp.status_code, 404)
+            mock_notif_db.notification.update_many.assert_not_awaited()
+            mock_notif_db.notification.update.assert_not_awaited()
+
+    async def test_staff_cannot_mark_other_staff_notification_as_read(self):
+        other_staff_notif = MagicMock(
+            id="notif-staff-2",
+            recipientUserId="staff-2",
+            recipientEmail="staff2@fracktal.in",
+            createdAt=datetime.now(timezone.utc),
+            readAt=None,
+        )
+        with patch("app.api.routes.auth.db") as mock_auth_db, \
+             patch("app.api.routes.notifications.db") as mock_notif_db:
+            staff1 = MagicMock(id="staff-1", email="staff1@fracktal.in", role="internal", createdAt=datetime.now(timezone.utc))
+            mock_auth_db.user.find_unique = AsyncMock(return_value=staff1)
+            mock_notif_db.notification.find_unique = AsyncMock(return_value=other_staff_notif)
+            mock_notif_db.notification.update_many = AsyncMock()
+
+            token = create_access_token(data={"sub": "staff-1", "role": "internal"})
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                resp = await client.patch("/api/notifications/notif-staff-2/read", headers={"Authorization": f"Bearer {token}"})
+                self.assertEqual(resp.status_code, 404)
+            mock_notif_db.notification.update_many.assert_not_awaited()
+
+    async def test_staff_can_mark_own_and_unassigned_system_notification_as_read(self):
+        now = datetime.now(timezone.utc)
+        own_notif = MagicMock(
+            id="notif-own",
+            recipientUserId="staff-1",
+            recipientEmail="staff1@fracktal.in",
+            eventType="order.created",
+            category="order",
+            title="New Order",
+            body="Body",
+            actionUrl=None,
+            entityType="order",
+            entityId="ord-1",
+            readAt=None,
+            createdAt=now,
+            expiresAt=None,
+        )
+        sys_notif = MagicMock(
+            id="notif-sys",
+            recipientUserId=None,
+            recipientEmail=None,
+            eventType="dfm.failed",
+            category="review",
+            title="System Alert",
+            body="Body",
+            actionUrl=None,
+            entityType="order",
+            entityId="ord-1",
+            readAt=None,
+            createdAt=now,
+            expiresAt=None,
+        )
+        with patch("app.api.routes.auth.db") as mock_auth_db, \
+             patch("app.api.routes.notifications.db") as mock_notif_db:
+            staff1 = MagicMock(id="staff-1", email="staff1@fracktal.in", role="internal", createdAt=now)
+            mock_auth_db.user.find_unique = AsyncMock(return_value=staff1)
+            mock_notif_db.notification.update_many = AsyncMock(return_value=1)
+
+            token = create_access_token(data={"sub": "staff-1", "role": "internal"})
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                mock_notif_db.notification.find_unique = AsyncMock(return_value=own_notif)
+                resp1 = await client.patch("/api/notifications/notif-own/read", headers={"Authorization": f"Bearer {token}"})
+                self.assertEqual(resp1.status_code, 200)
+                self.assertEqual(resp1.json()["id"], "notif-own")
+
+                # Verify authorization visibility predicate is included in update_many where
+                update_where = mock_notif_db.notification.update_many.call_args.kwargs["where"]
+                self.assertIn("AND", update_where)
+
+                mock_notif_db.notification.find_unique = AsyncMock(return_value=sys_notif)
+                resp2 = await client.patch("/api/notifications/notif-sys/read", headers={"Authorization": f"Bearer {token}"})
+                self.assertEqual(resp2.status_code, 200)
+                self.assertEqual(resp2.json()["id"], "notif-sys")
+
+    async def test_missing_notification_returns_404(self):
+        with patch("app.api.routes.auth.db") as mock_auth_db, \
+             patch("app.api.routes.notifications.db") as mock_notif_db:
+            staff1 = MagicMock(id="staff-1", email="staff1@fracktal.in", role="internal", createdAt=datetime.now(timezone.utc))
+            mock_auth_db.user.find_unique = AsyncMock(return_value=staff1)
+            mock_notif_db.notification.find_unique = AsyncMock(return_value=None)
+            mock_notif_db.notification.update_many = AsyncMock()
+
+            token = create_access_token(data={"sub": "staff-1", "role": "internal"})
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                resp = await client.patch("/api/notifications/nonexistent/read", headers={"Authorization": f"Bearer {token}"})
+                self.assertEqual(resp.status_code, 404)
+            mock_notif_db.notification.update_many.assert_not_awaited()
 
     async def test_cursor_pagination_tie_breaks_when_timestamps_are_equal(self):
         cursor_time = datetime(2026, 11, 2, 12, 0, 0, tzinfo=timezone.utc)

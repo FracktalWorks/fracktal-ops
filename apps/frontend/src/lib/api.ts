@@ -22,9 +22,9 @@ type ApiSchemas = components['schemas'];
 // than reading a store directly, so resolving "which session" by the
 // current route here is the one place that needs to know the distinction
 // -- callers elsewhere don't need to change.
-// `staff` covers /staff/register: the admin creating a teammate there is in
-// the staff session, and without it the page sent the (empty) customer token
-// so every registration failed "Not authenticated".
+// `staff` covers the /staff/* pages (the login page; /staff/register now
+// redirects to /dashboard/staff/new, #497). Without it, adding a teammate once
+// sent the (empty) customer token and failed "Not authenticated".
 function _activeAuthToken(): string | null {
   const isStaffRoute = /^\/(dashboard|internal|admin|staff)(\/|$)/.test(window.location.pathname);
   // An expired token would be rejected anyway; end that session first so
@@ -150,7 +150,7 @@ export const registerUser = async (data: ApiSchemas['RegisterRequest']): Promise
 // duplicates differing only in a hardcoded role. Consolidated 2026-09-12,
 // backend and frontend together, to one login call and one register call
 // (role now an explicit field, not an accident of which function/URL was
-// used) — see StaffLoginPage.tsx/StaffRegisterPage.tsx, the single pages
+// used) — see StaffLoginPage.tsx/AddStaffPage.tsx, the single pages
 // that replaced the four old Internal*/Admin* ones.
 export const loginStaffUser = async (data: ApiSchemas['LoginRequest']): Promise<ApiSchemas['LoginResponse']> => {
   const response = await apiClient.post<ApiSchemas['LoginResponse']>('/auth/login', data);

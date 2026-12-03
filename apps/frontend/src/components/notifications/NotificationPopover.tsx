@@ -1,3 +1,4 @@
+
 import React, { useState } from 'react';
 import {
   Bell,
@@ -21,6 +22,10 @@ export function NotificationPopover({ onClose }: NotificationPopoverProps) {
   const {
     notifications,
     unreadCount,
+    hasNextPage,
+    fetchNextPage,
+    isFetchingNextPage,
+    isLoadMoreError,
     isLoading,
     isError,
     refetch,
@@ -134,14 +139,49 @@ export function NotificationPopover({ onClose }: NotificationPopoverProps) {
             </div>
           </div>
         ) : (
-          displayedNotifications.map((notification) => (
-            <NotificationItem
-              key={notification.id}
-              notification={notification}
-              onMarkAsRead={markAsRead}
-              onClosePopover={onClose}
-            />
-          ))
+          <>
+            {displayedNotifications.map((notification) => (
+              <NotificationItem
+                key={notification.id}
+                notification={notification}
+                onMarkAsRead={markAsRead}
+                onClosePopover={onClose}
+              />
+            ))}
+            {isLoadMoreError && (
+              <div className="flex items-center justify-between px-3 py-2 text-xs text-destructive bg-destructive/10 rounded-lg">
+                <span>Failed to load more notifications</span>
+                <button
+                  type="button"
+                  onClick={() => fetchNextPage()}
+                  disabled={isFetchingNextPage}
+                  className="inline-flex items-center gap-1 font-medium text-primary hover:underline disabled:opacity-50"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  Retry
+                </button>
+              </div>
+            )}
+            {hasNextPage && !isLoadMoreError && (
+              <div className="pt-1 pb-0.5 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => fetchNextPage()}
+                  disabled={isFetchingNextPage}
+                  className="w-full py-2 px-3 rounded-lg text-xs font-medium text-primary hover:bg-primary/10 transition-colors flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {isFetchingNextPage ? (
+                    <>
+                      <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                      <span>Loading more...</span>
+                    </>
+                  ) : (
+                    <span>Load more</span>
+                  )}
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
     </PopoverContent>
