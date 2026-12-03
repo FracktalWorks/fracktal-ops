@@ -10,10 +10,14 @@ get_email_provider():
 - ``BrevoApiProvider``  — used ONLY when explicitly selected via
   ``EMAIL_PROVIDER=brevo`` and ``BREVO_API_KEY`` is set. Never selected
   implicitly just because ``BREVO_API_KEY`` exists in the environment.
-- ``LogOnlyProvider``   — ``EMAIL_PROVIDER=log``, unconfigured environment,
-  missing credentials for the selected provider, or unsupported
-  ``EMAIL_PROVIDER`` value. Logs the email and reports it as not sent, so no
-  caller ever claims an email went out.
+- ``LogOnlyProvider``   — ``EMAIL_PROVIDER=log``, or unconfigured local/test
+  environment (``EMAIL_PROVIDER`` unset and ``SMTP_HOST`` unset). Logs the
+  email and reports it as not sent, so no caller ever claims an email went out.
+
+When an explicit provider is selected (``smtp``, ``brevo``) without usable
+configuration, or an unsupported ``EMAIL_PROVIDER`` is given,
+``get_email_provider()`` raises ``EmailDeliveryUnavailable`` so durable
+deliveries retry rather than being silently marked ``logged_only``.
 
 Adding a provider means one new EmailProvider subclass and one branch in
 get_email_provider(); callers don't change.
@@ -156,6 +160,29 @@ class BrevoApiProvider(EmailProvider):
         return SendResult(sent=True, provider=self.name, message_id=(response.json() or {}).get("messageId"))
 
 
+def _build_smtp_provider() -> SmtpProvider:
+    smtp_host = os.environ.get("SMTP_HOST", "").strip()
+    if not smtp_host:
+        raise EmailDeliveryUnavailable("EMAIL_PROVIDER=smtp is set but SMTP_HOST is missing.")
+
+    raw_port = os.environ.get("SMTP_PORT", "587").strip() or "587"
+    try:
+        smtp_port = int(raw_port)
+    except ValueError as err:
+        raise EmailDeliveryUnavailable(f"Invalid SMTP_PORT value: {raw_port!r}.") from err
+
+    smtp_user = os.environ.get("SMTP_USER")
+    smtp_password = os.environ.get("SMTP_PASSWORD")
+    has_user = bool(smtp_user and smtp_user.strip())
+    has_password = bool(smtp_password and smtp_password.strip())
+    if has_user != has_password:
+        raise EmailDeliveryUnavailable(
+            "Incomplete SMTP credentials: both SMTP_USER and SMTP_PASSWORD must be set together."
+        )
+
+    return SmtpProvider(smtp_host, smtp_port, smtp_user, smtp_password)
+
+
 def get_email_provider() -> EmailProvider:
     forced = os.environ.get("EMAIL_PROVIDER", "").strip().lower()
     api_key = os.environ.get("BREVO_API_KEY", "").strip()
@@ -167,28 +194,28 @@ def get_email_provider() -> EmailProvider:
     if forced == "brevo":
         if api_key:
             return BrevoApiProvider(api_key)
-        logger.error("EMAIL_PROVIDER=brevo is set but BREVO_API_KEY is missing; logging emails instead.")
-        return LogOnlyProvider()
+        logger.error("EMAIL_PROVIDER=brevo is set but BREVO_API_KEY is missing.")
+        raise EmailDeliveryUnavailable("EMAIL_PROVIDER=brevo is set but BREVO_API_KEY is missing.")
 
-    if forced in ("", "smtp"):
+    if forced == "smtp":
+        try:
+            return _build_smtp_provider()
+        except EmailDeliveryUnavailable as err:
+            logger.error(str(err))
+            raise
+
+    if forced == "":
         if smtp_host:
-            return SmtpProvider(
-                smtp_host,
-                int(os.environ.get("SMTP_PORT", "587")),
-                os.environ.get("SMTP_USER"),
-                os.environ.get("SMTP_PASSWORD"),
-            )
-        if forced == "smtp":
-            logger.error("EMAIL_PROVIDER=smtp is set but SMTP_HOST is missing; logging emails instead.")
-        elif api_key:
+            return _build_smtp_provider()
+        if api_key:
             logger.warning(
                 "BREVO_API_KEY is set without EMAIL_PROVIDER=brevo and SMTP_HOST is unset; "
                 "logging emails instead (Brevo is never selected implicitly)."
             )
         return LogOnlyProvider()
 
-    logger.error(f"Unsupported EMAIL_PROVIDER={forced!r}; logging emails instead.")
-    return LogOnlyProvider()
+    logger.error(f"Unsupported EMAIL_PROVIDER={forced!r}.")
+    raise EmailDeliveryUnavailable(f"Unsupported EMAIL_PROVIDER={forced!r}.")
 
 
 def deliver(

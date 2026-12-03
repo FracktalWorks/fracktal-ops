@@ -178,6 +178,13 @@ Deliveries follow bounded exponential backoff:
 | Attempt 4 | 1,800 seconds (30m) | Third retry |
 | Exhausted (>4) | N/A | Status set to `dead_letter`, alert triggered |
 
+### Event-Level Retries & Terminal Failures
+
+`NotificationEvent` processing uses the same bounded schedule (`MAX_EVENT_ATTEMPTS = 4`, total attempts including the first claim, with `60s / 300s / 1800s` backoff via `nextAttemptAt`), independent of per-channel `NotificationDelivery` retries:
+- `claim_events()` only claims unprocessed events (`processedAt IS NULL`) with `attemptCount < 4`, `nextAttemptAt` unset or due (`<= now`), and no active lock.
+- Retryable processing failures record `lastError`, clear the lock, and schedule `nextAttemptAt`.
+- Non-retryable (permanent) failures or exhausted attempts (`attemptCount >= 4`) clear `nextAttemptAt`, preserve `lastError`, keep `processedAt = NULL`, set `attemptCount >= 4`, and log an error so operators can distinguish terminal event failures without re-claiming them.
+
 ### Error Classification
 
 - **Retryable Errors** (schedule next retry):
@@ -193,15 +200,15 @@ Deliveries follow bounded exponential backoff:
 ### Email Provider Selection & Result Handling
 
 `get_email_provider()` in `apps/backend/app/services/email.py` selects the provider deterministically:
-1. `EMAIL_PROVIDER=log` → `LogOnlyProvider` (logs email, returns `sent=False`).
-2. `EMAIL_PROVIDER=brevo` → `BrevoApiProvider` if `BREVO_API_KEY` is set; otherwise logs an error and falls back to `LogOnlyProvider`. **Brevo is never selected implicitly** merely because `BREVO_API_KEY` is present.
-3. `EMAIL_PROVIDER` unset or `smtp` → `SmtpProvider` if `SMTP_HOST` is set (**production default**, e.g. AWS SES over SMTP); otherwise falls back to `LogOnlyProvider`.
-4. Any other unsupported `EMAIL_PROVIDER` value → logs an error and falls back to `LogOnlyProvider`.
+1. `EMAIL_PROVIDER=log` → `LogOnlyProvider` (explicit local/test mode: logs email with redaction, returns `sent=False`, recorded as `logged_only` without `sentAt`).
+2. `EMAIL_PROVIDER=brevo` → `BrevoApiProvider` if `BREVO_API_KEY` is set; otherwise raises `EmailDeliveryUnavailable` (retryable, never converted to `logged_only`). **Brevo is never selected implicitly** merely because `BREVO_API_KEY` is present.
+3. `EMAIL_PROVIDER=smtp` → `SmtpProvider` if `SMTP_HOST` (and complete SMTP credentials, if provided) is set (**production default**); otherwise raises `EmailDeliveryUnavailable` (retryable, never converted to `logged_only`). When `EMAIL_PROVIDER` is unset and `SMTP_HOST` is unset, local/test fallback uses `LogOnlyProvider`.
+4. Any other unsupported `EMAIL_PROVIDER` value → raises `EmailDeliveryUnavailable` (retryable, never reported as sent or `logged_only`).
 
 The email channel wraps `send_email_async`:
-- `True` → Marked as `sent`
-- `False` → Marked as `logged_only` (indicating email sending is unconfigured or in log-only mode; **never** falsely reported as `sent`)
-- `Exception` → Classified as retryable or permanent failure
+- `True` → Marked as `sent` with `sentAt` set
+- `False` → Marked as `logged_only` **without** `sentAt` (only when `LogOnlyProvider` is active)
+- `Exception` (including `EmailDeliveryUnavailable`) → Classified as retryable (`pending` with `nextAttemptAt`, then `dead_letter` after exhaustion) or permanent failure, with `sentAt` left unset
 
 ---
 
