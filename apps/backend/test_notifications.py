@@ -815,6 +815,28 @@ class TestNotificationApi(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(email_condition["recipientUserId"])
         self.assertEqual(email_condition["createdAt"], {"gte": account_time})
 
+    async def test_staff_list_excludes_a_customers_notification_carrying_the_staff_email(self):
+        """A customer can type a staff address as the order contact email, so an
+        order notification may have recipientUserId=<customer> and
+        recipientEmail=<staff email>. The staff list, unread count and read-all
+        (which all use this filter) must not match it, and neither may the
+        single-record check (#520 review)."""
+        from app.api.routes.notifications import _build_user_visibility_filter, _is_notification_visible_to_user
+
+        for role in ("internal", "admin"):
+            staff = {"id": "staff-1", "email": "Ops@Fracktal.in", "role": role}
+            filt = _build_user_visibility_filter(staff)
+            email_conditions = [c for c in filt["OR"] if "recipientEmail" in c and isinstance(c["recipientEmail"], dict)]
+            self.assertEqual(len(email_conditions), 1, role)
+            self.assertIn("recipientUserId", email_conditions[0], role)
+            self.assertIsNone(email_conditions[0]["recipientUserId"], role)
+            self.assertEqual(email_conditions[0]["recipientEmail"], {"equals": "ops@fracktal.in", "mode": "insensitive"})
+
+            customers = MagicMock(recipientUserId="customer-9", recipientEmail="ops@fracktal.in")
+            email_only = MagicMock(recipientUserId=None, recipientEmail="OPS@fracktal.in")
+            self.assertFalse(_is_notification_visible_to_user(customers, staff), role)
+            self.assertTrue(_is_notification_visible_to_user(email_only, staff), role)
+
     async def test_customer_cannot_claim_another_users_notification_with_same_email(self):
         account_time = datetime(2026, 11, 1, 12, 0, 0, tzinfo=timezone.utc)
         user_two_notif = MagicMock(

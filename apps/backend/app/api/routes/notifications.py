@@ -81,7 +81,14 @@ def _build_user_visibility_filter(current_user: dict) -> Dict[str, Any]:
         if user_id:
             conditions.append({"recipientUserId": user_id})
         if email:
-            conditions.append({"recipientEmail": {"equals": email, "mode": "insensitive"}})
+            # Email-only notifications. A notification addressed to a user
+            # (recipientUserId set) belongs to that user even when its email is
+            # a staff address: an order's contact email is whatever the
+            # customer typed at checkout (#520 review).
+            conditions.append({
+                "recipientUserId": None,
+                "recipientEmail": {"equals": email, "mode": "insensitive"},
+            })
         conditions.append({"AND": [{"recipientUserId": None}, {"recipientEmail": None}]})
         return {"OR": conditions}
     else:
@@ -111,7 +118,10 @@ def _is_notification_visible_to_user(notif: Any, current_user: dict) -> bool:
     user_id = current_user.get("id")
     raw_email = current_user.get("email")
     email = raw_email.strip().lower() if raw_email else None
-    notif_email = notif.recipientEmail.strip().lower() if getattr(notif, "recipientEmail", None) else None
+    # Not stripped: the list filter compares the stored value as-is (equals,
+    # case-insensitive), and the two must agree or a row could pass this check
+    # and then match nothing in the update.
+    notif_email = notif.recipientEmail.lower() if getattr(notif, "recipientEmail", None) else None
 
     is_user_owner = bool(notif.recipientUserId and user_id and notif.recipientUserId == user_id)
     if role in ("admin", "internal"):
