@@ -819,6 +819,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/customers/orders/{order_id}/invoice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Order Invoice
+         * @description Generate and return an order summary PDF for an eligible order.
+         *
+         *     Ownership & authorization check:
+         *     - Requires an authenticated caller (401 Unauthorized otherwise), including for guest orders.
+         *     - Staff (internal or admin) -> allowed for any eligible order.
+         *     - Customer -> allowed only when order.userId matches current_user.id (403 Forbidden otherwise,
+         *       including for unlinked guest orders).
+         *     - Order status must be in ORDER_SUMMARY_ELIGIBLE_STATUSES (409 Conflict otherwise).
+         */
+        get: operations["get_order_invoice_api_customers_orders__order_id__invoice_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/customers/orders/{order_id}/items/{item_id}": {
         parameters: {
             query?: never;
@@ -841,6 +868,103 @@ export interface paths {
          *     delete line items from any order.
          */
         delete: operations["remove_item_from_order_api_customers_orders__order_id__items__item_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Order Item Review
+         * @description Internal review action on an order item:
+         *     1. Price the item by setting unitPrice (recalculates order subtotal/tax/total).
+         *     2. Mark the item as unprintable (cannotPrint=True) with a note/description why it cannot be printed.
+         */
+        patch: operations["update_order_item_review_api_customers_orders__order_id__items__item_id__patch"];
+        trace?: never;
+    };
+    "/api/customers/orders/{order_id}/send-quote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send Order Quote
+         * @description Staff send the reviewed quote to the customer in 1 click.
+         *     Creates or updates the QuoteLineItems with sentAt, sets reviewStage to 'quote_sent',
+         *     and notifies the customer that their quote is ready for acceptance and payment.
+         */
+        post: operations["send_order_quote_api_customers_orders__order_id__send_quote_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/customers/orders/{order_id}/approve-quote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve Order Quote
+         * @description Approve the quote for an order.
+         *     Requires an authenticated user (customer who owns the order, or internal staff).
+         *     Transitions active staff quote lines to 'accepted', recalculates order pricing,
+         *     and transitions the order to 'quote_approved', unlocking customer payment.
+         */
+        post: operations["approve_order_quote_api_customers_orders__order_id__approve_quote_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/customers/orders/{order_id}/reject-quote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reject Order Quote
+         * @description Decline / reject the quote for an order.
+         *     Requires an authenticated user (customer who owns the order, or internal staff).
+         *     Validates the rejection reason, transitions active sent quote lines to 'rejected',
+         *     records the rejection in activity_logs, and updates the review stage to 'quote_rejected'
+         *     so staff can revise pricing or cancel the order.
+         */
+        post: operations["reject_order_quote_api_customers_orders__order_id__reject_quote_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/customers/orders/{order_id}/recall-quote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Recall Order Quote
+         * @description Recall a declared quote from the customer to adjust pricing or part notes.
+         *     Cancels the active sent quote lines and returns the order to review/pricing mode ('needs_quote').
+         *     Cannot be recalled if the order is already paid or in production.
+         */
+        post: operations["recall_order_quote_api_customers_orders__order_id__recall_quote_post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1798,6 +1922,13 @@ export interface components {
             /** Value */
             value: string;
         };
+        /** ApproveQuoteBody */
+        ApproveQuoteBody: {
+            /** Agreedvia */
+            agreedVia?: ("phone" | "email" | "whatsapp" | "in_person" | "other") | null;
+            /** Note */
+            note?: string | null;
+        };
         /** BacktestRequest */
         BacktestRequest: {
             /** Orderitemid */
@@ -2400,10 +2531,23 @@ export interface components {
             /** Operatornotes */
             operatorNotes?: string | null;
         };
+        /** OrderItemReviewUpdate */
+        OrderItemReviewUpdate: {
+            /** Unitprice */
+            unitPrice?: number | null;
+            /** Cannotprint */
+            cannotPrint?: boolean | null;
+            /** Note */
+            note?: string | null;
+        };
         /** OrderStatusUpdate */
         OrderStatusUpdate: {
             /** Status */
             status: string;
+            /** Trackingnumber */
+            trackingNumber?: string | null;
+            /** Note */
+            note?: string | null;
         };
         /** ParameterSetCreate */
         ParameterSetCreate: {
@@ -2956,6 +3100,13 @@ export interface components {
             /** Role */
             role: string;
         };
+        /** RejectOrderQuotePayload */
+        RejectOrderQuotePayload: {
+            /** Reasoncode */
+            reasonCode: string;
+            /** Reason */
+            reason?: string | null;
+        };
         /** RequestInformationBody */
         RequestInformationBody: {
             /** Message */
@@ -3043,7 +3194,7 @@ export interface components {
              */
             email: string;
             /** Phone */
-            phone: string;
+            phone?: string | null;
             /** Password */
             password: string;
             /** Confirm Password */
@@ -3059,10 +3210,6 @@ export interface components {
         StaffRegisterResponse: {
             /** Message */
             message: string;
-            /** Access Token */
-            access_token: string;
-            /** Token Type */
-            token_type: string;
             user: components["schemas"]["StaffRegisterUserOut"];
         };
         /** StaffRegisterUserOut */
@@ -4412,6 +4559,37 @@ export interface operations {
             };
         };
     };
+    get_order_invoice_api_customers_orders__order_id__invoice_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                order_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     remove_item_from_order_api_customers_orders__order_id__items__item_id__delete: {
         parameters: {
             query?: never;
@@ -4419,6 +4597,174 @@ export interface operations {
             path: {
                 order_id: string;
                 item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_order_item_review_api_customers_orders__order_id__items__item_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                order_id: string;
+                item_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrderItemReviewUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    send_order_quote_api_customers_orders__order_id__send_quote_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                order_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    approve_order_quote_api_customers_orders__order_id__approve_quote_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                order_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ApproveQuoteBody"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reject_order_quote_api_customers_orders__order_id__reject_quote_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                order_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RejectOrderQuotePayload"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    recall_order_quote_api_customers_orders__order_id__recall_quote_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                order_id: string;
             };
             cookie?: never;
         };
