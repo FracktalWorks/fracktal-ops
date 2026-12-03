@@ -76,22 +76,32 @@ class ChoosingTheProvider(unittest.TestCase):
         both = dict(BREVO_API_KEY="xkeysib-1", SMTP_HOST="email-smtp.ap-south-1.amazonaws.com")
         self.assertIsInstance(self.provider(EMAIL_PROVIDER="log", **both), LogOnlyProvider)
 
-    def test_unsupported_email_provider_logs_error_and_falls_back_to_logging(self):
+    def test_unsupported_email_provider_raises_unavailable_and_is_retryable(self):
         with self.assertLogs("uvicorn", level="ERROR"):
-            self.assertIsInstance(
+            with self.assertRaises(EmailDeliveryUnavailable) as ctx:
                 self.provider(
                     EMAIL_PROVIDER="sendgrid",
                     BREVO_API_KEY="xkeysib-1",
                     SMTP_HOST="email-smtp.ap-south-1.amazonaws.com",
-                ),
-                LogOnlyProvider,
-            )
+                )
+        self.assertTrue(is_retryable_error(ctx.exception))
 
-    def test_forced_provider_without_credentials_logs_error_and_falls_back_to_logging(self):
+    def test_forced_provider_without_credentials_raises_unavailable_and_is_retryable(self):
         with self.assertLogs("uvicorn", level="ERROR"):
-            self.assertIsInstance(self.provider(EMAIL_PROVIDER="brevo"), LogOnlyProvider)
+            with self.assertRaises(EmailDeliveryUnavailable) as brevo_ctx:
+                self.provider(EMAIL_PROVIDER="brevo")
+        self.assertTrue(is_retryable_error(brevo_ctx.exception))
+
         with self.assertLogs("uvicorn", level="ERROR"):
-            self.assertIsInstance(self.provider(EMAIL_PROVIDER="smtp"), LogOnlyProvider)
+            with self.assertRaises(EmailDeliveryUnavailable) as smtp_ctx:
+                self.provider(EMAIL_PROVIDER="smtp")
+        self.assertTrue(is_retryable_error(smtp_ctx.exception))
+
+    def test_smtp_incomplete_credentials_raises_unavailable(self):
+        with self.assertLogs("uvicorn", level="ERROR"):
+            with self.assertRaises(EmailDeliveryUnavailable) as ctx:
+                self.provider(EMAIL_PROVIDER="smtp", SMTP_HOST="smtp.example.com", SMTP_USER="relay-user")
+        self.assertTrue(is_retryable_error(ctx.exception))
 
 
 class ScheduledRetryWorkerRunbook(unittest.TestCase):
