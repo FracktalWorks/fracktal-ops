@@ -846,6 +846,33 @@ class TestDispatcher(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(update_data["nextAttemptAt"])
         self.assertNotIn("processedAt", update_data)
 
+    async def test_process_pending_events_database_errors_are_retried_not_dropped(self):
+        """A Prisma error during an event (connection dropped, failover) is a
+        plain Exception subclass; it must get a backoff retry, not end the
+        event on its first attempt (review of PR 524)."""
+        from prisma.errors import ClientNotConnectedError, DataError, PrismaError
+
+        for err in (PrismaError("engine connection lost"), ClientNotConnectedError(), RuntimeError("pool exhausted")):
+            ev = MagicMock(id="ev-db", eventType=EVENT_ORDER_CREATED, attemptCount=1)
+            with patch("app.services.notifications.dispatcher.claim_events", new_callable=AsyncMock, return_value=[ev]), \
+                 patch("app.services.notifications.dispatcher.process_event", new_callable=AsyncMock, side_effect=err), \
+                 patch("app.services.notifications.dispatcher.db") as mock_db:
+                mock_db.notificationevent.update = AsyncMock()
+                await process_pending_events(batch_size=10, worker_id="w-1")
+            data = mock_db.notificationevent.update.call_args.kwargs["data"]
+            self.assertIsNotNone(data["nextAttemptAt"], type(err).__name__)
+            self.assertNotIn("attemptCount", data, type(err).__name__)
+        self.assertTrue(issubclass(DataError, PrismaError))
+
+    def test_event_retry_rule_ends_only_on_bad_payload_or_explicit_permanent(self):
+        from app.services.notifications.retry import PermanentDeliveryError, is_retryable_event_error
+        self.assertFalse(is_retryable_event_error(ValueError("bad payload")))
+        self.assertFalse(is_retryable_event_error(KeyError("missing")))
+        self.assertFalse(is_retryable_event_error(TypeError("wrong type")))
+        self.assertFalse(is_retryable_event_error(PermanentDeliveryError("no recipient")))
+        self.assertTrue(is_retryable_event_error(RuntimeError("unknown")))
+        self.assertTrue(is_retryable_event_error(ConnectionError("db blip")))
+
     async def test_process_pending_events_permanent_or_exhausted_failure_becomes_terminal(self):
         ev_perm = MagicMock(id="ev-perm", eventType=EVENT_ORDER_CREATED, attemptCount=1)
         ev_exhausted = MagicMock(id="ev-max", eventType=EVENT_ORDER_CREATED, attemptCount=MAX_EVENT_ATTEMPTS)

@@ -74,6 +74,28 @@ def is_retryable_error(exc: Exception) -> bool:
     return False
 
 
+def is_retryable_event_error(exc: Exception) -> bool:
+    """
+    Whether a failed notification *event* (recipient lookup, rendering,
+    writing delivery rows) should be tried again.
+
+    Unlike a delivery, an event talks to the database, not to a mail server,
+    and is_retryable_error() above treats any exception it doesn't recognise as
+    permanent. Prisma's errors (connection dropped, pool exhausted, a Cloud
+    SQL failover) are plain Exception subclasses, so a one-off database blip
+    would end the event on its first attempt. Retries are bounded by
+    MAX_EVENT_ATTEMPTS with backoff, so an event retries by default; only a
+    bad payload or an explicitly permanent error ends it at once.
+    """
+    if isinstance(exc, PermanentDeliveryError):
+        return False
+    # A payload that can't be read or rendered fails the same way every time
+    # (json.JSONDecodeError and pydantic's ValidationError are ValueErrors).
+    if isinstance(exc, (ValueError, KeyError, TypeError)):
+        return False
+    return True
+
+
 def get_next_retry_delay(attempt_count: int, max_attempts: int = MAX_DELIVERY_ATTEMPTS) -> Optional[int]:
     """
     Returns delay in seconds for the next attempt.

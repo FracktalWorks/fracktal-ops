@@ -37,6 +37,7 @@ from app.services.notifications.recipients import ResolvedRecipient, resolve_rec
 from app.services.notifications.retry import (
     calculate_next_attempt_at,
     is_retryable_error,
+    is_retryable_event_error,
 )
 from app.services.notifications.templates import render_notification
 
@@ -338,7 +339,9 @@ async def process_pending_events(batch_size: int = 10, worker_id: Optional[str] 
             err_str = str(err)
             now = datetime.now(timezone.utc)
             attempt_count = getattr(ev, "attemptCount", 1) or 1
-            is_retry = is_retryable_error(err)
+            # Event failures are mostly database errors, which the delivery
+            # rule would call permanent; see is_retryable_event_error.
+            is_retry = is_retryable_event_error(err)
             next_attempt = (
                 calculate_next_attempt_at(attempt_count, from_time=now, max_attempts=MAX_EVENT_ATTEMPTS)
                 if is_retry

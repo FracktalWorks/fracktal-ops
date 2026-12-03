@@ -40,7 +40,9 @@ async def deliver_email(
     Returns:
       (status, error_or_reason)
       - ("sent", None) if delivered via SMTP
-      - ("logged_only", "SMTP unconfigured") if SMTP_HOST is not set
+      - ("logged_only", reason) when no provider is set up to send: EMAIL_PROVIDER=log,
+        or EMAIL_PROVIDER unset without SMTP_HOST (production today). No sentAt.
+    A provider that is chosen but incomplete raises EmailDeliveryUnavailable instead.
     Raises Exception on error for dispatcher retry handling.
     """
     if not to_email or "@" not in to_email:
@@ -91,7 +93,7 @@ async def deliver_email(
     if sent_result is True:
         return STATUS_SENT, None
     else:
-        return STATUS_LOGGED_ONLY, "Email logged only (EMAIL_PROVIDER=log)"
+        return STATUS_LOGGED_ONLY, "Email logged only: no email provider is set up to send (EMAIL_PROVIDER=log, or unset without SMTP_HOST)"
 
 
 async def deliver_in_app(
