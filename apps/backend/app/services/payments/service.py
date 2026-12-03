@@ -13,6 +13,7 @@ import os
 import typing
 
 from fastapi import HTTPException, status
+from prisma.errors import UniqueViolationError
 from starlette.datastructures import Headers
 
 from app.api.core.db import db
@@ -85,10 +86,8 @@ async def create_payment_intent(order_id: str) -> dict:
             f"Order '{order_id}' has already been paid."
         )
 
-    amount_paise = order.totalAmountPaise
-    if not amount_paise:
-        from app.services.money import to_paise
-        amount_paise = to_paise(order.totalAmount)
+    from app.services.money import paise_of
+    amount_paise = paise_of(order, "totalAmount")
     if not amount_paise or amount_paise <= 0:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Order has no valid total to charge.")
 
@@ -119,27 +118,43 @@ async def create_payment_intent(order_id: str) -> dict:
         if intent:
             return _intent_response(order, intent)
 
-    try:
-        intent = await provider.create_intent(order_id=order.id, amount_paise=amount_paise, receipt=order.orderNumber)
-    except Exception:
+    async def _release_claim():
+        # Nothing was charged and no payment row exists: hand the order back
+        # to quote_approved so the customer can try again.
         if claimed_from_quote_approved:
             await db.order.update_many(
                 where={"id": order.id, "status": "pending_payment"},
                 data={"status": "quote_approved"},
             )
+
+    try:
+        intent = await provider.create_intent(order_id=order.id, amount_paise=amount_paise, receipt=order.orderNumber)
+    except Exception:
+        await _release_claim()
         raise
-    created = await db.payment.create(
-        data=typing.cast(
-            typing.Any,
-            {
-                "orderId": order.id,
-                "gateway": provider.name,
-                "intentId": intent.intent_id,
-                "amount": intent.amount_paise,
-                "status": "pending",
-            },
+    try:
+        created = await db.payment.create(
+            data=typing.cast(
+                typing.Any,
+                {
+                    "orderId": order.id,
+                    "gateway": provider.name,
+                    "intentId": intent.intent_id,
+                    "amount": intent.amount_paise,
+                    "status": "pending",
+                },
+            )
         )
-    )
+    except UniqueViolationError:
+        # payments is unique on (gateway, intentId) (#449 M5). A gateway that
+        # hands back the same order id for a repeat request (Pine Labs keys on
+        # our order number) means the row is already here: use it. The same
+        # id on another order would be a gateway fault, never silently shared.
+        same = await db.payment.find_first(where={"gateway": provider.name, "intentId": intent.intent_id})
+        if same and same.orderId == order.id:
+            return _intent_response(order, intent)
+        await _release_claim()
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The payment gateway returned a payment id already in use. Try again.")
 
     # Two concurrent requests can both miss the lookup above and each
     # create a row. Both then see the same oldest row here; the later one
