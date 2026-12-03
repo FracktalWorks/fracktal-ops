@@ -1,7 +1,14 @@
 import unittest
 from unittest.mock import patch, AsyncMock
+from httpx import AsyncClient
+from httpx._transports.asgi import ASGITransport
+from main import app
+from app.api.routes.auth import get_current_user
 from app.api.routes.customer import update_order_status, OrderStatusUpdate
 from fastapi import HTTPException
+from prisma import Json
+
+_STAFF_USER = {"id": "staff-1", "role": "internal"}
 
 class DummyCustomer:
     def __init__(self, email, name):
@@ -50,7 +57,7 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
         mock_db_order.update = AsyncMock(return_value=updated_order)
         
         body = OrderStatusUpdate(status="in_production")
-        res = await update_order_status(order_id="ord_123", body=body)
+        res = await update_order_status(order_id="ord_123", body=body, current_user=_STAFF_USER)
         
         self.assertEqual(res["message"], "Order status updated to 'in_production'")
         mock_send_email.assert_called_once()
@@ -66,7 +73,7 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
         mock_db_order.find_unique = AsyncMock(return_value=existing_order)
         
         body = OrderStatusUpdate(status="placed")
-        res = await update_order_status(order_id="ord_123", body=body)
+        res = await update_order_status(order_id="ord_123", body=body, current_user=_STAFF_USER)
         
         self.assertEqual(res["message"], "Order status is already 'placed'")
         mock_send_email.assert_not_called()
@@ -103,7 +110,7 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
         mock_db_order.update = AsyncMock(return_value=updated_order)
 
         body = OrderStatusUpdate(status="cancelled")
-        res = await update_order_status(order_id="ord_cancelled_1", body=body)
+        res = await update_order_status(order_id="ord_cancelled_1", body=body, current_user=_STAFF_USER)
 
         self.assertEqual(res["message"], "Order status updated to 'cancelled'")
         mock_send_email.assert_called_once()
@@ -150,7 +157,7 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
         mock_db_order.update = AsyncMock(return_value=updated_order)
 
         body = OrderStatusUpdate(status="cancelled")
-        res = await update_order_status(order_id="ord_cancelled_paid", body=body)
+        res = await update_order_status(order_id="ord_cancelled_paid", body=body, current_user=_STAFF_USER)
 
         self.assertEqual(res["message"], "Order status updated to 'cancelled'")
         mock_send_email.assert_called_once()
@@ -187,7 +194,7 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
         mock_db_order.update = AsyncMock(return_value=updated_order)
 
         body = OrderStatusUpdate(status="cancelled", note="Generic manual review cancelled")
-        res = await update_order_status(order_id="ord_cancelled_generic", body=body)
+        res = await update_order_status(order_id="ord_cancelled_generic", body=body, current_user=_STAFF_USER)
 
         self.assertEqual(res["message"], "Order status updated to 'cancelled'")
         mock_send_email.assert_called_once()
@@ -221,7 +228,7 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
         mock_db_order.update = AsyncMock(return_value=updated_order)
 
         body = OrderStatusUpdate(status="confirmed", note="Staff internal transition note")
-        await update_order_status(order_id="ord_notes", body=body)
+        await update_order_status(order_id="ord_notes", body=body, current_user=_STAFF_USER)
 
         # Verify update call data does NOT write note into Order.notes
         update_data = mock_db_order.update.call_args[1]["data"]
@@ -253,7 +260,7 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
         mock_db_order.update = AsyncMock(return_value=updated_order)
 
         body = OrderStatusUpdate(status="cancelled", note="Customer called to cancel.")
-        res = await update_order_status(order_id="ord_cancelled_2", body=body)
+        res = await update_order_status(order_id="ord_cancelled_2", body=body, current_user=_STAFF_USER)
 
         self.assertEqual(res["message"], "Order status updated to 'cancelled'")
         mock_send_email.assert_called_once()
@@ -284,7 +291,7 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
         mock_db_order.find_unique = AsyncMock(return_value=existing)
         mock_db_order.update = AsyncMock()
         with self.assertRaises(HTTPException) as e:
-            await update_order_status(order_id="ord_1", body=OrderStatusUpdate(status="in_production"))
+            await update_order_status(order_id="ord_1", body=OrderStatusUpdate(status="in_production"), current_user=_STAFF_USER)
         self.assertEqual(e.exception.status_code, 409)
         self.assertIn("This order is closed", e.exception.detail)
         mock_db_order.update.assert_not_called()
@@ -296,7 +303,7 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
         mock_db_order.find_unique = AsyncMock(return_value=existing)
         mock_db_order.update = AsyncMock()
         with self.assertRaises(HTTPException) as e:
-            await update_order_status(order_id="ord_2", body=OrderStatusUpdate(status="in_production"))
+            await update_order_status(order_id="ord_2", body=OrderStatusUpdate(status="in_production"), current_user=_STAFF_USER)
         self.assertEqual(e.exception.status_code, 409)
         self.assertIn("Allowed next: pending_payment, cancelled", e.exception.detail)
         mock_db_order.update.assert_not_called()
@@ -321,7 +328,7 @@ class TestShippingNeedsTracking(unittest.IsolatedAsyncioTestCase):
     async def test_shipped_with_a_tracking_number_saves_it(self, _send, db_order):
         db_order.find_unique = AsyncMock(return_value=self._order())
         db_order.update = AsyncMock(return_value=self._order())
-        await update_order_status(order_id="ord_1", body=OrderStatusUpdate(status="shipped", trackingNumber=" DTDC123 "))
+        await update_order_status(order_id="ord_1", body=OrderStatusUpdate(status="shipped", trackingNumber=" DTDC123 "), current_user=_STAFF_USER)
         self.assertEqual(db_order.update.await_args.kwargs["data"]["trackingNumber"], "DTDC123")
 
     @patch("app.api.routes.customer.db.order")
@@ -329,7 +336,7 @@ class TestShippingNeedsTracking(unittest.IsolatedAsyncioTestCase):
         db_order.find_unique = AsyncMock(return_value=self._order())
         db_order.update = AsyncMock()
         with self.assertRaises(HTTPException) as ctx:
-            await update_order_status(order_id="ord_1", body=OrderStatusUpdate(status="shipped"))
+            await update_order_status(order_id="ord_1", body=OrderStatusUpdate(status="shipped"), current_user=_STAFF_USER)
         self.assertEqual(ctx.exception.status_code, 400)
         db_order.update.assert_not_called()
 
@@ -338,7 +345,7 @@ class TestShippingNeedsTracking(unittest.IsolatedAsyncioTestCase):
     async def test_pickup_needs_none(self, _send, db_order):
         db_order.find_unique = AsyncMock(return_value=self._order(delivery="pickup"))
         db_order.update = AsyncMock(return_value=self._order(delivery="pickup"))
-        await update_order_status(order_id="ord_1", body=OrderStatusUpdate(status="shipped"))
+        await update_order_status(order_id="ord_1", body=OrderStatusUpdate(status="shipped"), current_user=_STAFF_USER)
         db_order.update.assert_awaited_once()
 
 
@@ -357,7 +364,81 @@ class TestStatusEmailUsesTheOrderCopy(unittest.IsolatedAsyncioTestCase):
         updated.billingName, updated.contactEmail = "Asha Rao", "asha@example.com"
         db_order.find_unique = AsyncMock(return_value=existing)
         db_order.update = AsyncMock(return_value=updated)
-        await update_order_status(order_id="o1", body=OrderStatusUpdate(status="confirmed"))
+        await update_order_status(order_id="o1", body=OrderStatusUpdate(status="confirmed"), current_user=_STAFF_USER)
         kw = send.call_args.kwargs
         self.assertEqual(kw["to"], "asha@example.com")
         self.assertIn("Hi Asha Rao,", kw["body"])
+
+
+class TestOrderStatusActivityLogActor(unittest.IsolatedAsyncioTestCase):
+    """#537: status_updated ActivityLog records the authenticated staff/admin actor."""
+
+    def setUp(self):
+        self.transport = ASGITransport(app=app)
+        self.base_url = "http://testserver"
+
+    async def test_activity_log_records_staff_and_admin_actor_id(self):
+        for role, actor_id in [("internal", "staff-internal-1"), ("admin", "staff-admin-1")]:
+            with self.subTest(role=role):
+                customer = DummyCustomer(email="cust@example.com", name="Cust")
+                existing = DummyOrder(id="ord_537", status="ready", orderNumber="ORD-537", customer=customer)
+                existing.deliveryMethod, existing.trackingNumber, existing.deliveredAt, existing.customerId = "standard", None, None, "cust-1"
+                updated = DummyOrder(id="ord_537", status="shipped", orderNumber="ORD-537", customer=customer)
+
+                with (
+                    patch("app.api.routes.customer.db") as mock_db,
+                    patch("app.services.email.send_email_async", new_callable=AsyncMock),
+                    patch("app.services.email_identity.support_identity", new_callable=AsyncMock, return_value=("s@example.com", "Support", "s@example.com")),
+                ):
+                    mock_db.order.find_unique = AsyncMock(return_value=existing)
+                    mock_db.order.update = AsyncMock(return_value=updated)
+                    mock_db.activitylog.create = AsyncMock()
+
+                    app.dependency_overrides[get_current_user] = lambda r=role, uid=actor_id: {"id": uid, "role": r}
+                    try:
+                        async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                            res = await client.patch(
+                                "/api/customers/orders/ord_537/status",
+                                json={
+                                    "status": "shipped",
+                                    "trackingNumber": " DTDC537 ",
+                                    "note": " Dispatched via DTDC ",
+                                },
+                            )
+                    finally:
+                        app.dependency_overrides.clear()
+
+                self.assertEqual(res.status_code, 200, res.text)
+                mock_db.activitylog.create.assert_awaited_once()
+                data = mock_db.activitylog.create.await_args.kwargs["data"]
+                self.assertEqual(data["orderId"], "ord_537")
+                self.assertEqual(data["action"], "status_updated")
+                self.assertEqual(data["userId"], actor_id)
+                self.assertIsInstance(data["details"], Json)
+                self.assertEqual(
+                    data["details"].data,
+                    {
+                        "newStatus": "shipped",
+                        "oldStatus": "ready",
+                        "note": "Dispatched via DTDC",
+                        "trackingNumber": "DTDC537",
+                    },
+                )
+
+    async def test_non_staff_role_and_unauthenticated_are_rejected(self):
+        async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+            unauth_res = await client.patch(
+                "/api/customers/orders/ord_537/status",
+                json={"status": "in_production"},
+            )
+            self.assertEqual(unauth_res.status_code, 401)
+
+            app.dependency_overrides[get_current_user] = lambda: {"id": "cust-user-1", "role": "customer"}
+            try:
+                forbidden_res = await client.patch(
+                    "/api/customers/orders/ord_537/status",
+                    json={"status": "in_production"},
+                )
+            finally:
+                app.dependency_overrides.clear()
+            self.assertEqual(forbidden_res.status_code, 403)
