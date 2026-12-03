@@ -2407,7 +2407,7 @@ class OrderStatusUpdate(BaseModel):
 
 
 @router.patch("/orders/{order_id}/status", dependencies=[Depends(require_role(["admin", "internal"]))])
-async def update_order_status(order_id: str, body: OrderStatusUpdate):
+async def update_order_status(order_id: str, body: OrderStatusUpdate, current_user: dict = Depends(get_current_user)):
     """Update the status of an order (called by internal ops team).
 
     pending_payment/paid/cancelled/refunded added 2026-08-18 alongside the
@@ -2520,7 +2520,7 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
                 data=typing.cast(typing.Any, {
                     "orderId": order_id,
                     "action": "status_updated",
-                    "userId": None,
+                    "userId": current_user.get("id"),
                     "details": Json(log_details),
                 })
             )
