@@ -40,6 +40,18 @@ describe('orderPayment — retryOrderPayment helper', () => {
     );
   });
 
+  it('treats an order paid and then moved on as already paid', async () => {
+    vi.mocked(axios.get).mockResolvedValueOnce({
+      data: { id: orderId, status: 'in_production', paidAt: '2026-10-20T09:30:00' },
+    });
+    const openCheckoutSpy = vi.spyOn(razorpayLib, 'openRazorpayCheckout');
+
+    const result = await retryOrderPayment(orderId, backendUrl, { onToast: vi.fn() });
+
+    expect(result.outcome).toBe('already_paid');
+    expect(openCheckoutSpy).not.toHaveBeenCalled();
+  });
+
   it('aborts and alerts when live order is cancelled without opening Razorpay', async () => {
     vi.mocked(axios.get).mockResolvedValueOnce({
       data: { id: orderId, status: 'cancelled' },

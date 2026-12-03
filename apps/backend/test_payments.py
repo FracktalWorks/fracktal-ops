@@ -587,6 +587,12 @@ class TestAcceptedQuoteIsPayable(unittest.IsolatedAsyncioTestCase):
         mock_db.order.update_many.assert_not_awaited()
 
 
+def _in_one_tx(mock_db):
+    """handle_webhook writes through db.tx(); the transaction is the same mock."""
+    mock_db.tx.return_value.__aenter__ = AsyncMock(return_value=mock_db)
+    mock_db.tx.return_value.__aexit__ = AsyncMock(return_value=False)
+
+
 class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
     async def test_captured_outcome_transitions_order_to_paid_exactly_once(self):
         payment = MagicMock(id="payment-1", orderId="order-1", eventId=None)
@@ -597,15 +603,35 @@ class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
             mock_db.payment.find_first = AsyncMock(return_value=payment)
             mock_db.payment.update = AsyncMock()
             mock_db.order.update_many = AsyncMock()
+            _in_one_tx(mock_db)
 
             await handle_webhook("fake", b"{}", Headers({}))
 
             mock_db.payment.update.assert_called_once_with(
                 where={"id": "payment-1"}, data={"status": "succeeded", "eventId": "evt_1"}
             )
-            mock_db.order.update_many.assert_called_once_with(
-                where={"id": "order-1", "status": "pending_payment"}, data={"status": "paid"}
-            )
+            mock_db.tx.assert_called_once()
+            paid_at, status_flip = mock_db.order.update_many.await_args_list
+            # paidAt whatever the status is by now, once (#449 H2) ...
+            self.assertEqual(paid_at.kwargs["where"], {"id": "order-1", "paidAt": None})
+            self.assertIsNotNone(paid_at.kwargs["data"]["paidAt"].tzinfo)
+            # ... and the status moves only from pending_payment.
+            self.assertEqual(status_flip.kwargs, {"where": {"id": "order-1", "status": "pending_payment"},
+                                                  "data": {"status": "paid"}})
+
+    async def test_a_concurrent_redelivery_that_lost_the_event_id_race_is_a_no_op(self):
+        payment = MagicMock(id="payment-1", orderId="order-1", eventId=None)
+        fake = FakeProvider(outcome=WebhookOutcome(intent_id="fake_1", event_id="evt_1", result="captured"))
+
+        with patch("app.services.payments.service.db") as mock_db,              patch("app.services.payments.service.get_provider", return_value=fake):
+            mock_db.payment.find_first = AsyncMock(return_value=payment)
+            mock_db.payment.update = AsyncMock(side_effect=Exception("Unique constraint failed on the fields: (`eventId`)"))
+            mock_db.order.update_many = AsyncMock()
+            _in_one_tx(mock_db)
+
+            await handle_webhook("fake", b"{}", Headers({}))
+
+            mock_db.order.update_many.assert_not_called()
 
     async def test_replayed_event_is_a_no_op(self):
         payment = MagicMock(id="payment-1", orderId="order-1", eventId="evt_1")  # already processed
@@ -616,6 +642,7 @@ class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
             mock_db.payment.find_first = AsyncMock(return_value=payment)
             mock_db.payment.update = AsyncMock()
             mock_db.order.update_many = AsyncMock()
+            _in_one_tx(mock_db)
 
             await handle_webhook("fake", b"{}", Headers({}))
 
@@ -642,6 +669,7 @@ class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
             mock_db.payment.find_first = AsyncMock(return_value=payment)
             mock_db.payment.update = AsyncMock()
             mock_db.order.update_many = AsyncMock()
+            _in_one_tx(mock_db)
 
             await handle_webhook("fake", b"{}", Headers({}))
 
