@@ -1194,6 +1194,35 @@ async def send_quote_line_item(
             if item.status == "sent":
                 return _serialize_line_item(item)
             raise HTTPException(status_code=400, detail=f"Cannot send quote in status: {item.status}")
+
+        # #539: an order-backed quote line must not send a partial single-item
+        # quote when it belongs to a quote group or a multi-part order.
+        order_id = getattr(item, "orderId", None)
+        group_id = getattr(item, "quoteGroupId", None)
+        if order_id:
+            if group_id:
+                group_result = await send_quote_group(group_id, current_user)
+                matched = next(
+                    (it for it in group_result.get("items", []) if isinstance(it, dict) and it.get("id") == item_id),
+                    None,
+                )
+                return {**(matched or {}), **group_result}
+            linked_order = await db.order.find_unique(where={"id": order_id}, include={"items": True})
+            if not linked_order:
+                raise HTTPException(status_code=404, detail="Order not found")
+            order_items = getattr(linked_order, "items", None) or []
+            other_active_quotes = await db.quotelineitem.find_many(
+                where={
+                    "orderId": order_id,
+                    "id": {"not": item_id},
+                    "status": {"in": [QuoteStatus.draft, QuoteStatus.sent, QuoteStatus.viewed]},
+                }
+            )
+            if len(order_items) > 1 or len(other_active_quotes) > 0:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="This quote line item belongs to a multi-part order without a quote group. Send the complete quote from the order page.",
+                )
             
         actor_id = current_user.get("id") or current_user.get("sub") if current_user else None
         send_time = datetime.utcnow()
