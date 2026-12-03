@@ -267,6 +267,11 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
 class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
     """#377: the API enforces the order lifecycle."""
 
+    def setUp(self):
+        p = patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
+        p.start()
+        self.addCleanup(p.stop)
+
     def test_allowed_next_statuses(self):
         from app.services.workflow_service import allowed_next_order_statuses as nxt
         # Never "paid": that is the webhook or a recorded payment (2026-10-23).
@@ -300,6 +305,123 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(e.exception.status_code, 409)
         self.assertIn("Allowed next: pending_payment, cancelled", e.exception.detail)
         mock_db_order.update.assert_not_called()
+
+    def test_allowed_next_statuses_blocks_production_when_production_blocked(self):
+        from app.services.workflow_service import allowed_next_order_statuses as nxt
+        self.assertEqual(nxt("placed", production_blocked=True), ["pending_payment", "cancelled"])
+        self.assertEqual(nxt("quote_approved", production_blocked=True), ["pending_payment", "cancelled"])
+        self.assertEqual(nxt("placed", False, production_blocked=False), ["confirmed", "in_production", "pending_payment", "cancelled"])
+
+    @patch("app.api.routes.customer.db.order")
+    async def test_unpaid_card_and_upi_orders_cannot_move_to_confirmed_or_in_production(self, mock_db_order):
+        for method in ("card", "upi"):
+            for target_status in ("confirmed", "in_production"):
+                existing = DummyOrder(id="ord_gw", status="placed", orderNumber="ORD-GW")
+                existing.paymentMethod = method
+                existing.reviewBeforePayment = False
+                mock_db_order.find_unique = AsyncMock(return_value=existing)
+                mock_db_order.update = AsyncMock()
+                with self.assertRaises(HTTPException) as e:
+                    await update_order_status(order_id="ord_gw", body=OrderStatusUpdate(status=target_status))
+                self.assertEqual(e.exception.status_code, 409)
+                self.assertIn(method, e.exception.detail)
+                mock_db_order.update.assert_not_called()
+
+    @patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=True))
+    @patch("app.api.routes.customer.db.order")
+    @patch("app.services.email.send_email_async")
+    @patch("app.services.email_identity.support_identity")
+    async def test_paid_card_order_can_move_to_confirmed_or_in_production(
+        self, mock_support_identity, mock_send_email, mock_db_order
+    ):
+        mock_support_identity.return_value = ("support@example.com", "Support", "support@example.com")
+        customer = DummyCustomer(email="test@example.com", name="Test User")
+        existing = DummyOrder(id="ord_paid", status="placed", orderNumber="ORD-PAID", customer=customer)
+        existing.paymentMethod = "card"
+        existing.reviewBeforePayment = False
+        updated = DummyOrder(id="ord_paid", status="confirmed", orderNumber="ORD-PAID", customer=customer)
+        mock_db_order.find_unique = AsyncMock(return_value=existing)
+        mock_db_order.update = AsyncMock(return_value=updated)
+
+        res = await update_order_status(order_id="ord_paid", body=OrderStatusUpdate(status="confirmed"))
+        self.assertEqual(res["message"], "Order status updated to 'confirmed'")
+        mock_db_order.update.assert_awaited_once()
+
+    @patch("app.api.routes.customer.db.order")
+    @patch("app.services.email.send_email_async")
+    @patch("app.services.email_identity.support_identity")
+    async def test_unpaid_bank_transfer_order_preserves_existing_transition_behavior(
+        self, mock_support_identity, mock_send_email, mock_db_order
+    ):
+        mock_support_identity.return_value = ("support@example.com", "Support", "support@example.com")
+        customer = DummyCustomer(email="test@example.com", name="Test User")
+        existing = DummyOrder(id="ord_bt", status="placed", orderNumber="ORD-BT", customer=customer)
+        existing.paymentMethod = "bank_transfer"
+        existing.reviewBeforePayment = False
+        updated = DummyOrder(id="ord_bt", status="confirmed", orderNumber="ORD-BT", customer=customer)
+        mock_db_order.find_unique = AsyncMock(return_value=existing)
+        mock_db_order.update = AsyncMock(return_value=updated)
+
+        res = await update_order_status(order_id="ord_bt", body=OrderStatusUpdate(status="confirmed"))
+        self.assertEqual(res["message"], "Order status updated to 'confirmed'")
+        mock_db_order.update.assert_awaited_once()
+
+    async def test_get_order_allowed_next_statuses_excludes_production_for_unpaid_card_order(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        from app.api.routes.customer import get_order
+
+        def make_order(status="placed", payment_method="card"):
+            fields = dict(
+                id="ord_get_1",
+                orderNumber="ORD-GET-1",
+                status=status,
+                paymentMethod=payment_method,
+                reviewBeforePayment=False,
+                sentToProductionAt=None,
+                userId="u1",
+                customerId="c1",
+                customer=None,
+                items=[],
+                quoteLineItems=[],
+                deliveryMethod="pickup",
+                deliveryCost=0,
+                subtotal=100,
+                taxAmount=18,
+                totalAmount=118,
+                totalAmountPaise=11800,
+                estimatedDays=3,
+                placedAt=None,
+                updatedAt=None,
+                billingName="Test",
+                billingCompany=None,
+                contactEmail="t@example.com",
+                contactPhone=None,
+                shippingAddressJson=None,
+                notes=None,
+                trackingNumber=None,
+                projectName=None,
+            )
+            return SimpleNamespace(**fields, model_dump=lambda: dict(fields))
+
+        staff = {"id": "staff-1", "role": "internal", "email": "s@fracktal.in"}
+        mock_db = MagicMock()
+        mock_db.order.find_unique = AsyncMock(return_value=make_order())
+        mock_db.activitylog.find_first = AsyncMock(return_value=None)
+
+        with patch("app.api.routes.customer.db", mock_db), \
+             patch("app.api.routes.customer._latest_payment_record", AsyncMock(return_value=None)):
+            res_unpaid = await get_order("ord_get_1", current_user=staff)
+            self.assertNotIn("confirmed", res_unpaid["allowedNextStatuses"])
+            self.assertNotIn("in_production", res_unpaid["allowedNextStatuses"])
+            self.assertEqual(res_unpaid["allowedNextStatuses"], ["pending_payment", "cancelled"])
+
+        with patch("app.api.routes.customer.db", mock_db), \
+             patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=True)), \
+             patch("app.api.routes.customer._latest_payment_record", AsyncMock(return_value=None)):
+            res_paid = await get_order("ord_get_1", current_user=staff)
+            self.assertIn("confirmed", res_paid["allowedNextStatuses"])
+            self.assertIn("in_production", res_paid["allowedNextStatuses"])
 
 
 if __name__ == "__main__":

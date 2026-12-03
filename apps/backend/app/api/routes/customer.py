@@ -1310,16 +1310,19 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
         except Exception as e:
             logger.warning(f"Could not load quote rejection for order {order.id}: {e}")
         o_dict["reviewStage"] = review_stage(order, order.quoteLineItems or [])
-        # What staff may move this order to next (#377); the status menu
-        # offers only these, and PATCH .../status enforces the same rule.
-        o_dict["allowedNextStatuses"] = allowed_next_order_statuses(
-            order.status, getattr(order, "reviewBeforePayment", False) is True
-        )
         # The order page shows this instead of offering a Send to Production
         # the server would refuse (found 2026-10-23, FW-1A16767E387).
         # Nothing to wait for once it has been sent.
-        o_dict["productionBlockedReason"] = None if order.sentToProductionAt else production_block_reason(
+        blocked_reason = None if order.sentToProductionAt else production_block_reason(
             order, paid=await has_succeeded_payment(order.id)
+        )
+        o_dict["productionBlockedReason"] = blocked_reason
+        # What staff may move this order to next (#377, #535); the status menu
+        # offers only these, and PATCH .../status enforces the same rule.
+        o_dict["allowedNextStatuses"] = allowed_next_order_statuses(
+            order.status,
+            getattr(order, "reviewBeforePayment", False) is True,
+            production_blocked=blocked_reason is not None,
         )
         o_dict["paymentRecord"] = await _latest_payment_record(order.id)
         if order.userId is None and not is_staff and not is_guest_order_owner(order, current_user):
@@ -2434,19 +2437,36 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
         if existing.status == body.status:
             return {"message": f"Order status is already '{body.status}'", "order": existing}
 
-        # The lifecycle is enforced, not just suggested (#377): staff move an
-        # order only along services/workflow_service.py's transitions, and a
-        # review-before-payment order reaches the factory only after payment.
+        # The lifecycle is enforced, not just suggested (#377, #535): staff move an
+        # order only along services/workflow_service.py's transitions, and an
+        # order blocked by production_block_reason() cannot enter confirmed/in_production.
+        from app.services.payments import is_gateway_method
+        needs_payment_check = (
+            existing.status in ("model_confirmed", "placed", "quote_approved")
+            and body.status in ("confirmed", "in_production")
+            and (
+                getattr(existing, "reviewBeforePayment", False) is True
+                or is_gateway_method(getattr(existing, "paymentMethod", None))
+            )
+        )
+        paid = await has_succeeded_payment(order_id) if needs_payment_check else False
+        blocked_reason = production_block_reason(existing, paid=paid)
         allowed = allowed_next_order_statuses(
-            existing.status, getattr(existing, "reviewBeforePayment", False) is True
+            existing.status,
+            getattr(existing, "reviewBeforePayment", False) is True,
+            production_blocked=blocked_reason is not None,
         )
         if body.status not in allowed:
+            allowed_msg = f"Allowed next: {', '.join(allowed)}." if allowed else "This order is closed."
+            base_detail = f"An order can't move from '{existing.status}' to '{body.status}'. {allowed_msg}"
+            detail = (
+                f"{blocked_reason} {base_detail}"
+                if (blocked_reason and body.status in ("confirmed", "in_production"))
+                else base_detail
+            )
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=(
-                    f"An order can't move from '{existing.status}' to '{body.status}'. "
-                    + (f"Allowed next: {', '.join(allowed)}." if allowed else "This order is closed.")
-                ),
+                detail=detail,
             )
 
         update_data = {"status": typing.cast(typing.Any, body.status)}

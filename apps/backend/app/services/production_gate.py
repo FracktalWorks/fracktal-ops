@@ -45,7 +45,7 @@ def production_block_reason(order: typing.Any, paid: bool = False) -> typing.Opt
             f"Order {order.orderNumber} was submitted for review: it goes to production once "
             "the customer has accepted the quote and the payment is confirmed."
         )
-    if is_gateway_method(order.paymentMethod):
+    if is_gateway_method(getattr(order, "paymentMethod", None)):
         return (
             f"Order {order.orderNumber} is paid by {order.paymentMethod}: it goes to production "
             "once the payment is confirmed."
