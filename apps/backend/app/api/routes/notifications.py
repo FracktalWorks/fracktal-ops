@@ -107,6 +107,17 @@ def _build_user_visibility_filter(current_user: dict) -> Dict[str, Any]:
         return {"OR": conditions} if conditions else {"id": "none"}
 
 
+def _non_expired_filter(now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Excludes notifications whose expiresAt timestamp has passed."""
+    cutoff = now or datetime.now(timezone.utc)
+    return {
+        "OR": [
+            {"expiresAt": None},
+            {"expiresAt": {"gt": cutoff}},
+        ]
+    }
+
+
 def _is_notification_visible_to_user(notif: Any, current_user: dict) -> bool:
     """
     Mirrors _build_user_visibility_filter for a single Notification record.
@@ -172,7 +183,7 @@ async def list_notifications(
     Role-isolated server-side.
     """
     base_filter = _build_user_visibility_filter(current_user)
-    where_conditions: List[Dict[str, Any]] = [base_filter]
+    where_conditions: List[Dict[str, Any]] = [base_filter, _non_expired_filter()]
 
     if unread_only:
         where_conditions.append({"readAt": None})
@@ -228,8 +239,11 @@ async def get_unread_count(
 
     base_filter = _build_user_visibility_filter(current_user)
     where_clause = {
-        **base_filter,
-        "readAt": None,
+        "AND": [
+            base_filter,
+            _non_expired_filter(),
+            {"readAt": None},
+        ]
     }
 
     count = await db.notification.count(where=where_clause)
@@ -283,8 +297,11 @@ async def mark_all_notifications_as_read(
     """
     base_filter = _build_user_visibility_filter(current_user)
     where_clause = {
-        **base_filter,
-        "readAt": None,
+        "AND": [
+            base_filter,
+            _non_expired_filter(),
+            {"readAt": None},
+        ]
     }
 
     updated_count = await db.notification.update_many(

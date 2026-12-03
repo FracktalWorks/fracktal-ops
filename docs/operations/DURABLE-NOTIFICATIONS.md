@@ -234,7 +234,7 @@ The email channel wraps `send_email_async`:
    ```bash
    prisma migrate deploy
    ```
-   Migration `20261027160000_durable_notifications` creates the tables (`notification_events`, `notifications`, `notification_deliveries`, `notification_preferences`) and indices without locking existing business tables.
+   Migration `20261203120000_durable_notifications` creates the tables (`notification_events`, `notifications`, `notification_deliveries`, `notification_preferences`) and indices without locking existing business tables.
 
 2. **Deploy Backend**:
    Deploys updated routes with transactional event publication and worker endpoints.
