@@ -350,7 +350,7 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
         mock_db_order.find_unique = AsyncMock(return_value=existing)
         mock_db_order.update = AsyncMock(return_value=updated)
 
-        res = await update_order_status(order_id="ord_paid", body=OrderStatusUpdate(status="confirmed"))
+        res = await update_order_status(order_id="ord_paid", body=OrderStatusUpdate(status="confirmed"), current_user=_STAFF_USER)
         self.assertEqual(res["message"], "Order status updated to 'confirmed'")
         mock_db_order.update.assert_awaited_once()
 
@@ -369,7 +369,7 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
         mock_db_order.find_unique = AsyncMock(return_value=existing)
         mock_db_order.update = AsyncMock(return_value=updated)
 
-        res = await update_order_status(order_id="ord_bt", body=OrderStatusUpdate(status="confirmed"))
+        res = await update_order_status(order_id="ord_bt", body=OrderStatusUpdate(status="confirmed"), current_user=_STAFF_USER)
         self.assertEqual(res["message"], "Order status updated to 'confirmed'")
         mock_db_order.update.assert_awaited_once()
 
