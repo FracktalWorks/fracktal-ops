@@ -469,6 +469,7 @@ export default function InternalOrderDetail() {
       if (!res.ok) {
         throw new Error(data.detail || `HTTP ${res.status}`);
       }
+      setIsAgreedOpen(false);
       refetchOrder();
     } catch (err: any) {
       alert(err.message || 'Failed to approve quote');
@@ -1353,9 +1354,12 @@ export default function InternalOrderDetail() {
             <AlertDialogAction
               data-testid="confirm-agreed"
               disabled={!agreedVia || (agreedVia === 'other' && !agreedNote.trim()) || approvingQuote}
-              onClick={confirmDirectApproveQuote}
+              onClick={(e) => {
+                e.preventDefault();
+                void confirmDirectApproveQuote();
+              }}
             >
-              Mark approved
+              {approvingQuote ? 'Approving...' : 'Mark approved'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
