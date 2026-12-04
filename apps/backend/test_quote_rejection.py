@@ -170,6 +170,7 @@ class OrderEndpoint(unittest.IsolatedAsyncioTestCase):
         db.quotelineitem.find_many = AsyncMock(return_value=self._items())
         tx = MagicMock()
         tx.payment.find_first = AsyncMock(return_value=None)
+        tx.order.find_unique = AsyncMock(return_value=SimpleNamespace(paidAt=None, status="placed"))
         tx.payment.update_many = AsyncMock(return_value=0)
         tx.order.update_many = AsyncMock(return_value=1)
         tx.quotelineitem.update = AsyncMock()
@@ -206,9 +207,11 @@ class PendingPaymentQuoteDeclineTests(unittest.IsolatedAsyncioTestCase):
             id="q1", status=status, sentAt=sent_at, orderId="o1", quoteGroupId="g1", internalNotes=None
         )
 
-    def _tx_mock(self, update_many_return=1):
+    def _tx_mock(self, update_many_return=1, tx_order=None):
         tx = MagicMock()
         tx.payment.find_first = AsyncMock(return_value=None)
+        # The decline re-reads the order in its transaction (paid = paidAt).
+        tx.order.find_unique = AsyncMock(return_value=tx_order or SimpleNamespace(paidAt=None, status="pending_payment"))
         tx.payment.update_many = AsyncMock(return_value=1)
         tx.order.update_many = AsyncMock(return_value=update_many_return)
         tx.quotelineitem.update = AsyncMock()
@@ -258,6 +261,59 @@ class PendingPaymentQuoteDeclineTests(unittest.IsolatedAsyncioTestCase):
         tx.payment.update_many.assert_awaited_once_with(
             where={"orderId": "o1", "status": "pending"}, data={"status": "failed"}
         )
+
+    async def test_a_refund_flagged_capture_does_not_block_declining_the_current_quote(self):
+        """#489: an old checkout captured after a re-quote is flagged for a refund
+        (succeeded row, paidAt unset). The customer must still be able to
+        decline the re-sent quote: the in-transaction check reads paidAt,
+        not 'any succeeded payment'."""
+        from app.api.routes import customer
+        mock_order = SimpleNamespace(
+            id="o1", orderNumber="FW-102", status="placed",
+            reviewBeforePayment=True, userId="c1", customer=None, paidAt=None,
+        )
+        tx, ctx = self._tx_mock(update_many_return=1, tx_order=mock_order)
+        tx.payment.find_first = AsyncMock(return_value=SimpleNamespace(id="pay-old", status="succeeded"))
+        db = self._base_db(mock_order, [self._quote_line(status="sent")], ctx)
+        db.payment.find_first = AsyncMock(return_value=SimpleNamespace(id="pay-old", status="succeeded"))
+
+        with patch.object(customer, "db", db), \
+             patch("app.services.production_gate.db", db), \
+             patch("app.services.payments.verify_no_captured_payment", AsyncMock()), \
+             patch("app.services.quote_rejection.record_rejection", AsyncMock()):
+            res = await customer.reject_order_quote(
+                "o1",
+                customer.RejectOrderQuotePayload(reasonCode="price_too_high", reason=""),
+                current_user={"id": "c1", "role": "customer"},
+            )
+        self.assertTrue(res["success"])
+        self.assertEqual(res["reviewStage"], "quote_rejected")
+
+    async def test_an_order_paid_by_the_time_the_decline_commits_is_refused(self):
+        """A capture that marked the order paid between the early checks and the
+        decline transaction stops the decline."""
+        from datetime import datetime, timezone
+        from app.api.routes import customer
+        mock_order = SimpleNamespace(
+            id="o1", orderNumber="FW-103", status="pending_payment",
+            reviewBeforePayment=True, userId="c1", customer=None, paidAt=None,
+        )
+        paid_now = SimpleNamespace(paidAt=datetime(2026, 12, 4, tzinfo=timezone.utc), status="paid")
+        tx, ctx = self._tx_mock(update_many_return=1, tx_order=paid_now)
+        db = self._base_db(mock_order, [self._quote_line(status="accepted")], ctx)
+
+        with patch.object(customer, "db", db), \
+             patch("app.services.production_gate.db", db), \
+             patch("app.services.payments.verify_no_captured_payment", AsyncMock()), \
+             patch("app.services.quote_rejection.record_rejection", AsyncMock()), \
+             self.assertRaises(customer.HTTPException) as ctx_err:
+            await customer.reject_order_quote(
+                "o1",
+                customer.RejectOrderQuotePayload(reasonCode="price_too_high", reason=""),
+                current_user={"id": "c1", "role": "customer"},
+            )
+        self.assertEqual(ctx_err.exception.status_code, 409)
+        tx.order.update_many.assert_not_awaited()
 
     async def test_unpaid_standalone_quote_pending_payment_declines_to_cancelled(self):
         from app.api.routes import customer

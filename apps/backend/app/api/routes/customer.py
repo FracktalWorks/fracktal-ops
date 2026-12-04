@@ -2307,7 +2307,11 @@ async def reject_order_quote(
         target_order_status_str = str(getattr(target_order_status, "value", target_order_status))
 
         async with db.tx() as tx:
-            if (await tx.payment.find_first(where={"orderId": order_id, "status": "succeeded"})) is not None:
+            # Re-checked inside the transaction. Paid means orders.paidAt (#503):
+            # a capture flagged for a refund (#489) keeps a succeeded payment row
+            # but leaves the order unpaid, so it must not block the decline.
+            tx_order = await tx.order.find_unique(where={"id": order_id})
+            if tx_order is not None and is_paid(tx_order):
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=f"Cannot decline quote for order {order_number}: payment has already been completed.",

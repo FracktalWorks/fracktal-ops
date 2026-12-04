@@ -119,18 +119,24 @@ async def create_payment_intent(order_id: str) -> dict:
 
     provider = get_provider()
 
-    intent = await _reuse_or_guard_existing_intents(order, provider, amount_paise)
-    if intent is not None:
-        return _intent_response(order, intent)
-
     async def _release_claim():
         # Nothing was charged and no payment row exists: hand the order back
-        # to quote_approved so the customer can try again.
+        # to quote_approved so the customer can try again. (If the guard
+        # below found a capture, the order is paid now and this matches
+        # nothing.)
         if claimed_from_quote_approved:
             await db.order.update_many(
                 where={"id": order.id, "status": "pending_payment"},
                 data={"status": "quote_approved"},
             )
+
+    try:
+        intent = await _reuse_or_guard_existing_intents(order, provider, amount_paise)
+    except HTTPException:
+        await _release_claim()
+        raise
+    if intent is not None:
+        return _intent_response(order, intent)
 
     try:
         intent = await provider.create_intent(order_id=order.id, amount_paise=amount_paise, receipt=order.orderNumber)
@@ -295,7 +301,7 @@ async def _check_pending_intents_captured(pending_payments: list[typing.Any], *,
             await _mark_order_paid(client, p.orderId, ["pending_payment", "quote_approved"])
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
-                "Cannot decline quote: payment has already been captured for this order.",
+                "A payment has already been captured for this order.",
             )
 
 
@@ -505,6 +511,19 @@ async def get_payment_reconciliation(order_id: str, *, client: typing.Any = None
     return items
 
 
+async def _refund_flagged_payment_ids(client: typing.Any, order_id: str) -> list[str]:
+    """Payments on this order already flagged for staff to refund/reconcile."""
+    logs = await client.activitylog.find_many(
+        where={"orderId": order_id, "action": "payment_reconciliation_required"},
+    ) or []
+    ids = []
+    for log in logs:
+        payment_id = _parse_activity_details(getattr(log, "details", None)).get("paymentId")
+        if payment_id:
+            ids.append(str(payment_id))
+    return ids
+
+
 # Order statuses that mean the order is live and already paid for (or past
 # needing payment). "refunded" is not one: money arriving there always needs
 # a person.
@@ -527,6 +546,11 @@ async def _settle_late_capture(
     capture flagged for a refund leaves the order unpaid: it doesn't unblock
     production, and the customer can still pay or decline the current quote.
     """
+    # Lock the order row before reading it: two captures for one order (two
+    # checkouts) then decide one after the other, and the second sees the
+    # first's committed result (and is flagged) instead of both being
+    # accepted on the same stale read.
+    await client.query_raw('SELECT "id" FROM "orders" WHERE "id" = $1::uuid FOR UPDATE', payment.orderId)
     order = await client.order.find_unique(where={"id": payment.orderId})
     if not order:
         return []
@@ -574,8 +598,17 @@ async def _settle_late_capture(
         )
 
     if order_status in _LIVE_PAID_STATUSES:
+        # A payment already flagged for a refund (an old checkout captured
+        # after a re-quote, #489) keeps its succeeded row but is not money
+        # for this order: it must not make the real payment look like a
+        # second one.
+        flagged_ids = await _refund_flagged_payment_ids(client, payment.orderId)
         other_payment = await client.payment.find_first(
-            where={"orderId": payment.orderId, "status": "succeeded", "id": {"not": payment.id}},
+            where={
+                "orderId": payment.orderId,
+                "status": "succeeded",
+                "id": {"not_in": [payment.id, *flagged_ids]},
+            },
         )
         if other_payment is None:
             # This capture is the order's own payment, not a second one: the
@@ -618,8 +651,16 @@ async def _settle_late_capture(
         )
 
     if order_status == "quote_approved":
-        await _mark_order_paid(client, payment.orderId, ["quote_approved"])
-        return []
+        if await _mark_order_paid(client, payment.orderId, ["quote_approved"]):
+            return []
+        return await flag(
+            "late_capture_review_required",
+            f"Payment was captured on order {order_number} but the order could not be marked paid. "
+            f"Verify it in the {provider.name} dashboard and refund or reconcile it.",
+            f"[ACTION REQUIRED] Payment captured on order {order_number} needs review",
+            f"Payment was captured for order {order_number} ({order.id}) but the order could not be marked paid.\n"
+            f"paymentId={payment.id}, intentId={intent_id}, amountPaise={captured_paise}. Please review it.\n",
+        )
 
     # Late capture on a declined review order ('placed'): if a new quote has
     # already been re-sent (sent/viewed lines exist), never revive the old
@@ -679,6 +720,15 @@ async def _settle_late_capture(
         )
 
     moved = await _mark_order_paid(client, payment.orderId, ["placed"])
+    if not moved:
+        return await flag(
+            "late_capture_review_required",
+            f"Payment was captured on order {order_number} but the order could not be marked paid. "
+            f"Verify it in the {provider.name} dashboard and refund or reconcile it.",
+            f"[ACTION REQUIRED] Payment captured on order {order_number} needs review",
+            f"Payment was captured for order {order_number} ({order.id}) but the order could not be marked paid.\n"
+            f"paymentId={payment.id}, intentId={intent_id}, amountPaise={captured_paise}. Please review it.\n",
+        )
     if moved:
         await client.quotelineitem.update_many(
             where={"id": {"in": restorable_ids}, "orderId": payment.orderId, "status": "rejected"},
