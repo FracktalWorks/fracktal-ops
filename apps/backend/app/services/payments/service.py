@@ -355,7 +355,9 @@ async def _reuse_or_guard_existing_intents(order: typing.Any, provider: PaymentP
                 status.HTTP_409_CONFLICT,
                 "An active payment session for a previous quote total is still open with the gateway and cannot be closed remotely. Complete it or wait for it to lapse before starting a new payment.",
             )
-        await db.payment.update(where={"id": old.id}, data={"status": "failed"})
+        # Only while still pending: a capture that landed after the gateway
+        # check above must not be overwritten with failed (#548).
+        await db.payment.update_many(where={"id": old.id, "status": "pending"}, data={"status": "failed"})
     return None
 
 
@@ -407,7 +409,17 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
                 # decline (order -> lines -> payments), so the two can't
                 # deadlock.
                 await _lock_order(tx, payment.orderId)
-            await tx.payment.update(where={"id": payment.id}, data={"status": new_status, "eventId": outcome.event_id})
+            if outcome.result == "captured":
+                await tx.payment.update(where={"id": payment.id}, data={"status": new_status, "eventId": outcome.event_id})
+            else:
+                # A failed attempt never undoes a capture (#548): Razorpay allows
+                # several attempts per order and doesn't promise delivery order,
+                # so attempt 1's payment.failed can arrive after attempt 2's
+                # capture. The order stays paid either way; the row must too.
+                await tx.payment.update_many(
+                    where={"id": payment.id, "status": {"not": "succeeded"}},
+                    data={"status": new_status, "eventId": outcome.event_id},
+                )
             if outcome.result == "captured":
                 # A failed outcome deliberately never touches the Order -- a
                 # failed attempt doesn't mean the customer won't retry, and
