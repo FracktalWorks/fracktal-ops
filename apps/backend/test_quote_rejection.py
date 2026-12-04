@@ -439,11 +439,12 @@ class PendingPaymentQuoteDeclineTests(unittest.IsolatedAsyncioTestCase):
         from app.api.routes import customer
         from datetime import datetime, timezone
 
-        def _make_order(order_id, status, review, quote_lines):
+        def _make_order(order_id, status, review, quote_lines, paid_at=None):
+            # Paid is orders.paidAt (#503).
             m = MagicMock(
                 id=order_id, orderNumber=f"FW-{order_id}", status=status,
                 reviewBeforePayment=review, userId="c1", customerId=None,
-                customer=None, items=[], quoteLineItems=quote_lines,
+                customer=None, items=[], quoteLineItems=quote_lines, paidAt=paid_at,
                 sentToProductionAt=None, createdAt=datetime(2026, 11, 1, tzinfo=timezone.utc),
             )
             m.model_dump.return_value = {
@@ -455,12 +456,15 @@ class PendingPaymentQuoteDeclineTests(unittest.IsolatedAsyncioTestCase):
 
         quoted_pending = _make_order("q-pend", "pending_payment", True, [self._quote_line(status="accepted")])
         ordinary_pending = _make_order("ord-pend", "pending_payment", False, [self._quote_line(status="accepted", sent_at=None)])
+        quoted_paid = _make_order(
+            "q-paid", "pending_payment", True, [self._quote_line(status="accepted")],
+            paid_at=datetime(2026, 12, 3, tzinfo=timezone.utc),
+        )
 
         db = MagicMock()
         db.activitylog.find_first = AsyncMock(return_value=None)
 
         with patch.object(customer, "db", db), \
-             patch.object(customer, "has_succeeded_payment", AsyncMock(return_value=False)), \
              patch.object(customer, "order_display_name", return_value="Part"):
             db.order.find_unique = AsyncMock(return_value=quoted_pending)
             res_quoted = await customer.get_order("q-pend", current_user={"id": "c1", "role": "customer"})
@@ -468,12 +472,19 @@ class PendingPaymentQuoteDeclineTests(unittest.IsolatedAsyncioTestCase):
             db.order.find_unique = AsyncMock(return_value=ordinary_pending)
             res_ordinary = await customer.get_order("ord-pend", current_user={"id": "c1", "role": "customer"})
 
+            db.order.find_unique = AsyncMock(return_value=quoted_paid)
+            res_paid = await customer.get_order("q-paid", current_user={"id": "c1", "role": "customer"})
+
         self.assertTrue(res_quoted["quoteBacked"])
         self.assertTrue(res_quoted["canDeclineQuote"])
         self.assertFalse(res_quoted["hasSucceededPayment"])
 
         self.assertFalse(res_ordinary["quoteBacked"])
         self.assertFalse(res_ordinary["canDeclineQuote"])
+
+        # Paid (paidAt set): no decline once the money is in.
+        self.assertTrue(res_paid["hasSucceededPayment"])
+        self.assertFalse(res_paid["canDeclineQuote"])
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.core.db import db          # single shared Prisma instance
 from app.api.core.request_context import RequestIDMiddleware, install_request_id_logging
 from app.api.core.signed_file_urls import SignedFileUrlMiddleware
+from app.services.email_config_check import check_email_config
 
 # ── Sentry (error tracking) ─────────────────────────────────────────────
 # Safe no-op when SENTRY_DSN is unset (the common case: local dev, tests,
@@ -89,6 +90,12 @@ async def lifespan(app: FastAPI):
         logger.info("Successfully connected with database")
     except Exception as e:
         logger.error(f"Failed to connect to database: {e}")
+    # ERROR (so Sentry alerts) when production can't send email (#395).
+    # Never blocks startup.
+    try:
+        check_email_config()
+    except Exception as e:  # a check must never stop the app from serving
+        logger.warning(f"Email config check failed: {type(e).__name__}")
     yield
     if db.is_connected():
         await db.disconnect()

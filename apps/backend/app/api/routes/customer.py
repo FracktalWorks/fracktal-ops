@@ -34,7 +34,7 @@ from app.api.core.db import db
 from app.api.routes.auth import get_current_user_optional, require_role, get_current_user
 from app.services.money import to_paise, rupees_of, DEFAULT_GST_RATE, compute_shipping_price, calculate_order_delivery_cost
 from app.services.workflow_service import allowed_next_order_statuses
-from app.services.production_gate import has_succeeded_payment, has_pending_payment, production_block_reason
+from app.services.production_gate import has_succeeded_payment, has_pending_payment, is_paid, production_block_reason
 from app.services.email_claims import email_claim_window, is_guest_order_owner
 from app.services.guest_security import mask_order_response
 from app.services.workflow_service import validate_order_transition
@@ -1325,10 +1325,9 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
             for q in sent_quote_lines
         )
         order_status_str = str(getattr(order, "status", ""))
-        needs_paid_check = (not order.sentToProductionAt) or (
-            order_status_str in ("placed", "quote_approved", "pending_payment") and has_declineable_quote
-        )
-        paid = (await has_succeeded_payment(order.id)) if needs_paid_check else False
+        # Paid means orders.paidAt (#503), written with the succeeded payment,
+        # so this needs no payment-row lookup.
+        paid = is_paid(order)
         o_dict["hasSucceededPayment"] = paid
         o_dict["quoteBacked"] = len(sent_quote_lines) > 0
         o_dict["canDeclineQuote"] = (
@@ -1336,9 +1335,7 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
             and not paid
             and has_declineable_quote
         )
-        o_dict["productionBlockedReason"] = None if order.sentToProductionAt else production_block_reason(
-            order, paid=paid
-        )
+        o_dict["productionBlockedReason"] = None if order.sentToProductionAt else production_block_reason(order)
         o_dict["paymentRecord"] = await _latest_payment_record(order.id)
         if is_staff:
             from app.services.payments.service import get_payment_reconciliation
@@ -2500,7 +2497,7 @@ class OrderStatusUpdate(BaseModel):
 
 
 @router.patch("/orders/{order_id}/status", dependencies=[Depends(require_role(["admin", "internal"]))])
-async def update_order_status(order_id: str, body: OrderStatusUpdate):
+async def update_order_status(order_id: str, body: OrderStatusUpdate, current_user: dict = Depends(get_current_user)):
     """Update the status of an order (called by internal ops team).
 
     pending_payment/paid/cancelled/refunded added 2026-08-18 alongside the
@@ -2596,7 +2593,7 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
                 data=typing.cast(typing.Any, {
                     "orderId": order_id,
                     "action": "status_updated",
-                    "userId": None,
+                    "userId": current_user.get("id"),
                     "details": Json(log_details),
                 })
             )
@@ -2743,12 +2740,15 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
     status menu, which marked an order paid with no amount, no reference and
     no record of who did it, and so let it go to production. The amount must
     be the order total; the Payment row and an ActivityLog entry (who, how,
-    reference) are written with the status change, in one transaction."""
+    reference) are written with the status change and paidAt, in one
+    transaction. A reference already recorded on any order is refused: one
+    bank transfer can't pay for two orders (#449 M5)."""
+    from datetime import datetime, timezone
     from app.services.money import paise_of, to_paise
     order = await db.order.find_unique(where={"id": order_id})
     if not order:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
-    if order.status == "paid":
+    if is_paid(order):
         raise HTTPException(status.HTTP_409_CONFLICT, f"Order {order.orderNumber} is already paid.")
     try:
         validate_order_transition(order.status, OrderStatus.paid)
@@ -2794,7 +2794,9 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
                 "amount": received,
                 "status": "succeeded",
             }))
-            await tx.order.update(where={"id": order.id}, data={"status": typing.cast(typing.Any, "paid")})
+            await tx.order.update(where={"id": order.id}, data=typing.cast(typing.Any, {
+                "status": "paid", "paidAt": datetime.now(timezone.utc),
+            }))
             await tx.activitylog.create(data=typing.cast(typing.Any, {
                 "action": "payment_recorded",
                 "orderId": order.id,
@@ -2850,15 +2852,15 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
             f"Order {order.orderNumber} is {order.status.replace('_', ' ')}: it can't be sent to production.",
         )
 
-    # Hard gate, per Pavan 2026-09-09: a card/UPI order must show a real
-    # "paid" status (set only by the Razorpay/Pine Labs webhook, never by
+    # Hard gate, per Pavan 2026-09-09: a card/UPI order must have a confirmed
+    # payment (paidAt, set by the Razorpay/Pine Labs webhook, never by
     # this route) before production can be handed the job -- no manual
     # override. bank_transfer/pay_later stay on the pre-existing flagged-
     # note behavior below: those methods have no automated payment status
     # at all, so gating them the same way would make the button permanently
     # unusable for a manual-confirmation order.
     # The same rule the order page shows (services/production_gate.py).
-    blocked = production_block_reason(order, paid=await has_succeeded_payment(order.id))
+    blocked = production_block_reason(order)
     if blocked:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, blocked)
 
@@ -2927,8 +2929,11 @@ async def _email_production_handoff(order: typing.Any, current_user: dict) -> bo
     # for from the handoff email alone. Gateway methods are now hard-gated
     # above; this line is purely informational for bank_transfer/pay_later,
     # which have no automated status to gate on.
-    payment_status_line = f"Payment status: {order.status.upper()}"
-    if order.status != "paid" and order.paymentMethod in ("bank_transfer", "pay_later"):
+    # Paid or not comes from paidAt: the status has moved on by now (#449 H2).
+    paid = is_paid(order)
+    paid_on = f" on {order.paidAt:%d %b %Y}" if getattr(order, "paidAt", None) else ""
+    payment_status_line = f"Payment status: {'PAID' + paid_on if paid else 'NOT PAID'}"
+    if not paid and order.paymentMethod in ("bank_transfer", "pay_later"):
         payment_status_line += f" (manual {order.paymentMethod.replace('_', ' ')} — confirm payment separately before assuming this is settled)"
 
     identity = resolve_order_customer_identity(order)

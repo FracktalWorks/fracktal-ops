@@ -108,6 +108,8 @@ interface Order {
   reviewBeforePayment?: boolean;
   /** Why it can't go to production yet (services/production_gate.py), or null. */
   productionBlockedReason?: string | null;
+  /** When a payment succeeded (gateway or recorded by hand); stays set as the status moves on. */
+  paidAt?: string | null;
   /** The last payment staff recorded by hand. */
   paymentRecord?: { method: string; reference: string; amount: number; by: string | null; at: string | null } | null;
   /** Staff-only reconciliation / manual refund flags for late or mismatched captures. */
@@ -486,6 +488,7 @@ export default function InternalOrderDetail() {
       if (!res.ok) {
         throw new Error(data.detail || `HTTP ${res.status}`);
       }
+      setIsAgreedOpen(false);
       refetchOrder();
     } catch (err: any) {
       alert(err.message || 'Failed to approve quote');
@@ -1226,13 +1229,17 @@ export default function InternalOrderDetail() {
           <div className="card-industrial p-5 space-y-4">
             <h2 className="font-semibold text-foreground">Delivery & Payment</h2>
             <div className="space-y-3">
-              {order.paymentRecord && (
+              {order.paymentRecord ? (
                 <p className="text-xs text-success" data-testid="payment-record">
                   Paid by {order.paymentRecord.method.replace('_', ' ')} · ref {order.paymentRecord.reference}
                   {' '}· {formatINR(order.paymentRecord.amount, false)}
                   {order.paymentRecord.by ? ` · recorded by ${order.paymentRecord.by}` : ''}
                 </p>
-              )}
+              ) : order.paidAt ? (
+                <p className="text-xs text-success" data-testid="payment-record">
+                  Paid online · {new Date(order.paidAt).toLocaleString()}
+                </p>
+              ) : null}
               <div className="flex items-center gap-3">
                 <Truck className="h-4 w-4 text-muted-foreground shrink-0" />
                 <div>
@@ -1410,9 +1417,12 @@ export default function InternalOrderDetail() {
             <AlertDialogAction
               data-testid="confirm-agreed"
               disabled={!agreedVia || (agreedVia === 'other' && !agreedNote.trim()) || approvingQuote}
-              onClick={confirmDirectApproveQuote}
+              onClick={(e) => {
+                e.preventDefault();
+                void confirmDirectApproveQuote();
+              }}
             >
-              Mark approved
+              {approvingQuote ? 'Approving...' : 'Mark approved'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

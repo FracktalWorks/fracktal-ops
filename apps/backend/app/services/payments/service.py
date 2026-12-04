@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import typing
+from datetime import datetime, timezone
 
 from fastapi import HTTPException, status
 from prisma import Json
@@ -173,28 +174,17 @@ async def create_payment_intent(order_id: str) -> dict:
     return _intent_response(order, intent)
 
 
-def _order_has_paid_at() -> bool:
-    from prisma.models import Order
-    return "paidAt" in getattr(Order, "model_fields", {})
-
-
-def _paid_order_data() -> dict[str, typing.Any]:
-    data: dict[str, typing.Any] = {"status": "paid"}
-    if _order_has_paid_at():
-        data["paidAt"] = datetime.now(timezone.utc)
-    return data
-
-
 async def _mark_order_paid(client: typing.Any, order_id: str, allowed_statuses: list[str]) -> int:
+    """Move the order to paid from one of `allowed_statuses`, and make sure
+    paidAt is set (#503: paid means paidAt, whatever the status is by now)."""
     moved = await client.order.update_many(
         where={"id": order_id, "status": {"in": allowed_statuses}},
-        data=typing.cast(typing.Any, _paid_order_data()),
+        data=typing.cast(typing.Any, {"status": "paid"}),
     )
-    if _order_has_paid_at():
-        await client.order.update_many(
-            where={"id": order_id, "paidAt": None},
-            data=typing.cast(typing.Any, {"paidAt": datetime.now(timezone.utc)}),
-        )
+    await client.order.update_many(
+        where={"id": order_id, "paidAt": None},
+        data=typing.cast(typing.Any, {"paidAt": datetime.now(timezone.utc)}),
+    )
     return moved if isinstance(moved, int) else 0
 
 
@@ -366,8 +356,31 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
         return
 
     new_status = "succeeded" if outcome.result == "captured" else "failed"
+    moved_to_paid = False
+    # One transaction: a payment marked succeeded always has its order's
+    # paidAt. Apart, a failure in between left the event claimed (a redelivery
+    # stops at the eventId check above) and the order never marked paid.
     try:
-        await db.payment.update(where={"id": payment.id}, data={"status": new_status, "eventId": outcome.event_id})
+        async with db.tx() as tx:
+            await tx.payment.update(where={"id": payment.id}, data={"status": new_status, "eventId": outcome.event_id})
+            if outcome.result == "captured":
+                # where-guarded updates are naturally idempotent: a replay
+                # finds paidAt set / the Order already "paid" and no-ops.
+                # paidAt is written whatever the status is by now; the status
+                # moves only from pending_payment. A failed outcome
+                # deliberately never touches the Order -- a failed attempt
+                # doesn't mean the customer won't retry, and the actual
+                # disposition (retry vs. cancel) is a staff call, not this
+                # webhook's to make.
+                await tx.order.update_many(
+                    where={"id": payment.orderId, "paidAt": None},
+                    data=typing.cast(typing.Any, {"paidAt": datetime.now(timezone.utc)}),
+                )
+                moved = await tx.order.update_many(
+                    where={"id": payment.orderId, "status": "pending_payment"},
+                    data={"status": "paid"},
+                )
+                moved_to_paid = isinstance(moved, int) and moved > 0
     except Exception as e:
         if "Unique constraint" in str(e):
             # eventId is globally unique -- a truly concurrent redelivery
@@ -375,20 +388,12 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
             # Already being handled, safe to stop here.
             return
         raise
-
-    if outcome.result == "captured":
-        # where-guarded update is naturally idempotent: a replay/duplicate
-        # finds the Order already "paid", matches zero rows, and no-ops.
-        # A failed outcome deliberately never touches Order.status -- a
-        # failed attempt doesn't mean the customer won't retry, and the
-        # actual disposition (retry vs. cancel) is a staff call, not this
-        # webhook's to make.
-        updated_count = await db.order.update_many(
-            where={"id": payment.orderId, "status": "pending_payment"},
-            data=typing.cast(typing.Any, _paid_order_data()),
-        )
-        if isinstance(updated_count, int) and updated_count == 0:
-            await _handle_post_pending_capture(provider, payment, outcome)
+    if outcome.result == "captured" and not moved_to_paid:
+        # The order had left pending_payment (cancelled, already paid, back to
+        # review...) before this capture arrived: #489's late-capture rules
+        # decide what happens and flag it for staff. Outside the transaction:
+        # it sends staff alerts, and the payment row is already recorded.
+        await _handle_post_pending_capture(provider, payment, outcome)
 
 
 def _parse_activity_details(raw: typing.Any) -> dict[str, typing.Any]:
