@@ -40,10 +40,10 @@ describe('a payment the order could not take (#481)', () => {
   it('shows staff a banner with the amount, the gateway order and what to do', () => {
     currentOrder = {
       ...baseOrder,
-      paymentReconciliation: {
-        paymentId: 'p1', gateway: 'razorpay', intentId: 'order_RZP123', amountPaise: 122000,
+      paymentReconciliation: [{
+        id: 'log-1', paymentId: 'p1', gateway: 'razorpay', intentId: 'order_RZP123', amountPaise: 122000,
         orderStatus: 'placed', reason: 'order_not_awaiting_payment', at: '2026-11-28T07:00:00Z',
-      },
+      }],
     };
     renderPage();
 
@@ -58,16 +58,17 @@ describe('a payment the order could not take (#481)', () => {
     currentOrder = {
       ...baseOrder,
       status: 'paid',
-      paymentReconciliation: {
-        paymentId: 'p2', gateway: 'razorpay', intentId: 'order_RZP2', amountPaise: 122000,
+      paymentReconciliation: [{
+        id: 'log-2', paymentId: 'p2', gateway: 'razorpay', intentId: 'order_RZP2', amountPaise: 122000,
         orderStatus: 'paid', reason: 'second_payment', at: null,
-      },
+      }],
     };
     renderPage();
     expect(screen.getByTestId('payment-reconciliation')).toHaveTextContent('A second payment was received for this order');
   });
 
   it('shows nothing when there is nothing to reconcile', () => {
+    currentOrder = { ...baseOrder, paymentReconciliation: [] };
     renderPage();
     expect(screen.queryByTestId('payment-reconciliation')).not.toBeInTheDocument();
   });

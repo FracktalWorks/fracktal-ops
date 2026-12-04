@@ -245,6 +245,33 @@ Measured staging examples:
 - **Composite heuristic**: Raw boundary-edge count alone produces false positives on smooth surfaces with subtle noise. The pre-gate normalizes by overhang face count ($B / F_{ov}$ roughness $\ge 0.8$) and uses a composite score $(B \times F_{ov}) / 100,000 \ge 5000$ with triangle count $\ge 40,000$ and boundary edges $\ge 15,000$. Dense smooth meshes (e.g. 327k triangles) retain roughness $< 0.05$ and score $< 100$, slicing normally.
 - **Rollout & Fallback**: Guarded by `SUPPORT_COMPLEXITY_MODE=shadow|provisional|enforce`. In `provisional` mode, high-risk meshes bypass CuraEngine and return HTTP 422 for engineer review, cached in the backend `TOO_COMPLEX` memo to prevent repeated wasted slices.
 
+#### Production shadow results (2026-12-01): the score does not predict slow slices — known gap **[measured]**
+
+Production has run the pre-gate in `shadow` since it merged (2026-10-27). Read-only
+pull of the slicer-service logs for the 35 days to 2026-12-01: 16 support-enabled
+`support_complexity_evaluation` lines, joined to their `support_complexity_outcome`
+by `request_id`. Every evaluation logged `decision=allow` (shadow never blocks), so
+the score column is what `provisional`/`enforce` would have acted on:
+
+| Request (prefix) | Triangles | Roughness | Score | Outcome |
+|---|---:|---:|---:|---|
+| `9237fa09` | 632,744 | 0.30 | **59,218** | exact slice, 47 s |
+| `ac2e3733` | 534,244 | 0.14 | **32,536** | exact slice, 85 s |
+| `fd0c2293` | 537,988 | 0.21 | 3,148 | **timeout, 180.6 s** |
+| `191f6d36`, `25932b2e`, `a0e6fdf2` (one part, 3 tries) | 103,068 | 0.16 | 356 | **timeout, 180.2–180.3 s** |
+
+At the 5,000 threshold, the only two parts over it sliced fine, and every part that
+timed out scored under it: the score is wrong in both directions on real uploads.
+None of the four slow parts is rough in the sense of the staging corpus above
+(roughness 0.16–0.21, not > 1.5), so the cause of the production timeouts is not yet
+known. Sixteen samples are not enough to re-fit the score.
+
+**Decision (2026-12-01): keep `SUPPORT_COMPLEXITY_MODE=shadow`; this is a known gap.**
+Do not switch production to `provisional` or `enforce` on the current score. The
+180 s support budget stays the only protection, and a part that hits it goes to
+manual review on the order. Revisit with more shadow data; re-run the query in
+`GCP-CLOUD-RUN-DEPLOY.md` §4.1 and extend this table first.
+
 ### 3.2 What that costs on Cloud Run
 
 Rates from the repo's own billing-catalog pull (`GCP-CLOUD-RUN-COST-ANALYSIS.md`

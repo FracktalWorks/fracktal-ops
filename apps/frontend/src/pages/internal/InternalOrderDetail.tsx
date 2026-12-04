@@ -93,18 +93,22 @@ interface Order {
   reviewBeforePayment?: boolean;
   /** Why it can't go to production yet (services/production_gate.py), or null. */
   productionBlockedReason?: string | null;
+  /** When a payment succeeded (gateway or recorded by hand); stays set as the status moves on. */
+  paidAt?: string | null;
   /** The last payment staff recorded by hand. */
   paymentRecord?: { method: string; reference: string; amount: number; by: string | null; at: string | null } | null;
-  // A payment that arrived when the order couldn't take it (#481): staff only.
-  paymentReconciliation?: {
-    paymentId: string | null;
-    gateway: string | null;
-    intentId: string | null;
-    amountPaise: number | null;
-    orderStatus: string | null;
-    reason: 'second_payment' | 'order_not_awaiting_payment' | string | null;
-    at: string | null;
-  } | null;
+  // A payment that arrived when the order couldn't take it (#481/#489): staff only, list latest first.
+  paymentReconciliation?: Array<{
+    id?: string | null;
+    paymentId?: string | null;
+    gateway?: string | null;
+    intentId?: string | null;
+    amountPaise?: number | null;
+    orderStatus?: string | null;
+    reason?: 'second_payment' | 'order_not_awaiting_payment' | string | null;
+    at?: string | null;
+    instructions?: string | null;
+  }>;
   deliveryMethod: string;
   deliveryCost: number;
   estimatedDays: number;
@@ -479,6 +483,7 @@ export default function InternalOrderDetail() {
       if (!res.ok) {
         throw new Error(data.detail || `HTTP ${res.status}`);
       }
+      setIsAgreedOpen(false);
       refetchOrder();
     } catch (err: any) {
       alert(err.message || 'Failed to approve quote');
@@ -700,23 +705,34 @@ export default function InternalOrderDetail() {
         </div>
       )}
 
-      {order.paymentReconciliation && (
-        <div className="card-industrial border-destructive/40 bg-destructive/5 p-4 text-sm" data-testid="payment-reconciliation">
-          <p className="font-semibold text-destructive flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            {order.paymentReconciliation.reason === 'second_payment'
-              ? 'A second payment was received for this order'
-              : `A payment was received after this order was ${order.paymentReconciliation.orderStatus || 'closed'}`}
-            {order.paymentReconciliation.amountPaise != null && <> ({formatINR(order.paymentReconciliation.amountPaise / 100, false)})</>}
-          </p>
-          <p className="mt-1 text-foreground">
-            The order was not marked paid. Check this payment in the {order.paymentReconciliation.gateway || 'payment gateway'} dashboard
-            {order.paymentReconciliation.intentId ? <> (order <span className="font-mono">{order.paymentReconciliation.intentId}</span>)</> : null}
-            {' '}and refund it there if the customer shouldn't be charged.
-          </p>
-          {order.paymentReconciliation.at && (
-            <p className="mt-1 text-xs text-muted-foreground">{new Date(order.paymentReconciliation.at).toLocaleString()}</p>
-          )}
+      {order.paymentReconciliation && order.paymentReconciliation.length > 0 && (
+        <div className="space-y-3" data-testid="payment-reconciliation">
+          {order.paymentReconciliation.map((rec, idx) => (
+            <div
+              key={rec.id || rec.paymentId || idx}
+              className="card-industrial border-destructive/40 bg-destructive/5 p-4 text-sm"
+            >
+              <p className="font-semibold text-destructive flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                {rec.reason === 'second_payment'
+                  ? 'A second payment was received for this order'
+                  : `A payment was received after this order was ${rec.orderStatus || 'closed'}`}
+                {rec.amountPaise != null && <> ({formatINR(rec.amountPaise / 100, false)})</>}
+              </p>
+              <p className="mt-1 text-foreground">
+                {rec.instructions || (
+                  <>
+                    The order was not marked paid. Check this payment in the {rec.gateway || 'payment gateway'} dashboard
+                    {rec.intentId ? <> (order <span className="font-mono">{rec.intentId}</span>)</> : null}
+                    {' '}and refund it there if the customer shouldn't be charged.
+                  </>
+                )}
+              </p>
+              {rec.at && (
+                <p className="mt-1 text-xs text-muted-foreground">{new Date(rec.at).toLocaleString()}</p>
+              )}
+            </div>
+          ))}
         </div>
       )}
 
@@ -1199,13 +1215,17 @@ export default function InternalOrderDetail() {
           <div className="card-industrial p-5 space-y-4">
             <h2 className="font-semibold text-foreground">Delivery & Payment</h2>
             <div className="space-y-3">
-              {order.paymentRecord && (
+              {order.paymentRecord ? (
                 <p className="text-xs text-success" data-testid="payment-record">
                   Paid by {order.paymentRecord.method.replace('_', ' ')} · ref {order.paymentRecord.reference}
                   {' '}· {formatINR(order.paymentRecord.amount, false)}
                   {order.paymentRecord.by ? ` · recorded by ${order.paymentRecord.by}` : ''}
                 </p>
-              )}
+              ) : order.paidAt ? (
+                <p className="text-xs text-success" data-testid="payment-record">
+                  Paid online · {new Date(order.paidAt).toLocaleString()}
+                </p>
+              ) : null}
               <div className="flex items-center gap-3">
                 <Truck className="h-4 w-4 text-muted-foreground shrink-0" />
                 <div>
@@ -1383,9 +1403,12 @@ export default function InternalOrderDetail() {
             <AlertDialogAction
               data-testid="confirm-agreed"
               disabled={!agreedVia || (agreedVia === 'other' && !agreedNote.trim()) || approvingQuote}
-              onClick={confirmDirectApproveQuote}
+              onClick={(e) => {
+                e.preventDefault();
+                void confirmDirectApproveQuote();
+              }}
             >
-              Mark approved
+              {approvingQuote ? 'Approving...' : 'Mark approved'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

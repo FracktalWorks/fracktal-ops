@@ -219,10 +219,10 @@ class Production(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(app.dependency_overrides.pop, get_current_user, None)
         order = SimpleNamespace(id="o1", orderNumber="FW-1", status="placed", paymentMethod="pay_later",
                                 reviewBeforePayment=True, items=[SimpleNamespace()], customer=None,
-                                sentToProductionAt=None)
+                                sentToProductionAt=None, paidAt=None)
         db = MagicMock()
         db.order.find_unique = AsyncMock(return_value=order)
-        with patch("app.api.routes.customer.db", db),              patch("app.api.routes.customer.has_succeeded_payment", new=AsyncMock(return_value=False)):
+        with patch("app.api.routes.customer.db", db):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
                 r = await c.post("/api/customers/orders/o1/send-to-production")
         self.assertEqual(r.status_code, 400)

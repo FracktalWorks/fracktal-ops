@@ -11,6 +11,7 @@ _PROVIDERS; this file does not change.
 import logging
 import os
 import typing
+from datetime import datetime, timezone
 
 from fastapi import HTTPException, status
 from prisma import Json
@@ -224,8 +225,23 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
         return
 
     new_status = "succeeded" if outcome.result == "captured" else "failed"
+    # One transaction: a payment marked succeeded always has its order's
+    # paidAt. Apart, a failure in between left the event claimed (a redelivery
+    # stops at the eventId check above) and the order never marked paid.
+    moved = 0
     try:
-        await db.payment.update(where={"id": payment.id}, data={"status": new_status, "eventId": outcome.event_id})
+        async with db.tx() as tx:
+            await tx.payment.update(where={"id": payment.id}, data={"status": new_status, "eventId": outcome.event_id})
+            if outcome.result == "captured":
+                # where-guarded update is naturally idempotent: a replay
+                # finds the Order already "paid" and no-ops. Only an order in
+                # pending_payment moves to paid + gets paidAt; a late capture
+                # after recall/decline leaves the order untouched and is flagged
+                # for staff reconciliation below.
+                moved = await tx.order.update_many(
+                    where={"id": payment.orderId, "status": "pending_payment"},
+                    data=typing.cast(typing.Any, {"status": "paid", "paidAt": datetime.now(timezone.utc)}),
+                )
     except Exception as e:
         if "Unique constraint" in str(e):
             # eventId is globally unique -- a truly concurrent redelivery
@@ -234,19 +250,8 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
             return
         raise
 
-    if outcome.result == "captured":
-        # where-guarded update is naturally idempotent: a replay/duplicate
-        # finds the Order already "paid", matches zero rows, and no-ops.
-        # A failed outcome deliberately never touches Order.status -- a
-        # failed attempt doesn't mean the customer won't retry, and the
-        # actual disposition (retry vs. cancel) is a staff call, not this
-        # webhook's to make.
-        moved = await db.order.update_many(
-            where={"id": payment.orderId, "status": "pending_payment"},
-            data={"status": "paid"},
-        )
-        if not moved:
-            await _flag_payment_for_staff(payment, provider.name)
+    if outcome.result == "captured" and not moved:
+        await _flag_payment_for_staff(payment, provider.name)
 
 
 RECONCILIATION_ACTION = "payment_reconciliation_required"
@@ -258,6 +263,8 @@ async def _flag_payment_for_staff(payment: typing.Any, provider_name: str) -> No
     order that is already paid. The Payment row stays 'succeeded'; this adds
     one activity-log entry per payment, which the staff order page shows as
     a banner, so someone checks it and refunds in the gateway if needed."""
+    from app.services.production_gate import is_paid
+
     order = await db.order.find_unique(where={"id": payment.orderId})
     if not order:
         return
@@ -265,7 +272,7 @@ async def _flag_payment_for_staff(payment: typing.Any, provider_name: str) -> No
     other_paid = await db.payment.find_first(
         where={"orderId": order.id, "status": "succeeded", "id": {"not": payment.id}}
     )
-    if order_status in _POST_PAYMENT_STATUSES and not other_paid:
+    if (is_paid(order) or order_status in _POST_PAYMENT_STATUSES) and not other_paid:
         return  # this capture is the order's own payment; nothing to reconcile
 
     for log in await db.activitylog.find_many(where={"orderId": order.id, "action": RECONCILIATION_ACTION}):
