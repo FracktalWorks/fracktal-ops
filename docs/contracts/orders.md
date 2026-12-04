@@ -213,11 +213,11 @@ stateDiagram-v2
     quote_approved --> paid
     paid --> confirmed
     paid --> in_production
-    placed --> confirmed: not for review orders
-    placed --> in_production: not for review orders
+    placed --> confirmed: once paid, for review and card/UPI orders
+    placed --> in_production: once paid, for review and card/UPI orders
     model_confirmed --> paid
-    quote_approved --> confirmed: not for review orders
-    confirmed --> in_production
+    quote_approved --> confirmed: once paid, for review and card/UPI orders
+    confirmed --> in_production: once paid, for review and card/UPI orders
     in_production --> quality_check
     quality_check --> in_production: rework
     quality_check --> ready
@@ -232,10 +232,19 @@ stateDiagram-v2
 Any state before `shipped` can also move to `cancelled`; `delivered`,
 `cancelled` and `refunded` are final.
 
-**Review before payment** (`orders.reviewBeforePayment`, #390): from `placed`,
-`quote_approved` and `model_confirmed` such an order can't move to `confirmed`
-or `in_production`. It reaches the factory only through `paid`. Send to
-Production refuses it for the same reason.
+**Payment before production** (#390, #535, #545): a review-before-payment
+order (`orders.reviewBeforePayment`) or a card/UPI order can't move to
+`confirmed` or `in_production` from `placed`, `quote_approved`,
+`model_confirmed` or `confirmed` until it is paid (`orders.paidAt` is set).
+Send to Production applies the same rule (`production_block_reason`), so a
+paid order may go forward from any of those states without passing through
+`paid`, and an order already sent is never held back. Bank transfer and pay
+later orders are not held (owner decision, 2026-09-09).
+
+Staff record money received outside the gateway with
+`POST /api/customers/orders/{id}/payments/manual`, never from the status menu.
+It moves the order to `paid`, except at `confirmed`, which comes after `paid`:
+there it sets `paidAt` and the status stays `confirmed` (#545).
 
 ```
 Quote:   draft → sent → viewed → accepted | rejected | expired   (any open → cancelled)

@@ -320,10 +320,10 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
         from app.services.workflow_service import allowed_next_order_statuses as nxt
         # Never "paid": that is the webhook or a recorded payment (2026-10-23).
         self.assertEqual(nxt("placed"), ["confirmed", "in_production", "pending_payment", "cancelled"])
-        # Review before payment: no factory before payment.
-        self.assertEqual(nxt("placed", True), ["pending_payment", "cancelled"])
-        self.assertEqual(nxt("quote_approved", True), ["pending_payment", "cancelled"])
-        self.assertIn("in_production", nxt("paid", True))
+        # Unpaid review/card order: no factory before payment.
+        self.assertEqual(nxt("placed", production_blocked=True), ["pending_payment", "cancelled"])
+        self.assertEqual(nxt("quote_approved", production_blocked=True), ["pending_payment", "cancelled"])
+        self.assertIn("in_production", nxt("paid"))
         self.assertEqual(nxt("delivered"), [])
         self.assertEqual(nxt("not-a-status"), [])
 
@@ -354,7 +354,67 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
         from app.services.workflow_service import allowed_next_order_statuses as nxt
         self.assertEqual(nxt("placed", production_blocked=True), ["pending_payment", "cancelled"])
         self.assertEqual(nxt("quote_approved", production_blocked=True), ["pending_payment", "cancelled"])
-        self.assertEqual(nxt("placed", False, production_blocked=False), ["confirmed", "in_production", "pending_payment", "cancelled"])
+        self.assertEqual(nxt("placed", production_blocked=False), ["confirmed", "in_production", "pending_payment", "cancelled"])
+
+    def test_a_blocked_order_at_confirmed_cannot_go_to_production_545(self):
+        from app.services.workflow_service import allowed_next_order_statuses as nxt
+        self.assertEqual(nxt("confirmed", production_blocked=True), ["cancelled", "refunded"])
+        self.assertEqual(nxt("confirmed"), ["in_production", "cancelled", "refunded"])
+
+    @patch("app.api.routes.customer.db.order")
+    async def test_unpaid_card_order_at_confirmed_cannot_move_to_in_production_545(self, mock_db_order):
+        for method in ("card", "upi"):
+            existing = DummyOrder(id="ord_c", status="confirmed", orderNumber="ORD-C")
+            existing.paymentMethod = method
+            existing.reviewBeforePayment = False
+            existing.paidAt = None
+            existing.sentToProductionAt = None
+            mock_db_order.find_unique = AsyncMock(return_value=existing)
+            mock_db_order.update = AsyncMock()
+            with self.assertRaises(HTTPException) as e:
+                await update_order_status(order_id="ord_c", body=OrderStatusUpdate(status="in_production"), current_user=_STAFF_USER)
+            self.assertEqual(e.exception.status_code, 409)
+            self.assertIn("once the payment is confirmed", e.exception.detail)
+            mock_db_order.update.assert_not_called()
+
+    @patch("app.api.routes.customer.db.order")
+    async def test_a_bank_transfer_order_at_confirmed_still_moves_to_in_production(self, mock_db_order):
+        """Not blocked by the gate (owner decision 2026-09-09), so #545 leaves it alone."""
+        existing = DummyOrder(id="ord_bt", status="confirmed", orderNumber="ORD-BT", customer=DummyCustomer(email=None, name=None))
+        existing.paymentMethod = "bank_transfer"
+        existing.reviewBeforePayment = False
+        existing.paidAt = None
+        existing.sentToProductionAt = None
+        existing.deliveryMethod = "pickup"
+        existing.trackingNumber = None
+        existing.deliveredAt = None
+        mock_db_order.find_unique = AsyncMock(return_value=existing)
+        updated = DummyOrder(id="ord_bt", status="in_production", orderNumber="ORD-BT")
+        mock_db_order.update = AsyncMock(return_value=updated)
+        with status_change_tx(mock_db_order), \
+             patch("app.api.routes.customer.resolve_order_customer_identity", return_value={"email": None, "name": None}):
+            res = await update_order_status(order_id="ord_bt", body=OrderStatusUpdate(status="in_production"), current_user=_STAFF_USER)
+        self.assertEqual(res["message"], "Order status updated to 'in_production'")
+
+    @patch("app.api.routes.customer.db.order")
+    async def test_a_paid_review_order_in_placed_or_quote_approved_can_move_forward_545(self, mock_db_order):
+        """Send to Production already sends it (paidAt set): the menu agrees."""
+        from datetime import datetime, timezone
+        for current in ("placed", "quote_approved"):
+            existing = DummyOrder(id="ord_r", status=current, orderNumber="ORD-R", customer=DummyCustomer(email=None, name=None))
+            existing.paymentMethod = "card"
+            existing.reviewBeforePayment = True
+            existing.paidAt = datetime.now(timezone.utc)
+            existing.sentToProductionAt = None
+            existing.deliveryMethod = "pickup"
+            existing.trackingNumber = None
+            existing.deliveredAt = None
+            mock_db_order.find_unique = AsyncMock(return_value=existing)
+            mock_db_order.update = AsyncMock(return_value=DummyOrder(id="ord_r", status="confirmed", orderNumber="ORD-R"))
+            with status_change_tx(mock_db_order), \
+                 patch("app.api.routes.customer.resolve_order_customer_identity", return_value={"email": None, "name": None}):
+                res = await update_order_status(order_id="ord_r", body=OrderStatusUpdate(status="confirmed"), current_user=_STAFF_USER)
+            self.assertEqual(res["message"], "Order status updated to 'confirmed'")
 
     @patch("app.api.routes.customer.db.order")
     async def test_unpaid_card_and_upi_orders_cannot_move_to_confirmed_or_in_production(self, mock_db_order):

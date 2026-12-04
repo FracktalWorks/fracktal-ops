@@ -16,7 +16,7 @@ from app.services.file_links import StoredFileUrl, canonical_file_url
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
 from app.services.money import to_paise, with_paise, DEFAULT_GST_RATE, calculate_order_delivery_cost
-from app.services.production_gate import has_succeeded_payment
+from app.services.production_gate import is_paid
 from starlette.concurrency import run_in_threadpool
 from app.services.storage_service import key_from_file_url, storage_service
 from app.services.file_names import resolve_file_names, snapshot_file_name
@@ -1349,7 +1349,9 @@ async def send_quote_group(
             linked_order = await db.order.find_unique(where={"id": order_ids[0]})
             if linked_order is None:
                 raise HTTPException(status_code=404, detail="Order not found")
-            if linked_order.status != "placed" or await has_succeeded_payment(linked_order.id):
+            # Paid means orders.paidAt (#503); a capture flagged for a refund
+            # (#489) leaves it unset and must not block re-quoting.
+            if linked_order.status != "placed" or is_paid(linked_order):
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=f"A quote can't be sent for an order in '{linked_order.status}' status.",
