@@ -334,7 +334,6 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(method, e.exception.detail)
                 mock_db_order.update.assert_not_called()
 
-    @patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=True))
     @patch("app.api.routes.customer.db.order")
     @patch("app.services.email.send_email_async")
     @patch("app.services.email_identity.support_identity")
@@ -346,6 +345,9 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
         existing = DummyOrder(id="ord_paid", status="placed", orderNumber="ORD-PAID", customer=customer)
         existing.paymentMethod = "card"
         existing.reviewBeforePayment = False
+        # Paid is orders.paidAt (#503), written with the succeeded payment.
+        from datetime import datetime, timezone
+        existing.paidAt = datetime(2026, 12, 3, tzinfo=timezone.utc)
         updated = DummyOrder(id="ord_paid", status="confirmed", orderNumber="ORD-PAID", customer=customer)
         mock_db_order.find_unique = AsyncMock(return_value=existing)
         mock_db_order.update = AsyncMock(return_value=updated)
@@ -378,9 +380,10 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
         from unittest.mock import MagicMock
         from app.api.routes.customer import get_order
 
-        def make_order(status="placed", payment_method="card"):
+        def make_order(status="placed", payment_method="card", paid_at=None):
             fields = dict(
                 id="ord_get_1",
+                paidAt=paid_at,
                 orderNumber="ORD-GET-1",
                 status=status,
                 paymentMethod=payment_method,
@@ -423,8 +426,11 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("in_production", res_unpaid["allowedNextStatuses"])
             self.assertEqual(res_unpaid["allowedNextStatuses"], ["pending_payment", "cancelled"])
 
+        from datetime import datetime, timezone
+        mock_db.order.find_unique = AsyncMock(
+            return_value=make_order(paid_at=datetime(2026, 12, 3, tzinfo=timezone.utc))
+        )
         with patch("app.api.routes.customer.db", mock_db), \
-             patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=True)), \
              patch("app.api.routes.customer._latest_payment_record", AsyncMock(return_value=None)):
             res_paid = await get_order("ord_get_1", current_user=staff)
             self.assertIn("confirmed", res_paid["allowedNextStatuses"])

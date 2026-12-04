@@ -10,6 +10,7 @@ _PROVIDERS; this file does not change.
 
 import os
 import typing
+from datetime import datetime, timezone
 
 from fastapi import HTTPException, status
 from prisma.errors import UniqueViolationError
@@ -199,8 +200,29 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
         return
 
     new_status = "succeeded" if outcome.result == "captured" else "failed"
+    # One transaction: a payment marked succeeded always has its order's
+    # paidAt. Apart, a failure in between left the event claimed (a redelivery
+    # stops at the eventId check above) and the order never marked paid.
     try:
-        await db.payment.update(where={"id": payment.id}, data={"status": new_status, "eventId": outcome.event_id})
+        async with db.tx() as tx:
+            await tx.payment.update(where={"id": payment.id}, data={"status": new_status, "eventId": outcome.event_id})
+            if outcome.result == "captured":
+                # where-guarded updates are naturally idempotent: a replay
+                # finds paidAt set / the Order already "paid" and no-ops.
+                # paidAt is written whatever the status is by now; the status
+                # moves only from pending_payment. A failed outcome
+                # deliberately never touches the Order -- a failed attempt
+                # doesn't mean the customer won't retry, and the actual
+                # disposition (retry vs. cancel) is a staff call, not this
+                # webhook's to make.
+                await tx.order.update_many(
+                    where={"id": payment.orderId, "paidAt": None},
+                    data=typing.cast(typing.Any, {"paidAt": datetime.now(timezone.utc)}),
+                )
+                await tx.order.update_many(
+                    where={"id": payment.orderId, "status": "pending_payment"},
+                    data={"status": "paid"},
+                )
     except Exception as e:
         if "Unique constraint" in str(e):
             # eventId is globally unique -- a truly concurrent redelivery
@@ -208,15 +230,3 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
             # Already being handled, safe to stop here.
             return
         raise
-
-    if outcome.result == "captured":
-        # where-guarded update is naturally idempotent: a replay/duplicate
-        # finds the Order already "paid", matches zero rows, and no-ops.
-        # A failed outcome deliberately never touches Order.status -- a
-        # failed attempt doesn't mean the customer won't retry, and the
-        # actual disposition (retry vs. cancel) is a staff call, not this
-        # webhook's to make.
-        await db.order.update_many(
-            where={"id": payment.orderId, "status": "pending_payment"},
-            data={"status": "paid"},
-        )
