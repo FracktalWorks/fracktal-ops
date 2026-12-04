@@ -75,10 +75,17 @@ class ConfirmStatusTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_sending_a_quote_leaves_the_order_status_alone(self):
         app.dependency_overrides[get_current_user] = lambda: STAFF
+        draft_line = quote(status="draft")
         db = MagicMock()
-        db.quotelineitem.find_unique = AsyncMock(return_value=quote(status="draft"))
-        db.quotelineitem.update = AsyncMock(return_value=quote())
+        db.quotelineitem.find_unique = AsyncMock(return_value=draft_line)
+        db.quotelineitem.find_many = AsyncMock(return_value=[draft_line])
+        db.order.find_unique = AsyncMock(return_value=SimpleNamespace(id="o1", status="placed"))
+        tx_ctx = _Tx()
+        tx_ctx.tx.quotelineitem.update = AsyncMock(return_value=quote())
+        tx_ctx.tx.activitylog.create = AsyncMock()
+        db.tx = MagicMock(return_value=tx_ctx)
         with patch("app.api.routes.quotes.db", db), \
+             patch("app.api.routes.quotes.has_succeeded_payment", AsyncMock(return_value=False)), \
              patch("app.api.routes.quotes._serialize_line_item", side_effect=lambda i, **k: {"id": i.id}), \
              patch("app.api.routes.quotes._sync_order_pricing_from_quotes", AsyncMock()) as sync:
             r = await self.call("POST", f"/api/quotes/{QID}/send")
