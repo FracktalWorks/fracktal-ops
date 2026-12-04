@@ -819,15 +819,58 @@ class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
              patch("app.services.payments.service.get_provider", return_value=fake):
             mock_db.payment.find_first = AsyncMock(return_value=payment)
             mock_db.payment.update = AsyncMock()
+            mock_db.payment.update_many = AsyncMock(return_value=1)
             mock_db.order.update_many = AsyncMock()
             _in_one_tx(mock_db)
 
             await handle_webhook("fake", b"{}", Headers({}))
 
-            mock_db.payment.update.assert_called_once_with(
-                where={"id": "payment-1"}, data={"status": "failed", "eventId": "evt_1"}
+            # Never over a capture (#548).
+            mock_db.payment.update_many.assert_called_once_with(
+                where={"id": "payment-1", "status": {"not": "succeeded"}},
+                data={"status": "failed", "eventId": "evt_1"},
             )
+            mock_db.payment.update.assert_not_called()
             mock_db.order.update_many.assert_not_called()
+
+    async def test_a_late_failed_attempt_never_overwrites_a_capture_548(self):
+        """Attempt 2 was captured; attempt 1's payment.failed arrives after it.
+        A stateful row: the guarded write leaves it succeeded."""
+        row = {"id": "payment-1", "status": "succeeded", "eventId": "evt_capture"}
+        payment = MagicMock(id="payment-1", orderId="order-1", eventId="evt_capture", status="succeeded")
+        fake = FakeProvider(outcome=WebhookOutcome(intent_id="fake_1", event_id="evt_fail_1", result="failed"))
+
+        def matches(where):
+            for k, v in where.items():
+                if isinstance(v, dict) and "not" in v:
+                    if row[k] == v["not"]:
+                        return False
+                elif row[k] != v:
+                    return False
+            return True
+
+        async def update_many(where, data):
+            if matches(where):
+                row.update(data)
+                return 1
+            return 0
+
+        async def update(where, data):
+            row.update(data)
+            return row
+
+        with patch("app.services.payments.service.db") as mock_db, \
+             patch("app.services.payments.service.get_provider", return_value=fake):
+            mock_db.payment.find_first = AsyncMock(return_value=payment)
+            mock_db.payment.update = AsyncMock(side_effect=update)
+            mock_db.payment.update_many = AsyncMock(side_effect=update_many)
+            mock_db.order.update_many = AsyncMock()
+            _in_one_tx(mock_db)
+
+            await handle_webhook("fake", b"{}", Headers({}))
+
+        self.assertEqual(row["status"], "succeeded")
+        mock_db.order.update_many.assert_not_called()
 
     async def test_unmatched_intent_id_is_a_no_op(self):
         fake = FakeProvider(outcome=WebhookOutcome(intent_id="no-such-intent", event_id="evt_1", result="captured"))
@@ -1152,12 +1195,85 @@ class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
              patch("app.services.payments.service._settle_late_capture", late):
             mock_db.payment.find_first = AsyncMock(return_value=payment)
             mock_db.payment.update = AsyncMock()
+            mock_db.payment.update_many = AsyncMock(return_value=1)
             mock_db.order.update_many = AsyncMock()
             _in_one_tx(mock_db)
 
             await handle_webhook("fake", b"{}", Headers({}))
 
         late.assert_not_awaited()
+
+    async def test_a_stale_checkout_is_marked_failed_only_while_pending_548(self):
+        """Pay again after an old checkout lapsed: the old row is set failed only
+        if still pending, so a capture that landed after the gateway check stays."""
+        from datetime import datetime, timedelta, timezone
+        order = make_mock_order(status="pending_payment", total_amount_paise=133800)
+        old = MagicMock(id="pay-old", orderId="order-1", gateway="fake", intentId="intent_old",
+                        status="pending", amount=133800, createdAt=datetime.now(timezone.utc) - timedelta(minutes=30))
+        fake = FakeProvider(intent=PaymentIntent(intent_id="intent_new", amount_paise=133800, currency="INR"))
+        fake.is_intent_captured = AsyncMock(return_value=False)
+        fake.close_intent = AsyncMock(return_value=False)
+        with patch("app.services.payments.service.db") as mock_db, \
+             patch("app.services.payments.service.get_provider", return_value=fake):
+            mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.order.update_many = AsyncMock(return_value=1)
+            mock_db.payment.find_first = AsyncMock(return_value=None)
+            mock_db.payment.find_many = AsyncMock(return_value=[old])
+            mock_db.payment.update = AsyncMock()
+            mock_db.payment.update_many = AsyncMock(return_value=1)
+            mock_db.payment.create = AsyncMock(return_value=MagicMock(id="pay-new"))
+            mock_db.activitylog.find_many = AsyncMock(return_value=[])
+            mock_db.activitylog.create = AsyncMock()
+
+            await create_payment_intent("order-1")
+
+        mock_db.payment.update_many.assert_any_await(
+            where={"id": "pay-old", "status": "pending"}, data={"status": "failed"}
+        )
+        mock_db.payment.update.assert_not_called()
+
+    async def _pay_again_while_the_old_checkout_is_captured(self, order_after):
+        """The gateway check says not captured; the capture webhook commits
+        before the old row is marked failed, so that write changes nothing."""
+        from datetime import datetime, timedelta, timezone
+        order = make_mock_order(status="pending_payment", total_amount_paise=133800)
+        old = MagicMock(id="pay-old", orderId="order-1", gateway="fake", intentId="intent_old",
+                        status="pending", amount=133800, createdAt=datetime.now(timezone.utc) - timedelta(minutes=30))
+        fake = FakeProvider(intent=PaymentIntent(intent_id="intent_new", amount_paise=133800, currency="INR"))
+        fake.is_intent_captured = AsyncMock(return_value=False)
+        fake.close_intent = AsyncMock(return_value=False)
+        with patch("app.services.payments.service.db") as mock_db, \
+             patch("app.services.payments.service.get_provider", return_value=fake):
+            mock_db.order.find_unique = AsyncMock(side_effect=[order, order_after])
+            mock_db.order.update_many = AsyncMock(return_value=1)
+            mock_db.payment.find_first = AsyncMock(return_value=None)
+            mock_db.payment.find_many = AsyncMock(return_value=[old])
+            mock_db.payment.update = AsyncMock()
+            mock_db.payment.update_many = AsyncMock(return_value=0)  # no longer pending
+            mock_db.payment.create = AsyncMock(return_value=MagicMock(id="pay-new"))
+            mock_db.activitylog.find_many = AsyncMock(return_value=[])
+            mock_db.activitylog.create = AsyncMock()
+            try:
+                return await create_payment_intent("order-1"), mock_db
+            except HTTPException as e:
+                return e, mock_db
+
+    async def test_pay_again_says_paid_when_the_old_checkout_was_just_captured_548(self):
+        from datetime import datetime, timezone
+        paid = make_mock_order(status="paid", total_amount_paise=133800)
+        paid.paidAt = datetime.now(timezone.utc)
+        result, mock_db = await self._pay_again_while_the_old_checkout_is_captured(paid)
+        self.assertIsInstance(result, HTTPException)
+        self.assertEqual(result.status_code, 409)
+        self.assertIn("has already been paid", result.detail)
+        mock_db.payment.create.assert_not_awaited()  # no second checkout
+
+    async def test_pay_again_continues_when_the_old_capture_did_not_pay_the_order_548(self):
+        """A capture for another total is flagged for refund: the order still
+        needs paying, so a checkout for the current total opens."""
+        unpaid = make_mock_order(status="pending_payment", total_amount_paise=133800)
+        result, mock_db = await self._pay_again_while_the_old_checkout_is_captured(unpaid)
+        self.assertEqual(result["intentId"], "intent_new")
 
     async def _own_payment_on_paid_order(self, *, payment_status_before):
         payment = MagicMock(id="payment-1", orderId="order-1", intentId="fake_1", amount=150000,
