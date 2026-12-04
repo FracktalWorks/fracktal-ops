@@ -90,7 +90,12 @@ _PRE_PAYMENT_STATES = {OrderStatus.placed, OrderStatus.quote_approved, OrderStat
 _NEEDS_PAYMENT_FIRST = {OrderStatus.confirmed, OrderStatus.in_production}
 
 
-def allowed_next_order_statuses(current, review_before_payment: bool = False) -> list:
+def allowed_next_order_statuses(
+    current,
+    review_before_payment: bool = False,
+    *,
+    production_blocked: bool = False,
+) -> list:
     """The statuses staff may move an order to from `current` (#377), in the
     lifecycle order of the OrderStatus enum. Unknown states allow nothing."""
     try:
@@ -98,7 +103,7 @@ def allowed_next_order_statuses(current, review_before_payment: bool = False) ->
     except ValueError:
         return []
     allowed = set(VALID_ORDER_TRANSITIONS.get(state, set()))
-    if review_before_payment and state in _PRE_PAYMENT_STATES:
+    if (review_before_payment or production_blocked) and state in _PRE_PAYMENT_STATES:
         allowed -= _NEEDS_PAYMENT_FIRST
     # "Paid" comes from the gateway webhook or from recording a payment
     # (POST .../payments/manual: amount, reference, who), never from the

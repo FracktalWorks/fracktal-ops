@@ -35,7 +35,7 @@ from app.api.core.db import db
 from app.api.routes.auth import get_current_user_optional, require_role, get_current_user
 from app.services.money import to_paise, rupees_of, DEFAULT_GST_RATE, compute_shipping_price, calculate_order_delivery_cost
 from app.services.workflow_service import allowed_next_order_statuses
-from app.services.production_gate import has_succeeded_payment, has_pending_payment, production_block_reason
+from app.services.production_gate import has_succeeded_payment, has_pending_payment, is_paid, production_block_reason
 from app.services.email_claims import email_claim_window, is_guest_order_owner
 from app.services.guest_security import mask_order_response
 from app.services.workflow_service import validate_order_transition
@@ -1294,16 +1294,17 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
         except Exception as e:
             logger.warning(f"Could not load quote rejection for order {order.id}: {e}")
         o_dict["reviewStage"] = review_stage(order, order.quoteLineItems or [])
-        # What staff may move this order to next (#377); the status menu
-        # offers only these, and PATCH .../status enforces the same rule.
-        o_dict["allowedNextStatuses"] = allowed_next_order_statuses(
-            order.status, getattr(order, "reviewBeforePayment", False) is True
-        )
         # The order page shows this instead of offering a Send to Production
         # the server would refuse (found 2026-10-23, FW-1A16767E387).
         # Nothing to wait for once it has been sent.
-        o_dict["productionBlockedReason"] = None if order.sentToProductionAt else production_block_reason(
-            order, paid=await has_succeeded_payment(order.id)
+        blocked_reason = None if order.sentToProductionAt else production_block_reason(order)
+        o_dict["productionBlockedReason"] = blocked_reason
+        # What staff may move this order to next (#377, #535); the status menu
+        # offers only these, and PATCH .../status enforces the same rule.
+        o_dict["allowedNextStatuses"] = allowed_next_order_statuses(
+            order.status,
+            getattr(order, "reviewBeforePayment", False) is True,
+            production_blocked=blocked_reason is not None,
         )
         o_dict["paymentRecord"] = await _latest_payment_record(order.id)
         if order.userId is None and not is_staff and not is_guest_order_owner(order, current_user):
@@ -2418,19 +2419,28 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate, current_us
         if existing.status == body.status:
             return {"message": f"Order status is already '{body.status}'", "order": existing}
 
-        # The lifecycle is enforced, not just suggested (#377): staff move an
-        # order only along services/workflow_service.py's transitions, and a
-        # review-before-payment order reaches the factory only after payment.
+        # The lifecycle is enforced, not just suggested (#377, #535): staff move an
+        # order only along services/workflow_service.py's transitions, and an
+        # order blocked by production_block_reason() cannot enter confirmed/in_production.
+        # Paid means orders.paidAt (#503), so this needs no payment-row lookup.
+        # Same rule as get_order's menu: nothing to wait for once it was sent.
+        blocked_reason = None if getattr(existing, "sentToProductionAt", None) else production_block_reason(existing)
         allowed = allowed_next_order_statuses(
-            existing.status, getattr(existing, "reviewBeforePayment", False) is True
+            existing.status,
+            getattr(existing, "reviewBeforePayment", False) is True,
+            production_blocked=blocked_reason is not None,
         )
         if body.status not in allowed:
+            allowed_msg = f"Allowed next: {', '.join(allowed)}." if allowed else "This order is closed."
+            base_detail = f"An order can't move from '{existing.status}' to '{body.status}'. {allowed_msg}"
+            detail = (
+                f"{blocked_reason} {base_detail}"
+                if (blocked_reason and body.status in ("confirmed", "in_production"))
+                else base_detail
+            )
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=(
-                    f"An order can't move from '{existing.status}' to '{body.status}'. "
-                    + (f"Allowed next: {', '.join(allowed)}." if allowed else "This order is closed.")
-                ),
+                detail=detail,
             )
 
         update_data = {"status": typing.cast(typing.Any, body.status)}
@@ -2598,12 +2608,15 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
     status menu, which marked an order paid with no amount, no reference and
     no record of who did it, and so let it go to production. The amount must
     be the order total; the Payment row and an ActivityLog entry (who, how,
-    reference) are written with the status change, in one transaction."""
+    reference) are written with the status change and paidAt, in one
+    transaction. A reference already recorded on any order is refused: one
+    bank transfer can't pay for two orders (#449 M5)."""
+    from datetime import datetime, timezone
     from app.services.money import paise_of, to_paise
     order = await db.order.find_unique(where={"id": order_id})
     if not order:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
-    if order.status == "paid":
+    if is_paid(order):
         raise HTTPException(status.HTTP_409_CONFLICT, f"Order {order.orderNumber} is already paid.")
     try:
         validate_order_transition(order.status, OrderStatus.paid)
@@ -2650,7 +2663,9 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
                 "amount": received,
                 "status": "succeeded",
             }))
-            await tx.order.update(where={"id": order.id}, data={"status": typing.cast(typing.Any, "paid")})
+            await tx.order.update(where={"id": order.id}, data=typing.cast(typing.Any, {
+                "status": "paid", "paidAt": datetime.now(timezone.utc),
+            }))
             await tx.activitylog.create(data=typing.cast(typing.Any, {
                 "action": "payment_recorded",
                 "orderId": order.id,
@@ -2727,15 +2742,15 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
             f"Order {order.orderNumber} is {order.status.replace('_', ' ')}: it can't be sent to production.",
         )
 
-    # Hard gate, per Pavan 2026-09-09: a card/UPI order must show a real
-    # "paid" status (set only by the Razorpay/Pine Labs webhook, never by
+    # Hard gate, per Pavan 2026-09-09: a card/UPI order must have a confirmed
+    # payment (paidAt, set by the Razorpay/Pine Labs webhook, never by
     # this route) before production can be handed the job -- no manual
     # override. bank_transfer/pay_later stay on the pre-existing flagged-
     # note behavior below: those methods have no automated payment status
     # at all, so gating them the same way would make the button permanently
     # unusable for a manual-confirmation order.
     # The same rule the order page shows (services/production_gate.py).
-    blocked = production_block_reason(order, paid=await has_succeeded_payment(order.id))
+    blocked = production_block_reason(order)
     if blocked:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, blocked)
 
@@ -2824,8 +2839,11 @@ async def _email_production_handoff(order: typing.Any, current_user: dict) -> bo
     # for from the handoff email alone. Gateway methods are now hard-gated
     # above; this line is purely informational for bank_transfer/pay_later,
     # which have no automated status to gate on.
-    payment_status_line = f"Payment status: {order.status.upper()}"
-    if order.status != "paid" and order.paymentMethod in ("bank_transfer", "pay_later"):
+    # Paid or not comes from paidAt: the status has moved on by now (#449 H2).
+    paid = is_paid(order)
+    paid_on = f" on {order.paidAt:%d %b %Y}" if getattr(order, "paidAt", None) else ""
+    payment_status_line = f"Payment status: {'PAID' + paid_on if paid else 'NOT PAID'}"
+    if not paid and order.paymentMethod in ("bank_transfer", "pay_later"):
         payment_status_line += f" (manual {order.paymentMethod.replace('_', ' ')} — confirm payment separately before assuming this is settled)"
 
     identity = resolve_order_customer_identity(order)
