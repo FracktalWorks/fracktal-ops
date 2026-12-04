@@ -51,7 +51,7 @@ export function RecordPaymentDialog({
         <DialogHeader>
           <DialogTitle>Record payment for {orderNumber}</DialogTitle>
           <DialogDescription>
-            For money received outside the online payment. The order is marked paid and can go to production.
+            For money received outside the online payment. The payment is recorded on the order, which can then go to production.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3 text-sm">

@@ -139,6 +139,33 @@ class TestRecordPaymentAtConfirmed(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r["status"], "paid")
         self.assertEqual(tx.order.update.await_args.kwargs["data"]["status"], "paid")
 
+    async def test_an_unblocked_bank_transfer_order_at_confirmed_also_records_and_stays(self):
+        """The server accepts any unpaid Confirmed order (the page offers the
+        button only when it is blocked): the money is recorded, status unchanged."""
+        from app.api.routes import customer
+        order = SimpleNamespace(id="o1", orderNumber="FW-1", status="confirmed", paidAt=None,
+                                paymentMethod="bank_transfer", totalAmount=618.94, totalAmountPaise=61894)
+        mock_db, tx = self._db(order)
+        body = customer.ManualPayment(method="bank_transfer", reference="UTR123456", amount=618.94)
+        with patch.object(customer, "db", mock_db):
+            r = await customer.record_manual_payment("o1", body, current_user={"id": "s1", "role": "internal"})
+        self.assertEqual(r["status"], "confirmed")
+        self.assertEqual(list(tx.order.update.await_args.kwargs["data"]), ["paidAt"])
+
+    async def test_a_paid_order_at_confirmed_is_refused(self):
+        from datetime import datetime, timezone
+        from app.api.routes import customer
+        order = SimpleNamespace(id="o1", orderNumber="FW-1", status="confirmed",
+                                paidAt=datetime.now(timezone.utc), paymentMethod="card",
+                                totalAmount=618.94, totalAmountPaise=61894)
+        mock_db, tx = self._db(order)
+        body = customer.ManualPayment(method="upi", reference="UTR123456", amount=618.94)
+        with patch.object(customer, "db", mock_db):
+            with self.assertRaises(HTTPException) as ctx:
+                await customer.record_manual_payment("o1", body, current_user={"id": "s1", "role": "internal"})
+        self.assertEqual(ctx.exception.status_code, 409)
+        tx.payment.create.assert_not_awaited()
+
     async def test_in_production_is_still_refused(self):
         from app.api.routes import customer
         order = SimpleNamespace(id="o1", orderNumber="FW-1", status="in_production", paidAt=None,
