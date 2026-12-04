@@ -264,9 +264,16 @@ async def _alert_staff_payment_issue(*, subject: str, body: str) -> None:
         logger.error(f"Failed to send staff payment alert '{subject}': {exc}")
 
 
-async def _check_pending_intents_captured(pending_payments: list[typing.Any], *, client: typing.Any) -> None:
+async def _check_pending_intents_captured(pending_payments: list[typing.Any], *, client: typing.Any) -> set[str]:
+    """Ask the gateway whether any of these pending checkouts was paid.
+
+    A capture for the order's current total marks it paid and raises 409.
+    A capture for another total is recorded succeeded and flagged for staff;
+    its id is returned so the caller doesn't treat it as an open checkout
+    (close it, mark it failed, or say "complete it")."""
+    captured_ids: set[str] = set()
     if not pending_payments:
-        return
+        return captured_ids
 
     async def _probe(p: typing.Any) -> tuple[typing.Any, bool]:
         provider = get_provider(getattr(p, "gateway", None))
@@ -312,6 +319,8 @@ async def _check_pending_intents_captured(pending_payments: list[typing.Any], *,
         # staff are told to refund or reconcile it, and the order stays
         # payable for its current total.
         await _flag_probe_amount_mismatch(client, p, order)
+        captured_ids.add(p.id)
+    return captured_ids
 
 
 async def _reuse_or_guard_existing_intents(order: typing.Any, provider: PaymentProvider, amount_paise: int):
@@ -330,8 +339,9 @@ async def _reuse_or_guard_existing_intents(order: typing.Any, provider: PaymentP
     if not prior_pending:
         return None
 
-    await _check_pending_intents_captured(prior_pending, client=db)
-    for old in prior_pending:
+    captured_ids = await _check_pending_intents_captured(prior_pending, client=db)
+    # A payment the probe just found captured is money in, not an open checkout.
+    for old in [p for p in prior_pending if p.id not in captured_ids]:
         old_provider = get_provider(getattr(old, "gateway", None))
         try:
             closed = await asyncio.wait_for(
@@ -408,6 +418,10 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
                     order is not None
                     and str(getattr(order, "status", "")) == "pending_payment"
                     and _pays_current_total(order, payment, outcome)
+                    # Staff were already told to refund this payment (the probe
+                    # flagged it): it never pays the order, even if the total
+                    # has since come back to its amount.
+                    and payment.id not in await _refund_flagged_payment_ids(tx, payment.orderId)
                 ):
                     # The normal case: this capture pays the order's current
                     # total. where-guarded, so a replay finds it already paid.
@@ -625,6 +639,10 @@ async def _settle_late_capture(
     # capture for the same order sees this one's committed result.
     order = await client.order.find_unique(where={"id": payment.orderId})
     if not order:
+        return []
+    if payment.id in await _refund_flagged_payment_ids(client, payment.orderId):
+        # Already handed to staff to refund or reconcile (by the gateway probe
+        # or an earlier delivery): it never pays the order, and they were told.
         return []
 
     order_status = str(getattr(order, "status", "") or "")
@@ -854,10 +872,12 @@ async def verify_no_captured_payment(
     if not pending_payments:
         return
 
-    await _check_pending_intents_captured(pending_payments, client=client)
+    captured_ids = await _check_pending_intents_captured(pending_payments, client=client)
 
     if close_for_decline:
-        for p in pending_payments:
+        # A payment the probe just found captured is money in (flagged for
+        # staff), not an open checkout: nothing to close or wait for.
+        for p in [p for p in pending_payments if p.id not in captured_ids]:
             provider = get_provider(getattr(p, "gateway", None))
             try:
                 closed = await asyncio.wait_for(
