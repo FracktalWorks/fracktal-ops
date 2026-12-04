@@ -738,7 +738,9 @@ def _in_one_tx(mock_db):
     """handle_webhook writes through db.tx(); the transaction is the same mock."""
     mock_db.tx.return_value.__aenter__ = AsyncMock(return_value=mock_db)
     mock_db.tx.return_value.__aexit__ = AsyncMock(return_value=False)
-    mock_db.query_raw = AsyncMock(return_value=[])  # the late-capture order lock
+    mock_db.query_raw = AsyncMock(return_value=[])  # the webhook's order lock
+    # The webhook reads the order it locked; a test sets its own to change it.
+    mock_db.order.find_unique = AsyncMock(return_value=make_mock_order())
 
 
 class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
@@ -761,7 +763,7 @@ class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
             mock_db.tx.assert_called_once()
             status_flip, paid_at = mock_db.order.update_many.await_args_list
             # The status moves only from pending_payment ...
-            self.assertEqual(status_flip.kwargs, {"where": {"id": "order-1", "status": "pending_payment"},
+            self.assertEqual(status_flip.kwargs, {"where": {"id": "order-1", "status": {"in": ["pending_payment"]}},
                                                   "data": {"status": "paid"}})
             # ... and paidAt is recorded once, because this money paid for it (#503).
             self.assertEqual(paid_at.kwargs["where"], {"id": "order-1", "paidAt": None})
@@ -855,7 +857,7 @@ class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
              patch("app.services.payments.service.get_provider", return_value=fake):
             mock_db.payment.find_first = AsyncMock(return_value=payment)
             mock_db.payment.update = AsyncMock()
-            mock_db.order.update_many = AsyncMock(side_effect=[0, 1, 1])
+            mock_db.order.update_many = AsyncMock(side_effect=[1, 1])
             _in_one_tx(mock_db)
             mock_db.order.find_unique = AsyncMock(return_value=declined_order)
             mock_db.activitylog.find_first = AsyncMock(return_value=decline_log)
@@ -865,13 +867,13 @@ class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
 
             await handle_webhook("fake", b"{}", Headers({}))
 
-            # The pending_payment flip misses, then placed -> paid and its paidAt.
-            self.assertEqual(mock_db.order.update_many.await_count, 3)
+            # placed -> paid, then its paidAt.
+            self.assertEqual(mock_db.order.update_many.await_count, 2)
             self.assertEqual(
-                mock_db.order.update_many.await_args_list[1].kwargs["where"],
+                mock_db.order.update_many.await_args_list[0].kwargs["where"],
                 {"id": "order-1", "status": {"in": ["placed"]}},
             )
-            self.assertIn("paidAt", mock_db.order.update_many.await_args_list[2].kwargs["data"])
+            self.assertIn("paidAt", mock_db.order.update_many.await_args_list[1].kwargs["data"])
             mock_db.tx.assert_called_once()
             # Only the exact declined line IDs from this decline log are fetched and restored.
             self.assertEqual(
@@ -918,11 +920,9 @@ class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
 
             await handle_webhook("fake", b"{}", Headers({}))
 
-        # Only the pending_payment flip ran (and missed): no placed -> paid, and
-        # no paidAt, so the order doesn't read as paid (#503).
-        self.assertEqual(mock_db.order.update_many.await_count, 1)
-        self.assertEqual(mock_db.order.update_many.await_args_list[0].kwargs["where"],
-                         {"id": "order-1", "status": "pending_payment"})
+        # The order isn't written at all: no placed -> paid and no paidAt, so
+        # it doesn't read as paid (#503).
+        mock_db.order.update_many.assert_not_awaited()
         mock_db.quotelineitem.update_many.assert_not_awaited()
         log_data = mock_db.activitylog.create.await_args.kwargs["data"]
         self.assertEqual(log_data["action"], "payment_reconciliation_required")
@@ -1029,11 +1029,9 @@ class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
 
             await handle_webhook("fake", b"{}", Headers({}))
 
-        # Only the pending_payment flip ran (and missed): no placed -> paid, and
-        # no paidAt, so the order doesn't read as paid (#503).
-        self.assertEqual(mock_db.order.update_many.await_count, 1)
-        self.assertEqual(mock_db.order.update_many.await_args_list[0].kwargs["where"],
-                         {"id": "order-1", "status": "pending_payment"})
+        # The order isn't written at all: no placed -> paid and no paidAt, so
+        # it doesn't read as paid (#503).
+        mock_db.order.update_many.assert_not_awaited()
         mock_db.quotelineitem.update_many.assert_not_awaited()
         log_data = mock_db.activitylog.create.await_args.kwargs["data"]
         self.assertEqual(log_data["action"], "payment_reconciliation_required")
@@ -1102,6 +1100,7 @@ class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
             mock_db.payment.update = AsyncMock()
             mock_db.order.update_many = AsyncMock(return_value=0)
             _in_one_tx(mock_db)
+            mock_db.order.find_unique = AsyncMock(return_value=make_mock_order(status="cancelled"))
             mock_db.tx.return_value.__aexit__ = AsyncMock(
                 side_effect=lambda *a: events.append("commit") or False
             )
@@ -1130,6 +1129,7 @@ class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
             mock_db.payment.update = AsyncMock()
             mock_db.order.update_many = AsyncMock(return_value=0)
             _in_one_tx(mock_db)
+            mock_db.order.find_unique = AsyncMock(return_value=make_mock_order(status="cancelled"))
 
             with self.assertRaises(RuntimeError):
                 await handle_webhook("fake", b"{}", Headers({}))
@@ -1236,6 +1236,56 @@ class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
         mock_db.activitylog.create.assert_not_awaited()
         alert.assert_not_awaited()
 
+    async def test_old_checkout_for_an_earlier_total_does_not_pay_a_pending_order(self):
+        """#489, found in the third test round: decline -> re-quote (141600) ->
+        accept -> new checkout B open (pending_payment). The old Razorpay
+        checkout A (118000), still payable after the decline, is captured. A
+        must not mark the order paid at the old amount (and B must not later
+        look like a duplicate): it is flagged and the order stays payable."""
+        payment_a = MagicMock(id="pay-A", orderId="order-1", intentId="rzp_A", amount=118000,
+                              eventId=None, status="failed")
+        fake = FakeProvider(outcome=WebhookOutcome(intent_id="rzp_A", event_id="evt_A", result="captured",
+                                                   amount_paise=118000))
+        order = make_mock_order(status="pending_payment", total_amount_paise=141600)
+        alert = AsyncMock()
+
+        with patch("app.services.payments.service.db") as mock_db, \
+             patch("app.services.payments.service.get_provider", return_value=fake), \
+             patch("app.services.payments.service._alert_staff_payment_issue", alert):
+            mock_db.payment.find_first = AsyncMock(return_value=payment_a)
+            mock_db.payment.update = AsyncMock()
+            mock_db.order.update_many = AsyncMock(return_value=1)
+            _in_one_tx(mock_db)
+            mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.activitylog.find_many = AsyncMock(return_value=[])
+            mock_db.activitylog.create = AsyncMock()
+
+            await handle_webhook("fake", b"{}", Headers({}))
+
+        mock_db.order.update_many.assert_not_awaited()  # not paid, no paidAt
+        log_data = mock_db.activitylog.create.await_args.kwargs["data"]
+        self.assertEqual(log_data["details"].data["reason"], "late_capture_amount_mismatch")
+        self.assertEqual(log_data["details"].data["paymentId"], "pay-A")
+        alert.assert_awaited_once()
+
+    async def test_the_webhook_locks_the_order_before_the_payment_row(self):
+        """Same lock order as a quote decline (order -> payments): no deadlock."""
+        payment = MagicMock(id="payment-1", orderId="order-1", eventId=None)
+        fake = FakeProvider(outcome=WebhookOutcome(intent_id="fake_1", event_id="evt_o", result="captured"))
+        events = []
+
+        with patch("app.services.payments.service.db") as mock_db, \
+             patch("app.services.payments.service.get_provider", return_value=fake):
+            mock_db.payment.find_first = AsyncMock(return_value=payment)
+            mock_db.order.update_many = AsyncMock(return_value=1)
+            _in_one_tx(mock_db)
+            mock_db.query_raw = AsyncMock(side_effect=lambda *a: events.append("lock order") or [])
+            mock_db.payment.update = AsyncMock(side_effect=lambda **k: events.append("update payment"))
+
+            await handle_webhook("fake", b"{}", Headers({}))
+
+        self.assertEqual(events, ["lock order", "update payment"])
+
     async def test_late_capture_locks_the_order_before_reading_it(self):
         """Two captures for one order must decide one after the other."""
         payment = MagicMock(id="payment-1", orderId="order-1", intentId="fake_1", amount=150000, eventId=None)
@@ -1313,7 +1363,7 @@ class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
 
         log_data = mock_db.activitylog.create.await_args.kwargs["data"]
         self.assertEqual(log_data["details"].data["reason"], "late_capture_review_required")
-        self.assertEqual(mock_db.order.update_many.await_count, 1)
+        mock_db.order.update_many.assert_not_awaited()
         alert.assert_awaited_once()
 
 

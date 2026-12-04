@@ -381,20 +381,32 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
     # redelivery stops at the eventId check above) and the handling lost.
     try:
         async with db.tx() as tx:
+            if outcome.result == "captured":
+                # Lock the order before anything else: two captures for one
+                # order then decide one after the other, and this takes the
+                # order before the payment rows, the same order as a quote
+                # decline (order -> lines -> payments), so the two can't
+                # deadlock.
+                await _lock_order(tx, payment.orderId)
             await tx.payment.update(where={"id": payment.id}, data={"status": new_status, "eventId": outcome.event_id})
             if outcome.result == "captured":
-                # where-guarded, so a replay finds the order already paid.
                 # A failed outcome deliberately never touches the Order -- a
                 # failed attempt doesn't mean the customer won't retry, and
                 # the actual disposition (retry vs. cancel) is a staff call,
                 # not this webhook's to make.
-                moved = await tx.order.update_many(
-                    where={"id": payment.orderId, "status": "pending_payment"},
-                    data={"status": "paid"},
-                )
-                if isinstance(moved, int) and moved > 0:
-                    await _set_paid_at(tx, payment.orderId)
+                order = await tx.order.find_unique(where={"id": payment.orderId})
+                if (
+                    order is not None
+                    and str(getattr(order, "status", "")) == "pending_payment"
+                    and _pays_current_total(order, payment, outcome)
+                ):
+                    # The normal case: this capture pays the order's current
+                    # total. where-guarded, so a replay finds it already paid.
+                    await _mark_order_paid(tx, payment.orderId, ["pending_payment"])
                 else:
+                    # The order moved on, or this is an old checkout for a
+                    # different total (still payable at the gateway after a
+                    # decline and re-quote, #489): #489's late-capture rules.
                     alerts = await _settle_late_capture(tx, provider, payment, outcome)
     except Exception as e:
         if "Unique constraint" in str(e):
@@ -511,6 +523,26 @@ async def get_payment_reconciliation(order_id: str, *, client: typing.Any = None
     return items
 
 
+async def _lock_order(client: typing.Any, order_id: str) -> None:
+    """Row-lock the order for the rest of the transaction."""
+    await client.query_raw('SELECT "id" FROM "orders" WHERE "id" = $1::uuid FOR UPDATE', order_id)
+
+
+def _captured_paise(payment: typing.Any, outcome: WebhookOutcome) -> typing.Optional[int]:
+    if outcome.amount_paise is not None:
+        return outcome.amount_paise
+    amount = getattr(payment, "amount", None)
+    return amount if isinstance(amount, int) else None
+
+
+def _pays_current_total(order: typing.Any, payment: typing.Any, outcome: WebhookOutcome) -> bool:
+    """The capture is for the order's current total (unknown counts as yes:
+    nothing to compare). An old checkout for an earlier quote total doesn't."""
+    captured = _captured_paise(payment, outcome)
+    expected = _expected_order_total_paise(order)
+    return captured is None or expected is None or captured == expected
+
+
 async def _refund_flagged_payment_ids(client: typing.Any, order_id: str) -> list[str]:
     """Payments on this order already flagged for staff to refund/reconcile."""
     logs = await client.activitylog.find_many(
@@ -546,11 +578,8 @@ async def _settle_late_capture(
     capture flagged for a refund leaves the order unpaid: it doesn't unblock
     production, and the customer can still pay or decline the current quote.
     """
-    # Lock the order row before reading it: two captures for one order (two
-    # checkouts) then decide one after the other, and the second sees the
-    # first's committed result (and is flagged) instead of both being
-    # accepted on the same stale read.
-    await client.query_raw('SELECT "id" FROM "orders" WHERE "id" = $1::uuid FOR UPDATE', payment.orderId)
+    # handle_webhook has locked the order row (_lock_order), so a second
+    # capture for the same order sees this one's committed result.
     order = await client.order.find_unique(where={"id": payment.orderId})
     if not order:
         return []
@@ -558,11 +587,7 @@ async def _settle_late_capture(
     order_status = str(getattr(order, "status", "") or "")
     order_number = getattr(order, "orderNumber", None) or payment.orderId
     intent_id = getattr(payment, "intentId", None)
-    captured_paise = (
-        outcome.amount_paise
-        if outcome.amount_paise is not None
-        else (payment.amount if isinstance(getattr(payment, "amount", None), int) else None)
-    )
+    captured_paise = _captured_paise(payment, outcome)
     expected_paise = _expected_order_total_paise(order)
 
     async def flag(reason: str, instructions: str, subject: str, body: str,
@@ -627,7 +652,7 @@ async def _settle_late_capture(
             f"paymentId={payment.id}, intentId={intent_id}, amountPaise={captured_paise}.\n",
         )
 
-    if order_status not in ("quote_approved", "placed"):
+    if order_status not in ("pending_payment", "quote_approved", "placed"):
         # refunded, or a state a capture shouldn't land on: never drop money
         # silently, hand it to a person.
         return await flag(
@@ -650,8 +675,8 @@ async def _settle_late_capture(
             f"Order status remains '{order_status}' and quote lines were NOT auto-accepted. Please review and reconcile or issue a manual refund.\n",
         )
 
-    if order_status == "quote_approved":
-        if await _mark_order_paid(client, payment.orderId, ["quote_approved"]):
+    if order_status in ("pending_payment", "quote_approved"):
+        if await _mark_order_paid(client, payment.orderId, [order_status]):
             return []
         return await flag(
             "late_capture_review_required",
