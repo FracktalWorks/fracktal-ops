@@ -366,9 +366,10 @@ async def _reuse_or_guard_existing_intents(order: typing.Any, provider: PaymentP
             from app.services.production_gate import is_paid
             current = await db.order.find_unique(where={"id": order.id})
             if current is not None and is_paid(current):
+                # "paid", not "captured": staff may have recorded it by hand.
                 raise HTTPException(
                     status.HTTP_409_CONFLICT,
-                    "A payment has already been captured for this order.",
+                    f"Order '{order.id}' has already been paid.",
                 )
     return None
 

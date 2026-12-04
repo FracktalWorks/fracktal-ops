@@ -1265,7 +1265,7 @@ class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
         result, mock_db = await self._pay_again_while_the_old_checkout_is_captured(paid)
         self.assertIsInstance(result, HTTPException)
         self.assertEqual(result.status_code, 409)
-        self.assertIn("already been captured", result.detail)
+        self.assertIn("has already been paid", result.detail)
         mock_db.payment.create.assert_not_awaited()  # no second checkout
 
     async def test_pay_again_continues_when_the_old_capture_did_not_pay_the_order_548(self):
