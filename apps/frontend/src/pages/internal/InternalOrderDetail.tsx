@@ -556,8 +556,10 @@ export default function InternalOrderDetail() {
     : order.status === 'quote_approved' || order.status === 'pending_payment' ? 'placed'
     : order.status;
   // Money that arrived outside the gateway is recorded, not ticked as "Paid".
+  // Confirmed too: an unpaid order that reached it can only be unblocked
+  // this way (#545); the server keeps it at Confirmed.
   const canRecordPayment = !!order.productionBlockedReason
-    && ['quote_approved', 'pending_payment'].includes(order.status);
+    && ['quote_approved', 'pending_payment', 'confirmed'].includes(order.status);
   const currentStatusIndex = Math.max(0, ORDER_STATUSES.indexOf(trackerStatus));
   const isPaymentPending = order.status === 'pending_payment';
   const isTerminalException = order.status === 'cancelled' || order.status === 'refunded';

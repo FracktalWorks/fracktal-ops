@@ -98,5 +98,58 @@ class TestRecordPaymentReadsPaise(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Rs 618.94", ctx.exception.detail)
 
 
+class TestRecordPaymentAtConfirmed(unittest.IsolatedAsyncioTestCase):
+    """#545: an unpaid card order that reached Confirmed records its payment
+    and stays at Confirmed; it was refused (Confirmed -> Paid isn't a move)."""
+
+    def _db(self, order):
+        from unittest.mock import MagicMock
+        mock_db = MagicMock()
+        mock_db.order.find_unique = AsyncMock(return_value=order)
+        mock_db.payment.find_first = AsyncMock(return_value=None)
+        tx = MagicMock()
+        tx.payment.create = AsyncMock(return_value=SimpleNamespace(id="pay-1"))
+        tx.order.update = AsyncMock()
+        tx.activitylog.create = AsyncMock()
+        mock_db.tx.return_value.__aenter__ = AsyncMock(return_value=tx)
+        mock_db.tx.return_value.__aexit__ = AsyncMock(return_value=False)
+        return mock_db, tx
+
+    async def test_confirmed_keeps_its_status_and_gets_paid_at(self):
+        from app.api.routes import customer
+        order = SimpleNamespace(id="o1", orderNumber="FW-1", status="confirmed", paidAt=None,
+                                paymentMethod="card", totalAmount=618.94, totalAmountPaise=61894)
+        mock_db, tx = self._db(order)
+        body = customer.ManualPayment(method="upi", reference="UTR123456", amount=618.94)
+        with patch.object(customer, "db", mock_db):
+            r = await customer.record_manual_payment("o1", body, current_user={"id": "s1", "role": "internal"})
+        self.assertEqual(r["status"], "confirmed")
+        data = tx.order.update.await_args.kwargs["data"]
+        self.assertIn("paidAt", data)
+        self.assertNotIn("status", data)
+
+    async def test_quote_approved_still_moves_to_paid(self):
+        from app.api.routes import customer
+        order = SimpleNamespace(id="o1", orderNumber="FW-1", status="quote_approved", paidAt=None,
+                                paymentMethod="pay_later", totalAmount=618.94, totalAmountPaise=61894)
+        mock_db, tx = self._db(order)
+        body = customer.ManualPayment(method="bank_transfer", reference="UTR123456", amount=618.94)
+        with patch.object(customer, "db", mock_db):
+            r = await customer.record_manual_payment("o1", body, current_user={"id": "s1", "role": "internal"})
+        self.assertEqual(r["status"], "paid")
+        self.assertEqual(tx.order.update.await_args.kwargs["data"]["status"], "paid")
+
+    async def test_in_production_is_still_refused(self):
+        from app.api.routes import customer
+        order = SimpleNamespace(id="o1", orderNumber="FW-1", status="in_production", paidAt=None,
+                                paymentMethod="card", totalAmount=618.94, totalAmountPaise=61894)
+        mock_db, _ = self._db(order)
+        body = customer.ManualPayment(method="upi", reference="UTR123456", amount=618.94)
+        with patch.object(customer, "db", mock_db):
+            with self.assertRaises(HTTPException) as ctx:
+                await customer.record_manual_payment("o1", body, current_user={"id": "s1", "role": "internal"})
+        self.assertEqual(ctx.exception.status_code, 409)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1335,9 +1335,7 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
         # What staff may move this order to next (#377, #535); the status menu
         # offers only these, and PATCH .../status enforces the same rule.
         o_dict["allowedNextStatuses"] = allowed_next_order_statuses(
-            order.status,
-            getattr(order, "reviewBeforePayment", False) is True,
-            production_blocked=blocked_reason is not None,
+            order.status, production_blocked=blocked_reason is not None,
         )
         o_dict["paymentRecord"] = await _latest_payment_record(order.id)
         if is_staff:
@@ -2536,9 +2534,7 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate, current_us
         # Same rule as get_order's menu: nothing to wait for once it was sent.
         blocked_reason = None if getattr(existing, "sentToProductionAt", None) else production_block_reason(existing)
         allowed = allowed_next_order_statuses(
-            existing.status,
-            getattr(existing, "reviewBeforePayment", False) is True,
-            production_blocked=blocked_reason is not None,
+            existing.status, production_blocked=blocked_reason is not None,
         )
         if body.status not in allowed:
             allowed_msg = f"Allowed next: {', '.join(allowed)}." if allowed else "This order is closed."
@@ -2761,10 +2757,15 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
     if is_paid(order):
         raise HTTPException(status.HTTP_409_CONFLICT, f"Order {order.orderNumber} is already paid.")
-    try:
-        validate_order_transition(order.status, OrderStatus.paid)
-    except ValueError:
-        raise HTTPException(status.HTTP_409_CONFLICT, f"An order in '{order.status}' can't be marked paid.")
+    # An unpaid order already at Confirmed (#545: it got there before #535 was
+    # fixed) records its payment and stays at Confirmed, which comes after
+    # Paid. Without this, nothing could unblock it.
+    keep_status = str(getattr(order.status, "value", order.status)) == "confirmed"
+    if not keep_status:
+        try:
+            validate_order_transition(order.status, OrderStatus.paid)
+        except ValueError:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"An order in '{order.status}' can't be marked paid.")
     # The same paise total the card gateway charges (#449 M2).
     expected = paise_of(order, "totalAmount")
     received = to_paise(body.amount)
@@ -2805,9 +2806,10 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
                 "amount": received,
                 "status": "succeeded",
             }))
-            await tx.order.update(where={"id": order.id}, data=typing.cast(typing.Any, {
-                "status": "paid", "paidAt": datetime.now(timezone.utc),
-            }))
+            paid_data: typing.Dict[str, typing.Any] = {"paidAt": datetime.now(timezone.utc)}
+            if not keep_status:
+                paid_data["status"] = "paid"
+            await tx.order.update(where={"id": order.id}, data=typing.cast(typing.Any, paid_data))
             await tx.activitylog.create(data=typing.cast(typing.Any, {
                 "action": "payment_recorded",
                 "orderId": order.id,
@@ -2820,7 +2822,7 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
     except UniqueViolationError:
         raise HTTPException(status.HTTP_409_CONFLICT, _duplicate_reference_message(body.method, reference, None))
     logger.info(f"Order {order.orderNumber}: {body.method} payment {reference} recorded by {current_user.get('email')}")
-    return {"orderId": order.id, "status": "paid", "paymentId": payment.id}
+    return {"orderId": order.id, "status": "confirmed" if keep_status else "paid", "paymentId": payment.id}
 
 
 async def _latest_payment_record(order_id: str) -> typing.Optional[dict]:
