@@ -70,7 +70,18 @@ def validate_support_request_transition(current: ProjectStatus, target: ProjectS
     if is_customer and (current, target) not in CUSTOMER_ALLOWED_PROJECT_TRANSITIONS:
         raise ValueError(f"Customer not authorized to transition from {current} to {target}")
 
-def validate_quote_transition(current: QuoteStatus, target: QuoteStatus, is_customer: bool = False):
+def validate_quote_transition(
+    current: QuoteStatus,
+    target: QuoteStatus,
+    is_customer: bool = False,
+    *,
+    allow_accepted_decline: bool = False,
+    allow_rejected_restore: bool = False,
+):
+    if allow_accepted_decline and current == QuoteStatus.accepted and target == QuoteStatus.rejected:
+        return
+    if allow_rejected_restore and current == QuoteStatus.rejected and target == QuoteStatus.accepted:
+        return
     if target not in VALID_QUOTE_TRANSITIONS.get(current, set()):
         raise ValueError(f"Invalid quote transition from {current} to {target}")
     if is_customer and (current, target) not in CUSTOMER_ALLOWED_QUOTE_TRANSITIONS:
@@ -81,6 +92,21 @@ def validate_order_transition(current: OrderStatus, target: OrderStatus, is_cust
         raise ValueError(f"Invalid order transition from {current} to {target}")
     if is_customer:
         raise ValueError("Customers cannot directly transition orders")
+
+
+def resolve_quote_decline_order_status(current: OrderStatus, review_before_payment: bool) -> OrderStatus:
+    """Return the valid post-decline OrderStatus for an unpaid quote-backed order.
+
+    Only orders still before payment capture (`placed`, `quote_approved`,
+    `pending_payment`) may decline their quote. Review-before-payment orders
+    revert to `placed` (entering `quote_rejected` for revision/cancellation),
+    while standalone quote-created orders are cancelled cleanly.
+    """
+    if current == OrderStatus.placed:
+        return OrderStatus.placed
+    if current in (OrderStatus.quote_approved, OrderStatus.pending_payment):
+        return OrderStatus.placed if review_before_payment else OrderStatus.cancelled
+    raise ValueError(f"Cannot decline quote for order in '{current.value}' status")
 
 
 # Review before payment (#390): staff quote the order, the customer pays, and
