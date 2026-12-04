@@ -3,6 +3,7 @@ import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/re
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import OrderPage from '../OrderPage';
 import axios from 'axios';
+import * as razorpayLib from '@/lib/razorpay';
 
 vi.mock('axios');
 vi.mock('@/lib/api', () => ({
@@ -79,7 +80,7 @@ describe('OrderPage — Quote Decline / Reject Flow', () => {
       status: 200,
       json: async () => ({ success: true, reviewStage: 'quote_rejected' }),
     }));
-    window.fetch = fetchSpy as any;
+    window.fetch = fetchSpy as unknown as typeof window.fetch;
 
     render(
       <MemoryRouter initialEntries={[`/order/${orderId}`]}>
@@ -149,6 +150,134 @@ describe('OrderPage — Quote Decline / Reject Flow', () => {
     expect(screen.getByText(/Price too high/)).toBeInTheDocument();
     expect(screen.getByText(/Too expensive for our budget/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /accept quote & pay/i })).not.toBeInTheDocument();
+  });
+
+  it('preserves quote details and Decline Quote option when checkout is dismissed from Accept Quote & Pay', async () => {
+    // 1. Initial load: quote_sent
+    vi.mocked(axios.get).mockResolvedValueOnce({ data: mockOrderData() });
+    // 2. Refresh after approve-quote: quote_approved
+    vi.mocked(axios.get).mockResolvedValueOnce({
+      data: mockOrderData({
+        status: 'quote_approved',
+        reviewStage: null,
+        quoteBacked: true,
+        canDeclineQuote: true,
+        hasSucceededPayment: false,
+      }),
+    });
+    // 3. Refresh after dismissing Razorpay modal: pending_payment (still quote-backed & declineable)
+    vi.mocked(axios.get).mockResolvedValueOnce({
+      data: mockOrderData({
+        status: 'pending_payment',
+        reviewStage: null,
+        quoteBacked: true,
+        canDeclineQuote: true,
+        hasSucceededPayment: false,
+      }),
+    });
+    // 4. Refresh after declining quote: placed + quote_rejected
+    vi.mocked(axios.get).mockResolvedValueOnce({
+      data: mockOrderData({
+        status: 'placed',
+        reviewStage: 'quote_rejected',
+        quoteBacked: true,
+        canDeclineQuote: false,
+        quoteRejection: { reasonLabel: 'Price too high', by: 'customer' },
+      }),
+    });
+
+    vi.spyOn(razorpayLib, 'processPaymentRetry').mockResolvedValueOnce(false);
+    const fetchSpy = vi.fn(async (url: string) => {
+      if (url.includes('/approve-quote')) {
+        return { ok: true, status: 200, json: async () => ({ success: true, status: 'quote_approved' }) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, reviewStage: 'quote_rejected', status: 'placed' }),
+      };
+    });
+    window.fetch = fetchSpy as unknown as typeof window.fetch;
+
+    render(
+      <MemoryRouter initialEntries={[`/order/${orderId}`]}>
+        <Routes>
+          <Route path="/order/:id" element={<OrderPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: /accept quote & pay/i }));
+
+    // After closing checkout, page lands in pending_payment WITHOUT losing quote details or Decline Quote
+    expect(await screen.findByText('Custom Quote Details')).toBeInTheDocument();
+    expect(screen.getByText('Payment Pending')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /retry payment/i })).toBeInTheDocument();
+    const declineBtn = screen.getByRole('button', { name: /decline quote/i });
+    expect(declineBtn).toBeInTheDocument();
+
+    // Customer can now decline the quote from pending_payment
+    fireEvent.click(declineBtn);
+    fireEvent.click(await screen.findByLabelText('Price too high'));
+    const modalConfirmBtn = screen.getAllByRole('button', { name: /decline quote/i }).at(-1)!;
+    fireEvent.click(modalConfirmBtn);
+
+    await waitFor(() => {
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`/api/customers/orders/${orderId}/reject-quote`),
+        expect.objectContaining({ method: 'POST' }),
+      );
+    });
+    expect(await screen.findByRole('heading', { level: 1, name: 'Quote Declined' })).toBeInTheDocument();
+  });
+
+  it('derives quote provenance from sent quoteLineItems even when quoteBacked flag is omitted', async () => {
+    vi.mocked(axios.get).mockResolvedValueOnce({
+      data: mockOrderData({
+        status: 'pending_payment',
+        reviewStage: null,
+        reviewBeforePayment: true,
+        quoteLineItems: [{ id: 'ql-1', status: 'accepted', sentAt: '2026-11-01T00:00:00Z' }],
+      }),
+    });
+
+    render(
+      <MemoryRouter initialEntries={[`/order/${orderId}`]}>
+        <Routes>
+          <Route path="/order/:id" element={<OrderPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Custom Quote Details')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /decline quote/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /retry payment/i })).toBeInTheDocument();
+  });
+
+  it('does NOT expose quote details or Decline Quote for ordinary non-quote pending_payment orders', async () => {
+    vi.mocked(axios.get).mockResolvedValueOnce({
+      data: mockOrderData({
+        status: 'pending_payment',
+        reviewStage: null,
+        reviewBeforePayment: false,
+        quoteBacked: false,
+        canDeclineQuote: false,
+        quoteLineItems: [{ id: 'ql-self', status: 'accepted', sentAt: null }],
+      }),
+    });
+
+    render(
+      <MemoryRouter initialEntries={[`/order/${orderId}`]}>
+        <Routes>
+          <Route path="/order/:id" element={<OrderPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('Payment Pending')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /retry payment/i })).toBeInTheDocument();
+    expect(screen.queryByText('Custom Quote Details')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /decline quote/i })).not.toBeInTheDocument();
   });
 });
 

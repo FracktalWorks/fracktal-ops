@@ -206,6 +206,20 @@ describe('InternalOrderDetail — Issue #338', () => {
     expect(screen.getByRole('button', { name: /sent to production/i })).toBeDisabled();
   });
 
+  it('offers Record payment for an unpaid order stuck at Confirmed (#545)', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: {
+        ...mockOrder, status: 'confirmed', reviewStage: null, sentToProductionAt: null,
+        productionBlockedReason: 'Order FW-1 is paid by card: it goes to production once the payment is confirmed.',
+      },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+    expect(screen.getByTestId('awaiting-payment-note')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Record payment' })).toBeInTheDocument();
+  });
+
   it('offers no Send to Production for an order already past it', () => {
     vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
       data: { ...mockOrder, status: 'shipped', sentToProductionAt: null },
@@ -472,5 +486,38 @@ describe('InternalOrderDetail — Issue #338', () => {
     );
 
     expect(screen.getByText(/1 unpriced part\(s\) remaining\. Price all parts to send the quote\./i)).toBeInTheDocument();
+  });
+
+  it('renders payment reconciliation banner when late capture or amount mismatch requires manual refund', () => {
+    const flaggedOrder = {
+      ...mockOrder,
+      paymentReconciliation: [
+        {
+          id: 'log_1',
+          reason: 'late_capture_amount_mismatch',
+          paymentId: 'pay_old_1',
+          intentId: 'rzp_old_1',
+          gateway: 'razorpay',
+          amountPaise: 100000,
+          expectedOrderTotalPaise: 200000,
+          refundRequired: true,
+          instructions: 'Issue a manual refund in razorpay or reconcile with the customer.',
+        },
+      ],
+    };
+
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: flaggedOrder,
+      isLoading: false,
+      error: null,
+    } as any);
+
+    renderPage();
+
+    const banner = screen.getByTestId('payment-reconciliation');
+    expect(banner).toHaveTextContent(/Payment Reconciliation \/ Manual Refund Required/i);
+    expect(banner).toHaveTextContent(/late capture amount mismatch/i);
+    expect(banner).toHaveTextContent(/Issue a manual refund in razorpay/i);
+    expect(banner).toHaveTextContent(/pay_old_1/);
   });
 });

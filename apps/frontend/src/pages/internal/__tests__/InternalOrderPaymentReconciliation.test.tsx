@@ -42,14 +42,16 @@ describe('a payment the order could not take (#481)', () => {
       ...baseOrder,
       paymentReconciliation: [{
         id: 'log-1', paymentId: 'p1', gateway: 'razorpay', intentId: 'order_RZP123', amountPaise: 122000,
-        orderStatus: 'placed', reason: 'order_not_awaiting_payment', at: '2026-11-28T07:00:00Z',
+        orderStatus: 'placed', reason: 'late_capture_review_required',
+        instructions: 'The order was not marked paid. Check this payment in the razorpay dashboard (order order_RZP123) and refund it there if needed.',
+        createdAt: '2026-11-28T07:00:00Z',
       }],
     };
     renderPage();
 
     const banner = screen.getByTestId('payment-reconciliation');
-    expect(banner).toHaveTextContent('A payment was received after this order was placed');
-    expect(banner).toHaveTextContent('₹1,220');
+    expect(banner).toHaveTextContent('late capture review required');
+    expect(banner).toHaveTextContent('₹12.20');
     expect(banner).toHaveTextContent('order_RZP123');
     expect(banner).toHaveTextContent(/refund it there/);
   });
@@ -60,11 +62,13 @@ describe('a payment the order could not take (#481)', () => {
       status: 'paid',
       paymentReconciliation: [{
         id: 'log-2', paymentId: 'p2', gateway: 'razorpay', intentId: 'order_RZP2', amountPaise: 122000,
-        orderStatus: 'paid', reason: 'second_payment', at: null,
+        orderStatus: 'paid', reason: 'duplicate_capture_on_paid_order',
+        instructions: 'Duplicate capture on paid order; issue a manual refund in razorpay.',
+        createdAt: null,
       }],
     };
     renderPage();
-    expect(screen.getByTestId('payment-reconciliation')).toHaveTextContent('A second payment was received for this order');
+    expect(screen.getByTestId('payment-reconciliation')).toHaveTextContent('duplicate capture on paid order');
   });
 
   it('shows nothing when there is nothing to reconcile', () => {

@@ -11,7 +11,9 @@ from starlette.datastructures import Headers
 
 from app.api.routes.customer import get_order, recall_order_quote
 from app.services.payments.base import PaymentIntent, WebhookOutcome
-from app.services.payments.service import RECONCILIATION_ACTION, create_payment_intent, handle_webhook
+from app.services.payments.service import create_payment_intent, handle_webhook
+
+RECONCILIATION_ACTION = "payment_reconciliation_required"
 from app.services.production_gate import (
     PENDING_PAYMENT_TTL_MINUTES,
     expire_stale_pending_payments,
@@ -80,6 +82,7 @@ def _db_for_checkout(order, *, status_after_create="pending_payment", claimed=1)
     after = SimpleNamespace(id=order.id, status=status_after_create)
     db.order.find_unique = AsyncMock(side_effect=[order, after])
     db.order.update_many = AsyncMock(return_value=claimed)
+    db.payment.find_many = AsyncMock(return_value=[])
 
     async def update_many(where=None, data=None):
         calls.append(("update_many", where))
@@ -202,41 +205,45 @@ class LateMoney(unittest.IsolatedAsyncioTestCase):
 
         db.payment.find_first = AsyncMock(side_effect=find_first)
         db.payment.update = AsyncMock()
+        db.query_raw = AsyncMock(return_value=[])
         db.tx.return_value.__aenter__ = AsyncMock(return_value=db)
         db.tx.return_value.__aexit__ = AsyncMock(return_value=False)
         db.order.update_many = AsyncMock(return_value=0)
         db.order.find_unique = AsyncMock(return_value=order)
         db.activitylog.find_many = AsyncMock(return_value=list(existing_logs))
+        db.activitylog.find_first = AsyncMock(return_value=None)
         db.activitylog.create = AsyncMock()
+        db.quotelineitem.find_many = AsyncMock(return_value=[])
         return db
 
     async def _webhook(self, db):
         with patch("app.services.payments.service.db", db), \
-             patch("app.services.payments.service.get_provider", return_value=_FakeProvider()):
+             patch("app.services.payments.service.get_provider", return_value=_FakeProvider()), \
+             patch("app.services.payments.service._alert_staff_payment_issue", AsyncMock()):
             await handle_webhook("razorpay", b"{}", Headers({}))
 
     async def test_a_payment_after_recall_is_kept_and_flagged_for_staff(self):
-        db = self._db(SimpleNamespace(id="o1", status="placed"))
+        db = self._db(SimpleNamespace(id="o1", status="placed", orderNumber="FW-1", totalAmountPaise=150000))
         await self._webhook(db)
         db.payment.update.assert_awaited_once()  # still recorded as succeeded
         data = db.activitylog.create.await_args.kwargs["data"]
         self.assertEqual(data["action"], RECONCILIATION_ACTION)
-        self.assertEqual(data["details"].data["reason"], "order_not_awaiting_payment")
+        self.assertEqual(data["details"].data["reason"], "late_capture_review_required")
         self.assertEqual(data["details"].data["amountPaise"], 150000)
 
     async def test_a_second_payment_on_a_paid_order_is_flagged(self):
         """Review point 5."""
-        db = self._db(SimpleNamespace(id="o1", status="paid"), other_paid=SimpleNamespace(id="pay-0"))
+        db = self._db(SimpleNamespace(id="o1", status="paid", orderNumber="FW-1", totalAmountPaise=150000), other_paid=SimpleNamespace(id="pay-0"))
         await self._webhook(db)
-        self.assertEqual(db.activitylog.create.await_args.kwargs["data"]["details"].data["reason"], "second_payment")
+        self.assertEqual(db.activitylog.create.await_args.kwargs["data"]["details"].data["reason"], "duplicate_capture_on_paid_order")
 
     async def test_the_orders_own_payment_is_not_flagged(self):
-        db = self._db(SimpleNamespace(id="o1", status="paid"))
+        db = self._db(SimpleNamespace(id="o1", status="paid", orderNumber="FW-1", totalAmountPaise=150000))
         await self._webhook(db)
         db.activitylog.create.assert_not_awaited()
 
     async def test_a_payment_is_flagged_once(self):
-        db = self._db(SimpleNamespace(id="o1", status="cancelled"),
+        db = self._db(SimpleNamespace(id="o1", status="cancelled", orderNumber="FW-1", totalAmountPaise=150000),
                       existing_logs=[SimpleNamespace(details={"paymentId": "pay-1"})])
         await self._webhook(db)
         db.activitylog.create.assert_not_awaited()
@@ -301,25 +308,26 @@ class WebhookPaidAtAndLateCaptureTests(unittest.IsolatedAsyncioTestCase):
         db = MagicMock()
         db.tx.return_value.__aenter__ = AsyncMock(return_value=db)
         db.tx.return_value.__aexit__ = AsyncMock(return_value=False)
+        db.query_raw = AsyncMock(return_value=[])
         db.payment.find_first = AsyncMock(return_value=payment)
         db.payment.update = AsyncMock()
-        db.order.update_many = AsyncMock(return_value=1)
+        db.order.find_unique = AsyncMock(return_value=SimpleNamespace(id="o1", status="pending_payment", orderNumber="FW-1", totalAmountPaise=150000))
+        db.order.update_many = AsyncMock(side_effect=[1, 1])
+        db.activitylog.find_many = AsyncMock(return_value=[])
         db.activitylog.create = AsyncMock()
 
         provider = MagicMock(name="razorpay")
         provider.name = "razorpay"
-        provider.parse_webhook = AsyncMock(return_value=WebhookOutcome(result="captured", intent_id="order_1", event_id="evt_1"))
+        provider.parse_webhook = AsyncMock(return_value=WebhookOutcome(result="captured", intent_id="order_1", event_id="evt_1", amount_paise=150000))
 
         with patch("app.services.payments.service.db", db), \
              patch("app.services.payments.service.get_provider", return_value=provider):
             await handle_webhook("razorpay", b"{}", Headers({}))
 
         db.payment.update.assert_awaited_once_with(where={"id": "pay-1"}, data={"status": "succeeded", "eventId": "evt_1"})
-        db.order.update_many.assert_awaited_once()
-        kw = db.order.update_many.await_args.kwargs
-        self.assertEqual(kw["where"], {"id": "o1", "status": "pending_payment"})
-        self.assertEqual(kw["data"]["status"], "paid")
-        self.assertIsNotNone(kw["data"]["paidAt"])
+        self.assertEqual(db.order.update_many.await_count, 2)
+        self.assertEqual(db.order.update_many.await_args_list[0].kwargs["data"], {"status": "paid"})
+        self.assertIn("paidAt", db.order.update_many.await_args_list[1].kwargs["data"])
         db.activitylog.create.assert_not_awaited()
 
     async def test_late_capture_after_decline_or_expiry_never_sets_paid_at(self):
@@ -327,29 +335,71 @@ class WebhookPaidAtAndLateCaptureTests(unittest.IsolatedAsyncioTestCase):
         db = MagicMock()
         db.tx.return_value.__aenter__ = AsyncMock(return_value=db)
         db.tx.return_value.__aexit__ = AsyncMock(return_value=False)
+        db.query_raw = AsyncMock(return_value=[])
+        db.payment.find_first = AsyncMock(side_effect=[payment, None])
+        db.payment.update = AsyncMock()
+        db.order.update_many = AsyncMock(return_value=0)
+        db.order.find_unique = AsyncMock(return_value=SimpleNamespace(id="o1", status="placed", orderNumber="FW-1", paidAt=None, totalAmountPaise=150000))
+        db.activitylog.find_many = AsyncMock(return_value=[])
+        db.activitylog.find_first = AsyncMock(return_value=None)
+        db.activitylog.create = AsyncMock()
+        db.quotelineitem.find_many = AsyncMock(return_value=[])
+
+        provider = MagicMock()
+        provider.name = "razorpay"
+        provider.parse_webhook = AsyncMock(return_value=WebhookOutcome(result="captured", intent_id="order_2", event_id="evt_2", amount_paise=150000))
+
+        with patch("app.services.payments.service.db", db), \
+             patch("app.services.payments.service.get_provider", return_value=provider), \
+             patch("app.services.payments.service._alert_staff_payment_issue", AsyncMock()):
+            await handle_webhook("razorpay", b"{}", Headers({}))
+
+        db.order.update_many.assert_not_awaited()
+        db.activitylog.create.assert_awaited_once()
+        data = db.activitylog.create.await_args.kwargs["data"]
+        self.assertEqual(data["action"], RECONCILIATION_ACTION)
+        self.assertEqual(data["details"].data["reason"], "late_capture_review_required")
+
+    async def test_decline_between_15_and_30_minutes_capture_goes_to_reconciliation_not_paid(self):
+        """#509 timer interaction: customer declines after 15-min lock lapses while intent
+        is still within 30-min PENDING_PAYMENT_TTL_MINUTES -> capture must reconcile, not pay."""
+        payment_created = NOW - timedelta(minutes=20)
+        decline_created = NOW - timedelta(minutes=2)  # declined 18 min after intent started (between 15 and 30 min)
+        payment = SimpleNamespace(
+            id="pay-3", orderId="o1", gateway="razorpay", intentId="order_3",
+            amount=150000, eventId=None, createdAt=payment_created,
+        )
+        decline_log = SimpleNamespace(details={"quoteLineIds": ["q-1"]}, createdAt=decline_created)
+        declined_line = SimpleNamespace(id="q-1", status="rejected", sentAt=payment_created, calculatedPrice=1271.19)
+
+        db = MagicMock()
+        db.tx.return_value.__aenter__ = AsyncMock(return_value=db)
+        db.tx.return_value.__aexit__ = AsyncMock(return_value=False)
+        db.query_raw = AsyncMock(return_value=[])
         db.payment.find_first = AsyncMock(return_value=payment)
         db.payment.update = AsyncMock()
-        db.order.update_many = AsyncMock(return_value=0)  # order already moved to placed/cancelled
-        db.order.find_unique = AsyncMock(return_value=SimpleNamespace(id="o1", status="placed", paidAt=None))
-        db.payment.find_first_paid = AsyncMock()
+        db.order.find_unique = AsyncMock(return_value=SimpleNamespace(id="o1", status="placed", orderNumber="FW-1", paidAt=None, totalAmountPaise=150000))
+        db.order.update_many = AsyncMock()
+        db.quotelineitem.find_many = AsyncMock(side_effect=[[], [declined_line]])
         db.activitylog.find_many = AsyncMock(return_value=[])
+        db.activitylog.find_first = AsyncMock(return_value=decline_log)
         db.activitylog.create = AsyncMock()
 
         provider = MagicMock()
         provider.name = "razorpay"
-        provider.parse_webhook = AsyncMock(return_value=WebhookOutcome(result="captured", intent_id="order_2", event_id="evt_2"))
+        provider.parse_webhook = AsyncMock(return_value=WebhookOutcome(result="captured", intent_id="order_3", event_id="evt_3", amount_paise=150000))
 
         with patch("app.services.payments.service.db", db), \
-             patch("app.services.payments.service.get_provider", return_value=provider):
-            # payment.find_first is called twice: once for the webhook lookup, once for other_paid
-            db.payment.find_first = AsyncMock(side_effect=[payment, None])
+             patch("app.services.payments.service.get_provider", return_value=provider), \
+             patch("app.services.payments.service._alert_staff_payment_issue", AsyncMock()) as alert:
             await handle_webhook("razorpay", b"{}", Headers({}))
 
-        db.order.update_many.assert_awaited_once()
+        db.order.update_many.assert_not_awaited()
         db.activitylog.create.assert_awaited_once()
         data = db.activitylog.create.await_args.kwargs["data"]
         self.assertEqual(data["action"], RECONCILIATION_ACTION)
-        self.assertEqual(data["details"].data["reason"], "order_not_awaiting_payment")
+        self.assertEqual(data["details"].data["reason"], "late_capture_after_decline")
+        alert.assert_awaited_once()
 
 
 if __name__ == "__main__":

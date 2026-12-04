@@ -84,6 +84,21 @@ const CANNOT_PRINT_PRESETS = [
   },
 ];
 
+interface PaymentReconciliationItem {
+  id?: string | null;
+  reason: string;
+  paymentId?: string | null;
+  intentId?: string | null;
+  gateway?: string | null;
+  gatewayPaymentId?: string | null;
+  amountPaise?: number | null;
+  expectedOrderTotalPaise?: number | null;
+  orderStatus?: string | null;
+  refundRequired?: boolean;
+  instructions: string;
+  createdAt?: string | null;
+}
+
 interface Order {
   id: string;
   orderNumber: string;
@@ -97,18 +112,8 @@ interface Order {
   paidAt?: string | null;
   /** The last payment staff recorded by hand. */
   paymentRecord?: { method: string; reference: string; amount: number; by: string | null; at: string | null } | null;
-  // A payment that arrived when the order couldn't take it (#481/#489): staff only, list latest first.
-  paymentReconciliation?: Array<{
-    id?: string | null;
-    paymentId?: string | null;
-    gateway?: string | null;
-    intentId?: string | null;
-    amountPaise?: number | null;
-    orderStatus?: string | null;
-    reason?: 'second_payment' | 'order_not_awaiting_payment' | string | null;
-    at?: string | null;
-    instructions?: string | null;
-  }>;
+  /** Staff-only reconciliation / manual refund flags for late or mismatched captures. */
+  paymentReconciliation?: PaymentReconciliationItem[];
   deliveryMethod: string;
   deliveryCost: number;
   estimatedDays: number;
@@ -551,8 +556,10 @@ export default function InternalOrderDetail() {
     : order.status === 'quote_approved' || order.status === 'pending_payment' ? 'placed'
     : order.status;
   // Money that arrived outside the gateway is recorded, not ticked as "Paid".
+  // Confirmed too: an unpaid order that reached it can only be unblocked
+  // this way (#545); the server keeps it at Confirmed.
   const canRecordPayment = !!order.productionBlockedReason
-    && ['quote_approved', 'pending_payment'].includes(order.status);
+    && ['quote_approved', 'pending_payment', 'confirmed'].includes(order.status);
   const currentStatusIndex = Math.max(0, ORDER_STATUSES.indexOf(trackerStatus));
   const isPaymentPending = order.status === 'pending_payment';
   const isTerminalException = order.status === 'cancelled' || order.status === 'refunded';
@@ -705,37 +712,6 @@ export default function InternalOrderDetail() {
         </div>
       )}
 
-      {order.paymentReconciliation && order.paymentReconciliation.length > 0 && (
-        <div className="space-y-3" data-testid="payment-reconciliation">
-          {order.paymentReconciliation.map((rec, idx) => (
-            <div
-              key={rec.id || rec.paymentId || idx}
-              className="card-industrial border-destructive/40 bg-destructive/5 p-4 text-sm"
-            >
-              <p className="font-semibold text-destructive flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 shrink-0" />
-                {rec.reason === 'second_payment'
-                  ? 'A second payment was received for this order'
-                  : `A payment was received after this order was ${rec.orderStatus || 'closed'}`}
-                {rec.amountPaise != null && <> ({formatINR(rec.amountPaise / 100, false)})</>}
-              </p>
-              <p className="mt-1 text-foreground">
-                {rec.instructions || (
-                  <>
-                    The order was not marked paid. Check this payment in the {rec.gateway || 'payment gateway'} dashboard
-                    {rec.intentId ? <> (order <span className="font-mono">{rec.intentId}</span>)</> : null}
-                    {' '}and refund it there if the customer shouldn't be charged.
-                  </>
-                )}
-              </p>
-              {rec.at && (
-                <p className="mt-1 text-xs text-muted-foreground">{new Date(rec.at).toLocaleString()}</p>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-
       <RecordPaymentDialog
         open={isRecordPaymentOpen}
         orderNumber={order.orderNumber}
@@ -743,6 +719,46 @@ export default function InternalOrderDetail() {
         onSubmit={handleRecordPayment}
         onClose={() => setIsRecordPaymentOpen(false)}
       />
+
+      {order.paymentReconciliation && order.paymentReconciliation.length > 0 && (
+        <div
+          data-testid="payment-reconciliation"
+          className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive space-y-2"
+        >
+          <div className="flex items-center gap-2 font-semibold">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>Payment Reconciliation / Manual Refund Required</span>
+          </div>
+          <ul className="space-y-2 pl-6 list-disc">
+            {order.paymentReconciliation.map((item, idx) => (
+              <li key={item.id || item.paymentId || idx} className="space-y-0.5">
+                <div className="font-medium">
+                  {item.reason.replace(/_/g, ' ')}
+                  {item.gateway ? ` (${item.gateway})` : ''}
+                  {typeof item.amountPaise === 'number'
+                    ? ` — Captured ${formatINR(item.amountPaise / 100)}`
+                    : ''}
+                  {typeof item.expectedOrderTotalPaise === 'number'
+                    ? ` vs Expected ${formatINR(item.expectedOrderTotalPaise / 100)}`
+                    : ''}
+                </div>
+                <p className="text-xs text-destructive/90">{item.instructions}</p>
+                {(item.paymentId || item.intentId || item.gatewayPaymentId) && (
+                  <p className="text-xs font-mono text-destructive/80">
+                    {[
+                      item.paymentId ? `paymentId=${item.paymentId}` : null,
+                      item.intentId ? `intentId=${item.intentId}` : null,
+                      item.gatewayPaymentId ? `gatewayPaymentId=${item.gatewayPaymentId}` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* Progress steps */}
       <div className="card-industrial p-5">
