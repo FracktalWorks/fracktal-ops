@@ -296,13 +296,22 @@ async def _check_pending_intents_captured(pending_payments: list[typing.Any], *,
         )
 
     for p, captured in results:
-        if captured:
-            await client.payment.update(where={"id": p.id}, data={"status": "succeeded"})
+        if not captured:
+            continue
+        await client.payment.update(where={"id": p.id}, data={"status": "succeeded"})
+        order = await client.order.find_unique(where={"id": p.orderId})
+        if order is not None and _pays_current_total(order, p, None):
             await _mark_order_paid(client, p.orderId, ["pending_payment", "quote_approved"])
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
                 "A payment has already been captured for this order.",
             )
+        # Captured for a different total than the order's now (staff
+        # repriced it, or a quote line was merged in, while this checkout
+        # was open): the same rule as the webhook. It doesn't pay the order;
+        # staff are told to refund or reconcile it, and the order stays
+        # payable for its current total.
+        await _flag_probe_amount_mismatch(client, p, order)
 
 
 async def _reuse_or_guard_existing_intents(order: typing.Any, provider: PaymentProvider, amount_paise: int):
@@ -528,14 +537,48 @@ async def _lock_order(client: typing.Any, order_id: str) -> None:
     await client.query_raw('SELECT "id" FROM "orders" WHERE "id" = $1::uuid FOR UPDATE', order_id)
 
 
-def _captured_paise(payment: typing.Any, outcome: WebhookOutcome) -> typing.Optional[int]:
-    if outcome.amount_paise is not None:
+def _captured_paise(payment: typing.Any, outcome: typing.Optional[WebhookOutcome]) -> typing.Optional[int]:
+    if outcome is not None and outcome.amount_paise is not None:
         return outcome.amount_paise
     amount = getattr(payment, "amount", None)
     return amount if isinstance(amount, int) else None
 
 
-def _pays_current_total(order: typing.Any, payment: typing.Any, outcome: WebhookOutcome) -> bool:
+async def _flag_probe_amount_mismatch(client: typing.Any, payment: typing.Any, order: typing.Any) -> None:
+    """A capture the gateway probe found for a different total than the
+    order's current one: flag it for staff (once per payment) and alert."""
+    gateway = getattr(payment, "gateway", None) or "gateway"
+    order_status = str(getattr(order, "status", "") or "")
+    order_number = getattr(order, "orderNumber", None) or payment.orderId
+    captured_paise = _captured_paise(payment, None)
+    expected_paise = _expected_order_total_paise(order)
+    created = await _flag_payment_reconciliation(
+        client,
+        order_id=payment.orderId,
+        payment=payment,
+        gateway=gateway,
+        reason="late_capture_amount_mismatch",
+        instructions=(
+            f"Captured amount ({captured_paise} paise) does not match current order total ({expected_paise} paise). "
+            f"Order remains '{order_status}'; reconcile or issue a manual refund in {gateway}."
+        ),
+        order_status=order_status,
+        amount_paise=captured_paise,
+        expected_order_total_paise=expected_paise,
+        refund_required=True,
+    )
+    if created:
+        await _alert_staff_payment_issue(
+            subject=f"[ACTION REQUIRED] Payment amount mismatch on order {order_number}",
+            body=(
+                f"Payment captured for order {order_number} ({payment.orderId}) does not match the current order total "
+                f"(captured={captured_paise} paise vs expected={expected_paise} paise).\n"
+                f"Order status remains '{order_status}'. Please review and reconcile or issue a manual refund.\n"
+            ),
+        )
+
+
+def _pays_current_total(order: typing.Any, payment: typing.Any, outcome: typing.Optional[WebhookOutcome]) -> bool:
     """The capture is for the order's current total (unknown counts as yes:
     nothing to compare). An old checkout for an earlier quote total doesn't."""
     captured = _captured_paise(payment, outcome)
