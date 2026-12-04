@@ -109,27 +109,28 @@ def resolve_quote_decline_order_status(current: OrderStatus, review_before_payme
     raise ValueError(f"Cannot decline quote for order in '{current.value}' status")
 
 
-# Review before payment (#390): staff quote the order, the customer pays, and
-# only then does it go to the factory. Until it is paid, these are off limits
-# from the pre-payment states (paid -> confirmed/in_production stays open).
-_PRE_PAYMENT_STATES = {OrderStatus.placed, OrderStatus.quote_approved, OrderStatus.model_confirmed}
+# An order production_gate.production_block_reason() blocks (an unpaid
+# review-before-payment or card/UPI order) can't be moved toward the factory
+# from the status menu either, from any state before it (#390, #535, #545).
+# That includes Confirmed: orders reached it unpaid before #535 was fixed, and
+# In Production from there could then never be sent. A paid order is not
+# blocked, whatever its status, the same as Send to Production.
+_BEFORE_PRODUCTION_STATES = {
+    OrderStatus.placed, OrderStatus.quote_approved, OrderStatus.model_confirmed, OrderStatus.confirmed,
+}
 _NEEDS_PAYMENT_FIRST = {OrderStatus.confirmed, OrderStatus.in_production}
 
 
-def allowed_next_order_statuses(
-    current,
-    review_before_payment: bool = False,
-    *,
-    production_blocked: bool = False,
-) -> list:
+def allowed_next_order_statuses(current, *, production_blocked: bool = False) -> list:
     """The statuses staff may move an order to from `current` (#377), in the
-    lifecycle order of the OrderStatus enum. Unknown states allow nothing."""
+    lifecycle order of the OrderStatus enum. Unknown states allow nothing.
+    `production_blocked`: production_block_reason(order) is not None."""
     try:
         state = OrderStatus(str(getattr(current, "value", current)))
     except ValueError:
         return []
     allowed = set(VALID_ORDER_TRANSITIONS.get(state, set()))
-    if (review_before_payment or production_blocked) and state in _PRE_PAYMENT_STATES:
+    if production_blocked and state in _BEFORE_PRODUCTION_STATES:
         allowed -= _NEEDS_PAYMENT_FIRST
     # "Paid" comes from the gateway webhook or from recording a payment
     # (POST .../payments/manual: amount, reference, who), never from the
