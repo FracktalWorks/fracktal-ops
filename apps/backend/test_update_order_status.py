@@ -274,11 +274,6 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
 class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
     """#377: the API enforces the order lifecycle."""
 
-    def setUp(self):
-        p = patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
-        p.start()
-        self.addCleanup(p.stop)
-
     def test_allowed_next_statuses(self):
         from app.services.workflow_service import allowed_next_order_statuses as nxt
         # Never "paid": that is the webhook or a recorded payment (2026-10-23).
@@ -329,7 +324,7 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
                 mock_db_order.find_unique = AsyncMock(return_value=existing)
                 mock_db_order.update = AsyncMock()
                 with self.assertRaises(HTTPException) as e:
-                    await update_order_status(order_id="ord_gw", body=OrderStatusUpdate(status=target_status))
+                    await update_order_status(order_id="ord_gw", body=OrderStatusUpdate(status=target_status), current_user=_STAFF_USER)
                 self.assertEqual(e.exception.status_code, 409)
                 self.assertIn(method, e.exception.detail)
                 mock_db_order.update.assert_not_called()
@@ -355,6 +350,28 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
         res = await update_order_status(order_id="ord_paid", body=OrderStatusUpdate(status="confirmed"), current_user=_STAFF_USER)
         self.assertEqual(res["message"], "Order status updated to 'confirmed'")
         mock_db_order.update.assert_awaited_once()
+
+    @patch("app.api.routes.customer.db.order")
+    @patch("app.services.email.send_email_async")
+    @patch("app.services.email_identity.support_identity")
+    async def test_an_order_already_sent_to_production_is_not_payment_gated_like_the_menu(
+        self, mock_support_identity, mock_send_email, mock_db_order
+    ):
+        # get_order's menu skips the payment gate once sentToProductionAt is set;
+        # PATCH .../status must give the same answer.
+        from datetime import datetime, timezone
+        mock_support_identity.return_value = ("support@example.com", "Support", "support@example.com")
+        customer = DummyCustomer(email="test@example.com", name="Test User")
+        existing = DummyOrder(id="ord_sent", status="placed", orderNumber="ORD-SENT", customer=customer)
+        existing.paymentMethod = "card"
+        existing.reviewBeforePayment = False
+        existing.sentToProductionAt = datetime(2026, 12, 3, tzinfo=timezone.utc)
+        updated = DummyOrder(id="ord_sent", status="confirmed", orderNumber="ORD-SENT", customer=customer)
+        mock_db_order.find_unique = AsyncMock(return_value=existing)
+        mock_db_order.update = AsyncMock(return_value=updated)
+
+        res = await update_order_status(order_id="ord_sent", body=OrderStatusUpdate(status="confirmed"), current_user=_STAFF_USER)
+        self.assertEqual(res["message"], "Order status updated to 'confirmed'")
 
     @patch("app.api.routes.customer.db.order")
     @patch("app.services.email.send_email_async")

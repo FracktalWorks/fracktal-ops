@@ -2439,7 +2439,8 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate, current_us
         # order only along services/workflow_service.py's transitions, and an
         # order blocked by production_block_reason() cannot enter confirmed/in_production.
         # Paid means orders.paidAt (#503), so this needs no payment-row lookup.
-        blocked_reason = production_block_reason(existing)
+        # Same rule as get_order's menu: nothing to wait for once it was sent.
+        blocked_reason = None if getattr(existing, "sentToProductionAt", None) else production_block_reason(existing)
         allowed = allowed_next_order_statuses(
             existing.status,
             getattr(existing, "reviewBeforePayment", False) is True,
