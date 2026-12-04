@@ -187,12 +187,17 @@ export default function InternalOrderDetail() {
   const [isShipOpen, setIsShipOpen] = useState(false);
   const [trackingDraft, setTrackingDraft] = useState('');
   const [viewingModel, setViewingModel] = useState<{ url: string; name: string; rotationDeg?: [number, number, number] } | null>(null);
-  const { invalidateOrder, invalidateOrders } = useInvalidateInternalData();
+  const { invalidateOrder, invalidateOrders, invalidateQuotes } = useInvalidateInternalData();
 
   const refetchOrder = () => {
     if (!id) return;
     invalidateOrder(id);
     invalidateOrders();
+  };
+
+  const refetchOrderAndQuotes = () => {
+    refetchOrder();
+    invalidateQuotes?.();
   };
 
   const [isDownloadingInvoice, setIsDownloadingInvoice] = useState(false);
@@ -439,7 +444,7 @@ export default function InternalOrderDetail() {
       if (!res.ok) {
         throw new Error(data.detail || `HTTP ${res.status}`);
       }
-      refetchOrder();
+      refetchOrderAndQuotes();
     } catch (err: any) {
       alert(err.message || 'Failed to send quote');
     } finally {
@@ -472,7 +477,7 @@ export default function InternalOrderDetail() {
         throw new Error(data.detail || `HTTP ${res.status}`);
       }
       setIsAgreedOpen(false);
-      refetchOrder();
+      refetchOrderAndQuotes();
     } catch (err: any) {
       alert(err.message || 'Failed to approve quote');
     } finally {
@@ -497,7 +502,7 @@ export default function InternalOrderDetail() {
       if (!res.ok) {
         throw new Error(data.detail || `HTTP ${res.status}`);
       }
-      refetchOrder();
+      refetchOrderAndQuotes();
     } catch (err: any) {
       alert(err.message || 'Failed to recall quote');
     } finally {
