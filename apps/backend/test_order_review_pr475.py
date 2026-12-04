@@ -279,11 +279,13 @@ class TestPR475OrderReviewFixes(unittest.IsolatedAsyncioTestCase):
                 mock_send_email.assert_not_called()
 
     async def test_send_quote_rejects_order_with_succeeded_payment(self):
-        """Pavan D: Even if order.status is 'placed', if a succeeded payment exists,
-        send_order_quote returns 409 Conflict.
+        """Pavan D: Even if order.status is 'placed', a paid order (paidAt set,
+        #503) gets 409 Conflict from send_order_quote.
         """
+        from datetime import datetime, timezone
         item = SimpleNamespace(id="item-y", orderId="ord-pd", quantity=1, unitPrice=500.0, totalPrice=500.0, fileName="part.stl")
-        order = SimpleNamespace(id="ord-pd", orderNumber="ORD-PD", status="placed", items=[item], totalAmount=590.0)
+        order = SimpleNamespace(id="ord-pd", orderNumber="ORD-PD", status="placed", items=[item], totalAmount=590.0,
+                                paidAt=datetime(2026, 12, 4, tzinfo=timezone.utc))
 
         db_mock = MagicMock()
         db_mock.order.find_unique = AsyncMock(return_value=order)
@@ -544,6 +546,7 @@ class TestPR475OrderReviewFixes(unittest.IsolatedAsyncioTestCase):
         order.sentToProductionAt = None
         order.items = [item]
         order.quoteLineItems = []
+        order.paidAt = None  # paid means paidAt (#503)
         order.model_dump = MagicMock(return_value={
             "id": "ord-cp-1",
             "orderNumber": "FW-CP-1",

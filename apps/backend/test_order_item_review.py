@@ -396,19 +396,23 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         self.assertIn("still unpriced", ctx.exception.detail)
 
     @patch("app.api.routes.customer.db")
-    async def test_send_order_quote_stops_when_the_payment_lookup_fails(self, mock_db):
-        """A payment lookup that errors must not count as "not paid": the
-        quote isn't sent (no transaction starts) and the caller gets a 500."""
+    async def test_send_order_quote_refuses_a_paid_order_before_any_write(self, mock_db):
+        """Paid means orders.paidAt (#503): a paid order still at 'placed' gets
+        no new quote, and no transaction starts. No payment-row lookup is
+        involved, so a refund-flagged capture (#489) doesn't block re-quoting."""
+        from datetime import datetime, timezone
         item1 = DummyItem(id="item_1", orderId="ord_1", quantity=1, unitPrice=100.0, totalPrice=100.0)
         order = DummyOrder(id="ord_1", items=[item1])
+        order.paidAt = datetime(2026, 12, 4, tzinfo=timezone.utc)
         mock_db.order.find_unique = AsyncMock(return_value=order)
+        lookup = AsyncMock(return_value=True)
 
-        with patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(side_effect=RuntimeError("db down"))), \
+        with patch("app.api.routes.customer.has_succeeded_payment", lookup), \
              self.assertRaises(HTTPException) as ctx:
             await send_order_quote(order_id="ord_1", current_user={"id": "staff_1", "role": "admin"})
-        self.assertEqual(ctx.exception.status_code, 500)
-        self.assertNotIn("db down", str(ctx.exception.detail))
+        self.assertEqual(ctx.exception.status_code, 409)
         mock_db.tx.assert_not_called()
+        lookup.assert_not_awaited()
 
     @patch("app.api.routes.customer.db")
     @patch("app.api.routes.quotes._sync_order_pricing_from_quotes")

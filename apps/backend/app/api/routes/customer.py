@@ -1580,13 +1580,11 @@ async def update_order_item_review(
         }
         order_status = str(getattr(order, "status", "") or "placed")
         order_number = getattr(order, "orderNumber", None) or order_id
-        is_paid = order_status in PAID_OR_LOCKED_STATUSES
-        if not is_paid:
-            # If the payment lookup fails, stop (the route returns a 500)
-            # rather than treating the order as unpaid.
-            is_paid = await has_succeeded_payment(order_id)
+        # Paid means orders.paidAt (#503); a captured payment flagged for a
+        # refund (#489) leaves it unset and must not block staff re-quoting.
+        already_paid = order_status in PAID_OR_LOCKED_STATUSES or is_paid(order)
 
-        if is_paid:
+        if already_paid:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Cannot change prices on order {order_number}: order is already {order_status}."
@@ -1764,13 +1762,11 @@ async def send_order_quote(
         }
         order_status = str(getattr(order, "status", "") or "placed")
         order_number = getattr(order, "orderNumber", None) or order_id
-        is_paid = order_status in PAID_OR_TERMINAL_STATUSES
-        if not is_paid:
-            # If the payment lookup fails, stop (the route returns a 500)
-            # rather than treating the order as unpaid.
-            is_paid = await has_succeeded_payment(order_id)
+        # Paid means orders.paidAt (#503); a captured payment flagged for a
+        # refund (#489) leaves it unset and must not block staff re-quoting.
+        already_paid = order_status in PAID_OR_TERMINAL_STATUSES or is_paid(order)
 
-        if order_status != "placed" or is_paid:
+        if order_status != "placed" or already_paid:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Cannot send quote for order {order_number}: order is in '{order_status}' status and is not awaiting review."
@@ -2240,13 +2236,12 @@ async def reject_order_quote(
         }
         order_status = str(getattr(order, "status", "") or "placed")
         order_number = getattr(order, "orderNumber", None) or order_id
-        is_paid = order_status in PAID_OR_LOCKED_STATUSES
-        if not is_paid:
-            # If the payment lookup fails, stop (the route returns a 500)
-            # rather than treating the order as unpaid.
-            is_paid = await has_succeeded_payment(order_id)
+        # Paid means orders.paidAt (#503). A captured payment flagged for a
+        # refund (an old checkout paid after a re-quote, #489) leaves it unset,
+        # so the customer can still decline the current quote.
+        already_paid = order_status in PAID_OR_LOCKED_STATUSES or is_paid(order)
 
-        if is_paid:
+        if already_paid:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Cannot decline quote for order {order_number}: order is already {order_status}."
@@ -2404,11 +2399,11 @@ async def recall_order_quote(
         }
         order_status = str(getattr(order, "status", "") or "placed")
         order_number = getattr(order, "orderNumber", None) or order_id
-        is_paid = order_status in PAID_OR_LOCKED_STATUSES
-        if not is_paid:
-            is_paid = await has_succeeded_payment(order_id)
+        # Paid means orders.paidAt (#503); a captured payment flagged for a
+        # refund (#489) leaves it unset and must not block staff re-quoting.
+        already_paid = order_status in PAID_OR_LOCKED_STATUSES or is_paid(order)
 
-        if is_paid:
+        if already_paid:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Cannot recall quote for order {order_number}: order is already {order_status}."
@@ -2430,7 +2425,7 @@ async def recall_order_quote(
             if not tx_order:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
             tx_status = str(getattr(tx_order, "status", "") or "placed")
-            if tx_status in PAID_OR_LOCKED_STATUSES or await has_succeeded_payment(order_id, client=tx):
+            if tx_status in PAID_OR_LOCKED_STATUSES or is_paid(tx_order):
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=f"Cannot recall quote for order {order_number}: order is already {tx_status}."
