@@ -221,5 +221,94 @@ class TestRecordPaymentAtConfirmed(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.status_code, 409)
 
 
+class TestRecordPaymentConcurrently(unittest.IsolatedAsyncioTestCase):
+    """#549: two staff record a payment for one order at the same moment. A
+    small stand-in for Postgres: the order row lock (SELECT ... FOR UPDATE)
+    is held until the transaction ends, and writes apply only on commit."""
+
+    def _store(self):
+        import asyncio
+        store = SimpleNamespace(
+            order=dict(id="o1", orderNumber="FW-1", status="pending_payment", paidAt=None,
+                       paymentMethod="card", totalAmount=618.94, totalAmountPaise=61894),
+            payments=[], lock=asyncio.Lock(),
+        )
+
+        async def read_order(**kwargs):
+            await asyncio.sleep(0)
+            return SimpleNamespace(**store.order)
+
+        def tx():
+            pending = {"order": {}, "payments": []}
+            held = []
+
+            async def query_raw(sql, *args):
+                await store.lock.acquire()
+                held.append(True)
+
+            async def tx_read(**kwargs):
+                await asyncio.sleep(0)
+                return SimpleNamespace(**{**store.order, **pending["order"]})
+
+            async def create(data):
+                await asyncio.sleep(0)
+                row = SimpleNamespace(id=f"p{len(store.payments) + len(pending['payments'])}",
+                                      **{k: v for k, v in data.items() if k != "order"})
+                pending["payments"].append(row)
+                return row
+
+            async def update(where, data):
+                await asyncio.sleep(0)
+                pending["order"].update(data)
+
+            client = SimpleNamespace(
+                query_raw=query_raw,
+                order=SimpleNamespace(find_unique=tx_read, update=update),
+                payment=SimpleNamespace(create=create),
+                activitylog=SimpleNamespace(create=AsyncMock()),
+            )
+
+            class Transaction:
+                async def __aenter__(self):
+                    return client
+
+                async def __aexit__(self, exc_type, exc, tb):
+                    if exc_type is None:
+                        store.order.update(pending["order"])
+                        store.payments.extend(pending["payments"])
+                    if held:
+                        store.lock.release()
+                    return False
+
+            return Transaction()
+
+        db = SimpleNamespace(
+            order=SimpleNamespace(find_unique=read_order),
+            payment=SimpleNamespace(find_first=AsyncMock(return_value=None)),
+            tx=tx,
+        )
+        return store, db
+
+    async def test_two_recordings_at_once_pay_the_order_once(self):
+        import asyncio
+        from app.api.routes import customer
+        store, db = self._store()
+        staff = {"id": "s1", "role": "internal"}
+        with patch.object(customer, "db", db):
+            results = await asyncio.gather(
+                customer.record_manual_payment(
+                    "o1", customer.ManualPayment(method="upi", reference="UTR111111", amount=618.94), staff),
+                customer.record_manual_payment(
+                    "o1", customer.ManualPayment(method="upi", reference="UTR222222", amount=618.94), staff),
+                return_exceptions=True,
+            )
+        ok = [r for r in results if isinstance(r, dict)]
+        refused = [r for r in results if isinstance(r, HTTPException)]
+        self.assertEqual(len(ok), 1, results)
+        self.assertEqual([r.status_code for r in refused], [409])
+        self.assertEqual(len(store.payments), 1)
+        self.assertEqual(store.order["status"], "paid")
+
+
 if __name__ == "__main__":
     unittest.main()
