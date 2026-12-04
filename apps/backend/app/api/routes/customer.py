@@ -2740,21 +2740,10 @@ class ManualPayment(BaseModel):
     amount: float = Field(..., gt=0)
 
 
-@router.post("/orders/{order_id}/payments/manual", dependencies=[Depends(require_role(["admin", "internal"]))])
-async def record_manual_payment(order_id: str, body: ManualPayment, current_user: dict = Depends(get_current_user)):
-    """Staff record a payment received outside the gateway (bank transfer,
-    cash, a UPI transfer to the account...). Replaces picking "Paid" from the
-    status menu, which marked an order paid with no amount, no reference and
-    no record of who did it, and so let it go to production. The amount must
-    be the order total; the Payment row and an ActivityLog entry (who, how,
-    reference) are written with the status change and paidAt, in one
-    transaction. A reference already recorded on any order is refused: one
-    bank transfer can't pay for two orders (#449 M5)."""
-    from datetime import datetime, timezone
+def _check_manual_payment(order: typing.Any, body: "ManualPayment") -> typing.Tuple[bool, int]:
+    """Can this payment be recorded on the order as it is now? Returns
+    (keep_status, amount in paise) or raises the HTTP error to send."""
     from app.services.money import paise_of, to_paise
-    order = await db.order.find_unique(where={"id": order_id})
-    if not order:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
     if is_paid(order):
         raise HTTPException(status.HTTP_409_CONFLICT, f"Order {order.orderNumber} is already paid.")
     # An unpaid order already at Confirmed (#545: it got there before #535 was
@@ -2775,6 +2764,26 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
             f"Amount Rs {body.amount:,.2f} doesn't match the order total Rs {(expected or 0) / 100:,.2f}. "
             "Record the full payment once it has all arrived.",
         )
+    return keep_status, typing.cast(int, received)
+
+
+@router.post("/orders/{order_id}/payments/manual", dependencies=[Depends(require_role(["admin", "internal"]))])
+async def record_manual_payment(order_id: str, body: ManualPayment, current_user: dict = Depends(get_current_user)):
+    """Staff record a payment received outside the gateway (bank transfer,
+    cash, a UPI transfer to the account...). Replaces picking "Paid" from the
+    status menu, which marked an order paid with no amount, no reference and
+    no record of who did it, and so let it go to production. The amount must
+    be the order total; the Payment row and an ActivityLog entry (who, how,
+    reference) are written with the status change and paidAt, in one
+    transaction. A reference already recorded on any order is refused: one
+    bank transfer can't pay for two orders (#449 M5)."""
+    from datetime import datetime, timezone
+    from app.services.payments.service import _lock_order
+    order = await db.order.find_unique(where={"id": order_id})
+    if not order:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
+    # Checked here for a quick answer, and again under the order lock below.
+    keep_status, received = _check_manual_payment(order, body)
     reference = body.reference.strip()
     gateway = f"manual:{body.method}"
     # One bank/UPI/cheque reference pays one order (#449 M5): payments is
@@ -2799,6 +2808,15 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
         raise HTTPException(status.HTTP_409_CONFLICT, _duplicate_reference_message(body.method, reference, already))
     try:
         async with db.tx() as tx:
+            # Lock the order and check again (#549): two staff recording at
+            # once, a gateway capture (handle_webhook takes the same lock),
+            # a cancellation or a re-price may have landed since the read
+            # above. The second of two recordings then sees the order paid.
+            await _lock_order(tx, order.id)
+            current = await tx.order.find_unique(where={"id": order.id})
+            if not current:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
+            keep_status, received = _check_manual_payment(current, body)
             payment = await tx.payment.create(data=typing.cast(typing.Any, {
                 "order": {"connect": {"id": order.id}},
                 "gateway": gateway,

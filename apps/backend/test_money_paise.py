@@ -111,6 +111,9 @@ class TestRecordPaymentAtConfirmed(unittest.IsolatedAsyncioTestCase):
         tx.payment.create = AsyncMock(return_value=SimpleNamespace(id="pay-1"))
         tx.order.update = AsyncMock()
         tx.activitylog.create = AsyncMock()
+        # The order lock and re-read inside the transaction (#549).
+        tx.query_raw = AsyncMock(return_value=[])
+        tx.order.find_unique = AsyncMock(return_value=order)
         mock_db.tx.return_value.__aenter__ = AsyncMock(return_value=tx)
         mock_db.tx.return_value.__aexit__ = AsyncMock(return_value=False)
         return mock_db, tx
@@ -165,6 +168,46 @@ class TestRecordPaymentAtConfirmed(unittest.IsolatedAsyncioTestCase):
                 await customer.record_manual_payment("o1", body, current_user={"id": "s1", "role": "internal"})
         self.assertEqual(ctx.exception.status_code, 409)
         tx.payment.create.assert_not_awaited()
+
+    async def _record_after_a_change(self, before, now):
+        """#549: the order read before the transaction is `before`; under the
+        lock it has become `now`."""
+        from app.api.routes import customer
+        mock_db, tx = self._db(before)
+        tx.order.find_unique = AsyncMock(return_value=now)
+        body = customer.ManualPayment(method="upi", reference="UTR123456", amount=618.94)
+        with patch.object(customer, "db", mock_db):
+            with self.assertRaises(HTTPException) as ctx:
+                await customer.record_manual_payment("o1", body, current_user={"id": "s1", "role": "internal"})
+        # The lock comes before the re-read, and nothing is written.
+        tx.query_raw.assert_awaited_once()
+        self.assertIn("FOR UPDATE", tx.query_raw.await_args.args[0])
+        tx.payment.create.assert_not_awaited()
+        tx.order.update.assert_not_awaited()
+        tx.activitylog.create.assert_not_awaited()
+        return ctx.exception
+
+    def _order(self, **kw):
+        base = dict(id="o1", orderNumber="FW-1", status="pending_payment", paidAt=None,
+                    paymentMethod="card", totalAmount=618.94, totalAmountPaise=61894)
+        base.update(kw)
+        return SimpleNamespace(**base)
+
+    async def test_a_payment_recorded_or_captured_meanwhile_is_refused_549(self):
+        from datetime import datetime, timezone
+        e = await self._record_after_a_change(
+            self._order(), self._order(status="paid", paidAt=datetime.now(timezone.utc)))
+        self.assertEqual(e.status_code, 409)
+        self.assertIn("already paid", e.detail)
+
+    async def test_an_order_cancelled_meanwhile_is_refused_549(self):
+        e = await self._record_after_a_change(self._order(), self._order(status="cancelled"))
+        self.assertEqual(e.status_code, 409)
+
+    async def test_an_order_repriced_meanwhile_is_refused_549(self):
+        e = await self._record_after_a_change(
+            self._order(), self._order(totalAmount=700.0, totalAmountPaise=70000))
+        self.assertEqual(e.status_code, 400)
 
     async def test_in_production_is_still_refused(self):
         from app.api.routes import customer
