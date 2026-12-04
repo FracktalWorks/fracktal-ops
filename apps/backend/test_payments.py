@@ -1232,6 +1232,49 @@ class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
         )
         mock_db.payment.update.assert_not_called()
 
+    async def _pay_again_while_the_old_checkout_is_captured(self, order_after):
+        """The gateway check says not captured; the capture webhook commits
+        before the old row is marked failed, so that write changes nothing."""
+        from datetime import datetime, timedelta, timezone
+        order = make_mock_order(status="pending_payment", total_amount_paise=133800)
+        old = MagicMock(id="pay-old", orderId="order-1", gateway="fake", intentId="intent_old",
+                        status="pending", amount=133800, createdAt=datetime.now(timezone.utc) - timedelta(minutes=30))
+        fake = FakeProvider(intent=PaymentIntent(intent_id="intent_new", amount_paise=133800, currency="INR"))
+        fake.is_intent_captured = AsyncMock(return_value=False)
+        fake.close_intent = AsyncMock(return_value=False)
+        with patch("app.services.payments.service.db") as mock_db, \
+             patch("app.services.payments.service.get_provider", return_value=fake):
+            mock_db.order.find_unique = AsyncMock(side_effect=[order, order_after])
+            mock_db.order.update_many = AsyncMock(return_value=1)
+            mock_db.payment.find_first = AsyncMock(return_value=None)
+            mock_db.payment.find_many = AsyncMock(return_value=[old])
+            mock_db.payment.update = AsyncMock()
+            mock_db.payment.update_many = AsyncMock(return_value=0)  # no longer pending
+            mock_db.payment.create = AsyncMock(return_value=MagicMock(id="pay-new"))
+            mock_db.activitylog.find_many = AsyncMock(return_value=[])
+            mock_db.activitylog.create = AsyncMock()
+            try:
+                return await create_payment_intent("order-1"), mock_db
+            except HTTPException as e:
+                return e, mock_db
+
+    async def test_pay_again_says_paid_when_the_old_checkout_was_just_captured_548(self):
+        from datetime import datetime, timezone
+        paid = make_mock_order(status="paid", total_amount_paise=133800)
+        paid.paidAt = datetime.now(timezone.utc)
+        result, mock_db = await self._pay_again_while_the_old_checkout_is_captured(paid)
+        self.assertIsInstance(result, HTTPException)
+        self.assertEqual(result.status_code, 409)
+        self.assertIn("already been captured", result.detail)
+        mock_db.payment.create.assert_not_awaited()  # no second checkout
+
+    async def test_pay_again_continues_when_the_old_capture_did_not_pay_the_order_548(self):
+        """A capture for another total is flagged for refund: the order still
+        needs paying, so a checkout for the current total opens."""
+        unpaid = make_mock_order(status="pending_payment", total_amount_paise=133800)
+        result, mock_db = await self._pay_again_while_the_old_checkout_is_captured(unpaid)
+        self.assertEqual(result["intentId"], "intent_new")
+
     async def _own_payment_on_paid_order(self, *, payment_status_before):
         payment = MagicMock(id="payment-1", orderId="order-1", intentId="fake_1", amount=150000,
                             eventId=None, status=payment_status_before)

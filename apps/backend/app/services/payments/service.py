@@ -357,7 +357,19 @@ async def _reuse_or_guard_existing_intents(order: typing.Any, provider: PaymentP
             )
         # Only while still pending: a capture that landed after the gateway
         # check above must not be overwritten with failed (#548).
-        await db.payment.update_many(where={"id": old.id, "status": "pending"}, data={"status": "failed"})
+        marked = await db.payment.update_many(where={"id": old.id, "status": "pending"}, data={"status": "failed"})
+        if not marked:
+            # The webhook decided this checkout meanwhile. If its capture paid
+            # the order, say so instead of opening a second checkout that the
+            # customer could also pay. (A capture for another total was
+            # flagged for refund: the order still needs paying.)
+            from app.services.production_gate import is_paid
+            current = await db.order.find_unique(where={"id": order.id})
+            if current is not None and is_paid(current):
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    "A payment has already been captured for this order.",
+                )
     return None
 
 
