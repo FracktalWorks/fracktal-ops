@@ -1086,6 +1086,9 @@ async def create_quote_line_items(
         parts_subtotal = snapshot["partsSubtotal"]
         tax_remaining = group_tax
 
+        has_group_extras = bool(custom_line_items) or float(discount_percent or 0.0) > 0.0 or bool(
+            isinstance(discount_reason, str) and discount_reason.strip()
+        )
         async with db.tx() as tx:
             # One open staff draft per order: saving again replaces the last
             # unsent one. Save as Draft twice, or a draft then Save & Send,
@@ -1141,9 +1144,12 @@ async def create_quote_line_items(
                     # JSON *string*, which reads back as a str, not a dict (#369).
                     data["engineSnapshotJson"] = Json(item.engineSnapshotJson)
                     data["engineVersion"] = item.engineVersion
-                stamped_config = _stamp_quote_config(item.configJson or {}, current_user) or {}
-                stamped_config["quoteGroupSnapshot"] = snapshot
-                data["configJson"] = Json(stamped_config)
+                if has_group_extras:
+                    stamped_config = _stamp_quote_config(item.configJson or {}, current_user) or {}
+                    stamped_config["quoteGroupSnapshot"] = snapshot
+                    data["configJson"] = Json(stamped_config)
+                elif item.configJson is not None:
+                    data["configJson"] = Json(_stamp_quote_config(item.configJson, current_user))
                 if item.id:
                     data["id"] = item.id
                 if item.createdAt:
