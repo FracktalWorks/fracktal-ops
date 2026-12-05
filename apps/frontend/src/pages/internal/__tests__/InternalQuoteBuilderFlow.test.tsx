@@ -16,8 +16,18 @@ vi.mock('@/hooks/useReferenceData', () => ({
   usePrecisionOptionsQuery: () => ({ data: [] }),
   QUERY_KEYS: { materials: ['materials'], precisionOptions: ['precision'] },
 }));
+const { invalidateQuotesMock, invalidateOrdersMock, invalidateOrderMock } = vi.hoisted(() => ({
+  invalidateQuotesMock: vi.fn(),
+  invalidateOrdersMock: vi.fn(),
+  invalidateOrderMock: vi.fn(),
+}));
+
 vi.mock('@/hooks/useInternalData', () => ({
-  useInvalidateInternalData: () => ({ invalidateQuotes: vi.fn(), invalidateOrders: vi.fn() }),
+  useInvalidateInternalData: () => ({
+    invalidateQuotes: invalidateQuotesMock,
+    invalidateOrders: invalidateOrdersMock,
+    invalidateOrder: invalidateOrderMock,
+  }),
 }));
 vi.mock('@/components/quote/ModelViewer', () => ({ ModelViewer: () => null }));
 vi.mock('@/components/parts/ModelThumbnail', () => ({ ModelThumbnail: () => null }));
@@ -108,6 +118,9 @@ function renderBuilder(query = '') {
 }
 
 beforeEach(() => {
+  invalidateQuotesMock.mockReset().mockResolvedValue(undefined);
+  invalidateOrdersMock.mockReset().mockResolvedValue(undefined);
+  invalidateOrderMock.mockReset().mockResolvedValue(undefined);
   vi.mocked(calculatePrice).mockReset();
   useInternalQuoteStore.setState({ currentInternalQuote: null });
   window.fetch = vi.fn(async (url: any) => ({
@@ -489,5 +502,173 @@ describe('quote builder: customLineItems & discount persistence (#553)', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /save & send to customer/i })); });
 
     await waitFor(() => expect(callOrder).toEqual(['POST /api/quotes/', 'POST /send']));
+  });
+});
+
+function deferred<T = void>() {
+  let resolve!: (val: T) => void;
+  let reject!: (err?: any) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+describe('quote builder: cache invalidation & send ordering (#554)', () => {
+  it('grouped send: does not invalidate before /send resolves and awaits invalidation before navigating', async () => {
+    const sendGate = deferred<any>();
+    const invGate = deferred<void>();
+    invalidateQuotesMock.mockReturnValue(invGate.promise);
+    invalidateOrdersMock.mockResolvedValue(undefined);
+    invalidateOrderMock.mockResolvedValue(undefined);
+
+    window.fetch = vi.fn(async (url: any, init: any) => {
+      const u = String(url);
+      if (u.endsWith('/api/quotes/') && init?.method === 'POST') {
+        return { ok: true, json: async () => ({ items: [{ id: 'q1', quoteGroupId: 'grp-554' }] }) };
+      }
+      if (u.endsWith('/api/quotes/groups/grp-554/send') && init?.method === 'POST') {
+        return sendGate.promise;
+      }
+      return { ok: true, json: async () => orderB };
+    }) as any;
+
+    renderBuilder('?orderId=order-B');
+    await waitFor(() => expect(screen.getByText('bracket.stl')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('button', { name: /save & send to customer/i }));
+
+    // /send is in-flight: caches must NOT have been invalidated yet
+    await waitFor(() => {
+      expect(vi.mocked(window.fetch).mock.calls.some(([u]) => String(u).includes('/groups/grp-554/send'))).toBe(true);
+    });
+    expect(invalidateQuotesMock).not.toHaveBeenCalled();
+    expect(invalidateOrdersMock).not.toHaveBeenCalled();
+    expect(invalidateOrderMock).not.toHaveBeenCalled();
+    expect(screen.queryByText('quotes list')).not.toBeInTheDocument();
+
+    // Resolve /send: invalidation starts, but navigation must still wait for invalidation to finish
+    await act(async () => {
+      sendGate.resolve({ ok: true, json: async () => ({ emailSent: true }) });
+    });
+    await waitFor(() => expect(invalidateQuotesMock).toHaveBeenCalledTimes(1));
+    expect(invalidateOrdersMock).toHaveBeenCalledTimes(1);
+    expect(invalidateOrderMock).toHaveBeenCalledWith('order-B');
+    expect(screen.queryByText('quotes list')).not.toBeInTheDocument();
+
+    // Resolve invalidation -> now destination renders
+    await act(async () => {
+      invGate.resolve();
+    });
+    await waitFor(() => expect(screen.getByText('quotes list')).toBeInTheDocument());
+  });
+
+  it('individual send (no quoteGroupId): waits for every /send before invalidating and navigating', async () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    store.addItemsToQuote([file('p1', 'a.stl', 1000), file('p2', 'b.stl', 1000)], { price: false });
+    store.setItemAnalysis('p1', slice as any, pricing(100) as any);
+    store.setItemAnalysis('p2', slice as any, pricing(200) as any);
+
+    const send1 = deferred<any>();
+    const send2 = deferred<any>();
+    const invGate = deferred<void>();
+    invalidateQuotesMock.mockReturnValue(invGate.promise);
+
+    window.fetch = vi.fn(async (url: any, init: any) => {
+      const u = String(url);
+      if (u.endsWith('/api/quotes/') && init?.method === 'POST') {
+        return { ok: true, json: async () => ({ items: [{ id: 'ind-1' }, { id: 'ind-2' }] }) };
+      }
+      if (u.endsWith('/api/quotes/ind-1/send')) return send1.promise;
+      if (u.endsWith('/api/quotes/ind-2/send')) return send2.promise;
+      return { ok: true, json: async () => ({}) };
+    }) as any;
+
+    renderBuilder();
+    fireEvent.click(screen.getByRole('button', { name: /save & send to customer/i }));
+
+    await waitFor(() => {
+      expect(vi.mocked(window.fetch).mock.calls.some(([u]) => String(u).endsWith('/api/quotes/ind-1/send'))).toBe(true);
+    });
+    expect(invalidateQuotesMock).not.toHaveBeenCalled();
+
+    // First send finishes; second send still pending -> still must not invalidate
+    await act(async () => {
+      send1.resolve({ ok: true, json: async () => ({ emailSent: true }) });
+    });
+    await waitFor(() => {
+      expect(vi.mocked(window.fetch).mock.calls.some(([u]) => String(u).endsWith('/api/quotes/ind-2/send'))).toBe(true);
+    });
+    expect(invalidateQuotesMock).not.toHaveBeenCalled();
+
+    // Second send finishes -> invalidation starts, navigation waits on invGate
+    await act(async () => {
+      send2.resolve({ ok: true, json: async () => ({ emailSent: true }) });
+    });
+    await waitFor(() => expect(invalidateQuotesMock).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText('quotes list')).not.toBeInTheDocument();
+
+    await act(async () => {
+      invGate.resolve();
+    });
+    await waitFor(() => expect(screen.getByText('quotes list')).toBeInTheDocument());
+  });
+
+  it('send failure: alerts error, invalidates persisted draft state, and does NOT navigate', async () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    store.addItemsToQuote([file('p1', 'a.stl', 1000)], { price: false });
+    store.setItemAnalysis('p1', slice as any, pricing(100) as any);
+
+    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    window.fetch = vi.fn(async (url: any, init: any) => {
+      const u = String(url);
+      if (u.endsWith('/api/quotes/') && init?.method === 'POST') {
+        return { ok: true, json: async () => ({ items: [{ id: 'q1', quoteGroupId: 'grp-fail' }] }) };
+      }
+      if (u.endsWith('/api/quotes/groups/grp-fail/send')) {
+        return { ok: false, status: 500, json: async () => ({ detail: 'SMTP down' }) };
+      }
+      return { ok: true, json: async () => ({}) };
+    }) as any;
+
+    renderBuilder();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /save & send to customer/i }));
+    });
+
+    await waitFor(() => expect(alertSpy).toHaveBeenCalled());
+    expect(alertSpy.mock.calls[0][0]).toMatch(/failed to send/i);
+    expect(invalidateQuotesMock).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('quotes list')).not.toBeInTheDocument();
+    // Quote remains in builder so staff doesn't lose their work
+    expect(useInternalQuoteStore.getState().currentInternalQuote?.items).toHaveLength(1);
+    alertSpy.mockRestore();
+  });
+
+  it('all-unprintable quote: does not POST empty quote and gives clear feedback', async () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    store.addItemsToQuote([file('p1', 'bad.stl', 1000)], { price: false });
+    store.setCannotPrint('p1', true, 'Too thin');
+
+    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    const fetchSpy = vi.fn();
+    window.fetch = fetchSpy as any;
+
+    renderBuilder();
+    const saveDraftBtn = screen.getAllByRole('button', { name: /save as draft|save draft/i })[0];
+    await act(async () => {
+      fireEvent.click(saveDraftBtn);
+    });
+
+    await waitFor(() => expect(alertSpy).toHaveBeenCalled());
+    expect(alertSpy.mock.calls[0][0]).toMatch(/at least one printable part/i);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(screen.queryByText('quotes list')).not.toBeInTheDocument();
+    expect(saveDraftBtn).not.toBeDisabled();
+    alertSpy.mockRestore();
   });
 });

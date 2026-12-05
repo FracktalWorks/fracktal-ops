@@ -82,7 +82,7 @@ export default function InternalQuoteBuilder() {
   useMaterialsQuery();
   usePrecisionOptionsQuery();
   const queryClient = useQueryClient();
-  const { invalidateQuotes, invalidateOrders } = useInvalidateInternalData();
+  const { invalidateQuotes, invalidateOrders, invalidateOrder } = useInvalidateInternalData();
 
   const [searchParams] = useSearchParams();
   const orderId = searchParams.get('orderId');
@@ -499,6 +499,11 @@ export default function InternalQuoteBuilder() {
   const saveQuoteToBackendImpl = async (status: string) => {
     if (!currentInternalQuote) return null;
 
+    const printableItems = currentInternalQuote.items.filter((i) => !i.cannotPrint);
+    if (printableItems.length === 0) {
+      throw new Error('At least one printable part is required to save a quote.');
+    }
+
     // Use the logged-in user's ID from authStore as the createdById
     const authUser = useStaffAuthStore.getState().user;
     let createdById = authUser?.id || '';
@@ -556,11 +561,6 @@ export default function InternalQuoteBuilder() {
         (cp) => !excludedParts.some((ep) => ep.fileName === cp.fileName || (cp.folderPath && ep.folderPath === cp.folderPath))
       ),
     ];
-
-    const printableItems = currentInternalQuote.items.filter((i) => !i.cannotPrint);
-    if (printableItems.length === 0) {
-      throw new Error('At least one printable part is required to save a quote.');
-    }
 
     const payload = printableItems.map(i => ({
       customerId: customerId,
@@ -657,11 +657,13 @@ export default function InternalQuoteBuilder() {
       throw new Error(detail ? `${detail} (HTTP ${res.status})` : `HTTP ${res.status}`);
     }
     const data = await res.json();
-    // These new/updated quotes should show up immediately on
-    // /dashboard/quotes (navigated to below) and /dashboard, not wait out
-    // useQuotesQuery's 30s staleTime — see useInternalData.ts.
-    invalidateQuotes();
-    if (orderId) invalidateOrders();
+    const invalidateAffectedCaches = async () => {
+      const tasks: Promise<unknown>[] = [Promise.resolve(invalidateQuotes())];
+      if (orderId) {
+        tasks.push(Promise.resolve(invalidateOrders()), Promise.resolve(invalidateOrder(orderId)));
+      }
+      await Promise.all(tasks);
+    };
 
     if (status === 'sent') {
       const items = data.items || [];
@@ -709,7 +711,10 @@ export default function InternalQuoteBuilder() {
       const totalSends = groupIds.length > 0 ? groupIds.length : items.length;
       if (sendFailures.length > 0) {
         console.error(`Quote saved, but ${sendFailures.length}/${totalSends} item(s) failed to send:`, sendFailures);
-        alert(`Saved, but ${sendFailures.length} of ${totalSends} part(s) failed to send to the customer. Check the quote list and resend those.`);
+        await invalidateAffectedCaches();
+        throw new Error(
+          `Saved, but ${sendFailures.length} of ${totalSends} part(s) failed to send to the customer. Check the quote list and resend those.`
+        );
       } else if (noRecipient.length > 0) {
         alert(
           `Saved and marked sent, but ${noRecipient.length} of ${totalSends} part(s) have no customer email on file — ` +
@@ -719,10 +724,9 @@ export default function InternalQuoteBuilder() {
 
     }
 
-    // Refresh after sending (or after draft save) so /dashboard/quotes
-    // never shows a newly sent quote as draft from stale cache.
-    invalidateQuotes();
-    if (orderId) invalidateOrders();
+    // Refresh after sending (or after draft save) and await completion so
+    // /dashboard/quotes never shows a newly sent quote as draft from stale cache.
+    await invalidateAffectedCaches();
 
     // Saved: the next visit starts a new quote rather than re-saving this one.
     createQuote();
@@ -733,7 +737,6 @@ export default function InternalQuoteBuilder() {
     try {
       setIsSavingDraft(true);
       await saveQuoteToBackend('draft');
-      navigate('/dashboard/quotes');
     } catch (err: any) {
       alert(`Error saving draft: ${err.message}`);
     } finally {
@@ -745,7 +748,6 @@ export default function InternalQuoteBuilder() {
     try {
       setIsSending(true);
       await saveQuoteToBackend('sent');
-      navigate('/dashboard/quotes');
     } catch (err: any) {
       alert(`Error sending quote: ${err.message}`);
     } finally {
