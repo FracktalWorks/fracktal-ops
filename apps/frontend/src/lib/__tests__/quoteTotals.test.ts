@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { computeQuoteTotals } from '../quoteTotals';
+import { computeQuoteLineSubtotal, computeQuoteLineTotal, computeQuoteTotals } from '../quoteTotals';
 
 // One part, engine numbers: cost 100/unit, 30% markup -> margin 30/unit, unit price 130.
 const part = (quantity: number) => ({ quantity, finalPrice: 130 * quantity, marginPerUnit: 30 });
@@ -47,5 +47,57 @@ describe('computeQuoteTotals (#374)', () => {
     const t = computeQuoteTotals([part(1)], 70, 0);
     expect(t.subtotal).toBe(200);
     expect(t.margin).toBe(30);
+  });
+});
+
+describe('computeQuoteLineSubtotal & computeQuoteLineTotal (#555)', () => {
+  it('multiplies per-unit calculatedPrice by quantity > 1 and adds tax + shipping', () => {
+    expect(computeQuoteLineSubtotal(200, 10)).toBe(2000);
+    expect(
+      computeQuoteLineTotal({ calculatedPrice: 200, quantity: 10, taxAmount: 25, shippingPrice: 50 }),
+    ).toBe(2075);
+  });
+
+  it('preserves quantity 1 behavior', () => {
+    expect(computeQuoteLineSubtotal(200, 1)).toBe(200);
+    expect(
+      computeQuoteLineTotal({ calculatedPrice: 200, quantity: 1, taxAmount: 25, shippingPrice: 50 }),
+    ).toBe(275);
+  });
+
+  it('falls back to 1 unit when quantity is null, undefined, NaN, or 0', () => {
+    for (const badQty of [null, undefined, Number.NaN, 0, -2]) {
+      expect(computeQuoteLineSubtotal(200, badQty)).toBe(200);
+      expect(
+        computeQuoteLineTotal({ calculatedPrice: 200, quantity: badQty, taxAmount: 25, shippingPrice: 50 }),
+      ).toBe(275);
+    }
+  });
+
+  it('handles null, undefined, and NaN money fields safely', () => {
+    expect(computeQuoteLineSubtotal(null, 5)).toBe(0);
+    expect(computeQuoteLineSubtotal(undefined, 5)).toBe(0);
+    expect(computeQuoteLineSubtotal(Number.NaN, 5)).toBe(0);
+    expect(
+      computeQuoteLineTotal({
+        calculatedPrice: 100,
+        quantity: 2,
+        taxAmount: null,
+        shippingPrice: Number.NaN,
+      }),
+    ).toBe(200);
+  });
+
+  it('supports decimal quantities and decimal unit prices with 2-decimal rounding', () => {
+    expect(computeQuoteLineSubtotal(19.99, 3)).toBe(59.97);
+    expect(computeQuoteLineSubtotal(123.45, 2.5)).toBe(308.63);
+    expect(
+      computeQuoteLineTotal({
+        calculatedPrice: 19.99,
+        quantity: 3,
+        taxAmount: 10.79,
+        shippingPrice: 40,
+      }),
+    ).toBe(110.76);
   });
 });

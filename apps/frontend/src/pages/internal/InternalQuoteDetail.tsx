@@ -6,6 +6,7 @@ import {
   Loader2, AlertCircle
 } from "lucide-react";
 import { sendQuote } from "@/lib/api";
+import { computeQuoteLineSubtotal, computeQuoteLineTotal } from "@/lib/quoteTotals";
 import { useQuoteDetailQuery, useInvalidateInternalData } from "@/hooks/useInternalData";
 
 interface QuoteItem {
@@ -240,7 +241,9 @@ export default function InternalQuoteDetail() {
               <span className="text-sm text-muted-foreground">
                 {item.pricedByHand ? 'Price (entered by hand)' : 'Calculated Price'}
               </span>
-              <span className="font-mono text-foreground">₹{(item.calculatedPrice || 0).toLocaleString()}</span>
+              <span className="font-mono text-foreground" data-testid="quote-line-price">
+                ₹{computeQuoteLineSubtotal(item.calculatedPrice, item.quantity).toLocaleString()}
+              </span>
             </div>
             {item.pricedByHand && (
               <p className="text-xs text-muted-foreground" data-testid="priced-by-hand">
@@ -265,8 +268,8 @@ export default function InternalQuoteDetail() {
             </div>
             <div className="pt-4 border-t border-border flex justify-between items-center">
               <span className="font-semibold text-foreground">Total</span>
-              <span className="text-lg x-lg font-bold font-mono text-primary">
-                ₹{((item.calculatedPrice || 0) + (item.taxAmount || 0) + (item.shippingPrice || 0)).toLocaleString()}
+              <span className="text-lg x-lg font-bold font-mono text-primary" data-testid="quote-line-total">
+                ₹{computeQuoteLineTotal(item).toLocaleString()}
               </span>
             </div>
           </div>

@@ -63,6 +63,8 @@ export interface QuoteRow {
   mixedStatus: boolean;
 }
 
+import { computeQuoteLineSubtotal } from '@/lib/quoteTotals';
+
 /** Review stages (apps/backend/app/services/review_stage.py) */
 export const REVIEW_STAGES = ['needs_quote', 'quote_sent', 'quote_rejected'];
 
@@ -128,7 +130,7 @@ export function groupQuoteLines(lines: QuoteLine[]): QuoteRow[] {
   for (const [key, { kind, lines: all }] of groups) {
     const ls = kind === 'order' ? currentQuote(all) : all;
     const first = ls[0];
-    const total = Math.round(ls.reduce((s, l) => s + (l.calculatedPrice || 0) * (l.quantity || 1), 0) * 100) / 100;
+    const total = Math.round(ls.reduce((s, l) => s + computeQuoteLineSubtotal(l.calculatedPrice, l.quantity), 0) * 100) / 100;
     const updatedAt = all.reduce((m, l) => (l.createdAt > m ? l.createdAt : m), first.createdAt);
     const stage = all.find((l) => l.order?.reviewStage)?.order?.reviewStage;
     const { status, mixed } = stage ? { status: stage, mixed: false } : summariseStatus(ls);

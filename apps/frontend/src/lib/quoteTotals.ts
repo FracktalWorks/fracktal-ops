@@ -35,6 +35,38 @@ export interface QuoteTotals {
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
+const safeNumber = (val: number | null | undefined, fallback = 0): number =>
+  typeof val === 'number' && Number.isFinite(val) ? val : fallback;
+
+/**
+ * Line subtotal for one quote line: per-unit calculatedPrice × quantity.
+ * Missing, zero, or non-finite quantities fall back to 1 unit.
+ */
+export function computeQuoteLineSubtotal(
+  calculatedPrice: number | null | undefined,
+  quantity: number | null | undefined,
+): number {
+  const unit = safeNumber(calculatedPrice, 0);
+  const rawQty = safeNumber(quantity, 1);
+  const qty = rawQty > 0 ? rawQty : 1;
+  return round2(unit * qty);
+}
+
+/**
+ * Line total for one quote line: (calculatedPrice × quantity) + taxAmount + shippingPrice.
+ */
+export function computeQuoteLineTotal(item: {
+  calculatedPrice?: number | null;
+  quantity?: number | null;
+  taxAmount?: number | null;
+  shippingPrice?: number | null;
+}): number {
+  const lineSubtotal = computeQuoteLineSubtotal(item.calculatedPrice, item.quantity);
+  const tax = safeNumber(item.taxAmount, 0);
+  const shipping = safeNumber(item.shippingPrice, 0);
+  return round2(lineSubtotal + tax + shipping);
+}
+
 export function computeQuoteTotals(
   items: TotalsItem[],
   customLineTotal: number,

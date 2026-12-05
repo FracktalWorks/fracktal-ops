@@ -6,6 +6,7 @@ import { PageHeader } from '@/components/shared/PageHeader';
 import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 import { ReviewStageBadge, NEEDS_QUOTE } from '@/components/internal/ReviewStageBadge';
 import { groupQuoteLines, needsStaffQuote, quoteLineName, REVIEW_STAGES, type QuoteLine, type QuoteRow } from '@/lib/quoteRows';
+import { computeQuoteLineSubtotal } from '@/lib/quoteTotals';
 
 const STATUS_BADGE: Record<string, string> = {
   draft: 'bg-amber-500/10 text-amber-700 dark:text-amber-500',
@@ -102,7 +103,7 @@ export default function InternalQuotesList() {
                       {quoteLineName(l)}
                     </Link>
                     <span className="text-muted-foreground">
-                      {' '}· {l.material?.name || '—'} ×{l.quantity} · ₹{((l.calculatedPrice || 0) * (l.quantity || 1)).toLocaleString()}
+                      {' '}· {l.material?.name || '—'} ×{l.quantity} · ₹{computeQuoteLineSubtotal(l.calculatedPrice, l.quantity).toLocaleString()}
                     </span>{' '}
                     <StatusBadge status={l.status} />
                   </li>
