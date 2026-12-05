@@ -139,7 +139,7 @@ describe('quote builder: saving (2026-10-26)', () => {
     await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: /save as draft|save draft/i })[0]); });
 
     await waitFor(() => expect(posts).toHaveLength(1));
-    const [sliced, hand] = posts[0];
+    const [sliced, hand] = posts[0].items;
     expect(sliced).toMatchObject({ printTimeSeconds: 10387, layers: 539 });
     expect(hand.printTimeSeconds).toBeUndefined(); // ratata.stl was never sliced
   });
@@ -351,5 +351,143 @@ describe('quote builder: Calculate', () => {
     expect(printableItem.cannotPrint).toBeFalsy();
     expect(printableItem.pricing.finalPrice).toBe(1000);
     expect(quote.subtotal).toBe(1000);
+  });
+});
+
+describe('quote builder: customLineItems & discount persistence (#553)', () => {
+  it('save sends customLineItems, discountPercent, and discountReason', async () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    store.addItemsToQuote([file('s1', 'bracket.stl', 5000)], { price: false });
+    store.setItemAnalysis('s1', slice as any, pricing(1000) as any);
+    store.addCustomLineItem({
+      description: 'Rush Processing',
+      quantity: 2,
+      unitPrice: 250,
+      totalPrice: 500,
+      category: 'rush',
+    });
+    store.setDiscount(10, 'Repeat customer');
+
+    const posts: any[] = [];
+    window.fetch = vi.fn(async (url: any, init: any) => {
+      if (String(url).endsWith('/api/quotes/') && init?.method === 'POST') posts.push(JSON.parse(init.body));
+      return { ok: true, json: async () => ({ items: [] }) };
+    }) as any;
+    renderBuilder();
+
+    await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: /save as draft|save draft/i })[0]); });
+
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0].customLineItems).toHaveLength(1);
+    expect(posts[0].customLineItems[0]).toMatchObject({
+      description: 'Rush Processing',
+      category: 'rush',
+      quantity: 2,
+      unitPrice: 250,
+      totalPrice: 500,
+    });
+    expect(posts[0].discountPercent).toBe(10);
+    expect(posts[0].discountReason).toBe('Repeat customer');
+    expect(posts[0].items).toHaveLength(1);
+  });
+
+  it('saving an order with deliveryCost > 0 includes the auto-added Delivery custom line', async () => {
+    const orderWithDelivery = { ...orderB, deliveryCost: 40 };
+    const posts: any[] = [];
+    window.fetch = vi.fn(async (url: any, init: any) => {
+      const u = String(url);
+      if (u.endsWith('/api/quotes/') && init?.method === 'POST') {
+        posts.push(JSON.parse(init.body));
+        return { ok: true, json: async () => ({ items: [{ id: 'q1', quoteGroupId: 'g1' }] }) };
+      }
+      if (u.includes('/send') && init?.method === 'POST') {
+        return { ok: true, json: async () => ({ emailSent: true }) };
+      }
+      return { ok: true, json: async () => orderWithDelivery };
+    }) as any;
+
+    renderBuilder('?orderId=order-B');
+    await waitFor(() => expect(screen.getByText('bracket.stl')).toBeInTheDocument());
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /save & send to customer/i })); });
+
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0].customLineItems).toEqual([
+      expect.objectContaining({
+        description: 'Delivery',
+        category: 'shipping',
+        quantity: 1,
+        unitPrice: 40,
+        totalPrice: 40,
+      }),
+    ]);
+  });
+
+  it('re-saving after removing customLineItems and clearing discount sends clean empty/zero values', async () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    store.addItemsToQuote([file('s1', 'bracket.stl', 5000)], { price: false });
+    store.setItemAnalysis('s1', slice as any, pricing(1000) as any);
+    store.addCustomLineItem({
+      description: 'Vapor Smoothing',
+      quantity: 1,
+      unitPrice: 300,
+      totalPrice: 300,
+      category: 'finishing',
+    });
+    store.setDiscount(15, 'Promo');
+
+    const addedId = useInternalQuoteStore.getState().currentInternalQuote!.customLineItems[0].id;
+    store.removeCustomLineItem(addedId);
+    store.setDiscount(0);
+
+    const posts: any[] = [];
+    window.fetch = vi.fn(async (url: any, init: any) => {
+      if (String(url).endsWith('/api/quotes/') && init?.method === 'POST') posts.push(JSON.parse(init.body));
+      return { ok: true, json: async () => ({ items: [] }) };
+    }) as any;
+    renderBuilder();
+
+    await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: /save as draft|save draft/i })[0]); });
+
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0].customLineItems).toEqual([]);
+    expect(posts[0].discountPercent).toBe(0);
+    expect(posts[0].discountReason).toBeUndefined();
+  });
+
+  it('Save & Send posts customLineItems/discount and calls /send before resetting', async () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    store.addItemsToQuote([file('s1', 'bracket.stl', 5000)], { price: false });
+    store.setItemAnalysis('s1', slice as any, pricing(1000) as any);
+    store.addCustomLineItem({
+      description: 'Design Fix',
+      quantity: 1,
+      unitPrice: 200,
+      totalPrice: 200,
+      category: 'design',
+    });
+    store.setDiscount(5, 'VIP');
+
+    const callOrder: string[] = [];
+    window.fetch = vi.fn(async (url: any, init: any) => {
+      const u = String(url);
+      if (u.endsWith('/api/quotes/') && init?.method === 'POST') {
+        callOrder.push('POST /api/quotes/');
+        return { ok: true, json: async () => ({ items: [{ id: 'q1', quoteGroupId: 'grp-1' }] }) };
+      }
+      if (u.endsWith('/api/quotes/groups/grp-1/send') && init?.method === 'POST') {
+        callOrder.push('POST /send');
+        return { ok: true, json: async () => ({ emailSent: true }) };
+      }
+      return { ok: true, json: async () => ({}) };
+    }) as any;
+    renderBuilder();
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /save & send to customer/i })); });
+
+    await waitFor(() => expect(callOrder).toEqual(['POST /api/quotes/', 'POST /send']));
   });
 });

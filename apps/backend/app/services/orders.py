@@ -318,6 +318,7 @@ async def create_order_from_quote_lines(
     review_items: typing.Optional[typing.List[dict]] = None,
     customer_notes: typing.Optional[typing.Dict[str, str]] = None,
     customer_snapshot: typing.Optional[dict] = None,
+    quote_group_snapshot: typing.Optional[dict] = None,
 ) -> dict:
     """
     Validates each QuoteLineItem (not expired, not already consumed by an
@@ -491,8 +492,23 @@ async def create_order_from_quote_lines(
             line_review_reasons.insert(0, f"Customer asked: {note}")
         review_reasons_by_quote[quote.id] = "; ".join(line_review_reasons) or None
 
-    tax_amount = round(subtotal * DEFAULT_GST_RATE, 2)
-    total_amount = round(subtotal + tax_amount + delivery_cost, 2)
+    if quote_group_snapshot is not None:
+        from app.services.quote_totals import compute_quote_group_snapshot
+
+        revalidated = compute_quote_group_snapshot(
+            [quote for quote, _, _ in validated],
+            custom_line_items=quote_group_snapshot.get("customLineItems"),
+            discount_percent=float(quote_group_snapshot.get("discountPercent") or 0.0),
+            discount_reason=quote_group_snapshot.get("discountReason"),
+            applicable_shipping=delivery_cost,
+        )
+        subtotal = revalidated["discountedSubtotal"]
+        tax_amount = revalidated["taxAmount"]
+        delivery_cost = revalidated["shippingPrice"]
+        total_amount = revalidated["totalAmount"]
+    else:
+        tax_amount = round(subtotal * DEFAULT_GST_RATE, 2)
+        total_amount = round(subtotal + tax_amount + delivery_cost, 2)
 
     # A single Project (all its files/parts, confirmed together in the UI
     # as one customer session) was silently fragmenting into multiple

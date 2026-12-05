@@ -1,0 +1,498 @@
+"""Focused regression tests for issue #553:
+Quote Builder customLineItems & quote-level discounts end-to-end.
+Uses an in-memory fake DB + ASGITransport so it runs deterministically
+without requiring a live PostgreSQL instance.
+"""
+
+import unittest
+import uuid
+from datetime import datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from fastapi import FastAPI
+from httpx import AsyncClient
+from httpx._transports.asgi import ASGITransport
+from pydantic import ValidationError
+
+from app.api.routes.auth import create_access_token
+from app.api.routes.quotes import router as quotes_router
+from app.services.quote_totals import (
+    CustomLineItemInput,
+    compute_quote_group_snapshot,
+    customer_safe_snapshot,
+    extract_quote_group_snapshot,
+)
+
+test_app = FastAPI()
+test_app.include_router(quotes_router, prefix="/api/quotes")
+
+
+class _FakeRow(SimpleNamespace):
+    def __iter__(self):
+        return iter(self.__dict__.items())
+
+
+def _unwrap_json(val):
+    """Extract raw dict from Prisma Json wrapper or return as-is."""
+    if val is None:
+        return None
+    if hasattr(val, "data"):
+        return val.data
+    return val
+
+
+class _FakeQuoteLineItemTable:
+    def __init__(self, rows: list):
+        self.rows = rows
+
+    async def create(self, data: dict, include=None):
+        row = _FakeRow(
+            id=data.get("id") or str(uuid.uuid4()),
+            quoteGroupId=data.get("quoteGroupId"),
+            customerId=(data.get("customer") or {}).get("connect", {}).get("id"),
+            orderId=(data.get("order") or {}).get("connect", {}).get("id"),
+            projectId=(data.get("project") or {}).get("connect", {}).get("id"),
+            materialId=(data.get("material") or {}).get("connect", {}).get("id"),
+            processId=(data.get("process") or {}).get("connect", {}).get("id"),
+            machineId=(data.get("machine") or {}).get("connect", {}).get("id"),
+            quantity=data.get("quantity", 1),
+            status=str(data.get("status", "draft")),
+            calculatedPrice=float(data.get("calculatedPrice", 0.0)),
+            taxAmount=float(data.get("taxAmount", 0.0)),
+            shippingPrice=float(data.get("shippingPrice", 0.0)),
+            filamentGrams=data.get("filamentGrams"),
+            folderPath=data.get("folderPath"),
+            internalNotes=data.get("internalNotes"),
+            materialCost=data.get("materialCost"),
+            machineTimeCost=data.get("machineTimeCost"),
+            supportCost=data.get("supportCost"),
+            laborCost=data.get("laborCost"),
+            color=data.get("color"),
+            configJson=_unwrap_json(data.get("configJson")),
+            slicerJson=None,
+            engineSnapshotJson=_unwrap_json(data.get("engineSnapshotJson")),
+            dfmAnalysisJson=None,
+            geometryHash=None,
+            statusActorId=data.get("statusActorId"),
+            statusUpdatedAt=data.get("statusUpdatedAt"),
+            sentAt=data.get("sentAt"),
+            sentById=data.get("sentById"),
+            expiresAt=None,
+            createdAt=data.get("createdAt") or datetime.utcnow(),
+            customer=None,
+            order=None,
+            project=None,
+            material=None,
+            process=None,
+            machine=None,
+        )
+        self.rows.append(row)
+        return row
+
+    async def find_many(self, where=None, order=None, include=None):
+        where = where or {}
+        out = []
+        for r in self.rows:
+            if "quoteGroupId" in where:
+                val = where["quoteGroupId"]
+                if isinstance(val, dict) and val == {"not": None}:
+                    if r.quoteGroupId is None:
+                        continue
+                elif r.quoteGroupId != val:
+                    continue
+            if "orderId" in where and r.orderId != where["orderId"]:
+                continue
+            if "status" in where:
+                st = where["status"]
+                if isinstance(st, dict) and "not_in" in st:
+                    if r.status in st["not_in"]:
+                        continue
+                elif isinstance(st, dict) and "in" in st:
+                    if r.status not in [str(x) for x in st["in"]]:
+                        continue
+                elif r.status != st:
+                    continue
+            if "sentAt" in where:
+                sa = where["sentAt"]
+                if isinstance(sa, dict) and sa == {"not": None}:
+                    if r.sentAt is None:
+                        continue
+            out.append(r)
+        return out
+
+    async def find_unique(self, where=None, include=None):
+        where = where or {}
+        for r in self.rows:
+            if r.id == where.get("id"):
+                return r
+        return None
+
+    async def update(self, where=None, data=None, include=None):
+        row = await self.find_unique(where=where)
+        if not row:
+            return None
+        for k, v in (data or {}).items():
+            if k == "configJson":
+                setattr(row, k, _unwrap_json(v))
+            elif k == "status":
+                setattr(row, k, str(v.value if hasattr(v, "value") else v))
+            else:
+                setattr(row, k, v)
+        return row
+
+    async def update_many(self, where=None, data=None):
+        where = where or {}
+        count = 0
+        for r in self.rows:
+            if "orderId" in where and r.orderId != where["orderId"]:
+                continue
+            if "id" in where and isinstance(where["id"], dict) and "not_in" in where["id"]:
+                if r.id in where["id"]["not_in"]:
+                    continue
+            if "status" in where:
+                st = where["status"]
+                if isinstance(st, dict) and "in" in st:
+                    if r.status not in [str(x.value if hasattr(x, "value") else x) for x in st["in"]]:
+                        continue
+                elif r.status != str(st):
+                    continue
+            if "sentAt" in where and where["sentAt"] is None and r.sentAt is not None:
+                continue
+            if "quoteGroupId" in where and where["quoteGroupId"] == {"not": None} and r.quoteGroupId is None:
+                continue
+            for k, v in (data or {}).items():
+                setattr(r, k, str(v.value if hasattr(v, "value") else v) if k == "status" else v)
+            count += 1
+        return count
+
+
+class _FakeOrderTable:
+    def __init__(self, orders: dict):
+        self.orders = orders
+
+    async def find_unique(self, where=None, include=None):
+        return self.orders.get((where or {}).get("id"))
+
+    async def update(self, where=None, data=None):
+        order = self.orders.get((where or {}).get("id"))
+        if not order:
+            return None
+        for k, v in (data or {}).items():
+            setattr(order, k, v)
+        return order
+
+
+class _FakeTxContext:
+    def __init__(self, fake_db):
+        self.fake_db = fake_db
+
+    async def __aenter__(self):
+        return self.fake_db
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+class _FakeDb:
+    def __init__(self, users: dict, orders: dict, customers: dict):
+        self.quote_rows: list = []
+        self.quotelineitem = _FakeQuoteLineItemTable(self.quote_rows)
+        self.order = _FakeOrderTable(orders)
+        self.users = users
+        self.customers = customers
+        self.activity_logs: list = []
+
+        class _UserTable:
+            def __init__(self, u):
+                self._u = u
+            async def find_unique(self, where=None):
+                return self._u.get((where or {}).get("id"))
+
+        class _CustomerTable:
+            def __init__(self, c):
+                self._c = c
+            async def find_unique(self, where=None):
+                return self._c.get((where or {}).get("id"))
+            async def find_first(self, where=None):
+                return None
+
+        class _OrderItemTable:
+            async def find_many(self, where=None, include=None):
+                return []
+            async def update(self, where=None, data=None):
+                return None
+
+        class _UploadedFileTable:
+            async def find_many(self, where=None, order=None):
+                return []
+
+        class _ActivityLogTable:
+            def __init__(self, logs):
+                self._logs = logs
+            async def create(self, data=None):
+                self._logs.append(data)
+                return data
+
+        self.user = _UserTable(users)
+        self.customer = _CustomerTable(customers)
+        self.orderitem = _OrderItemTable()
+        self.uploadedfile = _UploadedFileTable()
+        self.activitylog = _ActivityLogTable(self.activity_logs)
+
+    def tx(self, **kwargs):
+        return _FakeTxContext(self)
+
+
+class TestQuoteTotalsUnit(unittest.TestCase):
+    def test_paise_rounding_no_drift(self):
+        snap = compute_quote_group_snapshot(
+            [{"calculatedPrice": 333.33, "quantity": 3}],
+            custom_line_items=[
+                {"description": "Rush", "category": "rush", "quantity": 2, "unitPrice": 125.55, "totalPrice": 251.10}
+            ],
+            discount_percent=17.5,
+            discount_reason="VIP",
+            applicable_shipping=40.0,
+        )
+        # 333.33 * 3 = 999.99; + 251.10 = 1251.09 gross
+        self.assertEqual(snap["partsSubtotal"], 999.99)
+        self.assertEqual(snap["customServicesSubtotal"], 251.10)
+        self.assertEqual(snap["grossSubtotal"], 1251.09)
+        # 125109 paise * 0.175 = 21894.075 -> 21894 paise = 218.94
+        self.assertEqual(snap["discountAmount"], 218.94)
+        self.assertEqual(snap["discountedSubtotal"], 1032.15)
+        # 103215 paise * 0.18 = 18578.7 -> 18579 paise = 185.79
+        self.assertEqual(snap["taxAmount"], 185.79)
+        self.assertEqual(snap["shippingPrice"], 40.0)
+        self.assertEqual(snap["totalAmount"], 1257.94)
+
+    def test_custom_shipping_line_avoids_double_counting(self):
+        snap = compute_quote_group_snapshot(
+            [{"calculatedPrice": 500.0, "quantity": 1}],
+            custom_line_items=[
+                {"description": "Delivery", "category": "shipping", "quantity": 1, "unitPrice": 40.0, "totalPrice": 40.0}
+            ],
+            discount_percent=0.0,
+            applicable_shipping=40.0,
+        )
+        self.assertEqual(snap["customServicesSubtotal"], 40.0)
+        self.assertEqual(snap["shippingPrice"], 0.0)
+        self.assertEqual(snap["discountedSubtotal"], 540.0)
+        self.assertEqual(snap["taxAmount"], 97.2)
+        self.assertEqual(snap["totalAmount"], 637.2)
+
+    def test_validation_rejects_bad_custom_line_inputs(self):
+        with self.assertRaises(ValidationError):
+            CustomLineItemInput(description="   ", category="other", quantity=1, unitPrice=10)
+        with self.assertRaises(ValidationError):
+            CustomLineItemInput(description="Fee", category="invalid_cat", quantity=1, unitPrice=10)
+        with self.assertRaises(ValidationError):
+            CustomLineItemInput(description="Fee", category="other", quantity=0, unitPrice=10)
+        with self.assertRaises(ValidationError):
+            CustomLineItemInput(description="Fee", category="other", quantity=1, unitPrice=-5)
+        with self.assertRaises(ValidationError):
+            CustomLineItemInput(description="Fee", category="other", quantity=2, unitPrice=10, totalPrice=99)
+
+
+class TestQuoteCustomLinesAndDiscountsAPI(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.staff_id = str(uuid.uuid4())
+        self.cust_user_id = str(uuid.uuid4())
+        self.customer_id = str(uuid.uuid4())
+        self.order_id = str(uuid.uuid4())
+
+        self.customer = SimpleNamespace(
+            id=self.customer_id,
+            name="Acme Buyer",
+            email="buyer@acme.test",
+            company="Acme",
+        )
+        self.order = SimpleNamespace(
+            id=self.order_id,
+            orderNumber="FW-TEST-553",
+            status="placed",
+            userId=self.cust_user_id,
+            customerId=self.customer_id,
+            customer=self.customer,
+            deliveryMethod="courier",
+            deliveryCost=40.0,
+            deliveryCostPaise=4000,
+            subtotal=1000.0,
+            subtotalPaise=100000,
+            taxAmount=180.0,
+            taxAmountPaise=18000,
+            totalAmount=1220.0,
+            totalAmountPaise=122000,
+            paidAt=None,
+            items=[],
+        )
+        users = {
+            self.staff_id: SimpleNamespace(
+                id=self.staff_id, email="staff@fracktal.test", role="internal", name="Staff", phone=None, company=None, createdAt=datetime.utcnow()
+            ),
+            self.cust_user_id: SimpleNamespace(
+                id=self.cust_user_id, email="buyer@acme.test", role="customer", name="Acme Buyer", phone=None, company="Acme", createdAt=datetime.utcnow()
+            ),
+        }
+        self.fake_db = _FakeDb(users, {self.order_id: self.order}, {self.customer_id: self.customer})
+        self.staff_token = create_access_token(data={"sub": self.staff_id, "role": "internal"})
+        self.cust_token = create_access_token(data={"sub": self.cust_user_id, "role": "customer", "email": "buyer@acme.test"})
+
+    async def test_end_to_end_create_reload_send_and_accept_with_custom_lines_and_discount(self):
+        email_mock = AsyncMock()
+        with patch("app.api.routes.quotes.db", self.fake_db), \
+             patch("app.api.routes.auth.db", self.fake_db), \
+             patch("app.services.email.send_email_async", email_mock), \
+             patch("app.services.email_identity.support_identity", AsyncMock(return_value=("noreply@test", "Fracktal", "reply@test"))):
+            async with AsyncClient(transport=ASGITransport(app=test_app), base_url="http://test") as client:
+                # 1. Invalid discount returns 422, not 500
+                bad_res = await client.post(
+                    "/api/quotes/",
+                    headers={"Authorization": f"Bearer {self.staff_token}"},
+                    json={
+                        "items": [{"customerId": self.customer_id, "orderId": self.order_id, "calculatedPrice": 500, "quantity": 2}],
+                        "customLineItems": [],
+                        "discountPercent": 150,
+                    },
+                )
+                self.assertEqual(bad_res.status_code, 422)
+
+                # 2. Save quote group with custom line + Delivery + 10% discount
+                create_res = await client.post(
+                    "/api/quotes/",
+                    headers={"Authorization": f"Bearer {self.staff_token}"},
+                    json={
+                        "items": [
+                            {
+                                "customerId": self.customer_id,
+                                "orderId": self.order_id,
+                                "calculatedPrice": 500.0,
+                                "quantity": 2,
+                                "filamentGrams": 50.0,
+                                "configJson": {"priceSource": "manual", "fileName": "part.stl"},
+                            }
+                        ],
+                        "customLineItems": [
+                            {"description": "Vapor Smoothing", "category": "finishing", "quantity": 1, "unitPrice": 200.0, "totalPrice": 200.0},
+                            {"description": "Delivery", "category": "shipping", "quantity": 1, "unitPrice": 40.0, "totalPrice": 40.0},
+                        ],
+                        "discountPercent": 10.0,
+                        "discountReason": "Loyalty",
+                    },
+                )
+                self.assertEqual(create_res.status_code, 201, create_res.text)
+                created_body = create_res.json()
+                group_id = created_body["items"][0]["quoteGroupId"]
+                # Parts = 1000, Custom = 240 -> Gross = 1240 -> Discount 10% = 124 -> Discounted = 1116 -> GST 18% = 200.88 -> Total = 1316.88
+                self.assertEqual(created_body["quoteGroup"]["totalAmount"], 1316.88)
+
+                # Attach relations for send/get lookups on fake rows
+                for r in self.fake_db.quote_rows:
+                    r.customer = self.customer
+                    r.order = self.order
+
+                # 3. Send quote group
+                send_res = await client.post(
+                    f"/api/quotes/groups/{group_id}/send",
+                    headers={"Authorization": f"Bearer {self.staff_token}"},
+                )
+                self.assertEqual(send_res.status_code, 200, send_res.text)
+                self.assertTrue(send_res.json()["emailSent"])
+                sent_email_body = email_mock.call_args.kwargs["body"]
+                self.assertIn("Rs.1316.88", sent_email_body)
+
+                # 4. Customer GET /api/quotes/groups/{group_id} sees breakdown without leaking staff-only configJson
+                get_res = await client.get(
+                    f"/api/quotes/groups/{group_id}",
+                    headers={"Authorization": f"Bearer {self.cust_token}"},
+                )
+                self.assertEqual(get_res.status_code, 200, get_res.text)
+                grp = get_res.json()
+                self.assertEqual(grp["partsSubtotal"], 1000.0)
+                self.assertEqual(grp["customServicesSubtotal"], 240.0)
+                self.assertEqual(grp["discountPercent"], 10.0)
+                self.assertEqual(grp["discountReason"], "Loyalty")
+                self.assertEqual(grp["discountAmount"], 124.0)
+                self.assertEqual(grp["taxAmount"], 200.88)
+                self.assertEqual(grp["shippingPrice"], 0.0)
+                self.assertEqual(grp["totalAmount"], 1316.88)
+                self.assertNotIn("configJson", grp["items"][0])
+
+                # 5. Customer accepts quote -> order totals match accepted quote
+                accept_res = await client.patch(
+                    f"/api/quotes/groups/{group_id}/status",
+                    headers={"Authorization": f"Bearer {self.cust_token}"},
+                    json={"status": "accepted"},
+                )
+                self.assertEqual(accept_res.status_code, 200, accept_res.text)
+                self.assertEqual(self.order.status, "quote_approved")
+                self.assertEqual(self.order.subtotal, 1116.0)
+                self.assertEqual(self.order.taxAmount, 200.88)
+                self.assertEqual(self.order.deliveryCost, 0.0)
+                self.assertEqual(self.order.totalAmount, 1316.88)
+                self.assertEqual(self.order.totalAmountPaise, 131688)
+
+    async def test_legacy_quote_group_without_snapshot_still_loads(self):
+        legacy_group_id = str(uuid.uuid4())
+        legacy_item = _FakeRow(
+            id=str(uuid.uuid4()),
+            quoteGroupId=legacy_group_id,
+            customerId=self.customer_id,
+            orderId=None,
+            projectId=None,
+            materialId=None,
+            processId=None,
+            machineId=None,
+            quantity=2,
+            status="sent",
+            calculatedPrice=300.0,
+            taxAmount=108.0,
+            shippingPrice=40.0,
+            filamentGrams=20.0,
+            folderPath=None,
+            internalNotes=None,
+            materialCost=None,
+            machineTimeCost=None,
+            supportCost=None,
+            laborCost=None,
+            color=None,
+            configJson={"fileName": "legacy.stl"},
+            slicerJson=None,
+            engineSnapshotJson=None,
+            dfmAnalysisJson=None,
+            geometryHash=None,
+            statusActorId=None,
+            statusUpdatedAt=None,
+            sentAt=datetime.utcnow(),
+            sentById=self.staff_id,
+            expiresAt=None,
+            createdAt=datetime.utcnow(),
+            customer=self.customer,
+            order=None,
+            project=None,
+            material=None,
+            process=None,
+            machine=None,
+        )
+        self.fake_db.quote_rows.append(legacy_item)
+
+        with patch("app.api.routes.quotes.db", self.fake_db), \
+             patch("app.api.routes.auth.db", self.fake_db):
+            async with AsyncClient(transport=ASGITransport(app=test_app), base_url="http://test") as client:
+                res = await client.get(
+                    f"/api/quotes/groups/{legacy_group_id}",
+                    headers={"Authorization": f"Bearer {self.cust_token}"},
+                )
+                self.assertEqual(res.status_code, 200, res.text)
+                data = res.json()
+                self.assertEqual(data["subtotal"], 600.0)
+                self.assertEqual(data["taxAmount"], 108.0)
+                self.assertEqual(data["shippingPrice"], 40.0)
+                self.assertEqual(data["totalAmount"], 748.0)
+                self.assertEqual(data["customLineItems"], [])
+                self.assertEqual(data["discountPercent"], 0.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

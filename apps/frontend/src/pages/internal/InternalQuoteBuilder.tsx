@@ -558,6 +558,9 @@ export default function InternalQuoteBuilder() {
     ];
 
     const printableItems = currentInternalQuote.items.filter((i) => !i.cannotPrint);
+    if (printableItems.length === 0) {
+      throw new Error('At least one printable part is required to save a quote.');
+    }
 
     const payload = printableItems.map(i => ({
       customerId: customerId,
@@ -625,10 +628,24 @@ export default function InternalQuoteBuilder() {
       },
     }));
 
+    const customLineItemsPayload = (currentInternalQuote.customLineItems || []).map((c) => ({
+      id: c.id,
+      description: (c.description || '').trim(),
+      category: c.category,
+      quantity: c.quantity || 1,
+      unitPrice: Number(c.unitPrice) || 0,
+      totalPrice: Math.round((c.quantity || 1) * (Number(c.unitPrice) || 0) * 100) / 100,
+    }));
+
     const res = await fetch(`${BACKEND}/api/quotes/`, {
       method: 'POST',
       headers: getAuthHeaders(),
-      body: JSON.stringify(payload),
+      body: JSON.stringify({
+        items: payload,
+        customLineItems: customLineItemsPayload,
+        discountPercent: currentInternalQuote.discountPercent || 0,
+        discountReason: currentInternalQuote.discountReason?.trim() || undefined,
+      }),
     });
 
     if (!res.ok) {
@@ -701,6 +718,11 @@ export default function InternalQuoteBuilder() {
       }
 
     }
+
+    // Refresh after sending (or after draft save) so /dashboard/quotes
+    // never shows a newly sent quote as draft from stale cache.
+    invalidateQuotes();
+    if (orderId) invalidateOrders();
 
     // Saved: the next visit starts a new quote rather than re-saving this one.
     createQuote();

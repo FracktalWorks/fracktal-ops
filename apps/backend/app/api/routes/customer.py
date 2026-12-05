@@ -895,6 +895,7 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
     it's for.
     """
     from app.api.routes.quotes import _serialize_line_item
+    from app.services.quote_totals import compute_quote_group_snapshot, extract_quote_group_snapshot
 
     try:
         caller_id = current_user.get("id") or current_user.get("sub")
@@ -987,7 +988,31 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
                 
             # The card links to /quote/<id>, which loads the whole group.
             d["id"] = gid
-            if len(group) > 1:
+            snapshot = extract_quote_group_snapshot(group)
+            if snapshot is not None:
+                applicable_shipping = (
+                    (getattr(first_item.order, "deliveryCost", 0.0) or 0.0)
+                    if getattr(first_item, "order", None)
+                    else max((getattr(i, "shippingPrice", 0) or 0 for i in group), default=0.0)
+                )
+                revalidated = compute_quote_group_snapshot(
+                    group,
+                    custom_line_items=snapshot.get("customLineItems"),
+                    discount_percent=float(snapshot.get("discountPercent") or 0.0),
+                    discount_reason=snapshot.get("discountReason"),
+                    applicable_shipping=applicable_shipping,
+                )
+                d["calculatedPrice"] = revalidated["discountedSubtotal"]
+                d["quantity"] = 1
+                d["taxAmount"] = revalidated["taxAmount"]
+                d["shippingPrice"] = revalidated["shippingPrice"]
+                d["totalAmount"] = revalidated["totalAmount"]
+                d["discountPercent"] = revalidated["discountPercent"]
+                d["discountAmount"] = revalidated["discountAmount"]
+                d["customServicesSubtotal"] = revalidated["customServicesSubtotal"]
+                if len(group) > 1:
+                    d["fileName"] = f"Project ({len(group)} files)"
+            elif len(group) > 1:
                 # One card per multi-file quote: the page computes
                 # calculatedPrice x quantity + tax + shipping, so the card
                 # carries the group's line total with quantity 1, its summed
