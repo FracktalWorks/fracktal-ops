@@ -31,7 +31,7 @@ def is_paid(order: typing.Any) -> bool:
     "Ever paid", not "paid and kept": a refund leaves paidAt as the record of
     when money came in. Refunded and cancelled orders can't be sent to
     production anyway (customer.py's _NOT_SENDABLE is checked first)."""
-    return getattr(order, "paidAt", None) is not None or order.status == "paid"
+    return getattr(order, "paidAt", None) is not None or getattr(order, "status", None) == "paid"
 
 
 # Payment-row lookups. Still right after paidAt (a succeeded row is what

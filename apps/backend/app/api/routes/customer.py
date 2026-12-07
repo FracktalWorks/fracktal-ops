@@ -1313,16 +1313,38 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
         # The order page shows this instead of offering a Send to Production
         # the server would refuse (found 2026-10-23, FW-1A16767E387).
         # Nothing to wait for once it has been sent.
+        quote_lines = getattr(order, "quoteLineItems", None) or []
+        sent_quote_lines = [q for q in quote_lines if getattr(q, "sentAt", None) is not None]
+        has_declineable_quote = any(
+            str(getattr(q, "status", "")) in ("sent", "viewed", "accepted")
+            for q in sent_quote_lines
+        )
+        order_status_str = str(getattr(order, "status", ""))
+        # Paid means orders.paidAt (#503), written with the succeeded payment,
+        # so this needs no payment-row lookup.
+        paid = is_paid(order)
+        o_dict["hasSucceededPayment"] = paid
+        o_dict["quoteBacked"] = len(sent_quote_lines) > 0
+        o_dict["canDeclineQuote"] = (
+            order_status_str in ("placed", "quote_approved", "pending_payment")
+            and not paid
+            and has_declineable_quote
+        )
         blocked_reason = None if order.sentToProductionAt else production_block_reason(order)
         o_dict["productionBlockedReason"] = blocked_reason
         # What staff may move this order to next (#377, #535); the status menu
         # offers only these, and PATCH .../status enforces the same rule.
         o_dict["allowedNextStatuses"] = allowed_next_order_statuses(
-            order.status,
-            getattr(order, "reviewBeforePayment", False) is True,
-            production_blocked=blocked_reason is not None,
+            order.status, production_blocked=blocked_reason is not None,
         )
         o_dict["paymentRecord"] = await _latest_payment_record(order.id)
+        if is_staff:
+            from app.services.payments.service import get_payment_reconciliation
+            try:
+                o_dict["paymentReconciliation"] = await get_payment_reconciliation(order.id, client=db)
+            except Exception as e:
+                logger.warning(f"Could not load payment reconciliation for order {order.id}: {e}")
+                o_dict["paymentReconciliation"] = []
         if order.userId is None and not is_staff and not is_guest_order_owner(order, current_user):
             return mask_order_response(o_dict)
         return o_dict
@@ -1556,13 +1578,11 @@ async def update_order_item_review(
         }
         order_status = str(getattr(order, "status", "") or "placed")
         order_number = getattr(order, "orderNumber", None) or order_id
-        is_paid = order_status in PAID_OR_LOCKED_STATUSES
-        if not is_paid:
-            # If the payment lookup fails, stop (the route returns a 500)
-            # rather than treating the order as unpaid.
-            is_paid = await has_succeeded_payment(order_id)
+        # Paid means orders.paidAt (#503); a captured payment flagged for a
+        # refund (#489) leaves it unset and must not block staff re-quoting.
+        already_paid = order_status in PAID_OR_LOCKED_STATUSES or is_paid(order)
 
-        if is_paid:
+        if already_paid:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Cannot change prices on order {order_number}: order is already {order_status}."
@@ -1740,13 +1760,11 @@ async def send_order_quote(
         }
         order_status = str(getattr(order, "status", "") or "placed")
         order_number = getattr(order, "orderNumber", None) or order_id
-        is_paid = order_status in PAID_OR_TERMINAL_STATUSES
-        if not is_paid:
-            # If the payment lookup fails, stop (the route returns a 500)
-            # rather than treating the order as unpaid.
-            is_paid = await has_succeeded_payment(order_id)
+        # Paid means orders.paidAt (#503); a captured payment flagged for a
+        # refund (#489) leaves it unset and must not block staff re-quoting.
+        already_paid = order_status in PAID_OR_TERMINAL_STATUSES or is_paid(order)
 
-        if order_status != "placed" or is_paid:
+        if order_status != "placed" or already_paid:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Cannot send quote for order {order_number}: order is in '{order_status}' status and is not awaiting review."
@@ -2191,9 +2209,11 @@ async def reject_order_quote(
 ):
     """Decline / reject the quote for an order.
     Requires an authenticated user (customer who owns the order, or internal staff).
-    Validates the rejection reason, transitions active sent quote lines to 'rejected',
-    records the rejection in activity_logs, and updates the review stage to 'quote_rejected'
-    so staff can revise pricing or cancel the order.
+    Validates the rejection reason, checks local DB and live payment-gateway state
+    so a captured payment can never be treated as unpaid, transitions active/accepted
+    staff quote lines to 'rejected', records the rejection in activity_logs, and
+    returns review-before-payment orders to 'placed' ('quote_rejected') or cancels
+    standalone quote-created orders.
     """
     try:
         order = await db.order.find_unique(where={"id": order_id}, include={"items": True, "customer": True})
@@ -2214,55 +2234,126 @@ async def reject_order_quote(
         }
         order_status = str(getattr(order, "status", "") or "placed")
         order_number = getattr(order, "orderNumber", None) or order_id
-        is_paid = order_status in PAID_OR_LOCKED_STATUSES
-        if not is_paid:
-            # If the payment lookup fails, stop (the route returns a 500)
-            # rather than treating the order as unpaid.
-            is_paid = await has_succeeded_payment(order_id)
+        # Paid means orders.paidAt (#503). A captured payment flagged for a
+        # refund (an old checkout paid after a re-quote, #489) leaves it unset,
+        # so the customer can still decline the current quote.
+        already_paid = order_status in PAID_OR_LOCKED_STATUSES or is_paid(order)
 
-        if is_paid:
+        if already_paid:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Cannot decline quote for order {order_number}: order is already {order_status}."
             )
 
+        from app.services.workflow_service import (
+            validate_quote_transition,
+            resolve_quote_decline_order_status,
+        )
+        try:
+            target_order_status = resolve_quote_decline_order_status(
+                OrderStatus(order_status),
+                getattr(order, "reviewBeforePayment", False) is True,
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+
+        from app.services.payments import verify_no_captured_payment
+        await verify_no_captured_payment(order_id, db_client=db, close_for_decline=True)
+
         from app.services.quote_rejection import validate_rejection, record_rejection
-        from app.services.workflow_service import validate_quote_transition
         try:
             code, label, text = validate_rejection(payload.reasonCode, payload.reason)
         except (ValueError, KeyError) as e:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
-        sent_lines = await db.quotelineitem.find_many(
-            where={"orderId": order_id, "status": {"in": [QuoteStatus.sent, QuoteStatus.viewed]}}
+        candidate_lines = await db.quotelineitem.find_many(
+            where={
+                "orderId": order_id,
+                "status": {"in": [QuoteStatus.sent, QuoteStatus.viewed, QuoteStatus.accepted]},
+            }
         )
+        # Only staff-sent quotes (sent/viewed, or accepted lines that carry sentAt)
+        # are declineable; ordinary self-checkout orders have accepted lines with
+        # sentAt=None and must never be treated as custom quotes.
+        sent_lines = [
+            line for line in candidate_lines
+            if str(getattr(line, "status", "")) in ("sent", "viewed")
+            or (
+                str(getattr(line, "status", "")) == "accepted"
+                and getattr(line, "sentAt", None) is not None
+            )
+        ]
         if not sent_lines:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Cannot decline quote without active quote lines."
+                detail="Cannot decline quote: this order has no active custom quote."
             )
 
         for line in sent_lines:
             try:
-                validate_quote_transition(QuoteStatus(line.status), QuoteStatus.rejected, user_role == "customer")
+                validate_quote_transition(
+                    QuoteStatus(line.status),
+                    QuoteStatus.rejected,
+                    user_role == "customer",
+                    allow_accepted_decline=(str(getattr(line, "status", "")) == "accepted"),
+                )
             except (ValueError, KeyError) as e:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
         actor_id = user_id
         now = datetime.now(timezone.utc)
+        target_order_status_str = str(getattr(target_order_status, "value", target_order_status))
 
         async with db.tx() as tx:
+            # Re-checked inside the transaction. Paid means orders.paidAt (#503):
+            # a capture flagged for a refund (#489) keeps a succeeded payment row
+            # but leaves the order unpaid, so it must not block the decline.
+            tx_order = await tx.order.find_unique(where={"id": order_id})
+            if tx_order is not None and is_paid(tx_order):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot decline quote for order {order_number}: payment has already been completed.",
+                )
+
+            if target_order_status_str != order_status:
+                moved = await tx.order.update_many(
+                    where={"id": order_id, "status": typing.cast(typing.Any, order_status)},
+                    data=typing.cast(typing.Any, {"status": target_order_status}),
+                )
+                if isinstance(moved, int) and moved == 0:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Order {order_number} status changed concurrently; cannot decline quote.",
+                    )
+
             for line in sent_lines:
                 await tx.quotelineitem.update(
                     where={"id": line.id},
                     data={"status": QuoteStatus.rejected, "statusActorId": actor_id, "statusUpdatedAt": now}
                 )
-            # If the order was moved to quote_approved previously, revert to placed
-            if str(order.status) == "quote_approved":
-                await tx.order.update(
-                    where={"id": order_id},
-                    data=typing.cast(typing.Any, {"status": OrderStatus.placed}),
+
+            await tx.payment.update_many(
+                where={"orderId": order_id, "status": "pending"},
+                data={"status": "failed"},
+            )
+
+            await tx.activitylog.create(
+                data=typing.cast(
+                    typing.Any,
+                    {
+                        "orderId": order_id,
+                        "action": "quote_declined",
+                        "userId": actor_id,
+                        "details": Json({
+                            "quoteLineIds": [line.id for line in sent_lines],
+                            "quoteGroupId": sent_lines[0].quoteGroupId if sent_lines and getattr(sent_lines[0], "quoteGroupId", None) else None,
+                            "reasonCode": code,
+                            "previousOrderStatus": order_status,
+                            "targetOrderStatus": target_order_status_str,
+                        }),
+                    },
                 )
+            )
 
         await record_rejection(
             sent_lines,
@@ -2271,13 +2362,14 @@ async def reject_order_quote(
             text=text,
             actor_id=actor_id,
             by_customer=not is_staff,
-            group_id=sent_lines[0].quoteGroupId if sent_lines and sent_lines[0].quoteGroupId else None,
+            group_id=sent_lines[0].quoteGroupId if sent_lines and getattr(sent_lines[0], "quoteGroupId", None) else None,
         )
 
         return {
             "success": True,
             "message": f"Quote for order {order_number} declined.",
-            "reviewStage": "quote_rejected",
+            "reviewStage": "quote_rejected" if target_order_status_str == "placed" else None,
+            "status": target_order_status_str,
         }
     except HTTPException:
         raise
@@ -2309,11 +2401,11 @@ async def recall_order_quote(
         }
         order_status = str(getattr(order, "status", "") or "placed")
         order_number = getattr(order, "orderNumber", None) or order_id
-        is_paid = order_status in PAID_OR_LOCKED_STATUSES
-        if not is_paid:
-            is_paid = await has_succeeded_payment(order_id)
+        # Paid means orders.paidAt (#503); a captured payment flagged for a
+        # refund (#489) leaves it unset and must not block staff re-quoting.
+        already_paid = order_status in PAID_OR_LOCKED_STATUSES or is_paid(order)
 
-        if is_paid:
+        if already_paid:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Cannot recall quote for order {order_number}: order is already {order_status}."
@@ -2335,7 +2427,7 @@ async def recall_order_quote(
             if not tx_order:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
             tx_status = str(getattr(tx_order, "status", "") or "placed")
-            if tx_status in PAID_OR_LOCKED_STATUSES or await has_succeeded_payment(order_id, client=tx):
+            if tx_status in PAID_OR_LOCKED_STATUSES or is_paid(tx_order):
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=f"Cannot recall quote for order {order_number}: order is already {tx_status}."
@@ -2442,9 +2534,7 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate, current_us
         # Same rule as get_order's menu: nothing to wait for once it was sent.
         blocked_reason = None if getattr(existing, "sentToProductionAt", None) else production_block_reason(existing)
         allowed = allowed_next_order_statuses(
-            existing.status,
-            getattr(existing, "reviewBeforePayment", False) is True,
-            production_blocked=blocked_reason is not None,
+            existing.status, production_blocked=blocked_reason is not None,
         )
         if body.status not in allowed:
             allowed_msg = f"Allowed next: {', '.join(allowed)}." if allowed else "This order is closed."
@@ -2650,6 +2740,33 @@ class ManualPayment(BaseModel):
     amount: float = Field(..., gt=0)
 
 
+def _check_manual_payment(order: typing.Any, body: "ManualPayment") -> typing.Tuple[bool, int]:
+    """Can this payment be recorded on the order as it is now? Returns
+    (keep_status, amount in paise) or raises the HTTP error to send."""
+    from app.services.money import paise_of, to_paise
+    if is_paid(order):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"Order {order.orderNumber} is already paid.")
+    # An unpaid order already at Confirmed (#545: it got there before #535 was
+    # fixed) records its payment and stays at Confirmed, which comes after
+    # Paid. Without this, nothing could unblock it.
+    keep_status = str(getattr(order.status, "value", order.status)) == "confirmed"
+    if not keep_status:
+        try:
+            validate_order_transition(order.status, OrderStatus.paid)
+        except ValueError:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"An order in '{order.status}' can't be marked paid.")
+    # The same paise total the card gateway charges (#449 M2).
+    expected = paise_of(order, "totalAmount")
+    received = to_paise(body.amount)
+    if received != expected:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Amount Rs {body.amount:,.2f} doesn't match the order total Rs {(expected or 0) / 100:,.2f}. "
+            "Record the full payment once it has all arrived.",
+        )
+    return keep_status, typing.cast(int, received)
+
+
 @router.post("/orders/{order_id}/payments/manual", dependencies=[Depends(require_role(["admin", "internal"]))])
 async def record_manual_payment(order_id: str, body: ManualPayment, current_user: dict = Depends(get_current_user)):
     """Staff record a payment received outside the gateway (bank transfer,
@@ -2661,25 +2778,12 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
     transaction. A reference already recorded on any order is refused: one
     bank transfer can't pay for two orders (#449 M5)."""
     from datetime import datetime, timezone
-    from app.services.money import paise_of, to_paise
+    from app.services.payments.service import _lock_order
     order = await db.order.find_unique(where={"id": order_id})
     if not order:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
-    if is_paid(order):
-        raise HTTPException(status.HTTP_409_CONFLICT, f"Order {order.orderNumber} is already paid.")
-    try:
-        validate_order_transition(order.status, OrderStatus.paid)
-    except ValueError:
-        raise HTTPException(status.HTTP_409_CONFLICT, f"An order in '{order.status}' can't be marked paid.")
-    # The same paise total the card gateway charges (#449 M2).
-    expected = paise_of(order, "totalAmount")
-    received = to_paise(body.amount)
-    if received != expected:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            f"Amount Rs {body.amount:,.2f} doesn't match the order total Rs {(expected or 0) / 100:,.2f}. "
-            "Record the full payment once it has all arrived.",
-        )
+    # Checked here for a quick answer, and again under the order lock below.
+    keep_status, received = _check_manual_payment(order, body)
     reference = body.reference.strip()
     gateway = f"manual:{body.method}"
     # One bank/UPI/cheque reference pays one order (#449 M5): payments is
@@ -2704,6 +2808,15 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
         raise HTTPException(status.HTTP_409_CONFLICT, _duplicate_reference_message(body.method, reference, already))
     try:
         async with db.tx() as tx:
+            # Lock the order and check again (#549): two staff recording at
+            # once, a gateway capture (handle_webhook takes the same lock),
+            # a cancellation or a re-price may have landed since the read
+            # above. The second of two recordings then sees the order paid.
+            await _lock_order(tx, order.id)
+            current = await tx.order.find_unique(where={"id": order.id})
+            if not current:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
+            keep_status, received = _check_manual_payment(current, body)
             payment = await tx.payment.create(data=typing.cast(typing.Any, {
                 "order": {"connect": {"id": order.id}},
                 "gateway": gateway,
@@ -2711,9 +2824,10 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
                 "amount": received,
                 "status": "succeeded",
             }))
-            await tx.order.update(where={"id": order.id}, data=typing.cast(typing.Any, {
-                "status": "paid", "paidAt": datetime.now(timezone.utc),
-            }))
+            paid_data: typing.Dict[str, typing.Any] = {"paidAt": datetime.now(timezone.utc)}
+            if not keep_status:
+                paid_data["status"] = "paid"
+            await tx.order.update(where={"id": order.id}, data=typing.cast(typing.Any, paid_data))
             await tx.activitylog.create(data=typing.cast(typing.Any, {
                 "action": "payment_recorded",
                 "orderId": order.id,
@@ -2726,7 +2840,7 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
     except UniqueViolationError:
         raise HTTPException(status.HTTP_409_CONFLICT, _duplicate_reference_message(body.method, reference, None))
     logger.info(f"Order {order.orderNumber}: {body.method} payment {reference} recorded by {current_user.get('email')}")
-    return {"orderId": order.id, "status": "paid", "paymentId": payment.id}
+    return {"orderId": order.id, "status": "confirmed" if keep_status else "paid", "paymentId": payment.id}
 
 
 async def _latest_payment_record(order_id: str) -> typing.Optional[dict]:
