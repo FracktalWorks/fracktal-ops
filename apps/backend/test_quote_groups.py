@@ -122,11 +122,8 @@ class GroupStatusTests(_Base):
 
 
 class GroupSendTests(_Base):
-    def setUp(self):
-        # The payment check reads its own db handle; no succeeded payment unless a test says so.
-        p = patch("app.api.routes.quotes.has_succeeded_payment", AsyncMock(return_value=False))
-        self.paid = p.start()
-        self.addCleanup(p.stop)
+    # Paid means orders.paidAt (#503): orders here are unpaid unless a test
+    # sets paidAt.
 
     async def _send(self, items):
         self.as_(STAFF)
@@ -209,8 +206,10 @@ class GroupSendTests(_Base):
             sync.assert_not_awaited()
 
     async def test_group_send_refused_when_a_placed_order_already_has_a_payment(self):
-        self.paid.return_value = True
-        r, db, sync = await self._send_for_order(SimpleNamespace(id="ord-1", status="placed"))
+        from datetime import datetime, timezone
+        r, db, sync = await self._send_for_order(
+            SimpleNamespace(id="ord-1", status="placed", paidAt=datetime(2026, 12, 4, tzinfo=timezone.utc))
+        )
         self.assertEqual(r.status_code, 409, r.text)
         db.tx.assert_not_called()
         sync.assert_not_awaited()

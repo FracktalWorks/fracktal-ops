@@ -84,6 +84,21 @@ const CANNOT_PRINT_PRESETS = [
   },
 ];
 
+interface PaymentReconciliationItem {
+  id?: string | null;
+  reason: string;
+  paymentId?: string | null;
+  intentId?: string | null;
+  gateway?: string | null;
+  gatewayPaymentId?: string | null;
+  amountPaise?: number | null;
+  expectedOrderTotalPaise?: number | null;
+  orderStatus?: string | null;
+  refundRequired?: boolean;
+  instructions: string;
+  createdAt?: string | null;
+}
+
 interface Order {
   id: string;
   orderNumber: string;
@@ -93,8 +108,12 @@ interface Order {
   reviewBeforePayment?: boolean;
   /** Why it can't go to production yet (services/production_gate.py), or null. */
   productionBlockedReason?: string | null;
+  /** When a payment succeeded (gateway or recorded by hand); stays set as the status moves on. */
+  paidAt?: string | null;
   /** The last payment staff recorded by hand. */
   paymentRecord?: { method: string; reference: string; amount: number; by: string | null; at: string | null } | null;
+  /** Staff-only reconciliation / manual refund flags for late or mismatched captures. */
+  paymentReconciliation?: PaymentReconciliationItem[];
   deliveryMethod: string;
   deliveryCost: number;
   estimatedDays: number;
@@ -537,8 +556,10 @@ export default function InternalOrderDetail() {
     : order.status === 'quote_approved' || order.status === 'pending_payment' ? 'placed'
     : order.status;
   // Money that arrived outside the gateway is recorded, not ticked as "Paid".
+  // Confirmed too: an unpaid order that reached it can only be unblocked
+  // this way (#545); the server keeps it at Confirmed.
   const canRecordPayment = !!order.productionBlockedReason
-    && ['quote_approved', 'pending_payment'].includes(order.status);
+    && ['quote_approved', 'pending_payment', 'confirmed'].includes(order.status);
   const currentStatusIndex = Math.max(0, ORDER_STATUSES.indexOf(trackerStatus));
   const isPaymentPending = order.status === 'pending_payment';
   const isTerminalException = order.status === 'cancelled' || order.status === 'refunded';
@@ -698,6 +719,46 @@ export default function InternalOrderDetail() {
         onSubmit={handleRecordPayment}
         onClose={() => setIsRecordPaymentOpen(false)}
       />
+
+      {order.paymentReconciliation && order.paymentReconciliation.length > 0 && (
+        <div
+          data-testid="payment-reconciliation"
+          className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive space-y-2"
+        >
+          <div className="flex items-center gap-2 font-semibold">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>Payment Reconciliation / Manual Refund Required</span>
+          </div>
+          <ul className="space-y-2 pl-6 list-disc">
+            {order.paymentReconciliation.map((item, idx) => (
+              <li key={item.id || item.paymentId || idx} className="space-y-0.5">
+                <div className="font-medium">
+                  {item.reason.replace(/_/g, ' ')}
+                  {item.gateway ? ` (${item.gateway})` : ''}
+                  {typeof item.amountPaise === 'number'
+                    ? ` — Captured ${formatINR(item.amountPaise)}`
+                    : ''}
+                  {typeof item.expectedOrderTotalPaise === 'number'
+                    ? ` vs Expected ${formatINR(item.expectedOrderTotalPaise)}`
+                    : ''}
+                </div>
+                <p className="text-xs text-destructive/90">{item.instructions}</p>
+                {(item.paymentId || item.intentId || item.gatewayPaymentId) && (
+                  <p className="text-xs font-mono text-destructive/80">
+                    {[
+                      item.paymentId ? `paymentId=${item.paymentId}` : null,
+                      item.intentId ? `intentId=${item.intentId}` : null,
+                      item.gatewayPaymentId ? `gatewayPaymentId=${item.gatewayPaymentId}` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* Progress steps */}
       <div className="card-industrial p-5">
@@ -1170,13 +1231,17 @@ export default function InternalOrderDetail() {
           <div className="card-industrial p-5 space-y-4">
             <h2 className="font-semibold text-foreground">Delivery & Payment</h2>
             <div className="space-y-3">
-              {order.paymentRecord && (
+              {order.paymentRecord ? (
                 <p className="text-xs text-success" data-testid="payment-record">
                   Paid by {order.paymentRecord.method.replace('_', ' ')} · ref {order.paymentRecord.reference}
                   {' '}· {formatINR(order.paymentRecord.amount, false)}
                   {order.paymentRecord.by ? ` · recorded by ${order.paymentRecord.by}` : ''}
                 </p>
-              )}
+              ) : order.paidAt ? (
+                <p className="text-xs text-success" data-testid="payment-record">
+                  Paid online · {new Date(order.paidAt).toLocaleString()}
+                </p>
+              ) : null}
               <div className="flex items-center gap-3">
                 <Truck className="h-4 w-4 text-muted-foreground shrink-0" />
                 <div>
