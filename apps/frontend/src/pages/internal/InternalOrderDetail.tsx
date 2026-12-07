@@ -736,10 +736,10 @@ export default function InternalOrderDetail() {
                   {item.reason.replace(/_/g, ' ')}
                   {item.gateway ? ` (${item.gateway})` : ''}
                   {typeof item.amountPaise === 'number'
-                    ? ` — Captured ${formatINR(item.amountPaise / 100)}`
+                    ? ` — Captured ${formatINR(item.amountPaise)}`
                     : ''}
                   {typeof item.expectedOrderTotalPaise === 'number'
-                    ? ` vs Expected ${formatINR(item.expectedOrderTotalPaise / 100)}`
+                    ? ` vs Expected ${formatINR(item.expectedOrderTotalPaise)}`
                     : ''}
                 </div>
                 <p className="text-xs text-destructive/90">{item.instructions}</p>

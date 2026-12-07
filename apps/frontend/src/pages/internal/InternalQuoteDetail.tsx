@@ -48,6 +48,11 @@ export default function InternalQuoteDetail() {
 
   const { data, isLoading: loading, error: queryError } = useQuoteDetailQuery(id);
   const item = (data || null) as QuoteItem | null;
+  // calculatedPrice is the price of one unit; taxAmount is already for the
+  // whole line. The backend totals a line as unit x quantity + tax +
+  // shipping (quotes.py), so this page does the same (#555).
+  const quantity = item?.quantity && item.quantity > 0 ? item.quantity : 1;
+  const lineSubtotal = (item?.calculatedPrice || 0) * quantity;
   const error = queryError ? (queryError as Error).message || "Failed to load quote item" : null;
   const [sending, setSending] = useState(false);
   const { invalidateQuote, invalidateQuotes } = useInvalidateInternalData();
@@ -238,9 +243,13 @@ export default function InternalQuoteDetail() {
           <div className="p-6 space-y-4">
             <div className="flex justify-between items-center">
               <span className="text-sm text-muted-foreground">
-                {item.pricedByHand ? 'Price (entered by hand)' : 'Calculated Price'}
+                {item.pricedByHand ? 'Unit price (entered by hand)' : 'Unit price'}
               </span>
-              <span className="font-mono text-foreground">₹{(item.calculatedPrice || 0).toLocaleString()}</span>
+              <span className="font-mono text-foreground" data-testid="quote-unit-price">₹{(item.calculatedPrice || 0).toLocaleString()}</span>
+            </div>
+            <div className="flex justify-between items-center">
+              <span className="text-sm text-muted-foreground">Subtotal ({quantity} × unit price)</span>
+              <span className="font-mono text-foreground" data-testid="quote-line-subtotal">₹{lineSubtotal.toLocaleString()}</span>
             </div>
             {item.pricedByHand && (
               <p className="text-xs text-muted-foreground" data-testid="priced-by-hand">
@@ -266,7 +275,7 @@ export default function InternalQuoteDetail() {
             <div className="pt-4 border-t border-border flex justify-between items-center">
               <span className="font-semibold text-foreground">Total</span>
               <span className="text-lg x-lg font-bold font-mono text-primary">
-                ₹{((item.calculatedPrice || 0) + (item.taxAmount || 0) + (item.shippingPrice || 0)).toLocaleString()}
+                <span data-testid="quote-line-total">₹{(lineSubtotal + (item.taxAmount || 0) + (item.shippingPrice || 0)).toLocaleString()}</span>
               </span>
             </div>
           </div>
