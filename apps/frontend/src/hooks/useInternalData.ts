@@ -29,7 +29,6 @@ async function fetchJson(path: string) {
 export const INTERNAL_QUERY_KEYS = {
   quotes: ['internal', 'quotes'] as const,
   quote: (id: string) => ['internal', 'quote', id] as const,
-  quoteGroup: (id: string) => ['internal', 'quote-group', id] as const,
   orders: ['internal', 'orders'] as const,
   awaitingCheckoutOrders: ['internal', 'orders', 'awaiting-checkout'] as const,
   order: (id: string) => ['internal', 'order', id] as const,
@@ -44,26 +43,6 @@ export function useQuotesQuery(includeSelfServeDrafts = false): UseQueryResult<a
       return data.quotes || [];
     },
     staleTime: STALE_TIME,
-  });
-}
-
-// The quote a line belongs to, totalled exactly as the customer's quote page
-// totals it (GET /api/quotes/groups/{id}: for an order, its delivery cost and
-// GST on the subtotal). A line with no group is addressed by its own id.
-export interface QuoteGroupTotals {
-  items: { id: string }[];
-  subtotal: number;
-  taxAmount: number;
-  shippingPrice: number;
-  total?: number;
-}
-
-export function useQuoteGroupQuery(groupId: string | undefined): UseQueryResult<QuoteGroupTotals> {
-  return useQuery({
-    queryKey: INTERNAL_QUERY_KEYS.quoteGroup(groupId || ''),
-    queryFn: () => fetchJson(`/api/quotes/groups/${groupId}`),
-    staleTime: STALE_TIME,
-    enabled: !!groupId,
   });
 }
 
@@ -121,7 +100,6 @@ export function useInvalidateInternalData() {
   return {
     invalidateQuotes: () => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.quotes }),
     invalidateQuote: (id: string) => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.quote(id) }),
-    invalidateQuoteGroup: (id: string) => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.quoteGroup(id) }),
     invalidateOrders: () => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.orders }),
     invalidateOrder: (id: string) => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.order(id) }),
   };

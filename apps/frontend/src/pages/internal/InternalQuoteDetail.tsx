@@ -6,14 +6,13 @@ import {
   Loader2, AlertCircle
 } from "lucide-react";
 import { sendQuote } from "@/lib/api";
-import { useQuoteDetailQuery, useQuoteGroupQuery, useInvalidateInternalData } from "@/hooks/useInternalData";
+import { useQuoteDetailQuery, useInvalidateInternalData } from "@/hooks/useInternalData";
 import { formatINR } from "@/lib/money";
 
 interface QuoteItem {
   id: string;
-  quoteGroupId?: string | null;
   customer: { name: string; company?: string; email: string } | null;
-  order: { id: string; orderNumber: string } | null;
+  order: { id: string; orderNumber: string; totalAmount?: number | null } | null;
   fileName?: string | null;
   configJson?: { pricedBy?: { name?: string | null } | null } | null;
   pricedByHand?: boolean;
@@ -55,18 +54,10 @@ export default function InternalQuoteDetail() {
   // shipping (quotes.py), so this page does the same (#555).
   const quantity = item?.quantity && item.quantity > 0 ? item.quantity : 1;
   const lineSubtotal = (item?.calculatedPrice || 0) * quantity;
-  // The quote's tax, shipping and total come from the same endpoint as the
-  // customer's quote page, so this page never shows a different figure:
-  // an order's quote is charged the order's delivery cost (#564).
-  const groupId = item ? (item.quoteGroupId || item.id) : undefined;
-  const { data: group, isLoading: groupLoading, error: groupError } = useQuoteGroupQuery(groupId);
-  const partCount = group?.items?.length ?? 1;
-  const quoteTotal = group
-    ? (group.total ?? (group.subtotal || 0) + (group.taxAmount || 0) + (group.shippingPrice || 0))
-    : null;
+  const partTotal = lineSubtotal + (item?.taxAmount || 0) + (item?.shippingPrice || 0);
   const error = queryError ? (queryError as Error).message || "Failed to load quote item" : null;
   const [sending, setSending] = useState(false);
-  const { invalidateQuote, invalidateQuoteGroup, invalidateQuotes } = useInvalidateInternalData();
+  const { invalidateQuote, invalidateQuotes } = useInvalidateInternalData();
 
   const handleSend = async () => {
     if (!item?.id) return;
@@ -75,7 +66,6 @@ export default function InternalQuoteDetail() {
       const result = await sendQuote(item.id);
       // Refetch this item (status changed) and the list it appears in.
       invalidateQuote(item.id);
-      invalidateQuoteGroup(item.quoteGroupId || item.id);
       invalidateQuotes();
       // /send can 200 with status flipped to "sent" but no email actually
       // delivered if no customer/order/project had a resolvable address —
@@ -276,55 +266,32 @@ export default function InternalQuoteDetail() {
                 ))}
               </div>
             )}
-            {group ? (
-              <>
-                {partCount > 1 && (
-                  <div className="flex justify-between items-center pt-2 border-t border-border" data-testid="quote-whole">
-                    <span className="text-sm text-muted-foreground">Whole quote ({partCount} parts)</span>
-                    <span className="font-mono text-foreground">{formatINR(group.subtotal, false)}</span>
-                  </div>
-                )}
+            <div className="flex justify-between items-center">
+              <span className="text-sm text-muted-foreground">Tax</span>
+              <span className="font-mono text-foreground" data-testid="quote-tax">{formatINR(item.taxAmount, false)}</span>
+            </div>
+            <div className="flex justify-between items-center">
+              <span className="text-sm text-muted-foreground">Shipping</span>
+              <span className="font-mono text-foreground" data-testid="quote-shipping">{formatINR(item.shippingPrice, false)}</span>
+            </div>
+            <div className="pt-4 border-t border-border flex justify-between items-center">
+              <span className="font-semibold text-foreground">Total for this part</span>
+              <span className="text-lg x-lg font-bold font-mono text-primary">
+                <span data-testid="quote-line-total">{formatINR(partTotal, false)}</span>
+              </span>
+            </div>
+            {item.order && typeof item.order.totalAmount === 'number' && (
+              // A part of an order: the customer pays the order, which adds
+              // the other parts, GST on the whole and the delivery cost (#564).
+              <div className="rounded-md border border-border bg-muted/40 p-3 space-y-1" data-testid="quote-order-total">
                 <div className="flex justify-between items-center">
-                  <span className="text-sm text-muted-foreground">GST</span>
-                  <span className="font-mono text-foreground" data-testid="quote-tax">{formatINR(group.taxAmount, false)}</span>
+                  <span className="text-sm font-medium text-foreground">Order {item.order.orderNumber} total now</span>
+                  <span className="font-mono font-semibold text-foreground">{formatINR(item.order.totalAmount, false)}</span>
                 </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-sm text-muted-foreground">Shipping</span>
-                  <span className="font-mono text-foreground" data-testid="quote-shipping">{formatINR(group.shippingPrice, false)}</span>
-                </div>
-                <div className="pt-4 border-t border-border flex justify-between items-center">
-                  <span className="font-semibold text-foreground">
-                    {partCount > 1 ? 'Quote total' : 'Total'}
-                  </span>
-                  <span className="text-lg x-lg font-bold font-mono text-primary">
-                    <span data-testid="quote-line-total">{formatINR(quoteTotal, false)}</span>
-                  </span>
-                </div>
-                <p className="text-xs text-muted-foreground">The total the customer sees and pays.</p>
-              </>
-            ) : groupLoading ? (
-              <p className="text-sm text-muted-foreground" data-testid="quote-total-loading">Loading the quote total…</p>
-            ) : (
-              <>
-                {/* Couldn't load the quote: this part's own figures, labelled as such. */}
-                <div className="flex justify-between items-center">
-                  <span className="text-sm text-muted-foreground">Tax (this part)</span>
-                  <span className="font-mono text-foreground">{formatINR(item.taxAmount, false)}</span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-sm text-muted-foreground">Shipping (this part)</span>
-                  <span className="font-mono text-foreground">{formatINR(item.shippingPrice, false)}</span>
-                </div>
-                <div className="pt-4 border-t border-border flex justify-between items-center">
-                  <span className="font-semibold text-foreground">This part</span>
-                  <span className="text-lg x-lg font-bold font-mono text-primary">
-                    <span data-testid="quote-line-total">{formatINR(lineSubtotal + (item.taxAmount || 0) + (item.shippingPrice || 0), false)}</span>
-                  </span>
-                </div>
-                <p className="text-xs text-destructive" data-testid="quote-total-error">
-                  {groupError ? "Couldn't load the quote total; showing this part only." : 'Showing this part only.'}
+                <p className="text-xs text-muted-foreground">
+                  What the customer pays for the whole order: all its parts, GST and delivery. Sending a new quote re-prices it.
                 </p>
-              </>
+              </div>
             )}
           </div>
         </div>

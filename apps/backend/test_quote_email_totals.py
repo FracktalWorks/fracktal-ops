@@ -125,5 +125,18 @@ class GroupEmailTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Rs.1397.00", body)
 
 
+class OrderTotalOnTheLineTests(unittest.TestCase):
+    """#564: the staff quote page shows the order's total next to one part of
+    it, so a line's serialized order carries totalAmount."""
+
+    def test_the_serialized_order_includes_its_total(self):
+        class _Row(SimpleNamespace):
+            def __iter__(self):
+                return iter(vars(self).items())
+
+        item = _Row(id="q1", order=SimpleNamespace(id="ord-1", orderNumber="FW-1", status="placed", totalAmount=1920.0))
+        self.assertEqual(quotes._serialize_line_item(item)["order"]["totalAmount"], 1920.0)
+
+
 if __name__ == "__main__":
     unittest.main()
