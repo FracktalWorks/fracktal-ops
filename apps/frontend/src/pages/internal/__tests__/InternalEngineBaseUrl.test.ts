@@ -2,7 +2,9 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 
 // #557: with VITE_API_URL unset (local dev), the engine API must still go to
 // /api/internal/engine, where the backend mounts it, not /internal/engine.
-describe('InternalEngine API base', () => {
+// Each test re-imports the whole page module fresh, which takes over the
+// default 5s when the full suite runs in parallel: allow 30s.
+describe('InternalEngine API base', { timeout: 30_000 }, () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.resetModules();

@@ -7,11 +7,12 @@ import {
 } from "lucide-react";
 import { sendQuote } from "@/lib/api";
 import { useQuoteDetailQuery, useInvalidateInternalData } from "@/hooks/useInternalData";
+import { formatINR } from "@/lib/money";
 
 interface QuoteItem {
   id: string;
   customer: { name: string; company?: string; email: string } | null;
-  order: { id: string; orderNumber: string } | null;
+  order: { id: string; orderNumber: string; status?: string; totalAmount?: number | null } | null;
   fileName?: string | null;
   configJson?: { pricedBy?: { name?: string | null } | null } | null;
   pricedByHand?: boolean;
@@ -53,6 +54,7 @@ export default function InternalQuoteDetail() {
   // shipping (quotes.py), so this page does the same (#555).
   const quantity = item?.quantity && item.quantity > 0 ? item.quantity : 1;
   const lineSubtotal = (item?.calculatedPrice || 0) * quantity;
+  const partTotal = lineSubtotal + (item?.taxAmount || 0) + (item?.shippingPrice || 0);
   const error = queryError ? (queryError as Error).message || "Failed to load quote item" : null;
   const [sending, setSending] = useState(false);
   const { invalidateQuote, invalidateQuotes } = useInvalidateInternalData();
@@ -245,11 +247,11 @@ export default function InternalQuoteDetail() {
               <span className="text-sm text-muted-foreground">
                 {item.pricedByHand ? 'Unit price (entered by hand)' : 'Unit price'}
               </span>
-              <span className="font-mono text-foreground" data-testid="quote-unit-price">₹{(item.calculatedPrice || 0).toLocaleString()}</span>
+              <span className="font-mono text-foreground" data-testid="quote-unit-price">{formatINR(item.calculatedPrice, false)}</span>
             </div>
             <div className="flex justify-between items-center">
               <span className="text-sm text-muted-foreground">Subtotal ({quantity} × unit price)</span>
-              <span className="font-mono text-foreground" data-testid="quote-line-subtotal">₹{lineSubtotal.toLocaleString()}</span>
+              <span className="font-mono text-foreground" data-testid="quote-line-subtotal">{formatINR(lineSubtotal, false)}</span>
             </div>
             {item.pricedByHand && (
               <p className="text-xs text-muted-foreground" data-testid="priced-by-hand">
@@ -266,18 +268,34 @@ export default function InternalQuoteDetail() {
             )}
             <div className="flex justify-between items-center">
               <span className="text-sm text-muted-foreground">Tax</span>
-              <span className="font-mono text-foreground">₹{(item.taxAmount || 0).toLocaleString()}</span>
+              <span className="font-mono text-foreground" data-testid="quote-tax">{formatINR(item.taxAmount, false)}</span>
             </div>
             <div className="flex justify-between items-center">
               <span className="text-sm text-muted-foreground">Shipping</span>
-              <span className="font-mono text-foreground">₹{(item.shippingPrice || 0).toLocaleString()}</span>
+              <span className="font-mono text-foreground" data-testid="quote-shipping">{formatINR(item.shippingPrice, false)}</span>
             </div>
             <div className="pt-4 border-t border-border flex justify-between items-center">
-              <span className="font-semibold text-foreground">Total</span>
+              <span className="font-semibold text-foreground">Total for this part</span>
               <span className="text-lg x-lg font-bold font-mono text-primary">
-                <span data-testid="quote-line-total">₹{(lineSubtotal + (item.taxAmount || 0) + (item.shippingPrice || 0)).toLocaleString()}</span>
+                <span data-testid="quote-line-total">{formatINR(partTotal, false)}</span>
               </span>
             </div>
+            {item.order && typeof item.order.totalAmount === 'number' && (
+              // A part of an order: the customer pays the order, which adds
+              // the other parts, GST on the whole and the delivery cost (#564).
+              <div className="rounded-md border border-border bg-muted/40 p-3 space-y-1" data-testid="quote-order-total">
+                <div className="flex justify-between items-center">
+                  <span className="text-sm font-medium text-foreground">Order {item.order.orderNumber} total now</span>
+                  <span className="font-mono font-semibold text-foreground">{formatINR(item.order.totalAmount, false)}</span>
+                </div>
+                <p className="text-xs text-muted-foreground" data-testid="quote-order-total-caption">
+                  {/* Not "what the customer pays": an order awaiting review holds
+                      unpriced parts at ₹0, and a cancelled one pays nothing. */}
+                  The order's current total, all parts with GST and delivery
+                  {item.order.status ? ` (order ${String(item.order.status).replace(/_/g, ' ')})` : ''}. Sending a new quote re-prices it.
+                </p>
+              </div>
+            )}
           </div>
         </div>
       </div>
