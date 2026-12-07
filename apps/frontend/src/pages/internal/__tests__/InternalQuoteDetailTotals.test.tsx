@@ -75,6 +75,18 @@ describe('InternalQuoteDetail totals', () => {
     const orderTotal = screen.getByTestId('quote-order-total');
     expect(orderTotal).toHaveTextContent('Order FW-2026-001 total now');
     expect(orderTotal).toHaveTextContent('₹1,920.00');
+    // The order's state, not a promise of what is paid: a cancelled or
+    // review order may never be charged this figure.
+    expect(screen.getByTestId('quote-order-total-caption')).toHaveTextContent("The order's current total");
+    expect(screen.getByTestId('quote-order-total-caption')).toHaveTextContent('(order placed)');
+  });
+
+  it('names the order status, e.g. cancelled, beside its total', () => {
+    renderWith({
+      ...baseItem,
+      order: { id: 'ord_1', orderNumber: 'FW-2026-001', status: 'cancelled', totalAmount: 1920 },
+    });
+    expect(screen.getByTestId('quote-order-total-caption')).toHaveTextContent('(order cancelled)');
   });
 
   it('shows no order total when the order has none (older responses)', () => {

@@ -12,7 +12,7 @@ import { formatINR } from "@/lib/money";
 interface QuoteItem {
   id: string;
   customer: { name: string; company?: string; email: string } | null;
-  order: { id: string; orderNumber: string; totalAmount?: number | null } | null;
+  order: { id: string; orderNumber: string; status?: string; totalAmount?: number | null } | null;
   fileName?: string | null;
   configJson?: { pricedBy?: { name?: string | null } | null } | null;
   pricedByHand?: boolean;
@@ -288,8 +288,11 @@ export default function InternalQuoteDetail() {
                   <span className="text-sm font-medium text-foreground">Order {item.order.orderNumber} total now</span>
                   <span className="font-mono font-semibold text-foreground">{formatINR(item.order.totalAmount, false)}</span>
                 </div>
-                <p className="text-xs text-muted-foreground">
-                  What the customer pays for the whole order: all its parts, GST and delivery. Sending a new quote re-prices it.
+                <p className="text-xs text-muted-foreground" data-testid="quote-order-total-caption">
+                  {/* Not "what the customer pays": an order awaiting review holds
+                      unpriced parts at ₹0, and a cancelled one pays nothing. */}
+                  The order's current total, all parts with GST and delivery
+                  {item.order.status ? ` (order ${String(item.order.status).replace(/_/g, ' ')})` : ''}. Sending a new quote re-prices it.
                 </p>
               </div>
             )}
