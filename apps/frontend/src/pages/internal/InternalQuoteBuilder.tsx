@@ -696,10 +696,14 @@ export default function InternalQuoteBuilder() {
       }
       const totalSends = groupIds.length > 0 ? groupIds.length : items.length;
       if (sendFailures.length > 0) {
+        // The quote IS saved. Leave the builder (below) rather than staying
+        // with Send enabled: a second Send would POST a new quote group, and
+        // for a quote with no order nothing cancels the first one, so the
+        // customer could get it twice. Resend from the quote list instead.
         console.error(`Quote saved, but ${sendFailures.length}/${totalSends} item(s) failed to send:`, sendFailures);
-        await invalidateAffectedCaches();
-        throw new Error(
-          `Saved, but ${sendFailures.length} of ${totalSends} part(s) failed to send to the customer. Check the quote list and resend those.`
+        alert(
+          `Saved, but ${sendFailures.length} of ${totalSends} part(s) failed to send to the customer. ` +
+          'Resend those from the quote list.'
         );
       } else if (noRecipient.length > 0) {
         alert(

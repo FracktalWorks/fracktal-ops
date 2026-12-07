@@ -474,7 +474,7 @@ describe('quote builder: cache invalidation & send ordering (#554)', () => {
     await waitFor(() => expect(screen.getByText('quotes list')).toBeInTheDocument());
   });
 
-  it('send failure: alerts error, invalidates persisted draft state, and does NOT navigate', async () => {
+  it('send failure: alerts, refreshes the list, and leaves the builder so Send cannot create a second copy', async () => {
     const store = useInternalQuoteStore.getState();
     store.createQuote();
     store.addItemsToQuote([file('p1', 'a.stl', 1000)], { price: false });
@@ -499,9 +499,13 @@ describe('quote builder: cache invalidation & send ordering (#554)', () => {
 
     await waitFor(() => expect(alertSpy).toHaveBeenCalled());
     expect(alertSpy.mock.calls[0][0]).toMatch(/failed to send/i);
+    expect(alertSpy.mock.calls[0][0]).toMatch(/resend those from the quote list/i);
     expect(invalidateQuotesMock).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText('quotes list')).not.toBeInTheDocument();
-    expect(useInternalQuoteStore.getState().currentInternalQuote?.items).toHaveLength(1);
+    // The quote is saved: the builder is cleared and staff land on the list,
+    // where they resend. Staying here with Send enabled would POST a second
+    // quote group (nothing cancels the first for a quote with no order).
+    await waitFor(() => expect(screen.getByText('quotes list')).toBeInTheDocument());
+    expect(useInternalQuoteStore.getState().currentInternalQuote?.items ?? []).toHaveLength(0);
     alertSpy.mockRestore();
   });
 
