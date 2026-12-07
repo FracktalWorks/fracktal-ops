@@ -179,6 +179,29 @@ describe('InternalOrderDetail — Issue #338', () => {
 
     expect(mockInvalidateOrder).toHaveBeenCalledWith('ord_123');
     expect(mockInvalidateOrders).toHaveBeenCalled();
+    // A status change moves the order out of 'placed', which changes its
+    // row in All Quotes (review stage, needs-quote filter): refresh it (#538).
+    expect(mockInvalidateQuotes).toHaveBeenCalled();
+  });
+
+  it('refreshes All Quotes when a quote-rejected order is cancelled from the status menu (#538)', async () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: { ...mockOrder, reviewBeforePayment: true, reviewStage: 'quote_rejected', allowedNextStatuses: ['cancelled'] },
+      isLoading: false,
+      error: null,
+    } as any);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderPage();
+
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'cancelled' } });
+
+    await waitFor(() => {
+      expect(window.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/customers/orders/ord_123/status'),
+        expect.objectContaining({ body: JSON.stringify({ status: 'cancelled' }) }),
+      );
+    });
+    await waitFor(() => expect(mockInvalidateQuotes).toHaveBeenCalled());
   });
 
   // The portal is the handoff (2026-10-24): the factory needs each part's
