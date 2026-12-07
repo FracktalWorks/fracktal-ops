@@ -692,3 +692,92 @@ class TestCheckoutNotes(unittest.IsolatedAsyncioTestCase):
         kwargs = mock_create.await_args.kwargs
         self.assertEqual(kwargs.get("notes"), "Gift wrap")
         self.assertIsNone(kwargs.get("tracking_number"))
+
+
+class TestCheckoutShippingEstimate(unittest.IsolatedAsyncioTestCase):
+    async def test_cart_courier_estimate_light_and_heavy_and_pickup_free(self):
+        from types import SimpleNamespace
+
+        light_ql = SimpleNamespace(id="ql-light", filamentGrams=50.0)
+        heavy_ql = SimpleNamespace(id="ql-heavy", filamentGrams=1000.0)
+
+        with patch("app.api.routes.customer.db") as mock_db:
+            mock_db.quotelineitem.find_many = AsyncMock(return_value=[light_ql])
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+                light_res = await client.post(
+                    "/api/customers/checkout/shipping-estimate",
+                    json={"deliveryMethod": "courier", "cart": [{"quoteLineId": "ql-light", "quantity": 1}]},
+                )
+                pickup_res = await client.post(
+                    "/api/customers/checkout/shipping-estimate",
+                    json={"deliveryMethod": "pickup", "cart": [{"quoteLineId": "ql-light", "quantity": 1}]},
+                )
+
+            self.assertEqual(light_res.status_code, 200, light_res.text)
+            self.assertEqual(light_res.json()["deliveryCost"], 40.0)
+            self.assertEqual(light_res.json()["deliveryCostPaise"], 4000)
+
+            self.assertEqual(pickup_res.status_code, 200, pickup_res.text)
+            self.assertEqual(pickup_res.json()["deliveryCost"], 0.0)
+            self.assertEqual(pickup_res.json()["deliveryCostPaise"], 0)
+
+            mock_db.quotelineitem.find_many = AsyncMock(return_value=[heavy_ql])
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+                heavy_res = await client.post(
+                    "/api/customers/checkout/shipping-estimate",
+                    json={"deliveryMethod": "courier", "cart": [{"quoteLineId": "ql-heavy", "quantity": 2}]},
+                )
+            self.assertEqual(heavy_res.status_code, 200, heavy_res.text)
+            # 2000g * 1.20 = 2.4 kg * 80 = 192.0
+            self.assertEqual(heavy_res.json()["deliveryCost"], 192.0)
+            self.assertEqual(heavy_res.json()["deliveryCostPaise"], 19200)
+
+    async def test_existing_order_estimate_matches_saved_order_and_blocks_stale_submit(self):
+        from types import SimpleNamespace
+
+        existing = SimpleNamespace(
+            id="ord-ship-1",
+            userId=None,
+            subtotal=500.0,
+            items=[SimpleNamespace(quantity=1, quoteLine=SimpleNamespace(filamentGrams=100.0))],
+            reviewBeforePayment=False,
+            projectId=None,
+        )
+        with patch("app.api.routes.customer.db") as mock_db:
+            mock_db.order.find_unique = AsyncMock(return_value=existing)
+            mock_db.customer.find_unique = AsyncMock(return_value=None)
+            mock_db.customer.create = AsyncMock(return_value=_customer_mock())
+            mock_db.order.update = AsyncMock(return_value=MagicMock(id="ord-ship-1", orderNumber="FW-SHIP", projectId=None))
+
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+                est_res = await client.post(
+                    "/api/customers/checkout/shipping-estimate",
+                    json={"orderId": "ord-ship-1", "deliveryMethod": "courier", "cart": []},
+                )
+                self.assertEqual(est_res.status_code, 200, est_res.text)
+                self.assertEqual(est_res.json()["deliveryCost"], 40.0)
+                self.assertEqual(est_res.json()["deliveryCostPaise"], 4000)
+
+                # Simulate underlying weight changing before checkout submit
+                existing.items[0].quoteLine.filamentGrams = 2000.0
+                body = _checkout_body()
+                body.update({
+                    "orderId": "ord-ship-1",
+                    "cart": [],
+                    "delivery": {
+                        "method": "courier",
+                        "address": {"line1": "12 MG Rd", "city": "Bengaluru", "state": "KA", "postalCode": "560001"},
+                    },
+                    "expectedDeliveryCostPaise": 4000,
+                })
+                stale_res = await client.post("/api/customers/checkout", json=body)
+                self.assertEqual(stale_res.status_code, 409, stale_res.text)
+                self.assertIn("192.00", stale_res.json()["detail"])
+
+                # Confirming with the updated shipping cost succeeds
+                body["expectedDeliveryCostPaise"] = 19200
+                ok_res = await client.post("/api/customers/checkout", json=body)
+                self.assertEqual(ok_res.status_code, 201, ok_res.text)
+                saved_data = mock_db.order.update.await_args_list[0].kwargs["data"]
+                self.assertEqual(saved_data["deliveryCost"], 192.0)
+                self.assertEqual(saved_data["deliveryCostPaise"], 19200)
