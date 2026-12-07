@@ -85,7 +85,6 @@ class ConfirmStatusTests(unittest.IsolatedAsyncioTestCase):
         tx_ctx.tx.activitylog.create = AsyncMock()
         db.tx = MagicMock(return_value=tx_ctx)
         with patch("app.api.routes.quotes.db", db), \
-             patch("app.api.routes.quotes.has_succeeded_payment", AsyncMock(return_value=False)), \
              patch("app.api.routes.quotes._serialize_line_item", side_effect=lambda i, **k: {"id": i.id}), \
              patch("app.api.routes.quotes._sync_order_pricing_from_quotes", AsyncMock()) as sync:
             r = await self.call("POST", f"/api/quotes/{QID}/send")

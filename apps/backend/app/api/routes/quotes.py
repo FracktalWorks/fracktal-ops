@@ -1235,6 +1235,14 @@ async def send_quote_line_item(
             linked_order = await db.order.find_unique(where={"id": order_id}, include={"items": True})
             if not linked_order:
                 raise HTTPException(status_code=404, detail="Order not found")
+            # The same gate as send_quote_group and the order page's send
+            # (#539 review): a quote re-prices the order and emails the
+            # customer, so only an unpaid order still awaiting its quote.
+            if str(getattr(linked_order, "status", "")) != "placed" or is_paid(linked_order):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"A quote can't be sent for an order in '{linked_order.status}' status.",
+                )
             order_items = getattr(linked_order, "items", None) or []
             other_active_quotes = await db.quotelineitem.find_many(
                 where={
@@ -1246,7 +1254,10 @@ async def send_quote_line_item(
             if len(order_items) > 1 or len(other_active_quotes) > 0:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="This quote line item belongs to a multi-part order without a quote group. Send the complete quote from the order page.",
+                    detail=(
+                        "This order has other parts or another active quote. "
+                        "Send the complete quote from the order page."
+                    ),
                 )
             
         actor_id = current_user.get("id") or current_user.get("sub") if current_user else None
