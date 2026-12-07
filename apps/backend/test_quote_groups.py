@@ -640,5 +640,58 @@ class OrderSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(db.orderitem.update.await_args.kwargs["data"]["quoteLineId"], "staff-1")
 
 
+class QuoteDetailOrderSummaryTests(_Base):
+    async def test_order_backed_quote_detail_exposes_authoritative_order_summary(self):
+        self.as_(STAFF)
+        order = SimpleNamespace(id="ord-1", orderNumber="FW-564", status="placed", deliveryCost=40.0, items=[])
+        line_1 = _Row(
+            id="q-1", quoteGroupId="grp-1", status="sent", calculatedPrice=500.0, quantity=2,
+            taxAmount=180.0, shippingPrice=0.0, order=order, customer=None, project=None,
+            material=None, machine=None, process=None, folderPath=None, configJson={},
+        )
+        line_2 = _Row(
+            id="q-2", quoteGroupId="grp-1", status="sent", calculatedPrice=250.0, quantity=1,
+            taxAmount=45.0, shippingPrice=0.0, order=order, customer=None, project=None,
+            material=None, machine=None, process=None, folderPath=None, configJson={},
+        )
+        db = MagicMock()
+        db.quotelineitem.find_unique = AsyncMock(return_value=line_1)
+        db.quotelineitem.find_many = AsyncMock(return_value=[line_1, line_2])
+        with patch("app.api.routes.quotes.db", db):
+            res = await self.call("GET", "/api/quotes/q-1")
+        self.assertEqual(res.status_code, 200, res.text)
+        body = res.json()
+        # Raw per-line fields remain untouched
+        self.assertEqual(body["calculatedPrice"], 500.0)
+        self.assertEqual(body["shippingPrice"], 0.0)
+        # Order summary reflects full group subtotal (1000 + 250 = 1250), 18% GST (225), and order delivery (40)
+        self.assertEqual(body["orderSummary"], {
+            "orderId": "ord-1",
+            "orderNumber": "FW-564",
+            "partCount": 2,
+            "subtotal": 1250.0,
+            "taxAmount": 225.0,
+            "deliveryCost": 40.0,
+            "totalAmount": 1515.0,
+        })
+
+    async def test_standalone_quote_detail_omits_order_summary(self):
+        self.as_(STAFF)
+        line = _Row(
+            id="q-standalone", quoteGroupId=None, status="draft", calculatedPrice=500.0, quantity=3,
+            taxAmount=270.0, shippingPrice=40.0, order=None, customer=None, project=None,
+            material=None, machine=None, process=None, folderPath=None, configJson={},
+        )
+        db = MagicMock()
+        db.quotelineitem.find_unique = AsyncMock(return_value=line)
+        with patch("app.api.routes.quotes.db", db):
+            res = await self.call("GET", "/api/quotes/q-standalone")
+        self.assertEqual(res.status_code, 200, res.text)
+        body = res.json()
+        self.assertNotIn("orderSummary", body)
+        self.assertEqual(body["shippingPrice"], 40.0)
+        self.assertEqual(body["taxAmount"], 270.0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -44,20 +44,72 @@ function renderWith(item: Record<string, unknown>) {
   );
 }
 
-// #555: calculatedPrice is per unit; the line total multiplies it by quantity,
-// as the backend does (quotes.py), and adds the line's tax and shipping.
+// #555 & #564: calculatedPrice is per unit; standalone quotes add line tax +
+// shipping, while order-backed quotes display authoritative orderSummary
+// charges and format all currency amounts via formatINR(..., false).
 describe('InternalQuoteDetail totals', () => {
-  it('multiplies the unit price by quantity', () => {
+  it('multiplies the unit price by quantity and formats with two decimals', () => {
     renderWith(baseItem);
-    expect(screen.getByTestId('quote-unit-price')).toHaveTextContent('₹500');
-    expect(screen.getByTestId('quote-line-subtotal')).toHaveTextContent('₹1,500');
+    expect(screen.getByTestId('quote-unit-price')).toHaveTextContent('₹500.00');
+    expect(screen.getByTestId('quote-line-subtotal')).toHaveTextContent('₹1,500.00');
+    expect(screen.getByTestId('quote-line-tax')).toHaveTextContent('₹270.00');
+    expect(screen.getByTestId('quote-line-shipping')).toHaveTextContent('₹40.00');
     // 1,500 + 270 tax + 40 shipping
-    expect(screen.getByTestId('quote-line-total')).toHaveTextContent('₹1,810');
+    expect(screen.getByTestId('quote-line-total')).toHaveTextContent('₹1,810.00');
+    expect(screen.getByTestId('quote-line-total').textContent).not.toContain('₹₹');
   });
 
-  it('treats a missing quantity as one', () => {
+  it('treats a missing or zero quantity as one', () => {
     renderWith({ ...baseItem, quantity: undefined, taxAmount: 90 });
-    expect(screen.getByTestId('quote-line-subtotal')).toHaveTextContent('₹500');
-    expect(screen.getByTestId('quote-line-total')).toHaveTextContent('₹630');
+    expect(screen.getByTestId('quote-line-subtotal')).toHaveTextContent('₹500.00');
+    expect(screen.getByTestId('quote-line-total')).toHaveTextContent('₹630.00');
+  });
+
+  it('uses authoritative orderSummary delivery and total for a single-part order-backed quote with zero line shipping', () => {
+    renderWith({
+      ...baseItem,
+      shippingPrice: 0,
+      order: { id: 'ord-1', orderNumber: 'FW-1001' },
+      orderSummary: {
+        orderId: 'ord-1',
+        orderNumber: 'FW-1001',
+        partCount: 1,
+        subtotal: 1500,
+        taxAmount: 270,
+        deliveryCost: 40,
+        totalAmount: 1810,
+      },
+    });
+
+    expect(screen.getByTestId('quote-line-subtotal')).toHaveTextContent('₹1,500.00');
+    expect(screen.getByTestId('quote-line-tax')).toHaveTextContent('₹270.00');
+    expect(screen.getByTestId('quote-line-shipping')).toHaveTextContent('₹40.00');
+    expect(screen.getByTestId('quote-line-total')).toHaveTextContent('₹1,810.00');
+    expect(screen.getByRole('link', { name: 'Order FW-1001' })).toHaveAttribute('href', '/dashboard/orders/ord-1');
+  });
+
+  it('keeps line subtotal distinct from orderSummary totals on a multi-part order-backed quote without double-counting', () => {
+    renderWith({
+      ...baseItem,
+      shippingPrice: 0,
+      order: { id: 'ord-2', orderNumber: 'FW-1002' },
+      orderSummary: {
+        orderId: 'ord-2',
+        orderNumber: 'FW-1002',
+        partCount: 2,
+        subtotal: 2500,
+        taxAmount: 450,
+        deliveryCost: 40,
+        totalAmount: 2990,
+      },
+    });
+
+    expect(screen.getByTestId('quote-line-subtotal')).toHaveTextContent('₹1,500.00');
+    expect(screen.getByTestId('quote-line-tax')).toHaveTextContent('₹270.00');
+    expect(screen.getByTestId('order-summary-subtotal')).toHaveTextContent('₹2,500.00');
+    expect(screen.getByTestId('order-summary-tax')).toHaveTextContent('₹450.00');
+    expect(screen.getByTestId('order-summary-delivery')).toHaveTextContent('₹40.00');
+    expect(screen.getByTestId('order-summary-total')).toHaveTextContent('₹2,990.00');
+    expect(screen.getByRole('link', { name: 'Order FW-1002' })).toHaveAttribute('href', '/dashboard/orders/ord-2');
   });
 });

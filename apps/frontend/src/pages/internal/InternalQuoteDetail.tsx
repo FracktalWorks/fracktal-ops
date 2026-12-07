@@ -6,6 +6,7 @@ import {
   Loader2, AlertCircle
 } from "lucide-react";
 import { sendQuote } from "@/lib/api";
+import { formatINR } from "@/lib/money";
 import { useQuoteDetailQuery, useInvalidateInternalData } from "@/hooks/useInternalData";
 
 interface QuoteItem {
@@ -40,6 +41,15 @@ interface QuoteItem {
   supportCost?: number;
   laborCost?: number;
   internalNotes?: string;
+  orderSummary?: {
+    orderId: string;
+    orderNumber: string;
+    partCount: number;
+    subtotal: number;
+    taxAmount: number;
+    deliveryCost: number;
+    totalAmount: number;
+  } | null;
 }
 
 export default function InternalQuoteDetail() {
@@ -245,11 +255,11 @@ export default function InternalQuoteDetail() {
               <span className="text-sm text-muted-foreground">
                 {item.pricedByHand ? 'Unit price (entered by hand)' : 'Unit price'}
               </span>
-              <span className="font-mono text-foreground" data-testid="quote-unit-price">₹{(item.calculatedPrice || 0).toLocaleString()}</span>
+              <span className="font-mono text-foreground" data-testid="quote-unit-price">{formatINR(item.calculatedPrice || 0, false)}</span>
             </div>
             <div className="flex justify-between items-center">
               <span className="text-sm text-muted-foreground">Subtotal ({quantity} × unit price)</span>
-              <span className="font-mono text-foreground" data-testid="quote-line-subtotal">₹{lineSubtotal.toLocaleString()}</span>
+              <span className="font-mono text-foreground" data-testid="quote-line-subtotal">{formatINR(lineSubtotal, false)}</span>
             </div>
             {item.pricedByHand && (
               <p className="text-xs text-muted-foreground" data-testid="priced-by-hand">
@@ -264,20 +274,81 @@ export default function InternalQuoteDetail() {
                 ))}
               </div>
             )}
-            <div className="flex justify-between items-center">
-              <span className="text-sm text-muted-foreground">Tax</span>
-              <span className="font-mono text-foreground">₹{(item.taxAmount || 0).toLocaleString()}</span>
-            </div>
-            <div className="flex justify-between items-center">
-              <span className="text-sm text-muted-foreground">Shipping</span>
-              <span className="font-mono text-foreground">₹{(item.shippingPrice || 0).toLocaleString()}</span>
-            </div>
-            <div className="pt-4 border-t border-border flex justify-between items-center">
-              <span className="font-semibold text-foreground">Total</span>
-              <span className="text-lg x-lg font-bold font-mono text-primary">
-                <span data-testid="quote-line-total">₹{(lineSubtotal + (item.taxAmount || 0) + (item.shippingPrice || 0)).toLocaleString()}</span>
-              </span>
-            </div>
+            {item.orderSummary && item.orderSummary.partCount > 1 ? (
+              <>
+                <div className="flex justify-between items-center">
+                  <span className="text-sm text-muted-foreground">Line Tax</span>
+                  <span className="font-mono text-foreground" data-testid="quote-line-tax">{formatINR(item.taxAmount || 0, false)}</span>
+                </div>
+                <div className="pt-4 border-t border-border space-y-3" data-testid="order-summary-totals">
+                  <div className="flex justify-between items-center">
+                    <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      Order Totals ({item.orderSummary.partCount} parts)
+                    </span>
+                    <Link to={`/dashboard/orders/${item.orderSummary.orderId}`} className="text-xs text-primary hover:underline">
+                      Order {item.orderSummary.orderNumber}
+                    </Link>
+                  </div>
+                  <div className="flex justify-between items-center">
+                    <span className="text-sm text-muted-foreground">Order Subtotal</span>
+                    <span className="font-mono text-foreground" data-testid="order-summary-subtotal">{formatINR(item.orderSummary.subtotal, false)}</span>
+                  </div>
+                  <div className="flex justify-between items-center">
+                    <span className="text-sm text-muted-foreground">Order Tax</span>
+                    <span className="font-mono text-foreground" data-testid="order-summary-tax">{formatINR(item.orderSummary.taxAmount, false)}</span>
+                  </div>
+                  <div className="flex justify-between items-center">
+                    <span className="text-sm text-muted-foreground">Order Delivery</span>
+                    <span className="font-mono text-foreground" data-testid="order-summary-delivery">{formatINR(item.orderSummary.deliveryCost, false)}</span>
+                  </div>
+                  <div className="pt-3 border-t border-border flex justify-between items-center">
+                    <span className="font-semibold text-foreground">Order Total</span>
+                    <span className="text-lg font-bold font-mono text-primary" data-testid="order-summary-total">
+                      {formatINR(item.orderSummary.totalAmount, false)}
+                    </span>
+                  </div>
+                </div>
+              </>
+            ) : item.orderSummary ? (
+              <>
+                <div className="flex justify-between items-center">
+                  <span className="text-sm text-muted-foreground">Tax</span>
+                  <span className="font-mono text-foreground" data-testid="quote-line-tax">{formatINR(item.orderSummary.taxAmount, false)}</span>
+                </div>
+                <div className="flex justify-between items-center">
+                  <span className="text-sm text-muted-foreground">Delivery</span>
+                  <span className="font-mono text-foreground" data-testid="quote-line-shipping">{formatINR(item.orderSummary.deliveryCost, false)}</span>
+                </div>
+                <div className="pt-4 border-t border-border flex justify-between items-center">
+                  <div>
+                    <span className="font-semibold text-foreground">Total</span>
+                    <Link to={`/dashboard/orders/${item.orderSummary.orderId}`} className="block text-xs text-primary hover:underline">
+                      Order {item.orderSummary.orderNumber}
+                    </Link>
+                  </div>
+                  <span className="text-lg font-bold font-mono text-primary">
+                    <span data-testid="quote-line-total">{formatINR(item.orderSummary.totalAmount, false)}</span>
+                  </span>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="flex justify-between items-center">
+                  <span className="text-sm text-muted-foreground">Tax</span>
+                  <span className="font-mono text-foreground" data-testid="quote-line-tax">{formatINR(item.taxAmount || 0, false)}</span>
+                </div>
+                <div className="flex justify-between items-center">
+                  <span className="text-sm text-muted-foreground">Shipping</span>
+                  <span className="font-mono text-foreground" data-testid="quote-line-shipping">{formatINR(item.shippingPrice || 0, false)}</span>
+                </div>
+                <div className="pt-4 border-t border-border flex justify-between items-center">
+                  <span className="font-semibold text-foreground">Total</span>
+                  <span className="text-lg font-bold font-mono text-primary">
+                    <span data-testid="quote-line-total">{formatINR(lineSubtotal + (item.taxAmount || 0) + (item.shippingPrice || 0), false)}</span>
+                  </span>
+                </div>
+              </>
+            )}
           </div>
         </div>
       </div>

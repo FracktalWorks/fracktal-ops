@@ -910,6 +910,28 @@ async def get_quote_line_item(item_id: str, current_user: dict = Depends(get_cur
         elif not d.get("process"):
             d["process"] = {"name": "FDM"}
 
+        if item.order:
+            group_rows = (
+                await db.quotelineitem.find_many(where={"quoteGroupId": item.quoteGroupId})
+                if getattr(item, "quoteGroupId", None)
+                else []
+            ) or [item]
+            group_subtotal = round(
+                sum((getattr(r, "calculatedPrice", 0.0) or 0.0) * (getattr(r, "quantity", 1) or 1) for r in group_rows),
+                2,
+            )
+            order_delivery = round(float(getattr(item.order, "deliveryCost", 0.0) or 0.0), 2)
+            order_tax = round(group_subtotal * DEFAULT_GST_RATE, 2)
+            d["orderSummary"] = {
+                "orderId": item.order.id,
+                "orderNumber": item.order.orderNumber,
+                "partCount": len(group_rows),
+                "subtotal": group_subtotal,
+                "taxAmount": order_tax,
+                "deliveryCost": order_delivery,
+                "totalAmount": round(group_subtotal + order_tax + order_delivery, 2),
+            }
+
         return d
     except HTTPException:
         raise
