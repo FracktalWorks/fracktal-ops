@@ -1180,6 +1180,19 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
 # POST /api/quotes/{item_id}/send
 # ──────────────────────────────────────────────────────────────────────────────
 
+def _quote_email_total(items: typing.Sequence[typing.Any]) -> float:
+    """Canonical total due for quote-ready emails: sum(unit price x quantity) + tax + shipping."""
+    return round(
+        sum(
+            (getattr(i, "calculatedPrice", 0.0) or 0.0) * (getattr(i, "quantity", None) or 1)
+            for i in items
+        )
+        + sum((getattr(i, "taxAmount", 0.0) or 0.0) for i in items)
+        + max(((getattr(i, "shippingPrice", 0.0) or 0.0) for i in items), default=0.0),
+        2,
+    )
+
+
 @router.post("/{item_id}/send", dependencies=[Depends(require_role(["internal", "admin"]))])
 async def send_quote_line_item(
     item_id: str,
@@ -1276,13 +1289,14 @@ async def send_quote_line_item(
                 from app.services.email_identity import support_identity
                 frontend_url = os.environ.get("FRONTEND_URL", "http://localhost:5173")
                 _from_addr, _from_name, _reply_to = await support_identity()
+                line_total = _quote_email_total([updated])
                 await send_email_async(
                     to=recipient_email,
                     subject="Your Fracktal Works quote is ready",
                     body=(
                         f"Hi {recipient_name},\n\n"
                         f"{'Quote for ' + recipient_company + '.' + chr(10) + chr(10) if recipient_company else ''}"
-                        f"A new quote is ready for you: Rs.{updated.calculatedPrice:.2f}"
+                        f"A new quote is ready for you: Rs.{line_total:.2f} total"
                         f"{' for ' + updated.material.name if updated.material else ''}.\n\n"
                         f"View it here: {frontend_url}/quote/{updated.id}\n\n"
                         "— Fracktal Works"
@@ -1481,11 +1495,7 @@ async def send_quote_group(
                 # If they visit /quote/<group_id>, the frontend will fetch it.
                 # What the customer will actually pay: unit price x quantity,
                 # plus GST, plus shipping once for the whole quote.
-                group_total = (
-                    sum((i.calculatedPrice or 0.0) * (i.quantity or 1) for i in updated_items)
-                    + sum(i.taxAmount or 0.0 for i in updated_items)
-                    + max((i.shippingPrice or 0.0 for i in updated_items), default=0.0)
-                )
+                group_total = _quote_email_total(updated_items)
                 await send_email_async(
                     to=recipient_email,
                     subject="Your Fracktal Works quote is ready",
