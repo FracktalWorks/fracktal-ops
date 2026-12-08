@@ -855,7 +855,7 @@ export default function CheckoutPage() {
         delivery,
         payment,
         notes,
-      });
+      }, delivery.method === 'courier' ? (courierEstimate?.deliveryCost ?? 0) : 0);
 
       // The order already went through server-side by this point -- clear
       // the persisted draft so the next, unrelated checkout doesn't open

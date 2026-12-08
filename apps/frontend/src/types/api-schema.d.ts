@@ -584,6 +584,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/customers/checkout/shipping-estimate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Estimate Checkout Shipping
+         * @description Return the authoritative server-calculated shipping cost for checkout.
+         */
+        post: operations["estimate_checkout_shipping_api_customers_checkout_shipping_estimate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/customers/confirm-order": {
         parameters: {
             query?: never;
@@ -937,9 +957,11 @@ export interface paths {
          * Reject Order Quote
          * @description Decline / reject the quote for an order.
          *     Requires an authenticated user (customer who owns the order, or internal staff).
-         *     Validates the rejection reason, transitions active sent quote lines to 'rejected',
-         *     records the rejection in activity_logs, and updates the review stage to 'quote_rejected'
-         *     so staff can revise pricing or cancel the order.
+         *     Validates the rejection reason, checks local DB and live payment-gateway state
+         *     so a captured payment can never be treated as unpaid, transitions active/accepted
+         *     staff quote lines to 'rejected', records the rejection in activity_logs, and
+         *     returns review-before-payment orders to 'placed' ('quote_rejected') or cancels
+         *     standalone quote-created orders.
          */
         post: operations["reject_order_quote_api_customers_orders__order_id__reject_quote_post"];
         delete?: never;
@@ -1013,7 +1035,9 @@ export interface paths {
          *     status menu, which marked an order paid with no amount, no reference and
          *     no record of who did it, and so let it go to production. The amount must
          *     be the order total; the Payment row and an ActivityLog entry (who, how,
-         *     reference) are written with the status change, in one transaction.
+         *     reference) are written with the status change and paidAt, in one
+         *     transaction. A reference already recorded on any order is refused: one
+         *     bank transfer can't pay for two orders (#449 M5).
          */
         post: operations["record_manual_payment_api_customers_orders__order_id__payments_manual_post"];
         delete?: never;
@@ -2045,6 +2069,8 @@ export interface components {
             projectId?: string | null;
             /** Password */
             password?: string | null;
+            /** Expecteddeliverycostpaise */
+            expectedDeliveryCostPaise?: number | null;
         };
         /**
          * ConfirmOrderItemPayload
@@ -3184,6 +3210,19 @@ export interface components {
             /** Appliedrotation */
             appliedRotation: number[];
         };
+        /** ShippingEstimateRequest */
+        ShippingEstimateRequest: {
+            /** Orderid */
+            orderId?: string | null;
+            /**
+             * Deliverymethod
+             * @default courier
+             * @enum {string}
+             */
+            deliveryMethod: "pickup" | "courier";
+            /** Cart */
+            cart?: components["schemas"]["ConfirmOrderItemPayload"][];
+        };
         /** StaffRegisterRequest */
         StaffRegisterRequest: {
             /** Name */
@@ -4301,6 +4340,39 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ProjectItemHelpRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    estimate_checkout_shipping_api_customers_checkout_shipping_estimate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ShippingEstimateRequest"];
             };
         };
         responses: {
