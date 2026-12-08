@@ -267,19 +267,36 @@ def get_dfm_state(quote: typing.Any, dfm_threshold: float = 30.0) -> DfmState:
 # [DATA GOVERNANCE RISK]: Order ownership relies on email matching (no User FK) —
 # see schema.prisma's Customer model comment for the full explanation and
 # the residual risk this creates if email-change support is ever added.
-async def _release_open_review_draft(
+async def _find_releasable_review_draft(
     project_id: str, user_id: typing.Optional[str], draft_status: str
-) -> None:
-    """Empty this project's not-yet-submitted draft order so a resubmission
-    rebuilds it from the current parts. Its quote lines go back to draft so
-    they can be ordered again. Only the same user's draft is touched, and
-    never one that has been checked out (its status has moved on)."""
+) -> typing.Any:
+    """This project's not-yet-submitted draft order that a resubmission
+    replaces, or None. Only the same user's draft, and never one that has
+    been checked out (its status has moved on)."""
     draft = await db.order.find_first(
         where=typing.cast(OrderWhereInput, {"projectId": project_id, "status": draft_status})
     )
     if not draft or (draft.userId or None) != (user_id or None):
-        return
+        return None
+    return draft
+
+
+async def _release_open_review_draft(draft: typing.Any, draft_status: str) -> None:
+    """Empty the draft so a resubmission rebuilds it from the current parts.
+    Its quote lines go back to draft so they can be ordered again. Called
+    only after every part of the resubmission has passed validation (#574:
+    it used to run first, so a failed check left the draft empty)."""
+    from app.services.payments.service import _lock_order
     async with db.tx(max_wait=timedelta(seconds=10)) as transaction:
+        # Order row first, as every other order write does (payments,
+        # part removal), so the two can't deadlock (#574).
+        await _lock_order(transaction, draft.id)
+        current = await transaction.order.find_unique(where={"id": draft.id})
+        if current is None or str(getattr(current, "status", "")) != draft_status:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "This order was checked out while you were submitting. Refresh to see it.",
+            )
         await transaction.orderitem.delete_many(where={"orderId": draft.id})
         for line in await transaction.quotelineitem.find_many(where={"orderId": draft.id}):
             await transaction.quotelineitem.update(
@@ -356,8 +373,10 @@ async def create_order_from_quote_lines(
     # A review submission always carries the whole project. Going back from
     # checkout and submitting again must replace the still-open draft, not
     # trip over its own parts as "already consumed" (found live 2026-10-14).
+    # The draft is only released once every part below has passed (#574).
+    replaced_draft = None
     if for_review and project_id and reuse_confirmed_order_for_project:
-        await _release_open_review_draft(project_id, user_id, initial_status)
+        replaced_draft = await _find_releasable_review_draft(project_id, user_id, initial_status)
 
     from app.services.config import get_config
 
@@ -372,7 +391,11 @@ async def create_order_from_quote_lines(
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"Quote '{quote_id}' not found.")
         if quote.expiresAt and quote.expiresAt < datetime.now(timezone.utc):
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Quote '{quote_id}' has expired.")
-        already_consumed = await db.orderitem.find_first(where={"quoteLineId": quote_id})
+        consumed_where: typing.Dict[str, typing.Any] = {"quoteLineId": quote_id}
+        if replaced_draft is not None:
+            # Its parts on the draft this submission replaces aren't consumed.
+            consumed_where["NOT"] = {"orderId": replaced_draft.id}
+        already_consumed = await db.orderitem.find_first(where=typing.cast(typing.Any, consumed_where))
         if already_consumed:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Quote '{quote_id}' has already been consumed.")
 
@@ -490,6 +513,10 @@ async def create_order_from_quote_lines(
         if note:
             line_review_reasons.insert(0, f"Customer asked: {note}")
         review_reasons_by_quote[quote.id] = "; ".join(line_review_reasons) or None
+
+    # Every part passed: now empty the draft this submission replaces.
+    if replaced_draft is not None:
+        await _release_open_review_draft(replaced_draft, initial_status)
 
     tax_amount = round(subtotal * DEFAULT_GST_RATE, 2)
     total_amount = round(subtotal + tax_amount + delivery_cost, 2)
