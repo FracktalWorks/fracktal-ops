@@ -44,7 +44,7 @@ class TestExcludedParts(unittest.IsolatedAsyncioTestCase):
         self.buyer = await db.user.create(data={"id": str(uuid.uuid4()), "email": f"buyer_{tag}@example.com",
                                                 "role": "customer", "name": "Buyer"})
         self.staff = await db.user.create(data={"id": str(uuid.uuid4()), "email": f"staff_{tag}@example.com",
-                                                "role": "internal", "name": "Ravi"})
+                                                "role": "internal", "passwordHash": "test-hash-not-a-real-password", "name": "Ravi"})
         self.staff_h = {"Authorization": f"Bearer {create_access_token(data={'sub': self.staff.id, 'role': 'internal'})}"}
         self.buyer_h = {"Authorization": f"Bearer {create_access_token(data={'sub': self.buyer.id, 'role': 'customer'})}"}
         self.order_id = str(uuid.uuid4())
