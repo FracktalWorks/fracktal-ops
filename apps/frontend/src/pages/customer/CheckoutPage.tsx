@@ -529,9 +529,13 @@ export default function CheckoutPage() {
         setIsFetchingOrder(false);
       } catch (error) {
         console.error('Failed to remove item from order:', error);
+        // Say why (e.g. the last part can't be removed), not just "failed".
+        const detail = axios.isAxiosError(error) && typeof error.response?.data?.detail === 'string'
+          ? error.response.data.detail
+          : 'Failed to remove item from the order.';
         toast({
-          title: 'Error',
-          description: 'Failed to remove item from the order.',
+          title: 'Could not remove the part',
+          description: detail,
           variant: 'destructive',
         });
       }
@@ -998,7 +1002,9 @@ export default function CheckoutPage() {
                       })}
                     </p>
                   )}
-                  {(!orderId || (orderId && (fetchedOrder?.status === 'model_confirmed' || fetchedOrder?.status === 'confirmed' || fetchedOrder?.status === 'placed' || fetchedOrder?.status === 'configuring'))) && (
+                  {/* The server removes parts only from a checkout draft
+                      (model_confirmed), and never the last one (#402). */}
+                  {(!orderId || (fetchedOrder?.status === 'model_confirmed' && displayItems.length > 1)) && (
                     <button
                       onClick={() => handleRemoveItem(item.id, item.name)}
                       className="group/btn flex h-7 items-center justify-center gap-1.5 rounded-lg border border-border/50 bg-background/50 px-2 text-xs font-medium text-muted-foreground transition-all hover:border-destructive/30 hover:bg-destructive/10 hover:text-destructive"

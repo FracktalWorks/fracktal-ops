@@ -151,6 +151,30 @@ describe('CheckoutPage — field-level validation errors & disabled submit gate'
     }
   });
 
+  it('offers Remove only on a checkout draft with more than one part (#402)', async () => {
+    const order = (status: string, ids: string[]) => ({ data: {
+      id: 'o2', orderNumber: 'FW-2', status, subtotal: 200, reviewBeforePayment: false,
+      items: ids.map((id) => ({ id, fileName: `${id}.stl`, quantity: 1, totalPrice: 100, reviewReason: null })),
+    } });
+    const cases: [string, string[], number][] = [
+      ['model_confirmed', ['a', 'b'], 2],  // a draft with two parts: each can go
+      ['model_confirmed', ['a'], 0],       // the only part: removing it would leave an empty order
+      ['placed', ['a', 'b'], 0],           // placed: the server refuses any removal
+    ];
+    for (const [status, ids, expected] of cases) {
+      mockGet.mockResolvedValue(order(status, ids));
+      render(
+        <MemoryRouter initialEntries={['/checkout?orderId=o2']}>
+          <CheckoutPage />
+        </MemoryRouter>
+      );
+      await screen.findByText(`${ids[0]}.stl`);
+      expect(screen.queryAllByTitle('Remove item')).toHaveLength(expected);
+      cleanup();
+    }
+    mockGet.mockResolvedValue({ data: {} });
+  });
+
   it('disables Place Order button if an invalid email format is entered', () => {
     render(
       <MemoryRouter>

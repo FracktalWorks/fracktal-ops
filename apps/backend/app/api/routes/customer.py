@@ -1574,38 +1574,54 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Item '{item_id}' not found in order '{order_id}'.",
             )
-            
-        # Delete the order item
-        await db.orderitem.delete(
-            where={"id": item_id}
+        # Never leave an empty order behind (#402: four empty Rs 0 orders
+        # in production). The last part can't be removed. Counted under the
+        # order row lock, so two removals at once can't both pass the check.
+        # An unplaced draft stays in the customer's list as "Awaiting
+        # checkout"; nothing deletes old drafts yet (#402, #213).
+        from app.services.payments.service import _lock_order
+        last_part = HTTPException(
+            status.HTTP_409_CONFLICT,
+            "This is the only part in the order, so it can't be removed. "
+            "To drop the order, leave checkout without placing it.",
         )
-        
-        # Recalculate totals
-        remaining_items = await db.orderitem.find_many(
-            where={"orderId": order_id},
-            include={"quoteLine": True},
-        )
-        printable_items = [it for it in remaining_items if not is_unprintable(it)]
-        new_subtotal = round(sum((item.totalPrice or 0.0) for item in printable_items), 2)
-        new_delivery_cost = calculate_order_delivery_cost(order, printable_items)
-        new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
-        new_total = round(new_subtotal + new_delivery_cost + new_tax, 2)
+        if len(order.items or []) <= 1:
+            raise last_part
+        async with db.tx() as tx:
+            await _lock_order(tx, order_id)
+            if await tx.orderitem.count(where={"orderId": order_id}) <= 1:
+                raise last_part
+            await tx.orderitem.delete(where={"id": item_id})
 
-        # Update order with new totals — including the integer-paise
-        # counterparts and recalculated deliveryCost/deliveryCostPaise.
-        updated_order = await db.order.update(
-            where={"id": order_id},
-            data=typing.cast(typing.Any, {
-                "subtotal": new_subtotal,
-                "subtotalPaise": to_paise(new_subtotal),
-                "taxAmount": new_tax,
-                "taxAmountPaise": to_paise(new_tax),
-                "deliveryCost": new_delivery_cost,
-                "deliveryCostPaise": to_paise(new_delivery_cost),
-                "totalAmount": new_total,
-                "totalAmountPaise": to_paise(new_total),
-            })
-        )
+            # Recalculate totals under the same lock (#402 review): done
+            # after the commit, a removal running at the same moment could
+            # write its older totals last, still counting a deleted part,
+            # and checkout charges the stored total.
+            remaining_items = await tx.orderitem.find_many(
+                where={"orderId": order_id},
+                include={"quoteLine": True},
+            )
+            printable_items = [it for it in remaining_items if not is_unprintable(it)]
+            new_subtotal = round(sum((item.totalPrice or 0.0) for item in printable_items), 2)
+            new_delivery_cost = calculate_order_delivery_cost(order, printable_items)
+            new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
+            new_total = round(new_subtotal + new_delivery_cost + new_tax, 2)
+
+            # Update order with new totals — including the integer-paise
+            # counterparts and recalculated deliveryCost/deliveryCostPaise.
+            await tx.order.update(
+                where={"id": order_id},
+                data=typing.cast(typing.Any, {
+                    "subtotal": new_subtotal,
+                    "subtotalPaise": to_paise(new_subtotal),
+                    "taxAmount": new_tax,
+                    "taxAmountPaise": to_paise(new_tax),
+                    "deliveryCost": new_delivery_cost,
+                    "deliveryCostPaise": to_paise(new_delivery_cost),
+                    "totalAmount": new_total,
+                    "totalAmountPaise": to_paise(new_total),
+                })
+            )
         
         return {"success": True, "message": "Item removed successfully"}
         
