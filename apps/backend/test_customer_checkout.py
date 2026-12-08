@@ -250,19 +250,29 @@ class TestRemoveItemPaiseRecompute(unittest.IsolatedAsyncioTestCase):
 
         with patch("app.api.routes.customer.db") as mock_db:
             mock_db.order.find_unique = AsyncMock(return_value=order_mock)
-            mock_db.orderitem.delete = AsyncMock()
-            mock_db.orderitem.find_many = AsyncMock(return_value=[remaining_item])
-            mock_db.order.update = AsyncMock(side_effect=fake_update)
-            # The delete runs under the order lock in a transaction (#402).
-            mock_db.tx.return_value.__aenter__ = AsyncMock(return_value=mock_db)
+            # The delete and the new totals go through the transaction that
+            # holds the order lock (#402); a separate mock, so a write made
+            # outside it would fail this test.
+            tx = MagicMock()
+            tx.query_raw = AsyncMock(return_value=[])
+            tx.orderitem.count = AsyncMock(return_value=2)
+            tx.orderitem.delete = AsyncMock()
+            tx.orderitem.find_many = AsyncMock(return_value=[remaining_item])
+            tx.order.update = AsyncMock(side_effect=fake_update)
+            mock_db.tx.return_value.__aenter__ = AsyncMock(return_value=tx)
             mock_db.tx.return_value.__aexit__ = AsyncMock(return_value=False)
-            mock_db.query_raw = AsyncMock(return_value=[])
-            mock_db.orderitem.count = AsyncMock(return_value=2)
+            mock_db.orderitem.delete = AsyncMock()
+            mock_db.order.update = AsyncMock()
 
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
                 res = await client.delete(f"/api/customers/orders/{order_id}/items/{item_id}")
 
         self.assertEqual(res.status_code, 200, res.text)
+        # Both writes went through the locked transaction, none outside it.
+        tx.orderitem.delete.assert_awaited_once()
+        tx.order.update.assert_awaited_once()
+        mock_db.orderitem.delete.assert_not_awaited()
+        mock_db.order.update.assert_not_awaited()
         data = captured["data"]
         # subtotal = 100.0, tax = 18.0, recalculated delivery = 40.0 (SHIPPING_MINIMUM) -> total = 158.0
         self.assertEqual(data["subtotal"], 100.0)
