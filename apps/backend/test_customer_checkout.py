@@ -870,3 +870,23 @@ class TestCheckoutFollowups571(unittest.IsolatedAsyncioTestCase):
         expected = round(compute_shipping_price(300.0 * 2 + 200.0 * 3), 2)  # 1,200 g in all
         self.assertEqual(res.json()["deliveryCost"], expected)
         self.assertGreater(expected, compute_shipping_price(300.0 + 200.0))
+
+
+class TestConfirmOrderLinksOnlyYourOwnAccount(unittest.IsolatedAsyncioTestCase):
+    """#571 (found in #572's review): confirm-order let a legacy 'user'-role
+    token create an order linked to another user's account."""
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+
+    async def test_only_staff_may_link_an_order_to_another_users_account(self):
+        from app.api.routes.auth import get_current_user_optional
+        body = {"items": [{"quoteLineId": str(uuid.uuid4()), "quantity": 1}], "userId": "victim-1"}
+        for role in ("customer", "user"):
+            with self.subTest(role=role):
+                app.dependency_overrides[get_current_user_optional] = lambda r=role: {"id": "attacker", "role": r}
+                with patch("app.services.orders.create_order_from_quote_lines", new_callable=AsyncMock) as create:
+                    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+                        res = await client.post("/api/customers/confirm-order", json=body)
+                self.assertEqual(res.status_code, 403, res.text)
+                create.assert_not_awaited()

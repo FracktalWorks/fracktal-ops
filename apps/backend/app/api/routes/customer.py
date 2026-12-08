@@ -320,7 +320,9 @@ async def confirm_order(
     if body.userId:
         if not current_user:
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Guests cannot link orders to a user account.")
-        if current_user.get("role") == "customer" and current_user.get("id") != body.userId:
+        # Anyone but staff may link only their own account (#571: a legacy
+        # 'user'-role token could create orders in another user's history).
+        if current_user.get("role") not in ("admin", "internal") and current_user.get("id") != body.userId:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Cannot create an order for a different user.")
 
     try:
