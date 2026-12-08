@@ -781,3 +781,92 @@ class TestCheckoutShippingEstimate(unittest.IsolatedAsyncioTestCase):
                 saved_data = mock_db.order.update.await_args_list[0].kwargs["data"]
                 self.assertEqual(saved_data["deliveryCost"], 192.0)
                 self.assertEqual(saved_data["deliveryCostPaise"], 19200)
+
+
+class TestCheckoutFollowups571(unittest.IsolatedAsyncioTestCase):
+    """#571, from the #561 review: a stale-shipping 409 writes nothing, only
+    staff may act on someone else's order (a legacy 'user' role is not staff),
+    and a multi-part cart's shipping uses every part's weight x quantity."""
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+
+    def _as(self, user):
+        from app.api.routes.auth import get_current_user_optional
+        app.dependency_overrides[get_current_user_optional] = lambda: user
+
+    def _owned_order(self, grams=100.0):
+        from types import SimpleNamespace
+        return SimpleNamespace(
+            id="ord-owned", userId="owner-1", subtotal=500.0,
+            items=[SimpleNamespace(quantity=1, quoteLine=SimpleNamespace(filamentGrams=grams))],
+            reviewBeforePayment=False, projectId=None,
+        )
+
+    async def test_a_stale_shipping_409_writes_nothing(self):
+        existing = self._owned_order(grams=2000.0)  # now Rs 192, not the Rs 40 the page showed
+        self._as({"id": "owner-1", "role": "customer", "email": "jane@example.com"})
+        with patch("app.api.routes.customer.db") as mock_db:
+            mock_db.order.find_unique = AsyncMock(return_value=existing)
+            mock_db.customer.find_first = AsyncMock(return_value=_customer_mock())
+            mock_db.customer.find_unique = AsyncMock(return_value=_customer_mock())
+            mock_db.customer.create = AsyncMock(return_value=_customer_mock())
+            mock_db.customer.update = AsyncMock(return_value=_customer_mock())
+            mock_db.order.update = AsyncMock()
+            body = _checkout_body()
+            body.update({
+                "orderId": "ord-owned", "cart": [], "expectedDeliveryCostPaise": 4000,
+                "delivery": {"method": "courier", "address": {"line1": "1 St", "city": "Bengaluru",
+                                                              "state": "KA", "postalCode": "560001"}},
+            })
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+                res = await client.post("/api/customers/checkout", json=body)
+
+        self.assertEqual(res.status_code, 409, res.text)
+        mock_db.customer.create.assert_not_awaited()
+        mock_db.customer.update.assert_not_awaited()
+        mock_db.order.update.assert_not_awaited()
+
+    async def test_only_staff_may_estimate_or_check_out_someone_elses_order(self):
+        cases = [
+            (None, 401, 401),
+            ({"id": "other", "role": "customer", "email": "o@example.com"}, 403, 403),
+            ({"id": "other", "role": "user", "email": "o@example.com"}, 403, 403),  # legacy role: not staff
+            ({"id": "owner-1", "role": "customer", "email": "jane@example.com"}, 200, None),
+            ({"id": "staff-1", "role": "internal", "email": "s@example.com"}, 200, None),
+        ]
+        for user, estimate_status, checkout_status in cases:
+            with self.subTest(user=user and user["role"], id=user and user["id"]):
+                app.dependency_overrides.clear()
+                if user is not None:
+                    self._as(user)
+                with patch("app.api.routes.customer.db") as mock_db:
+                    mock_db.order.find_unique = AsyncMock(return_value=self._owned_order())
+                    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+                        est = await client.post(
+                            "/api/customers/checkout/shipping-estimate",
+                            json={"orderId": "ord-owned", "deliveryMethod": "courier", "cart": []},
+                        )
+                        self.assertEqual(est.status_code, estimate_status, est.text)
+                        if checkout_status is not None:
+                            body = _checkout_body(email=(user or {}).get("email", "jane@example.com"))
+                            body.update({"orderId": "ord-owned", "cart": []})
+                            out = await client.post("/api/customers/checkout", json=body)
+                            self.assertEqual(out.status_code, checkout_status, out.text)
+
+    async def test_a_multi_part_cart_counts_every_part_and_quantity(self):
+        from types import SimpleNamespace
+        from app.services.money import compute_shipping_price
+        lines = [SimpleNamespace(id="ql-a", filamentGrams=300.0), SimpleNamespace(id="ql-b", filamentGrams=200.0)]
+        with patch("app.api.routes.customer.db") as mock_db:
+            mock_db.quotelineitem.find_many = AsyncMock(return_value=lines)
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+                res = await client.post(
+                    "/api/customers/checkout/shipping-estimate",
+                    json={"deliveryMethod": "courier",
+                          "cart": [{"quoteLineId": "ql-a", "quantity": 2}, {"quoteLineId": "ql-b", "quantity": 3}]},
+                )
+        self.assertEqual(res.status_code, 200, res.text)
+        expected = round(compute_shipping_price(300.0 * 2 + 200.0 * 3), 2)  # 1,200 g in all
+        self.assertEqual(res.json()["deliveryCost"], expected)
+        self.assertGreater(expected, compute_shipping_price(300.0 + 200.0))

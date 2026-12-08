@@ -244,7 +244,9 @@ async def estimate_checkout_shipping(
                     status.HTTP_401_UNAUTHORIZED,
                     "This order belongs to a registered user. Please log in.",
                 )
-            if current_user.get("role") == "customer" and existing_order.userId != current_user.get("id"):
+            # Anyone but staff must own the order (#571: a legacy 'user'-role
+            # token passed the old role == "customer" check).
+            if current_user.get("role") not in ("admin", "internal") and existing_order.userId != current_user.get("id"):
                 raise HTTPException(
                     status.HTTP_403_FORBIDDEN,
                     "You do not have permission to view shipping for this order.",
@@ -389,8 +391,25 @@ async def place_order(
             if existing_order.userId:
                 if not current_user:
                     raise HTTPException(status.HTTP_401_UNAUTHORIZED, "This order belongs to a registered user. Please log in.")
-                if current_user.get("role") == "customer" and existing_order.userId != current_user.get("id"):
+                # Anyone but staff must own the order (#571).
+                if current_user.get("role") not in ("admin", "internal") and existing_order.userId != current_user.get("id"):
                     raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to checkout this order.")
+
+        # Real, weight-based delivery cost (money.py's compute_shipping_price)
+        # from the items actually in this order, the same figure
+        # /checkout/shipping-estimate showed. Checked before anything is
+        # written (#571): a stale estimate returns 409 with no side effects
+        # (it used to create or update the Customer row first).
+        delivery_cost = await _resolve_checkout_shipping(
+            body.delivery.method,
+            existing_order=existing_order,
+            cart_items=body.cart,
+        )
+        if body.expectedDeliveryCostPaise is not None and to_paise(delivery_cost) != body.expectedDeliveryCostPaise:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Shipping charge changed to ₹{delivery_cost:.2f}. Please review the updated total and try again.",
+            )
 
         # ── 2. Safe Customer & Snapshot Handling (Issue #448) ─────────────────
         normalized_email = normalize_customer_email(body.customer.email)
@@ -467,26 +486,7 @@ async def place_order(
         )
 
         # ── 3. Map enums / shared delivery figures ──────────────────────────────
-        # Real, weight-based delivery cost (money.py's compute_shipping_price,
-        # the exact same formula pricing_engine.py already shows the customer
-        # per-part during configuration) instead of an unrelated flat ₹150 --
-        # three disconnected shipping numbers were found live across this
-        # codebase (here, quotes.py's QuoteLineItemCreate default, and
-        # InternalQuoteBuilder.tsx), only pricing_engine.py's was ever
-        # calibrated. Weight comes from whichever items are actually in
-        # THIS order -- correct whether that's 1 part or N, since each
-        # order still gets exactly one real shipment regardless of how many
-        # parts it contains.
-        delivery_cost = await _resolve_checkout_shipping(
-            body.delivery.method,
-            existing_order=existing_order,
-            cart_items=body.cart,
-        )
-        if body.expectedDeliveryCostPaise is not None and to_paise(delivery_cost) != body.expectedDeliveryCostPaise:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Shipping charge changed to ₹{delivery_cost:.2f}. Please review the updated total and try again.",
-            )
+        # delivery_cost was computed and checked in step 1b, before any write.
         estimated_days = 7 if body.delivery.method == "courier" else 3
         delivery_method_enum = DELIVERY_MAP.get(body.delivery.method, "pickup")
         payment_method_enum  = PAYMENT_MAP.get(body.payment.method, "bank_transfer")
