@@ -47,24 +47,21 @@ async def get_internal_staff_recipients(include_in_app: bool = True) -> List[Res
     Resolves active admin and internal users who should receive internal operational notifications.
     """
     staff_recipients: List[ResolvedRecipient] = []
-    try:
-        users = await db.user.find_many(
-            where={
-                "role": {"in": ["admin", "internal"]},
-            }
-        )
-        for u in users:
-            staff_recipients.append(
-                ResolvedRecipient(
-                    email=u.email,
-                    user_id=u.id if include_in_app else None,
-                    name=u.name or "Operations Team",
-                    role=str(u.role),
-                    is_internal=True,
-                )
+    users = await db.user.find_many(
+        where={
+            "role": {"in": ["admin", "internal"]},
+        }
+    )
+    for u in users:
+        staff_recipients.append(
+            ResolvedRecipient(
+                email=u.email,
+                user_id=u.id if include_in_app else None,
+                name=u.name or "Operations Team",
+                role=str(u.role),
+                is_internal=True,
             )
-    except Exception as err:
-        logger.error(f"Failed to query internal staff users: {err}")
+        )
 
     # Fallback to configured admin/support email if no staff users in DB
     if not staff_recipients:
@@ -96,41 +93,37 @@ async def resolve_order_customer_recipient(order_id: str) -> Optional[ResolvedRe
       2. Customer.name
       3. User.name
     """
-    try:
-        order = await db.order.find_unique(
-            where={"id": order_id},
-            include={"customer": True, "user": True},
-        )
-        if not order:
-            logger.warning(f"Order '{order_id}' not found when resolving recipients.")
-            return None
-
-        # The order's own contact copy first, then the customer record
-        # (customer_snapshot.py, #448), then the account.
-        identity = resolve_order_customer_identity(order)
-        user_email = order.user.email if getattr(order, "user", None) and order.user.email else None
-        user_name = order.user.name if getattr(order, "user", None) and order.user.name else None
-
-        resolved_email = (identity["email"] or user_email or "").strip()
-        if not resolved_email:
-            logger.warning(f"Order '{order_id}' has no resolvable email address.")
-            return None
-
-        resolved_name = (identity["name"] or user_name or "Valued Customer").strip()
-
-        # Only link recipientUserId if an authentic User record exists
-        user_id = order.userId if getattr(order, "user", None) is not None else None
-
-        return ResolvedRecipient(
-            email=resolved_email,
-            user_id=user_id,
-            name=resolved_name,
-            role="customer",
-            is_internal=False,
-        )
-    except Exception as err:
-        logger.error(f"Error resolving order recipient for order '{order_id}': {err}")
+    order = await db.order.find_unique(
+        where={"id": order_id},
+        include={"customer": True, "user": True},
+    )
+    if not order:
+        logger.warning(f"Order '{order_id}' not found when resolving recipients.")
         return None
+
+    # The order's own contact copy first, then the customer record
+    # (customer_snapshot.py, #448), then the account.
+    identity = resolve_order_customer_identity(order)
+    user_email = order.user.email if getattr(order, "user", None) and order.user.email else None
+    user_name = order.user.name if getattr(order, "user", None) and order.user.name else None
+
+    resolved_email = (identity["email"] or user_email or "").strip()
+    if not resolved_email:
+        logger.warning(f"Order '{order_id}' has no resolvable email address.")
+        return None
+
+    resolved_name = (identity["name"] or user_name or "Valued Customer").strip()
+
+    # Only link recipientUserId if an authentic User record exists
+    user_id = order.userId if getattr(order, "user", None) is not None else None
+
+    return ResolvedRecipient(
+        email=resolved_email,
+        user_id=user_id,
+        name=resolved_name,
+        role="customer",
+        is_internal=False,
+    )
 
 
 async def resolve_quote_customer_recipient(quote_id: str) -> Optional[ResolvedRecipient]:
@@ -138,75 +131,67 @@ async def resolve_quote_customer_recipient(quote_id: str) -> Optional[ResolvedRe
     Resolves customer recipient for a quote line item.
     Checks Customer, linked Order snapshot, or Project guest contact.
     """
-    try:
-        quote = await db.quotelineitem.find_unique(
-            where={"id": quote_id},
-            include={"customer": True, "order": True, "project": True},
-        )
-        if not quote:
-            logger.warning(f"Quote '{quote_id}' not found when resolving recipients.")
-            return None
-
-        resolved_email = None
-        resolved_name = None
-        user_id = None
-
-        if quote.customer and quote.customer.email:
-            resolved_email = quote.customer.email
-            resolved_name = quote.customer.name
-        elif quote.order:
-            # Fall back to order recipient logic
-            return await resolve_order_customer_recipient(quote.order.id)
-        elif quote.project and quote.project.customerEmail:
-            resolved_email = quote.project.customerEmail
-            resolved_name = quote.project.customerName
-            user_id = quote.project.userId
-
-        if not resolved_email:
-            return None
-
-        return ResolvedRecipient(
-            email=resolved_email.strip(),
-            user_id=user_id,
-            name=(resolved_name or "Valued Customer").strip(),
-            role="customer",
-            is_internal=False,
-        )
-    except Exception as err:
-        logger.error(f"Error resolving quote recipient for quote '{quote_id}': {err}")
+    quote = await db.quotelineitem.find_unique(
+        where={"id": quote_id},
+        include={"customer": True, "order": True, "project": True},
+    )
+    if not quote:
+        logger.warning(f"Quote '{quote_id}' not found when resolving recipients.")
         return None
+
+    resolved_email = None
+    resolved_name = None
+    user_id = None
+
+    if quote.customer and quote.customer.email:
+        resolved_email = quote.customer.email
+        resolved_name = quote.customer.name
+    elif quote.order:
+        # Fall back to order recipient logic
+        return await resolve_order_customer_recipient(quote.order.id)
+    elif quote.project and quote.project.customerEmail:
+        resolved_email = quote.project.customerEmail
+        resolved_name = quote.project.customerName
+        user_id = quote.project.userId
+
+    if not resolved_email:
+        return None
+
+    return ResolvedRecipient(
+        email=resolved_email.strip(),
+        user_id=user_id,
+        name=(resolved_name or "Valued Customer").strip(),
+        role="customer",
+        is_internal=False,
+    )
 
 
 async def resolve_project_customer_recipient(project_id: str) -> Optional[ResolvedRecipient]:
     """
     Resolves customer recipient for a Project.
     """
-    try:
-        project = await db.project.find_unique(
-            where={"id": project_id},
-            include={"user": True},
-        )
-        if not project:
-            logger.warning(f"Project '{project_id}' not found when resolving recipients.")
-            return None
-
-        resolved_email = project.customerEmail or (project.user.email if project.user else None)
-        if not resolved_email:
-            return None
-
-        resolved_name = project.customerName or (project.user.name if project.user else "Valued Customer")
-        user_id = project.userId if project.user else None
-
-        return ResolvedRecipient(
-            email=resolved_email.strip(),
-            user_id=user_id,
-            name=resolved_name.strip(),
-            role="customer",
-            is_internal=False,
-        )
-    except Exception as err:
-        logger.error(f"Error resolving project recipient for project '{project_id}': {err}")
+    project = await db.project.find_unique(
+        where={"id": project_id},
+        include={"user": True},
+    )
+    if not project:
+        logger.warning(f"Project '{project_id}' not found when resolving recipients.")
         return None
+
+    resolved_email = project.customerEmail or (project.user.email if project.user else None)
+    if not resolved_email:
+        return None
+
+    resolved_name = project.customerName or (project.user.name if project.user else "Valued Customer")
+    user_id = project.userId if project.user else None
+
+    return ResolvedRecipient(
+        email=resolved_email.strip(),
+        user_id=user_id,
+        name=resolved_name.strip(),
+        role="customer",
+        is_internal=False,
+    )
 
 
 async def resolve_recipients(

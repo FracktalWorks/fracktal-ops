@@ -1147,7 +1147,8 @@ class TestDispatcher(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(data["attemptCount"], MAX_EVENT_ATTEMPTS)
             self.assertIsNone(data["lockedAt"])
             self.assertIsNone(data["lockedBy"])
-            self.assertNotIn("processedAt", data)
+            self.assertIn("processedAt", data)
+            self.assertIsNotNone(data["processedAt"])
 
     async def test_process_event_different_events_same_recipient_creates_separate_notifications(self):
         mock_event1 = MagicMock(
@@ -1623,6 +1624,211 @@ class TestImmediateProcessingAndContracts(unittest.IsolatedAsyncioTestCase):
         user_aware = {"createdAt": datetime(2026, 11, 1, 12, 0, 0, tzinfo=timezone.utc)}
         record_naive = datetime(2026, 11, 2, 12, 0, 0)
         self.assertTrue(may_claim_by_email(user_aware, record_naive))
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# 9. PR #466 Review Blockers Regression Tests
+# ──────────────────────────────────────────────────────────────────────────────
+
+class TestPR466ReviewBlockers(unittest.IsolatedAsyncioTestCase):
+    async def test_manual_cash_payments_on_different_orders_use_distinct_event_keys(self):
+        from app.api.routes.customer import ManualPayment, record_manual_payment
+
+        admin_user = {"id": "admin-1", "email": "admin@example.com", "role": "admin"}
+        body = ManualPayment(amount=500.0, method="cash", reference="cash")
+
+        async def run_for_order(order_id: str, payment_id: str):
+            order = MagicMock(
+                id=order_id,
+                orderNumber=f"ORD-{order_id}",
+                status="confirmed",
+                totalAmount=500.0,
+                totalAmountPaise=50000,
+                paidPaise=0,
+                paidAt=None,
+                customerId="cust-1",
+            )
+            payment = MagicMock(id=payment_id, orderId=order_id, amount=50000)
+
+            tx = MagicMock()
+            tx.order.find_unique = AsyncMock(return_value=order)
+            tx.payment.find_many = AsyncMock(return_value=[])
+            tx.payment.create = AsyncMock(return_value=payment)
+            tx.order.update = AsyncMock(return_value=order)
+            tx.activitylog.create = AsyncMock()
+            tx_cm = MagicMock()
+            tx_cm.__aenter__ = AsyncMock(return_value=tx)
+            tx_cm.__aexit__ = AsyncMock(return_value=False)
+
+            with patch("app.api.routes.customer.db") as mock_db, \
+                 patch("app.services.payments.service._lock_order", AsyncMock()), \
+                 patch("app.api.routes.customer.publish_payment_event", AsyncMock(return_value=MagicMock(id=f"evt-{payment_id}"))) as pub_mock, \
+                 patch("app.api.routes.customer.process_event", AsyncMock()):
+                mock_db.order.find_unique = AsyncMock(return_value=order)
+                mock_db.tx.return_value = tx_cm
+                await record_manual_payment(order_id, body, current_user=admin_user)
+                return pub_mock.await_args.kwargs["provider_event_id"]
+
+        key1 = await run_for_order("order-1", "pay-1")
+        key2 = await run_for_order("order-2", "pay-2")
+        self.assertEqual(key1, "manual:pay-1")
+        self.assertEqual(key2, "manual:pay-2")
+        self.assertNotEqual(key1, key2)
+
+    async def test_reprocessing_already_processed_event_skips_sent_and_dispatches_pending(self):
+        processed_event = MagicMock(
+            id="evt-done",
+            eventType=EVENT_ORDER_CREATED,
+            entityType="order",
+            entityId="order-1",
+            payload={},
+            processedAt=datetime.now(timezone.utc),
+        )
+        with patch("app.services.notifications.dispatcher.db") as mock_db, \
+             patch("app.services.notifications.dispatcher.resolve_recipients", AsyncMock()) as resolve_mock, \
+             patch("app.services.notifications.dispatcher.execute_single_delivery", AsyncMock()) as exec_mock:
+            mock_db.notificationevent.find_unique = AsyncMock(return_value=processed_event)
+            done_res = await process_event("evt-done", worker_id="w-1")
+
+        self.assertTrue(done_res["alreadyProcessed"])
+        resolve_mock.assert_not_awaited()
+        exec_mock.assert_not_awaited()
+
+        recipient = ResolvedRecipient(email="c@example.com", user_id=None, name="Cust", role="customer", is_internal=False)
+        sent_deliv = MagicMock(id="deliv-sent", status=STATUS_SENT)
+        pending_deliv = MagicMock(id="deliv-pending", status=STATUS_PENDING)
+        retry_event = MagicMock(
+            id="evt-retry",
+            eventType=EVENT_ORDER_CREATED,
+            entityType="order",
+            entityId="order-1",
+            payloadJson={"orderNumber": "ORD-1"},
+            processedAt=None,
+        )
+
+        with patch("app.services.notifications.dispatcher.db") as mock_db, \
+             patch("app.services.notifications.dispatcher.resolve_recipients", AsyncMock(return_value=[recipient, recipient])), \
+             patch("app.services.notifications.dispatcher.resolve_channels_for_recipient", AsyncMock(return_value=[CHANNEL_EMAIL])), \
+             patch("app.services.notifications.dispatcher.render_notification", return_value={"category": "order", "subject": "S", "body": "B", "title": "T"}), \
+             patch("app.services.notifications.dispatcher.execute_single_delivery", AsyncMock(return_value=True)) as exec_mock:
+            mock_db.notificationevent.find_unique = AsyncMock(return_value=retry_event)
+            mock_db.notificationevent.update = AsyncMock()
+            mock_db.notification.find_many = AsyncMock(return_value=[MagicMock(id="notif-1")])
+            mock_db.notificationdelivery.find_first = AsyncMock(side_effect=[sent_deliv, pending_deliv])
+            result = await process_event("evt-retry", worker_id="w-1")
+
+        exec_mock.assert_awaited_once()
+        self.assertIs(exec_mock.await_args.args[0], pending_deliv)
+        self.assertEqual(result["deliveriesCount"], 1)
+
+    async def test_concurrent_immediate_and_scheduler_process_event_dispatches_once(self):
+        recipient = ResolvedRecipient(email="c@example.com", user_id=None, name="Cust", role="customer", is_internal=False)
+        deliv = MagicMock(id="deliv-1", status=STATUS_PENDING)
+        event = MagicMock(
+            id="evt-race",
+            eventType=EVENT_ORDER_CREATED,
+            entityType="order",
+            entityId="order-1",
+            payloadJson={"orderNumber": "ORD-1"},
+            processedAt=None,
+        )
+
+        with patch("app.services.notifications.dispatcher.db") as mock_db, \
+             patch("app.services.notifications.dispatcher.resolve_recipients", AsyncMock(return_value=[recipient])) as resolve_mock, \
+             patch("app.services.notifications.dispatcher.resolve_channels_for_recipient", AsyncMock(return_value=[CHANNEL_EMAIL])), \
+             patch("app.services.notifications.dispatcher.render_notification", return_value={"category": "order", "subject": "S", "body": "B", "title": "T"}), \
+             patch("app.services.notifications.dispatcher.execute_single_delivery", AsyncMock(return_value=True)) as exec_mock:
+            mock_db.notificationevent.find_unique = AsyncMock(return_value=event)
+            mock_db.notificationevent.update_many = AsyncMock(side_effect=[1, 0])
+            mock_db.notificationevent.update = AsyncMock()
+            mock_db.notification.find_many = AsyncMock(return_value=[])
+            mock_db.notification.create = AsyncMock(return_value=MagicMock(id="notif-1"))
+            mock_db.notificationdelivery.find_first = AsyncMock(return_value=None)
+            mock_db.notificationdelivery.create = AsyncMock(return_value=deliv)
+
+            res1 = await process_event("evt-race")
+            res2 = await process_event("evt-race")
+
+        self.assertEqual(res1["deliveriesCount"], 1)
+        self.assertTrue(res2.get("alreadyProcessed"))
+        resolve_mock.assert_awaited_once()
+        exec_mock.assert_awaited_once()
+        self.assertIs(exec_mock.await_args.args[0], deliv)
+
+    async def test_transient_db_error_in_recipient_lookup_propagates(self):
+        from prisma.errors import PrismaError
+        from app.services.notifications.recipients import get_internal_staff_recipients
+
+        with patch("app.services.notifications.recipients.db") as mock_db:
+            mock_db.order.find_unique = AsyncMock(side_effect=PrismaError("db timeout"))
+            with self.assertRaises(PrismaError):
+                await resolve_order_customer_recipient("order-1")
+
+            mock_db.user.find_many = AsyncMock(side_effect=PrismaError("db timeout"))
+            with self.assertRaises(PrismaError):
+                await get_internal_staff_recipients()
+
+    async def test_in_app_notification_create_failure_propagates_for_retry(self):
+        recipient = ResolvedRecipient(email="c@example.com", user_id="user-1", name="Cust", role="customer", is_internal=False)
+        event = MagicMock(
+            id="evt-inapp-err",
+            eventType=EVENT_ORDER_CREATED,
+            entityType="order",
+            entityId="order-1",
+            payloadJson={"orderNumber": "ORD-1"},
+            processedAt=None,
+        )
+
+        with patch("app.services.notifications.dispatcher.db") as mock_db, \
+             patch("app.services.notifications.dispatcher.resolve_recipients", AsyncMock(return_value=[recipient])), \
+             patch("app.services.notifications.dispatcher.render_notification", return_value={"category": "order", "subject": "S", "body": "B", "action_url": "/o/1", "title": "T"}):
+            mock_db.notificationevent.find_unique = AsyncMock(return_value=event)
+            mock_db.notificationevent.update_many = AsyncMock(return_value=1)
+            mock_db.notification.find_many = AsyncMock(return_value=[])
+            mock_db.notification.create = AsyncMock(side_effect=RuntimeError("db write failed"))
+
+            with self.assertRaises(RuntimeError):
+                await process_event("evt-inapp-err")
+
+    async def test_failure_state_update_error_in_process_pending_events_does_not_crash_batch(self):
+        evt1 = MagicMock(id="evt-1", attemptCount=1)
+        evt2 = MagicMock(id="evt-2", attemptCount=1)
+
+        with patch("app.services.notifications.dispatcher.claim_events", AsyncMock(return_value=[evt1, evt2])), \
+             patch("app.services.notifications.dispatcher.process_event", AsyncMock(side_effect=[RuntimeError("boom"), {"sent": 1, "failed": 0, "skipped": 0}])), \
+             patch("app.services.notifications.dispatcher.db") as mock_db:
+            mock_db.notificationevent.update = AsyncMock(side_effect=RuntimeError("state update failed"))
+            summary = await process_pending_events(batch_size=10)
+
+        self.assertEqual(summary["processed"], 1)
+        self.assertEqual(len(summary["errors"]), 1)
+        self.assertIn("failureUpdateError", summary["errors"][0])
+
+    async def test_attempt_limit_exhaustion_marks_processed_and_surfaces_in_dead_letters(self):
+        evt = MagicMock(id="evt-exhausted", attemptCount=MAX_EVENT_ATTEMPTS)
+
+        with patch("app.services.notifications.dispatcher.claim_events", AsyncMock(return_value=[evt])), \
+             patch("app.services.notifications.dispatcher.process_event", AsyncMock(side_effect=RuntimeError("permanent db failure"))), \
+             patch("app.services.notifications.dispatcher.db") as mock_db:
+            mock_db.notificationevent.update = AsyncMock()
+            summary = await process_pending_events(batch_size=10)
+
+        self.assertEqual(len(summary["errors"]), 1)
+        update_data = mock_db.notificationevent.update.await_args.kwargs["data"]
+        self.assertIsNotNone(update_data["processedAt"])
+        self.assertIsNone(update_data["nextAttemptAt"])
+        self.assertIn("permanent db failure", update_data["lastError"])
+
+        with patch("app.services.notifications.dispatcher.db") as mock_db:
+            mock_db.notificationdelivery.count = AsyncMock(return_value=0)
+            mock_db.notificationdelivery.find_many = AsyncMock(return_value=[])
+            mock_db.notificationevent.count = AsyncMock(return_value=1)
+            mock_db.notificationevent.find_many = AsyncMock(return_value=[evt])
+            dl = await get_dead_letter_deliveries(limit=50)
+
+        self.assertEqual(dl["failedEventsTotal"], 1)
+        self.assertEqual(len(dl["failedEvents"]), 1)
+        self.assertEqual(dl["failedEvents"][0]["id"], "evt-exhausted")
 
 
 if __name__ == "__main__":

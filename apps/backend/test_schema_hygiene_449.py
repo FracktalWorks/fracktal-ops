@@ -100,6 +100,9 @@ class TestManualPaymentReference(unittest.IsolatedAsyncioTestCase):
         tx.activitylog.create = AsyncMock()
         tx.notificationevent.find_unique = AsyncMock(return_value=None)
         tx.notificationevent.create = AsyncMock(return_value=SimpleNamespace(id="ev-1"))
+        # The order lock and re-read inside the transaction (#549).
+        tx.query_raw = AsyncMock(return_value=[])
+        tx.order.find_unique = AsyncMock(return_value=_order())
         mock_db.tx = MagicMock(return_value=_Tx(tx))
         return tx
 

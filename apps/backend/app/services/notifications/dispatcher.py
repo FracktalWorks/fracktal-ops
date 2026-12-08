@@ -3,6 +3,7 @@ dispatcher.py — Durable notification event claim, resolution, delivery, retrie
 Issue #307: Durable Notification Workflow
 """
 
+import inspect
 import json
 import logging
 import uuid
@@ -287,6 +288,35 @@ async def process_event(event_id: str, worker_id: Optional[str] = None) -> Dict[
     if not event:
         raise ValueError(f"Notification event '{event_id}' not found")
 
+    if isinstance(getattr(event, "processedAt", None), (datetime, str)):
+        logger.info(f"Notification event {event.id} already processed; skipping dispatch.")
+        return {"eventId": event.id, "alreadyProcessed": True, "recipientsCount": 0, "deliveriesCount": 0}
+
+    # Immediate post-commit dispatch (worker_id is None) must atomically claim the
+    # event so a concurrent scheduler run cannot dispatch the same deliveries twice.
+    if worker_id is None and hasattr(db, "notificationevent") and hasattr(db.notificationevent, "update_many"):
+        now = datetime.now(timezone.utc)
+        stale_cutoff = now - timedelta(minutes=5)
+        claim_res = db.notificationevent.update_many(
+            where={
+                "id": event_id,
+                "processedAt": None,
+                "OR": [
+                    {"lockedAt": None},
+                    {"lockedAt": {"lt": stale_cutoff}},
+                ],
+            },
+            data={
+                "lockedAt": now,
+                "lockedBy": f"immediate-{uuid.uuid4().hex[:8]}",
+            },
+        )
+        if inspect.isawaitable(claim_res):
+            claimed_count = await claim_res
+            if isinstance(claimed_count, int) and claimed_count == 0:
+                logger.info(f"Notification event {event_id} already claimed or processed; skipping immediate dispatch.")
+                return {"eventId": event.id, "alreadyProcessed": True, "recipientsCount": 0, "deliveriesCount": 0}
+
     payload = _decode_event_payload(event)
     event_type = event.eventType
     entity_type = event.entityType
@@ -347,9 +377,11 @@ async def process_event(event_id: str, worker_id: Optional[str] = None) -> Dict[
                         "entityId": entity_id,
                     }
                 )
-            except Exception as e:
-                logger.error(f"Failed to create Notification record for recipient {rec.email or rec.user_id}: {e}")
-                continue
+            except UniqueViolationError:
+                existing_notifs = await db.notification.find_many(where=where_filter, take=1)
+                if not existing_notifs:
+                    raise
+                notification = existing_notifs[0]
 
         # Resolve channels for this recipient
         channels = await resolve_channels_for_recipient(rec, event_type)
@@ -379,6 +411,9 @@ async def process_event(event_id: str, worker_id: Optional[str] = None) -> Dict[
                     )
 
             if delivery:
+                deliv_status = getattr(delivery, "status", None)
+                if isinstance(deliv_status, str) and deliv_status != STATUS_PENDING:
+                    continue
                 created_deliveries.append((delivery, rendered, rec))
 
     # 3. Mark the event as processed (business event processing complete)
@@ -450,17 +485,26 @@ async def process_pending_events(batch_size: int = 10, worker_id: Optional[str] 
                 )
                 update_data = {
                     "lastError": err_str,
+                    "processedAt": now,
                     "nextAttemptAt": None,
                     "attemptCount": max(attempt_count, MAX_EVENT_ATTEMPTS),
                     "lockedAt": None,
                     "lockedBy": None,
                 }
 
-            errors.append({"eventId": ev.id, "error": err_str})
-            await db.notificationevent.update(
-                where={"id": ev.id},
-                data=update_data,
-            )
+            error_entry: Dict[str, Any] = {"eventId": ev.id, "error": err_str}
+            try:
+                await db.notificationevent.update(
+                    where={"id": ev.id},
+                    data=update_data,
+                )
+            except Exception as update_err:
+                logger.error(
+                    f"Failed to record failure state for notification event {ev.id}: {update_err}",
+                    exc_info=True,
+                )
+                error_entry["failureUpdateError"] = str(update_err)
+            errors.append(error_entry)
 
     return {
         "claimed": len(claimed),
@@ -583,7 +627,8 @@ async def process_pending_deliveries(batch_size: int = 20, worker_id: Optional[s
 
 async def get_dead_letter_deliveries(limit: int = 50, offset: int = 0) -> Dict[str, Any]:
     """
-    Internal query to retrieve dead-lettered notification deliveries for observability.
+    Internal query to retrieve dead-lettered notification deliveries and
+    exhausted terminal notification events for observability.
     """
     total = await db.notificationdelivery.count(where={"status": STATUS_DEAD_LETTER})
     items = await db.notificationdelivery.find_many(
@@ -593,6 +638,26 @@ async def get_dead_letter_deliveries(limit: int = 50, offset: int = 0) -> Dict[s
         take=limit,
         skip=offset,
     )
+
+    failed_events_total = 0
+    failed_events: List[Any] = []
+    if hasattr(db, "notificationevent"):
+        ev_where: Dict[str, Any] = {
+            "processedAt": {"not": None},
+            "lastError": {"not": None},
+            "attemptCount": {"gte": MAX_EVENT_ATTEMPTS},
+        }
+        cnt_res = db.notificationevent.count(where=ev_where)
+        if inspect.isawaitable(cnt_res):
+            failed_events_total = await cnt_res
+        find_res = db.notificationevent.find_many(
+            where=ev_where,
+            order={"updatedAt": "desc"},
+            take=limit,
+            skip=offset,
+        )
+        if inspect.isawaitable(find_res):
+            failed_events = await find_res
 
     return {
         "total": total,
@@ -616,5 +681,18 @@ async def get_dead_letter_deliveries(limit: int = 50, offset: int = 0) -> Dict[s
                 } if item.notification else None,
             }
             for item in items
+        ],
+        "failedEventsTotal": failed_events_total,
+        "failedEvents": [
+            {
+                "id": ev.id,
+                "eventType": ev.eventType,
+                "entityType": ev.entityType,
+                "entityId": ev.entityId,
+                "attemptCount": ev.attemptCount,
+                "lastError": ev.lastError,
+                "processedAt": ev.processedAt.isoformat() if getattr(ev, "processedAt", None) else None,
+            }
+            for ev in failed_events
         ],
     }

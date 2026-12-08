@@ -138,7 +138,7 @@ Normal deliveries run **immediately post-commit** inside the originating request
   - Idempotent: repeated calls on processed events safely return early.
 
 - `GET /internal/notifications/dead-letters`
-  - Returns a list of exhausted deliveries in `dead_letter` status with error messages and attempt counts.
+  - Returns a list of exhausted deliveries in `dead_letter` status and exhausted events (`failedEvents` with `processedAt != NULL`, `lastError != NULL`, and `attemptCount >= 4`) with error messages and attempt counts.
 
 ### Scheduled Retry Worker (Google Cloud Scheduler)
 
@@ -183,7 +183,7 @@ Deliveries follow bounded exponential backoff:
 `NotificationEvent` processing uses the same bounded schedule (`MAX_EVENT_ATTEMPTS = 4`, total attempts including the first claim, with `60s / 300s / 1800s` backoff via `nextAttemptAt`), independent of per-channel `NotificationDelivery` retries:
 - `claim_events()` only claims unprocessed events (`processedAt IS NULL`) with `attemptCount < 4`, `nextAttemptAt` unset or due (`<= now`), and no active lock.
 - Retryable processing failures record `lastError`, clear the lock, and schedule `nextAttemptAt`.
-- Non-retryable (permanent) failures or exhausted attempts (`attemptCount >= 4`) clear `nextAttemptAt`, preserve `lastError`, keep `processedAt = NULL`, set `attemptCount >= 4`, and log an error so operators can distinguish terminal event failures without re-claiming them.
+- Non-retryable (permanent) failures or exhausted attempts (`attemptCount >= 4`) clear `nextAttemptAt`, preserve `lastError`, set `processedAt` to the completion timestamp, set `attemptCount >= 4`, and log an error so operators can inspect terminal event failures via `GET /internal/notifications/dead-letters` without re-claiming them.
 
 ### Error Classification
 

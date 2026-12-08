@@ -355,7 +355,22 @@ async def _reuse_or_guard_existing_intents(order: typing.Any, provider: PaymentP
                 status.HTTP_409_CONFLICT,
                 "An active payment session for a previous quote total is still open with the gateway and cannot be closed remotely. Complete it or wait for it to lapse before starting a new payment.",
             )
-        await db.payment.update(where={"id": old.id}, data={"status": "failed"})
+        # Only while still pending: a capture that landed after the gateway
+        # check above must not be overwritten with failed (#548).
+        marked = await db.payment.update_many(where={"id": old.id, "status": "pending"}, data={"status": "failed"})
+        if not marked:
+            # The webhook decided this checkout meanwhile. If its capture paid
+            # the order, say so instead of opening a second checkout that the
+            # customer could also pay. (A capture for another total was
+            # flagged for refund: the order still needs paying.)
+            from app.services.production_gate import is_paid
+            current = await db.order.find_unique(where={"id": order.id})
+            if current is not None and is_paid(current):
+                # "paid", not "captured": staff may have recorded it by hand.
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    f"Order '{order.id}' has already been paid.",
+                )
     return None
 
 
@@ -406,10 +421,21 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
                 # decline (order -> lines -> payments), so the two can't
                 # deadlock.
                 await _lock_order(tx, payment.orderId)
-            await tx.payment.update(where={"id": payment.id}, data={"status": new_status, "eventId": outcome.event_id})
             should_publish = False
             event_type = None
             order = None
+            if outcome.result == "captured":
+                await tx.payment.update(where={"id": payment.id}, data={"status": new_status, "eventId": outcome.event_id})
+                failed_marked = 0
+            else:
+                # A failed attempt never undoes a capture (#548): Razorpay allows
+                # several attempts per order and doesn't promise delivery order,
+                # so attempt 1's payment.failed can arrive after attempt 2's
+                # capture. The order stays paid either way; the row must too.
+                failed_marked = await tx.payment.update_many(
+                    where={"id": payment.id, "status": {"not": "succeeded"}},
+                    data={"status": new_status, "eventId": outcome.event_id},
+                )
             if outcome.result == "captured":
                 # A failed outcome deliberately never touches the Order -- a
                 # failed attempt doesn't mean the customer won't retry, and
@@ -444,8 +470,9 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
             else:
                 from app.services.notifications import EVENT_PAYMENT_FAILED
                 event_type = EVENT_PAYMENT_FAILED
-                should_publish = True
-                order = await tx.order.find_unique(where={"id": payment.orderId})
+                should_publish = bool(failed_marked)
+                if should_publish:
+                    order = await tx.order.find_unique(where={"id": payment.orderId})
 
             if should_publish and event_type:
                 from app.services.notifications import publish_payment_event
