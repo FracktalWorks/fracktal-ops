@@ -42,7 +42,7 @@ class TestQuotesList(unittest.IsolatedAsyncioTestCase):
         })
         self.staff_user = await db.user.create(data={
             "id": str(uuid.uuid4()), "email": f"staff_{uuid.uuid4()}@example.com",
-            "role": "internal", "name": "Staff User",
+            "role": "internal", "passwordHash": "test-hash-not-a-real-password", "name": "Staff User",
         })
         self.staff_token = create_access_token(data={"sub": self.staff_user.id, "role": "internal"})
 
