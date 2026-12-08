@@ -171,7 +171,14 @@ async def create_payment_intent(order_id: str) -> dict:
     # create a row. Both then see the same oldest row here; the later one
     # drops its own row and returns the oldest, so the customer only ever
     # holds one open intent. (Its unused gateway order simply expires.)
-    reusable = {"orderId": order.id, "status": "pending", "gateway": provider.name, "amount": amount_paise}
+    from app.services.production_gate import _stale_before
+    reusable = {
+        "orderId": order.id,
+        "status": "pending",
+        "gateway": provider.name,
+        "amount": amount_paise,
+        "createdAt": {"gte": _stale_before()},
+    }
     oldest = await db.payment.find_first(where=reusable, order={"createdAt": "asc"})
     held_id = created.id
     if oldest and oldest.id != created.id:
@@ -337,12 +344,14 @@ async def _check_pending_intents_captured(pending_payments: list[typing.Any], *,
 
 
 async def _reuse_or_guard_existing_intents(order: typing.Any, provider: PaymentProvider, amount_paise: int):
-    # Expire abandoned checkouts (> PENDING_PAYMENT_TTL_MINUTES) before looking
-    # up reusable intents or probing open gateway sessions (#481).
-    from app.services.production_gate import expire_stale_pending_payments
-    await expire_stale_pending_payments(order.id, client=db)
-
-    reusable = {"orderId": order.id, "status": "pending", "gateway": provider.name, "amount": amount_paise}
+    from app.services.production_gate import _stale_before
+    reusable = {
+        "orderId": order.id,
+        "status": "pending",
+        "gateway": provider.name,
+        "amount": amount_paise,
+        "createdAt": {"gte": _stale_before()},
+    }
     existing = await db.payment.find_first(where=reusable, order={"createdAt": "asc"})
     if existing:
         intent = await provider.reuse_intent(existing.intentId, amount_paise=amount_paise)
@@ -373,7 +382,22 @@ async def _reuse_or_guard_existing_intents(order: typing.Any, provider: PaymentP
                 status.HTTP_409_CONFLICT,
                 "An active payment session for a previous quote total is still open with the gateway and cannot be closed remotely. Complete it or wait for it to lapse before starting a new payment.",
             )
-        await db.payment.update(where={"id": old.id}, data={"status": "failed"})
+        # Only while still pending: a capture that landed after the gateway
+        # check above must not be overwritten with failed (#548).
+        marked = await db.payment.update_many(where={"id": old.id, "status": "pending"}, data={"status": "failed"})
+        if not marked:
+            # The webhook decided this checkout meanwhile. If its capture paid
+            # the order, say so instead of opening a second checkout that the
+            # customer could also pay. (A capture for another total was
+            # flagged for refund: the order still needs paying.)
+            from app.services.production_gate import is_paid
+            current = await db.order.find_unique(where={"id": order.id})
+            if current is not None and is_paid(current):
+                # "paid", not "captured": staff may have recorded it by hand.
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    f"Order '{order.id}' has already been paid.",
+                )
     return None
 
 
@@ -425,7 +449,17 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
                 # decline (order -> lines -> payments), so the two can't
                 # deadlock.
                 await _lock_order(tx, payment.orderId)
-            await tx.payment.update(where={"id": payment.id}, data={"status": new_status, "eventId": outcome.event_id})
+            if outcome.result == "captured":
+                await tx.payment.update(where={"id": payment.id}, data={"status": new_status, "eventId": outcome.event_id})
+            else:
+                # A failed attempt never undoes a capture (#548): Razorpay allows
+                # several attempts per order and doesn't promise delivery order,
+                # so attempt 1's payment.failed can arrive after attempt 2's
+                # capture. The order stays paid either way; the row must too.
+                await tx.payment.update_many(
+                    where={"id": payment.id, "status": {"not": "succeeded"}},
+                    data={"status": new_status, "eventId": outcome.event_id},
+                )
             if outcome.result == "captured":
                 # A failed outcome deliberately never touches the Order -- a
                 # failed attempt doesn't mean the customer won't retry, and
@@ -821,28 +855,6 @@ async def _settle_late_capture(
             f"but the declined quote lines could not be safely auto-restored.\n"
             f"Please verify the order quote state and reconcile manually.\n",
             extra={"declinedLineIds": declined_line_ids},
-        )
-
-    # If the customer declined after _FRESH_INTENT_LOCK_SECONDS (15 min) while
-    # this intent was still within PENDING_PAYMENT_TTL_MINUTES (30 min), a
-    # late capture must go to reconciliation and never mark the order paid.
-    from app.services.production_gate import PENDING_PAYMENT_TTL_MINUTES
-    payment_created_at = getattr(payment, "createdAt", None)
-    decline_created_at = getattr(decline_log, "createdAt", None) if decline_log else None
-    if (
-        isinstance(payment_created_at, datetime)
-        and isinstance(decline_created_at, datetime)
-        and (decline_created_at - payment_created_at) <= timedelta(minutes=PENDING_PAYMENT_TTL_MINUTES)
-    ):
-        return await flag(
-            "late_capture_after_decline",
-            f"Payment was captured for order {order_number} after the customer declined while the checkout intent "
-            f"was still within its {PENDING_PAYMENT_TTL_MINUTES}-minute in-flight window. "
-            f"The order was NOT marked paid; verify and issue a manual refund in {provider.name}.",
-            f"[ACTION REQUIRED] Late payment captured after decline on order {order_number}",
-            f"Payment was captured for order {order_number} ({order.id}) after the quote was declined while the "
-            f"checkout intent was still within its {PENDING_PAYMENT_TTL_MINUTES}-minute window.\n"
-            f"paymentId={payment.id}, intentId={intent_id}, amountPaise={captured_paise}. Please refund or reconcile manually.\n",
         )
 
     moved = await _mark_order_paid(client, payment.orderId, ["placed"])

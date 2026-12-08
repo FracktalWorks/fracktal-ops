@@ -92,7 +92,10 @@ describe('CheckoutPage — field-level validation errors & disabled submit gate'
     expect(
       screen.getByText('Please complete all required customer & delivery fields to enable Place Order.')
     ).toBeInTheDocument();
-    expect(mockPost).not.toHaveBeenCalled();
+    const checkoutCalls = mockPost.mock.calls.filter(
+      ([url]) => String(url).includes('/customers/checkout') && !String(url).includes('shipping-estimate'),
+    );
+    expect(checkoutCalls).toHaveLength(0);
   });
 
   it('enables Place Order button once all required details are valid and permits order submission', async () => {
@@ -242,5 +245,119 @@ describe('CheckoutPage — field-level validation errors & disabled submit gate'
     expect(screen.getByDisplayValue('9876543210')).toBeInTheDocument();
     expect(useCheckoutFormStore.getState().delivery.address.line1).toBe('42 Tech Park');
     expect(useCheckoutFormStore.getState().delivery.address.postalCode).toBe('560001');
+  });
+});
+
+describe('CheckoutPage — server-calculated shipping estimate (#558)', () => {
+  beforeEach(() => {
+    seedCartWithOnePricedItem();
+    useCheckoutFormStore.getState().reset();
+    mockPost.mockReset();
+    mockGet.mockReset().mockResolvedValue({ data: {} });
+  });
+
+  afterEach(() => {
+    cleanup();
+    useCustomerJobStore.setState({ cart: [] });
+  });
+
+  it('displays server-calculated ₹40 courier estimate (not hardcoded ₹150) and updates total when courier is selected', async () => {
+    mockPost.mockImplementation(async (url: string) => {
+      if (url.includes('/checkout/shipping-estimate')) {
+        return { data: { deliveryMethod: 'courier', deliveryCost: 40, deliveryCostPaise: 4000, estimatedDays: 7 } };
+      }
+      return { data: { orderId: 'ord-123', orderNumber: 'FW-1001' } };
+    });
+
+    render(
+      <MemoryRouter>
+        <CheckoutPage />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByTestId('delivery-option-cost-courier')).toHaveTextContent('₹40.00');
+    expect(screen.queryByText('₹150')).not.toBeInTheDocument();
+    expect(screen.getByTestId('checkout-shipping-cost')).toHaveTextContent('Free');
+    expect(screen.getByTestId('checkout-total')).toHaveTextContent('₹118.00');
+
+    // Switch to Standard Courier -> shipping row and total update to server estimate
+    fireEvent.click(screen.getByText('Standard Courier'));
+    expect(screen.getByTestId('checkout-shipping-cost')).toHaveTextContent('₹40.00');
+    // Subtotal 100 + Tax 18 + Shipping 40 = 158.00
+    expect(screen.getByTestId('checkout-total')).toHaveTextContent('₹158.00');
+  });
+
+  it('blocks courier submission when shipping estimate fails and never silently falls back to ₹0 or ₹150', async () => {
+    mockPost.mockImplementation(async (url: string) => {
+      if (url.includes('/checkout/shipping-estimate')) {
+        throw new Error('Network error');
+      }
+      return { data: {} };
+    });
+
+    useCheckoutFormStore.getState().setCustomer({
+      fullName: 'Asha',
+      company: '',
+      email: 'asha@example.com',
+      phone: '9876543210',
+    });
+    useCheckoutFormStore.getState().setDelivery({
+      method: 'courier',
+      address: { line1: '12 MG Rd', line2: '', city: 'Bengaluru', state: 'Karnataka', postalCode: '560001', country: 'India' },
+    });
+
+    render(
+      <MemoryRouter>
+        <CheckoutPage />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByTestId('shipping-estimate-error')).toBeInTheDocument();
+    expect(screen.getByTestId('checkout-shipping-cost')).toHaveTextContent('Unavailable');
+    expect(screen.getByTestId('checkout-total')).toHaveTextContent('—');
+    expect(screen.getByRole('button', { name: /place order/i })).toBeDisabled();
+  });
+
+  it('sends expectedDeliveryCostPaise on courier checkout and refreshes estimate on 409 stale-shipping conflict', async () => {
+    let estimateCalls = 0;
+    mockPost.mockImplementation(async (url: string, body: any) => {
+      if (url.includes('/checkout/shipping-estimate')) {
+        estimateCalls += 1;
+        return estimateCalls === 1
+          ? { data: { deliveryMethod: 'courier', deliveryCost: 40, deliveryCostPaise: 4000, estimatedDays: 7 } }
+          : { data: { deliveryMethod: 'courier', deliveryCost: 184, deliveryCostPaise: 18400, estimatedDays: 7 } };
+      }
+      if (url.includes('/customers/checkout')) {
+        if (body.expectedDeliveryCostPaise === 4000) {
+          throw { response: { status: 409, data: { detail: 'Shipping charge changed to ₹184.00.' } } };
+        }
+        return { data: { orderId: 'ord-ok', orderNumber: 'FW-OK' } };
+      }
+      return { data: {} };
+    });
+
+    useCheckoutFormStore.getState().setCustomer({
+      fullName: 'Asha',
+      company: '',
+      email: 'asha@example.com',
+      phone: '9876543210',
+    });
+    useCheckoutFormStore.getState().setDelivery({
+      method: 'courier',
+      address: { line1: '12 MG Rd', line2: '', city: 'Bengaluru', state: 'Karnataka', postalCode: '560001', country: 'India' },
+    });
+
+    render(
+      <MemoryRouter>
+        <CheckoutPage />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByTestId('checkout-shipping-cost')).toHaveTextContent('₹40.00');
+    fireEvent.click(screen.getByRole('button', { name: /place order/i }));
+
+    // 409 triggers re-fetch -> updated ₹184.00 estimate is displayed
+    expect(await screen.findByTestId('checkout-shipping-cost')).toHaveTextContent('₹184.00');
+    expect(screen.getByTestId('checkout-total')).toHaveTextContent('₹302.00');
   });
 });

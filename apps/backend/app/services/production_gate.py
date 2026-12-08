@@ -17,6 +17,7 @@ paid and sent, then read "Waiting for payment" at In Production (2026-10-26),
 and a paid order moved to Confirmed from the status menu could never be sent.
 """
 
+import math
 import os
 import typing
 from datetime import datetime, timedelta, timezone
@@ -29,7 +30,26 @@ from app.services.payments import is_gateway_method
 # pending_payment forever (#481). A late payment on it is still recorded
 # (handle_webhook flags it for staff). Env, not an EngineSetting: it's an
 # operational timeout, not a price.
+#
+# Relationship with PAYMENT_INTENT_DECLINE_LOCK_SECONDS (default 900s = 15m):
+# Because Razorpay intents cannot be closed remotely, decline is locked for
+# PAYMENT_INTENT_DECLINE_LOCK_SECONDS; PENDING_PAYMENT_TTL_MINUTES must be
+# strictly longer than that lock (at least ceil(lock_seconds / 60) + 1 minutes)
+# so recall never treats an unclosable, still-active checkout as abandoned
+# before the customer's decline lock has elapsed.
+PAYMENT_INTENT_DECLINE_LOCK_SECONDS = int(os.environ.get("PAYMENT_INTENT_DECLINE_LOCK_SECONDS", "900"))
 PENDING_PAYMENT_TTL_MINUTES = int(os.environ.get("PENDING_PAYMENT_TTL_MINUTES", "30"))
+_MIN_PENDING_TTL_MINUTES = math.ceil(max(0, PAYMENT_INTENT_DECLINE_LOCK_SECONDS) / 60) + 1
+if PAYMENT_INTENT_DECLINE_LOCK_SECONDS < 0:
+    raise ValueError(
+        f"PAYMENT_INTENT_DECLINE_LOCK_SECONDS must be non-negative (got {PAYMENT_INTENT_DECLINE_LOCK_SECONDS})."
+    )
+if PENDING_PAYMENT_TTL_MINUTES < _MIN_PENDING_TTL_MINUTES:
+    raise ValueError(
+        f"PENDING_PAYMENT_TTL_MINUTES ({PENDING_PAYMENT_TTL_MINUTES}) must be at least "
+        f"{_MIN_PENDING_TTL_MINUTES} (ceil(PAYMENT_INTENT_DECLINE_LOCK_SECONDS / 60) + 1 for "
+        f"PAYMENT_INTENT_DECLINE_LOCK_SECONDS={PAYMENT_INTENT_DECLINE_LOCK_SECONDS})."
+    )
 
 
 def _stale_before(now: typing.Optional[datetime] = None) -> datetime:

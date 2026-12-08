@@ -519,5 +519,8 @@ describe('InternalOrderDetail — Issue #338', () => {
     expect(banner).toHaveTextContent(/late capture amount mismatch/i);
     expect(banner).toHaveTextContent(/Issue a manual refund in razorpay/i);
     expect(banner).toHaveTextContent(/pay_old_1/);
+    // The amounts are paise (#556): 100000 paise is Rs 1,000, not Rs 10.
+    expect(banner).toHaveTextContent('Captured ₹1,000.00');
+    expect(banner).toHaveTextContent('vs Expected ₹2,000.00');
   });
 });

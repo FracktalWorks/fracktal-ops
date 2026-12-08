@@ -156,6 +156,13 @@ class CheckoutRequest(BaseModel):
     # byte-identical to guest checkout as it existed before this field —
     # every code path below is gated on `if body.password`.
     password: Optional[str] = None
+    expectedDeliveryCostPaise: Optional[int] = None
+
+
+class ShippingEstimateRequest(BaseModel):
+    orderId: Optional[str] = None
+    deliveryMethod: typing.Literal["pickup", "courier"] = "courier"
+    cart: List[ConfirmOrderItemPayload] = Field(default_factory=list)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -200,6 +207,69 @@ def _sum_cart_weight_grams(cart_items, quote_lines) -> float:
         weights_by_id.get(item.quoteLineId, 0.0) * item.quantity
         for item in cart_items
     )
+
+
+async def _resolve_checkout_shipping(
+    delivery_method: str,
+    *,
+    existing_order: typing.Any = None,
+    cart_items: Optional[List[ConfirmOrderItemPayload]] = None,
+) -> float:
+    """Compute authoritative delivery cost using the server's weight rules."""
+    if delivery_method != "courier":
+        return 0.0
+    if existing_order is not None:
+        total_weight_grams = _sum_existing_order_weight_grams(existing_order.items or [])
+    elif cart_items:
+        cart_quote_lines = await db.quotelineitem.find_many(
+            where={"id": {"in": [item.quoteLineId for item in cart_items]}}
+        )
+        total_weight_grams = _sum_cart_weight_grams(cart_items, cart_quote_lines)
+    else:
+        total_weight_grams = 0.0
+    return compute_shipping_price(total_weight_grams)
+
+
+@router.post("/checkout/shipping-estimate")
+async def estimate_checkout_shipping(
+    body: ShippingEstimateRequest,
+    current_user: Optional[dict] = Depends(get_current_user_optional),
+):
+    """Return the authoritative server-calculated shipping cost for checkout."""
+    existing_order = None
+    if body.orderId:
+        existing_order = await db.order.find_unique(
+            where={"id": body.orderId},
+            include={"items": {"include": {"quoteLine": True}}},
+        )
+        if not existing_order:
+            raise HTTPException(status_code=404, detail="Order not found")
+        if existing_order.userId:
+            if not current_user:
+                raise HTTPException(
+                    status.HTTP_401_UNAUTHORIZED,
+                    "This order belongs to a registered user. Please log in.",
+                )
+            if current_user.get("role") == "customer" and existing_order.userId != current_user.get("id"):
+                raise HTTPException(
+                    status.HTTP_403_FORBIDDEN,
+                    "You do not have permission to view shipping for this order.",
+                )
+
+    delivery_cost = round(
+        await _resolve_checkout_shipping(
+            body.deliveryMethod,
+            existing_order=existing_order,
+            cart_items=body.cart,
+        ),
+        2,
+    )
+    return {
+        "deliveryMethod": body.deliveryMethod,
+        "deliveryCost": delivery_cost,
+        "deliveryCostPaise": to_paise(delivery_cost),
+        "estimatedDays": 7 if body.deliveryMethod == "courier" else 3,
+    }
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -413,19 +483,16 @@ async def place_order(
         # THIS order -- correct whether that's 1 part or N, since each
         # order still gets exactly one real shipment regardless of how many
         # parts it contains.
-        if body.delivery.method == "courier":
-            if existing_order:
-                total_weight_grams = _sum_existing_order_weight_grams(existing_order.items)
-            elif body.cart:
-                cart_quote_lines = await db.quotelineitem.find_many(
-                    where={"id": {"in": [item.quoteLineId for item in body.cart]}}
-                )
-                total_weight_grams = _sum_cart_weight_grams(body.cart, cart_quote_lines)
-            else:
-                total_weight_grams = 0.0
-            delivery_cost = compute_shipping_price(total_weight_grams)
-        else:
-            delivery_cost = 0.0
+        delivery_cost = await _resolve_checkout_shipping(
+            body.delivery.method,
+            existing_order=existing_order,
+            cart_items=body.cart,
+        )
+        if body.expectedDeliveryCostPaise is not None and to_paise(delivery_cost) != body.expectedDeliveryCostPaise:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Shipping charge changed to ₹{delivery_cost:.2f}. Please review the updated total and try again.",
+            )
         estimated_days = 7 if body.delivery.method == "courier" else 3
         delivery_method_enum = DELIVERY_MAP.get(body.delivery.method, "pickup")
         payment_method_enum  = PAYMENT_MAP.get(body.payment.method, "bank_transfer")
@@ -2417,6 +2484,11 @@ async def recall_order_quote(
                 detail=f"Cannot recall quote for order {order_number}: order is already {order_status}."
             )
 
+        from app.services.payments import verify_no_captured_payment
+        from app.services.payments.service import _lock_order
+
+        await verify_no_captured_payment(order_id, db_client=db)
+
         # Only a checkout still in flight blocks a recall. One abandoned
         # longer than PENDING_PAYMENT_TTL_MINUTES doesn't, so the order isn't
         # stuck in pending_payment (#481); a late payment on it is flagged
@@ -2433,6 +2505,7 @@ async def recall_order_quote(
         actor_id = current_user.get("id") if current_user else None
 
         async with db.tx() as tx:
+            await _lock_order(tx, order_id)
             tx_order = await tx.order.find_unique(where={"id": order_id})
             if not tx_order:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
@@ -2442,18 +2515,20 @@ async def recall_order_quote(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=f"Cannot recall quote for order {order_number}: order is already {tx_status}."
                 )
+
+            # Preserve lock order: order -> lines -> payments (#509).
+            # If a live pending payment exists, raising 409 below rolls back this tx.
+            await tx.quotelineitem.update_many(
+                where={"orderId": order_id, "status": {"in": [QuoteStatus.sent, QuoteStatus.viewed]}},
+                data=typing.cast(typing.Any, {"status": QuoteStatus.cancelled, "statusUpdatedAt": now}),
+            )
+
             stale_closed = await expire_stale_pending_payments(order_id, client=tx, now=now)
             if await has_pending_payment(order_id, client=tx, now=now):
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=f"Cannot recall quote for order {order_number}: a payment is currently pending or checkout is in flight."
                 )
-
-            # Cancel active sent or viewed quote lines
-            await tx.quotelineitem.update_many(
-                where={"orderId": order_id, "status": {"in": [QuoteStatus.sent, QuoteStatus.viewed]}},
-                data=typing.cast(typing.Any, {"status": QuoteStatus.cancelled, "statusUpdatedAt": now}),
-            )
 
             # Atomically return quote_approved -> placed; if a concurrent checkout
             # claimed quote_approved -> pending_payment, update_many matches 0 rows
@@ -2752,21 +2827,10 @@ class ManualPayment(BaseModel):
     amount: float = Field(..., gt=0)
 
 
-@router.post("/orders/{order_id}/payments/manual", dependencies=[Depends(require_role(["admin", "internal"]))])
-async def record_manual_payment(order_id: str, body: ManualPayment, current_user: dict = Depends(get_current_user)):
-    """Staff record a payment received outside the gateway (bank transfer,
-    cash, a UPI transfer to the account...). Replaces picking "Paid" from the
-    status menu, which marked an order paid with no amount, no reference and
-    no record of who did it, and so let it go to production. The amount must
-    be the order total; the Payment row and an ActivityLog entry (who, how,
-    reference) are written with the status change and paidAt, in one
-    transaction. A reference already recorded on any order is refused: one
-    bank transfer can't pay for two orders (#449 M5)."""
-    from datetime import datetime, timezone
+def _check_manual_payment(order: typing.Any, body: "ManualPayment") -> typing.Tuple[bool, int]:
+    """Can this payment be recorded on the order as it is now? Returns
+    (keep_status, amount in paise) or raises the HTTP error to send."""
     from app.services.money import paise_of, to_paise
-    order = await db.order.find_unique(where={"id": order_id})
-    if not order:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
     if is_paid(order):
         raise HTTPException(status.HTTP_409_CONFLICT, f"Order {order.orderNumber} is already paid.")
     # An unpaid order already at Confirmed (#545: it got there before #535 was
@@ -2787,6 +2851,26 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
             f"Amount Rs {body.amount:,.2f} doesn't match the order total Rs {(expected or 0) / 100:,.2f}. "
             "Record the full payment once it has all arrived.",
         )
+    return keep_status, typing.cast(int, received)
+
+
+@router.post("/orders/{order_id}/payments/manual", dependencies=[Depends(require_role(["admin", "internal"]))])
+async def record_manual_payment(order_id: str, body: ManualPayment, current_user: dict = Depends(get_current_user)):
+    """Staff record a payment received outside the gateway (bank transfer,
+    cash, a UPI transfer to the account...). Replaces picking "Paid" from the
+    status menu, which marked an order paid with no amount, no reference and
+    no record of who did it, and so let it go to production. The amount must
+    be the order total; the Payment row and an ActivityLog entry (who, how,
+    reference) are written with the status change and paidAt, in one
+    transaction. A reference already recorded on any order is refused: one
+    bank transfer can't pay for two orders (#449 M5)."""
+    from datetime import datetime, timezone
+    from app.services.payments.service import _lock_order
+    order = await db.order.find_unique(where={"id": order_id})
+    if not order:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
+    # Checked here for a quick answer, and again under the order lock below.
+    keep_status, received = _check_manual_payment(order, body)
     reference = body.reference.strip()
     gateway = f"manual:{body.method}"
     # One bank/UPI/cheque reference pays one order (#449 M5): payments is
@@ -2811,6 +2895,15 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
         raise HTTPException(status.HTTP_409_CONFLICT, _duplicate_reference_message(body.method, reference, already))
     try:
         async with db.tx() as tx:
+            # Lock the order and check again (#549): two staff recording at
+            # once, a gateway capture (handle_webhook takes the same lock),
+            # a cancellation or a re-price may have landed since the read
+            # above. The second of two recordings then sees the order paid.
+            await _lock_order(tx, order.id)
+            current = await tx.order.find_unique(where={"id": order.id})
+            if not current:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
+            keep_status, received = _check_manual_payment(current, body)
             payment = await tx.payment.create(data=typing.cast(typing.Any, {
                 "order": {"connect": {"id": order.id}},
                 "gateway": gateway,
@@ -2835,38 +2928,6 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
         raise HTTPException(status.HTTP_409_CONFLICT, _duplicate_reference_message(body.method, reference, None))
     logger.info(f"Order {order.orderNumber}: {body.method} payment {reference} recorded by {current_user.get('email')}")
     return {"orderId": order.id, "status": "confirmed" if keep_status else "paid", "paymentId": payment.id}
-
-
-async def _payment_reconciliation(order_id: str) -> typing.List[dict]:
-    """Payments that arrived when the order couldn't take them (handle_webhook's
-    flag, #481/#489), latest first. Staff only: carries gateway ids."""
-    from app.services.payments.service import RECONCILIATION_ACTION
-
-    try:
-        logs = await db.activitylog.find_many(
-            where={"orderId": order_id, "action": RECONCILIATION_ACTION},
-            order={"createdAt": "desc"},
-        )
-    except Exception as e:  # a missing banner must not break the order page
-        logger.warning(f"Could not load payment reconciliation for order {order_id}: {e}")
-        return []
-    entries: typing.List[dict] = []
-    for log in logs or []:
-        details = getattr(log, "details", None)
-        if not isinstance(details, dict):
-            continue
-        created_at = getattr(log, "createdAt", None)
-        entries.append({
-            "id": getattr(log, "id", None),
-            "paymentId": details.get("paymentId"),
-            "gateway": details.get("gateway"),
-            "intentId": details.get("intentId"),
-            "amountPaise": details.get("amountPaise"),
-            "orderStatus": details.get("orderStatus"),
-            "reason": details.get("reason"),
-            "at": created_at.isoformat() if created_at else None,
-        })
-    return entries
 
 
 async def _latest_payment_record(order_id: str) -> typing.Optional[dict]:
