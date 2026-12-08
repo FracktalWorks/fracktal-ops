@@ -1573,19 +1573,23 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
                 detail=f"Item '{item_id}' not found in order '{order_id}'.",
             )
         # Never leave an empty order behind (#402: four empty Rs 0 orders
-        # in production). The last part can't be removed; leaving checkout
-        # leaves the draft, which the retention job clears.
-        if len(order.items or []) <= 1:
-            raise HTTPException(
-                status.HTTP_409_CONFLICT,
-                "This is the only part in the order, so it can't be removed. "
-                "To drop the order, leave checkout without placing it.",
-            )
-            
-        # Delete the order item
-        await db.orderitem.delete(
-            where={"id": item_id}
+        # in production). The last part can't be removed. Counted under the
+        # order row lock, so two removals at once can't both pass the check.
+        # An unplaced draft stays in the customer's list as "Awaiting
+        # checkout"; nothing deletes old drafts yet (#402, #213).
+        from app.services.payments.service import _lock_order
+        last_part = HTTPException(
+            status.HTTP_409_CONFLICT,
+            "This is the only part in the order, so it can't be removed. "
+            "To drop the order, leave checkout without placing it.",
         )
+        if len(order.items or []) <= 1:
+            raise last_part
+        async with db.tx() as tx:
+            await _lock_order(tx, order_id)
+            if await tx.orderitem.count(where={"orderId": order_id}) <= 1:
+                raise last_part
+            await tx.orderitem.delete(where={"id": item_id})
         
         # Recalculate totals
         remaining_items = await db.orderitem.find_many(

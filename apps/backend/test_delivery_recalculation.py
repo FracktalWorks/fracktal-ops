@@ -187,6 +187,11 @@ class TestDeliveryRecalculationRoutes(unittest.IsolatedAsyncioTestCase):
         mock_db.orderitem.delete = AsyncMock()
         mock_db.orderitem.find_many = AsyncMock(return_value=[light_item])
         mock_db.order.update = AsyncMock()
+        # The delete runs under the order lock in a transaction (#402).
+        mock_db.tx.return_value.__aenter__ = AsyncMock(return_value=mock_db)
+        mock_db.tx.return_value.__aexit__ = AsyncMock(return_value=False)
+        mock_db.query_raw = AsyncMock(return_value=[])
+        mock_db.orderitem.count = AsyncMock(return_value=2)
 
         res = await remove_item_from_order("ord-1", "i2", current_user=None)
         self.assertTrue(res["success"])
