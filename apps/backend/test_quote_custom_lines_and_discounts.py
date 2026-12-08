@@ -329,7 +329,7 @@ class TestQuoteCustomLinesAndDiscountsAPI(unittest.IsolatedAsyncioTestCase):
         )
         users = {
             self.staff_id: SimpleNamespace(
-                id=self.staff_id, email="staff@fracktal.test", role="internal", name="Staff", phone=None, company=None, createdAt=datetime.utcnow()
+                id=self.staff_id, email="staff@fracktal.test", role="internal", name="Staff", phone=None, company=None, passwordHash="$2b$12$test-hash", createdAt=datetime.utcnow()
             ),
             self.cust_user_id: SimpleNamespace(
                 id=self.cust_user_id, email="buyer@acme.test", role="customer", name="Acme Buyer", phone=None, company="Acme", createdAt=datetime.utcnow()
