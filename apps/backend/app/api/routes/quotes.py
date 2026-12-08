@@ -585,24 +585,49 @@ async def get_quote_group(
         line_ids = [r.id for r in rows] or [group_id]
         items = [await get_quote_line_item(line_id, current_user) for line_id in line_ids]
 
-        # Line total = unit price x quantity, the same total
-        # create_order_from_quote_lines charges -- the page must never show
-        # less than the order will cost.
-        subtotal = round(sum((i.get("calculatedPrice") or 0.0) * (i.get("quantity") or 1) for i in items), 2)
-        tax, shipping = await _quote_charges(items, subtotal)
+        totals = await _quote_totals(items)
         return {
             "id": group_id,
             "items": items,
             "status": items[0].get("status"),
-            "subtotal": subtotal,
-            "taxAmount": tax,
-            "shippingPrice": shipping,
+            "subtotal": totals["subtotal"],
+            "taxAmount": totals["taxAmount"],
+            "shippingPrice": totals["shippingPrice"],
+            "total": totals["total"],
             "createdAt": items[0].get("createdAt"),
         }
     except HTTPException:
         raise
     except Exception:
         raise server_error(500, "Failed to load quote")
+
+
+async def _quote_totals(items: list) -> typing.Dict[str, float]:
+    """What the customer pays for one quote: unit price x quantity (the total
+    create_order_from_quote_lines charges), then _quote_charges' tax and
+    shipping. The customer's quote page and both quote-ready emails use
+    this, so they always show the same figure (#563). `items` are serialized
+    lines, or _totals_view() of rows."""
+    subtotal = round(sum((i.get("calculatedPrice") or 0.0) * (i.get("quantity") or 1) for i in items), 2)
+    tax, shipping = await _quote_charges(items, subtotal)
+    return {
+        "subtotal": subtotal,
+        "taxAmount": tax,
+        "shippingPrice": shipping,
+        "total": round(subtotal + tax + shipping, 2),
+    }
+
+
+def _totals_view(line: typing.Any) -> typing.Dict[str, typing.Any]:
+    """The fields _quote_totals reads, from a QuoteLineItem row."""
+    order_id = getattr(line, "orderId", None)
+    return {
+        "calculatedPrice": getattr(line, "calculatedPrice", None),
+        "quantity": getattr(line, "quantity", None),
+        "taxAmount": getattr(line, "taxAmount", None),
+        "shippingPrice": getattr(line, "shippingPrice", None),
+        "order": {"id": order_id} if isinstance(order_id, str) and order_id else None,
+    }
 
 
 async def _quote_charges(items: list, subtotal: float) -> typing.Tuple[float, float]:
@@ -1280,10 +1305,13 @@ async def send_quote_line_item(
                     publish_quote_event,
                 )
 
+                # What the customer will pay, the figure the quote page shows:
+                # unit price x quantity, plus GST and shipping (#563).
+                quote_total = (await _quote_totals([_totals_view(updated)]))["total"]
                 send_gen = updated.sentAt.isoformat() if getattr(updated, "sentAt", None) else "1"
                 payload = {
                     "quoteId": updated.id,
-                    "total": updated.calculatedPrice or 0.0,
+                    "total": quote_total,
                     "material": updated.material.name if getattr(updated, "material", None) else None,
                 }
                 event = await publish_quote_event(
@@ -1487,11 +1515,10 @@ async def send_quote_group(
                     publish_quote_event,
                 )
 
-                group_total = (
-                    sum((i.calculatedPrice or 0.0) * (i.quantity or 1) for i in updated_items)
-                    + sum(i.taxAmount or 0.0 for i in updated_items)
-                    + max((i.shippingPrice or 0.0 for i in updated_items), default=0.0)
-                )
+                # What the customer will actually pay, the figure the quote
+                # page shows (#563): for an order, its delivery cost and GST
+                # on the subtotal, which the lines' own shipping (0) left out.
+                group_total = (await _quote_totals([_totals_view(i) for i in updated_items]))["total"]
                 sent_any = False
                 queued_any = False
                 for item in updated_items:
@@ -1885,6 +1912,10 @@ def _serialize_line_item(item, for_customer: bool = False) -> typing.Optional[ty
             "id": item.order.id,
             "orderNumber": item.order.orderNumber,
             "status": item.order.status,
+            # What the customer pays for the whole order: every part, GST
+            # and its delivery cost (#564). Their own order, so customers
+            # may see it too.
+            "totalAmount": getattr(item.order, "totalAmount", None),
         }
     if getattr(item, "project", None):
         d["project"] = {

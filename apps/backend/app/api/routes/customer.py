@@ -165,6 +165,13 @@ class CheckoutRequest(BaseModel):
     # byte-identical to guest checkout as it existed before this field —
     # every code path below is gated on `if body.password`.
     password: Optional[str] = None
+    expectedDeliveryCostPaise: Optional[int] = None
+
+
+class ShippingEstimateRequest(BaseModel):
+    orderId: Optional[str] = None
+    deliveryMethod: typing.Literal["pickup", "courier"] = "courier"
+    cart: List[ConfirmOrderItemPayload] = Field(default_factory=list)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -209,6 +216,69 @@ def _sum_cart_weight_grams(cart_items, quote_lines) -> float:
         weights_by_id.get(item.quoteLineId, 0.0) * item.quantity
         for item in cart_items
     )
+
+
+async def _resolve_checkout_shipping(
+    delivery_method: str,
+    *,
+    existing_order: typing.Any = None,
+    cart_items: Optional[List[ConfirmOrderItemPayload]] = None,
+) -> float:
+    """Compute authoritative delivery cost using the server's weight rules."""
+    if delivery_method != "courier":
+        return 0.0
+    if existing_order is not None:
+        total_weight_grams = _sum_existing_order_weight_grams(existing_order.items or [])
+    elif cart_items:
+        cart_quote_lines = await db.quotelineitem.find_many(
+            where={"id": {"in": [item.quoteLineId for item in cart_items]}}
+        )
+        total_weight_grams = _sum_cart_weight_grams(cart_items, cart_quote_lines)
+    else:
+        total_weight_grams = 0.0
+    return compute_shipping_price(total_weight_grams)
+
+
+@router.post("/checkout/shipping-estimate")
+async def estimate_checkout_shipping(
+    body: ShippingEstimateRequest,
+    current_user: Optional[dict] = Depends(get_current_user_optional),
+):
+    """Return the authoritative server-calculated shipping cost for checkout."""
+    existing_order = None
+    if body.orderId:
+        existing_order = await db.order.find_unique(
+            where={"id": body.orderId},
+            include={"items": {"include": {"quoteLine": True}}},
+        )
+        if not existing_order:
+            raise HTTPException(status_code=404, detail="Order not found")
+        if existing_order.userId:
+            if not current_user:
+                raise HTTPException(
+                    status.HTTP_401_UNAUTHORIZED,
+                    "This order belongs to a registered user. Please log in.",
+                )
+            if current_user.get("role") == "customer" and existing_order.userId != current_user.get("id"):
+                raise HTTPException(
+                    status.HTTP_403_FORBIDDEN,
+                    "You do not have permission to view shipping for this order.",
+                )
+
+    delivery_cost = round(
+        await _resolve_checkout_shipping(
+            body.deliveryMethod,
+            existing_order=existing_order,
+            cart_items=body.cart,
+        ),
+        2,
+    )
+    return {
+        "deliveryMethod": body.deliveryMethod,
+        "deliveryCost": delivery_cost,
+        "deliveryCostPaise": to_paise(delivery_cost),
+        "estimatedDays": 7 if body.deliveryMethod == "courier" else 3,
+    }
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -422,19 +492,16 @@ async def place_order(
         # THIS order -- correct whether that's 1 part or N, since each
         # order still gets exactly one real shipment regardless of how many
         # parts it contains.
-        if body.delivery.method == "courier":
-            if existing_order:
-                total_weight_grams = _sum_existing_order_weight_grams(existing_order.items)
-            elif body.cart:
-                cart_quote_lines = await db.quotelineitem.find_many(
-                    where={"id": {"in": [item.quoteLineId for item in body.cart]}}
-                )
-                total_weight_grams = _sum_cart_weight_grams(body.cart, cart_quote_lines)
-            else:
-                total_weight_grams = 0.0
-            delivery_cost = compute_shipping_price(total_weight_grams)
-        else:
-            delivery_cost = 0.0
+        delivery_cost = await _resolve_checkout_shipping(
+            body.delivery.method,
+            existing_order=existing_order,
+            cart_items=body.cart,
+        )
+        if body.expectedDeliveryCostPaise is not None and to_paise(delivery_cost) != body.expectedDeliveryCostPaise:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Shipping charge changed to ₹{delivery_cost:.2f}. Please review the updated total and try again.",
+            )
         estimated_days = 7 if body.delivery.method == "courier" else 3
         delivery_method_enum = DELIVERY_MAP.get(body.delivery.method, "pickup")
         payment_method_enum  = PAYMENT_MAP.get(body.payment.method, "bank_transfer")
