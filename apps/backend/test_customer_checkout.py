@@ -238,7 +238,8 @@ class TestRemoveItemPaiseRecompute(unittest.IsolatedAsyncioTestCase):
             reviewReason=None,
         )
         # Parts come off only at checkout (2026-10-26 audit).
-        order_mock = MagicMock(id=order_id, userId=None, deliveryMethod="standard", deliveryCost=50.0, items=[MagicMock(id=item_id)],
+        order_mock = MagicMock(id=order_id, userId=None, deliveryMethod="standard", deliveryCost=50.0,
+                               items=[MagicMock(id=item_id), MagicMock(id=str(uuid.uuid4()))],
                                status="model_confirmed")
 
         captured = {}
@@ -268,6 +269,23 @@ class TestRemoveItemPaiseRecompute(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["taxAmountPaise"], to_paise(18.0))
         self.assertEqual(data["totalAmountPaise"], to_paise(158.0))
         self.assertEqual(data["totalAmountPaise"], 15800)
+
+    async def test_the_last_part_cannot_be_removed(self):
+        """#402: removing the only part left an empty Rs 0 order behind."""
+        order_id = str(uuid.uuid4())
+        item_id = str(uuid.uuid4())
+        order_mock = MagicMock(id=order_id, userId=None, orderNumber="FW-1", items=[MagicMock(id=item_id)],
+                               status="model_confirmed")
+        with patch("app.api.routes.customer.db") as mock_db:
+            mock_db.order.find_unique = AsyncMock(return_value=order_mock)
+            mock_db.orderitem.delete = AsyncMock()
+            mock_db.order.update = AsyncMock()
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.delete(f"/api/customers/orders/{order_id}/items/{item_id}")
+        self.assertEqual(res.status_code, 409, res.text)
+        self.assertIn("only part", res.json()["detail"])
+        mock_db.orderitem.delete.assert_not_awaited()
+        mock_db.order.update.assert_not_awaited()
 
 
 class TestCheckoutCreatePassword(unittest.IsolatedAsyncioTestCase):

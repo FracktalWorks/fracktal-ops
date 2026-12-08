@@ -1572,6 +1572,15 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Item '{item_id}' not found in order '{order_id}'.",
             )
+        # Never leave an empty order behind (#402: four empty Rs 0 orders
+        # in production). The last part can't be removed; leaving checkout
+        # leaves the draft, which the retention job clears.
+        if len(order.items or []) <= 1:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "This is the only part in the order, so it can't be removed. "
+                "To drop the order, leave checkout without placing it.",
+            )
             
         # Delete the order item
         await db.orderitem.delete(
