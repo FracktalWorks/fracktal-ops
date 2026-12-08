@@ -6,7 +6,7 @@ let currentOrder: any = null;
 
 vi.mock('@/hooks/useInternalData', () => ({
   useOrderDetailQuery: () => ({ data: currentOrder, isLoading: false, error: null, refetch: vi.fn() }),
-  useInvalidateInternalData: () => vi.fn(),
+  useInvalidateInternalData: () => ({ invalidateOrder: vi.fn(), invalidateOrders: vi.fn(), invalidateQuotes: vi.fn() }),
 }));
 vi.mock('@/components/parts/ModelThumbnail', () => ({ ModelThumbnail: () => null }));
 vi.mock('@/components/quote/ModelViewer', () => ({ ModelViewer: () => null }));

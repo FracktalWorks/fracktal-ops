@@ -60,7 +60,6 @@ const deliveryOptions = [
     label: 'Factory Pickup',
     description: 'Pick up from our facility',
     days: 3,
-    cost: 0,
     icon: Building2,
   },
   {
@@ -68,7 +67,6 @@ const deliveryOptions = [
     label: 'Standard Courier',
     description: '5-7 business days',
     days: 7,
-    cost: 150,
     icon: Truck,
   },
 ];
@@ -288,6 +286,14 @@ export default function CheckoutPage() {
 
   const [errors, setErrors] = useState<FormErrors>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [courierEstimate, setCourierEstimate] = useState<{
+    deliveryCost: number;
+    deliveryCostPaise: number;
+    estimatedDays: number;
+  } | null>(null);
+  const [isEstimatingShipping, setIsEstimatingShipping] = useState(false);
+  const [shippingEstimateError, setShippingEstimateError] = useState<string | null>(null);
+  const [estimateRetryNonce, setEstimateRetryNonce] = useState(0);
 
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -369,6 +375,72 @@ export default function CheckoutPage() {
     }
   }, [orderId]);
 
+  const cartEstimateKey = cart
+    .map((i) => `${i.jobItemId}:${i.jobItem.pricing?.quoteLineId ?? ''}:${i.quantity}`)
+    .join('|');
+  const orderItemsCount = fetchedOrder?.items?.length ?? 0;
+
+  useEffect(() => {
+    if (!orderId && cart.length === 0) return;
+
+    // Cart items without a quoteLineId yet cannot be estimated server-side.
+    const cartPayload = orderId
+      ? []
+      : cart
+          .filter((i) => Boolean(i.jobItem.pricing?.quoteLineId))
+          .map((i) => ({
+            quoteLineId: i.jobItem.pricing!.quoteLineId!,
+            quantity: i.quantity,
+          }));
+
+    if (!orderId && cartPayload.length === 0) {
+      setCourierEstimate(null);
+      setShippingEstimateError('Unable to calculate courier shipping until all parts are priced.');
+      return;
+    }
+
+    let cancelled = false;
+    const fetchShippingEstimate = async () => {
+      try {
+        setIsEstimatingShipping(true);
+        setShippingEstimateError(null);
+        const BACKEND_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:8001/api' : '/api');
+        const res = await axios.post(
+          `${BACKEND_URL}/customers/checkout/shipping-estimate`,
+          {
+            orderId: orderId || undefined,
+            deliveryMethod: 'courier',
+            cart: cartPayload,
+          },
+          { headers: getAuthHeaders() },
+        );
+        if (cancelled) return;
+        const data = res?.data;
+        if (data && typeof data.deliveryCost === 'number' && typeof data.deliveryCostPaise === 'number') {
+          setCourierEstimate({
+            deliveryCost: data.deliveryCost,
+            deliveryCostPaise: data.deliveryCostPaise,
+            estimatedDays: typeof data.estimatedDays === 'number' ? data.estimatedDays : 7,
+          });
+        } else {
+          setCourierEstimate(null);
+          setShippingEstimateError('Could not calculate courier shipping. Please retry.');
+        }
+      } catch (err: any) {
+        if (cancelled) return;
+        setCourierEstimate(null);
+        setShippingEstimateError(extractErrorMessage(err, 'Could not calculate courier shipping. Please retry.'));
+      } finally {
+        if (!cancelled) setIsEstimatingShipping(false);
+      }
+    };
+
+    fetchShippingEstimate();
+    return () => {
+      cancelled = true;
+    };
+  }, [orderId, orderItemsCount, cartEstimateKey, estimateRetryNonce]);
+
   if (!orderId && cart.length === 0) {
     return null;
   }
@@ -433,9 +505,12 @@ export default function CheckoutPage() {
   const subtotal = isReview
     ? displayItems.filter((i) => !inReview(i)).reduce((s, i) => s + (i.totalPrice || 0), 0)
     : orderId && fetchedOrder ? fetchedOrder.subtotal : getCartTotal();
-  const selectedDelivery = deliveryOptions.find((d) => d.method === delivery.method)!;
+  const isShippingConfirmed =
+    delivery.method === 'pickup' ||
+    (courierEstimate !== null && !isEstimatingShipping && !shippingEstimateError);
+  const shippingCost = delivery.method === 'pickup' ? 0 : (courierEstimate?.deliveryCost ?? null);
   const tax = subtotal * GST_RATE;
-  const total = subtotal + selectedDelivery.cost + tax;
+  const total = shippingCost !== null ? subtotal + shippingCost + tax : null;
 
   const handleRemoveItem = async (itemId: string, itemName: string) => {
     if (orderId && fetchedOrder) {
@@ -454,9 +529,13 @@ export default function CheckoutPage() {
         setIsFetchingOrder(false);
       } catch (error) {
         console.error('Failed to remove item from order:', error);
+        // Say why (e.g. the last part can't be removed), not just "failed".
+        const detail = axios.isAxiosError(error) && typeof error.response?.data?.detail === 'string'
+          ? error.response.data.detail
+          : 'Failed to remove item from the order.';
         toast({
-          title: 'Error',
-          description: 'Failed to remove item from the order.',
+          title: 'Could not remove the part',
+          description: detail,
           variant: 'destructive',
         });
       }
@@ -580,6 +659,15 @@ export default function CheckoutPage() {
       return;
     }
 
+    if (!isShippingConfirmed) {
+      toast({
+        title: 'Shipping estimate unavailable',
+        description: shippingEstimateError || 'Please wait for the courier shipping estimate to load before placing your order.',
+        variant: 'destructive',
+      });
+      return;
+    }
+
     setIsSubmitting(true);
 
     try {
@@ -654,6 +742,8 @@ export default function CheckoutPage() {
             quoteLineId: item.jobItem.pricing?.quoteLineId,
             quantity: item.quantity,
           })),
+          expectedDeliveryCostPaise:
+            delivery.method === 'pickup' ? 0 : courierEstimate!.deliveryCostPaise,
         };
 
         if (!orderId) {
@@ -769,7 +859,7 @@ export default function CheckoutPage() {
         delivery,
         payment,
         notes,
-      });
+      }, delivery.method === 'courier' ? (courierEstimate?.deliveryCost ?? 0) : 0);
 
       // The order already went through server-side by this point -- clear
       // the persisted draft so the next, unrelated checkout doesn't open
@@ -815,6 +905,9 @@ export default function CheckoutPage() {
       setIsSubmitting(false);
     } catch (err: any) {
       console.error("Order placement failed:", err);
+      if (err?.response?.status === 409) {
+        setEstimateRetryNonce((n) => n + 1);
+      }
       toast({
         title: 'Error',
         description: extractErrorMessage(err, 'Something went wrong while placing the order.'),
@@ -909,7 +1002,9 @@ export default function CheckoutPage() {
                       })}
                     </p>
                   )}
-                  {(!orderId || (orderId && (fetchedOrder?.status === 'model_confirmed' || fetchedOrder?.status === 'confirmed' || fetchedOrder?.status === 'placed' || fetchedOrder?.status === 'configuring'))) && (
+                  {/* The server removes parts only from a checkout draft
+                      (model_confirmed), and never the last one (#402). */}
+                  {(!orderId || (fetchedOrder?.status === 'model_confirmed' && displayItems.length > 1)) && (
                     <button
                       onClick={() => handleRemoveItem(item.id, item.name)}
                       className="group/btn flex h-7 items-center justify-center gap-1.5 rounded-lg border border-border/50 bg-background/50 px-2 text-xs font-medium text-muted-foreground transition-all hover:border-destructive/30 hover:bg-destructive/10 hover:text-destructive"
@@ -1201,7 +1296,15 @@ export default function CheckoutPage() {
                       </div>
                     </div>
                     <div className="text-right">
-                      <p className="font-mono text-sm text-foreground">{option.cost === 0 ? 'Free' : `₹${option.cost}`}</p>
+                      <p className="font-mono text-sm text-foreground" data-testid={`delivery-option-cost-${option.method}`}>
+                        {option.method === 'pickup'
+                          ? 'Free'
+                          : isEstimatingShipping
+                            ? 'Calculating...'
+                            : shippingEstimateError || courierEstimate === null
+                              ? 'Unavailable'
+                              : `₹${inr(courierEstimate.deliveryCost)}`}
+                      </p>
                     </div>
                   </button>
                 ))}
@@ -1240,8 +1343,32 @@ export default function CheckoutPage() {
                 )}
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Shipping</span>
-                  <span className="font-mono text-foreground">{selectedDelivery.cost === 0 ? 'Free' : `₹${selectedDelivery.cost}`}</span>
+                  <span className="font-mono text-foreground" data-testid="checkout-shipping-cost">
+                    {delivery.method === 'pickup'
+                      ? 'Free'
+                      : isEstimatingShipping
+                        ? 'Calculating...'
+                        : shippingCost === null
+                          ? 'Unavailable'
+                          : `₹${inr(shippingCost)}`}
+                  </span>
                 </div>
+                {delivery.method === 'courier' && shippingEstimateError && (
+                  <div
+                    className="flex items-center justify-between gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+                    data-testid="shipping-estimate-error"
+                    role="alert"
+                  >
+                    <span>{shippingEstimateError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setEstimateRetryNonce((n) => n + 1)}
+                      className="shrink-0 font-semibold underline hover:no-underline"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">GST (18%)</span>
                   <span className="font-mono text-foreground">₹{inr(tax)}</span>
@@ -1251,7 +1378,9 @@ export default function CheckoutPage() {
               <div className="mt-4 border-t border-border/70 pt-4">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-foreground">{isReview ? 'Estimated total' : 'Total'}</span>
-                  <span className="font-mono text-2xl font-bold text-foreground">₹{inr(total)}</span>
+                  <span className="font-mono text-2xl font-bold text-foreground" data-testid="checkout-total">
+                    {total !== null ? `₹${inr(total)}` : '—'}
+                  </span>
                 </div>
                 {isReview && (
                   <p className="mt-2 text-xs text-muted-foreground" data-testid="review-estimate-note">
@@ -1263,10 +1392,10 @@ export default function CheckoutPage() {
 
               <button
                 onClick={handleSubmit}
-                disabled={isSubmitting || !isFormValid}
+                disabled={isSubmitting || !isFormValid || !isShippingConfirmed}
                 className={cn(
                   'mt-6 w-full py-3.5 text-sm font-bold uppercase tracking-wider rounded-2xl transition-all duration-300',
-                  isFormValid && !isSubmitting
+                  isFormValid && isShippingConfirmed && !isSubmitting
                     ? 'bg-primary text-primary-foreground hover:bg-primary/90 hover:-translate-y-0.5 shadow-glow cursor-pointer'
                     : 'bg-secondary text-muted-foreground border border-border opacity-50 cursor-not-allowed'
                 )}

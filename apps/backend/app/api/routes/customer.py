@@ -150,6 +150,13 @@ class CheckoutRequest(BaseModel):
     # byte-identical to guest checkout as it existed before this field —
     # every code path below is gated on `if body.password`.
     password: Optional[str] = None
+    expectedDeliveryCostPaise: Optional[int] = None
+
+
+class ShippingEstimateRequest(BaseModel):
+    orderId: Optional[str] = None
+    deliveryMethod: typing.Literal["pickup", "courier"] = "courier"
+    cart: List[ConfirmOrderItemPayload] = Field(default_factory=list)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -194,6 +201,71 @@ def _sum_cart_weight_grams(cart_items, quote_lines) -> float:
         weights_by_id.get(item.quoteLineId, 0.0) * item.quantity
         for item in cart_items
     )
+
+
+async def _resolve_checkout_shipping(
+    delivery_method: str,
+    *,
+    existing_order: typing.Any = None,
+    cart_items: Optional[List[ConfirmOrderItemPayload]] = None,
+) -> float:
+    """Compute authoritative delivery cost using the server's weight rules."""
+    if delivery_method != "courier":
+        return 0.0
+    if existing_order is not None:
+        total_weight_grams = _sum_existing_order_weight_grams(existing_order.items or [])
+    elif cart_items:
+        cart_quote_lines = await db.quotelineitem.find_many(
+            where={"id": {"in": [item.quoteLineId for item in cart_items]}}
+        )
+        total_weight_grams = _sum_cart_weight_grams(cart_items, cart_quote_lines)
+    else:
+        total_weight_grams = 0.0
+    return compute_shipping_price(total_weight_grams)
+
+
+@router.post("/checkout/shipping-estimate")
+async def estimate_checkout_shipping(
+    body: ShippingEstimateRequest,
+    current_user: Optional[dict] = Depends(get_current_user_optional),
+):
+    """Return the authoritative server-calculated shipping cost for checkout."""
+    existing_order = None
+    if body.orderId:
+        existing_order = await db.order.find_unique(
+            where={"id": body.orderId},
+            include={"items": {"include": {"quoteLine": True}}},
+        )
+        if not existing_order:
+            raise HTTPException(status_code=404, detail="Order not found")
+        if existing_order.userId:
+            if not current_user:
+                raise HTTPException(
+                    status.HTTP_401_UNAUTHORIZED,
+                    "This order belongs to a registered user. Please log in.",
+                )
+            # Anyone but staff must own the order (#571: a legacy 'user'-role
+            # token passed the old role == "customer" check).
+            if current_user.get("role") not in ("admin", "internal") and existing_order.userId != current_user.get("id"):
+                raise HTTPException(
+                    status.HTTP_403_FORBIDDEN,
+                    "You do not have permission to view shipping for this order.",
+                )
+
+    delivery_cost = round(
+        await _resolve_checkout_shipping(
+            body.deliveryMethod,
+            existing_order=existing_order,
+            cart_items=body.cart,
+        ),
+        2,
+    )
+    return {
+        "deliveryMethod": body.deliveryMethod,
+        "deliveryCost": delivery_cost,
+        "deliveryCostPaise": to_paise(delivery_cost),
+        "estimatedDays": 7 if body.deliveryMethod == "courier" else 3,
+    }
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -248,7 +320,9 @@ async def confirm_order(
     if body.userId:
         if not current_user:
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Guests cannot link orders to a user account.")
-        if current_user.get("role") == "customer" and current_user.get("id") != body.userId:
+        # Anyone but staff may link only their own account (#571: a legacy
+        # 'user'-role token could create orders in another user's history).
+        if current_user.get("role") not in ("admin", "internal") and current_user.get("id") != body.userId:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Cannot create an order for a different user.")
 
     try:
@@ -319,8 +393,25 @@ async def place_order(
             if existing_order.userId:
                 if not current_user:
                     raise HTTPException(status.HTTP_401_UNAUTHORIZED, "This order belongs to a registered user. Please log in.")
-                if current_user.get("role") == "customer" and existing_order.userId != current_user.get("id"):
+                # Anyone but staff must own the order (#571).
+                if current_user.get("role") not in ("admin", "internal") and existing_order.userId != current_user.get("id"):
                     raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to checkout this order.")
+
+        # Real, weight-based delivery cost (money.py's compute_shipping_price)
+        # from the items actually in this order, the same figure
+        # /checkout/shipping-estimate showed. Checked before anything is
+        # written (#571): a stale estimate returns 409 with no side effects
+        # (it used to create or update the Customer row first).
+        delivery_cost = await _resolve_checkout_shipping(
+            body.delivery.method,
+            existing_order=existing_order,
+            cart_items=body.cart,
+        )
+        if body.expectedDeliveryCostPaise is not None and to_paise(delivery_cost) != body.expectedDeliveryCostPaise:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Shipping charge changed to ₹{delivery_cost:.2f}. Please review the updated total and try again.",
+            )
 
         # ── 2. Safe Customer & Snapshot Handling (Issue #448) ─────────────────
         normalized_email = normalize_customer_email(body.customer.email)
@@ -397,29 +488,7 @@ async def place_order(
         )
 
         # ── 3. Map enums / shared delivery figures ──────────────────────────────
-        # Real, weight-based delivery cost (money.py's compute_shipping_price,
-        # the exact same formula pricing_engine.py already shows the customer
-        # per-part during configuration) instead of an unrelated flat ₹150 --
-        # three disconnected shipping numbers were found live across this
-        # codebase (here, quotes.py's QuoteLineItemCreate default, and
-        # InternalQuoteBuilder.tsx), only pricing_engine.py's was ever
-        # calibrated. Weight comes from whichever items are actually in
-        # THIS order -- correct whether that's 1 part or N, since each
-        # order still gets exactly one real shipment regardless of how many
-        # parts it contains.
-        if body.delivery.method == "courier":
-            if existing_order:
-                total_weight_grams = _sum_existing_order_weight_grams(existing_order.items)
-            elif body.cart:
-                cart_quote_lines = await db.quotelineitem.find_many(
-                    where={"id": {"in": [item.quoteLineId for item in body.cart]}}
-                )
-                total_weight_grams = _sum_cart_weight_grams(body.cart, cart_quote_lines)
-            else:
-                total_weight_grams = 0.0
-            delivery_cost = compute_shipping_price(total_weight_grams)
-        else:
-            delivery_cost = 0.0
+        # delivery_cost was computed and checked in step 1b, before any write.
         estimated_days = 7 if body.delivery.method == "courier" else 3
         delivery_method_enum = DELIVERY_MAP.get(body.delivery.method, "pickup")
         payment_method_enum  = PAYMENT_MAP.get(body.payment.method, "bank_transfer")
@@ -1530,38 +1599,54 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Item '{item_id}' not found in order '{order_id}'.",
             )
-            
-        # Delete the order item
-        await db.orderitem.delete(
-            where={"id": item_id}
+        # Never leave an empty order behind (#402: four empty Rs 0 orders
+        # in production). The last part can't be removed. Counted under the
+        # order row lock, so two removals at once can't both pass the check.
+        # An unplaced draft stays in the customer's list as "Awaiting
+        # checkout"; nothing deletes old drafts yet (#402, #213).
+        from app.services.payments.service import _lock_order
+        last_part = HTTPException(
+            status.HTTP_409_CONFLICT,
+            "This is the only part in the order, so it can't be removed. "
+            "To drop the order, leave checkout without placing it.",
         )
-        
-        # Recalculate totals
-        remaining_items = await db.orderitem.find_many(
-            where={"orderId": order_id},
-            include={"quoteLine": True},
-        )
-        printable_items = [it for it in remaining_items if not is_unprintable(it)]
-        new_subtotal = round(sum((item.totalPrice or 0.0) for item in printable_items), 2)
-        new_delivery_cost = calculate_order_delivery_cost(order, printable_items)
-        new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
-        new_total = round(new_subtotal + new_delivery_cost + new_tax, 2)
+        if len(order.items or []) <= 1:
+            raise last_part
+        async with db.tx() as tx:
+            await _lock_order(tx, order_id)
+            if await tx.orderitem.count(where={"orderId": order_id}) <= 1:
+                raise last_part
+            await tx.orderitem.delete(where={"id": item_id})
 
-        # Update order with new totals — including the integer-paise
-        # counterparts and recalculated deliveryCost/deliveryCostPaise.
-        updated_order = await db.order.update(
-            where={"id": order_id},
-            data=typing.cast(typing.Any, {
-                "subtotal": new_subtotal,
-                "subtotalPaise": to_paise(new_subtotal),
-                "taxAmount": new_tax,
-                "taxAmountPaise": to_paise(new_tax),
-                "deliveryCost": new_delivery_cost,
-                "deliveryCostPaise": to_paise(new_delivery_cost),
-                "totalAmount": new_total,
-                "totalAmountPaise": to_paise(new_total),
-            })
-        )
+            # Recalculate totals under the same lock (#402 review): done
+            # after the commit, a removal running at the same moment could
+            # write its older totals last, still counting a deleted part,
+            # and checkout charges the stored total.
+            remaining_items = await tx.orderitem.find_many(
+                where={"orderId": order_id},
+                include={"quoteLine": True},
+            )
+            printable_items = [it for it in remaining_items if not is_unprintable(it)]
+            new_subtotal = round(sum((item.totalPrice or 0.0) for item in printable_items), 2)
+            new_delivery_cost = calculate_order_delivery_cost(order, printable_items)
+            new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
+            new_total = round(new_subtotal + new_delivery_cost + new_tax, 2)
+
+            # Update order with new totals — including the integer-paise
+            # counterparts and recalculated deliveryCost/deliveryCostPaise.
+            await tx.order.update(
+                where={"id": order_id},
+                data=typing.cast(typing.Any, {
+                    "subtotal": new_subtotal,
+                    "subtotalPaise": to_paise(new_subtotal),
+                    "taxAmount": new_tax,
+                    "taxAmountPaise": to_paise(new_tax),
+                    "deliveryCost": new_delivery_cost,
+                    "deliveryCostPaise": to_paise(new_delivery_cost),
+                    "totalAmount": new_total,
+                    "totalAmountPaise": to_paise(new_total),
+                })
+            )
         
         return {"success": True, "message": "Item removed successfully"}
         

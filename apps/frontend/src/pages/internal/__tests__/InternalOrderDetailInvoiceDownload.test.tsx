@@ -55,6 +55,7 @@ vi.mock('@/hooks/useInternalData', () => ({
   useInvalidateInternalData: () => ({
     invalidateOrder: mockInvalidateOrder,
     invalidateOrders: mockInvalidateOrders,
+    invalidateQuotes: vi.fn(),
   }),
 }));
 

@@ -107,8 +107,8 @@ class StaffLimitEnforcedOnEveryRequest(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         await self.client.aclose()
 
-    async def _me(self, token, role):
-        with patch("app.api.routes.auth.db", _db_returning(_user(role))):
+    async def _me(self, token, role, password_hash="$2b$12$an-active-account-hash"):
+        with patch("app.api.routes.auth.db", _db_returning(_user(role, password_hash=password_hash))):
             return await self.client.get("/api/auth/me", headers={"Authorization": f"Bearer {token}"})
 
     async def test_fresh_staff_token_works(self):
@@ -135,6 +135,26 @@ class StaffLimitEnforcedOnEveryRequest(unittest.IsolatedAsyncioTestCase):
     async def test_customer_token_two_days_old_still_works(self):
         token = _token(issued_ago=timedelta(days=2), lifetime=CUSTOMER_LIMIT, role="customer")
         res = await self._me(token, "customer")
+        self.assertEqual(res.status_code, 200, res.text)
+
+
+class LockedStaffAccount(StaffLimitEnforcedOnEveryRequest):
+    """#527 step 2 (no schema change): clearing a staff user's password locks
+    them out now, not when their token expires. Login already refuses a user
+    with no password; their live sessions must stop too."""
+
+    async def test_a_staff_token_stops_working_once_the_password_is_cleared(self):
+        for role in ("admin", "internal"):
+            with self.subTest(role=role):
+                token = _token(issued_ago=timedelta(minutes=5), lifetime=STAFF_LIMIT, role=role)
+                res = await self._me(token, role, password_hash=None)
+                self.assertEqual(res.status_code, 401, res.text)
+                self.assertIn("disabled", res.json()["detail"])
+
+    async def test_a_customer_without_a_password_is_not_affected(self):
+        # Out of #527's scope: staff accounts only.
+        token = _token(issued_ago=timedelta(hours=1), lifetime=CUSTOMER_LIMIT, role="customer")
+        res = await self._me(token, "customer", password_hash=None)
         self.assertEqual(res.status_code, 200, res.text)
 
 

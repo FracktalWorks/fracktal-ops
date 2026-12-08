@@ -539,7 +539,6 @@ describe('quote builder: cache invalidation & send ordering (#554)', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /save & send to customer/i }));
 
-    // /send is in-flight: caches must NOT have been invalidated yet
     await waitFor(() => {
       expect(vi.mocked(window.fetch).mock.calls.some(([u]) => String(u).includes('/groups/grp-554/send'))).toBe(true);
     });
@@ -548,7 +547,6 @@ describe('quote builder: cache invalidation & send ordering (#554)', () => {
     expect(invalidateOrderMock).not.toHaveBeenCalled();
     expect(screen.queryByText('quotes list')).not.toBeInTheDocument();
 
-    // Resolve /send: invalidation starts, but navigation must still wait for invalidation to finish
     await act(async () => {
       sendGate.resolve({ ok: true, json: async () => ({ emailSent: true }) });
     });
@@ -557,14 +555,13 @@ describe('quote builder: cache invalidation & send ordering (#554)', () => {
     expect(invalidateOrderMock).toHaveBeenCalledWith('order-B');
     expect(screen.queryByText('quotes list')).not.toBeInTheDocument();
 
-    // Resolve invalidation -> now destination renders
     await act(async () => {
       invGate.resolve();
     });
     await waitFor(() => expect(screen.getByText('quotes list')).toBeInTheDocument());
   });
 
-  it('individual send (no quoteGroupId): waits for every /send before invalidating and navigating', async () => {
+  it('individual send (no quoteGroupId, no orderId): waits for every /send before invalidating quotes only', async () => {
     const store = useInternalQuoteStore.getState();
     store.createQuote();
     store.addItemsToQuote([file('p1', 'a.stl', 1000), file('p2', 'b.stl', 1000)], { price: false });
@@ -594,7 +591,6 @@ describe('quote builder: cache invalidation & send ordering (#554)', () => {
     });
     expect(invalidateQuotesMock).not.toHaveBeenCalled();
 
-    // First send finishes; second send still pending -> still must not invalidate
     await act(async () => {
       send1.resolve({ ok: true, json: async () => ({ emailSent: true }) });
     });
@@ -603,11 +599,11 @@ describe('quote builder: cache invalidation & send ordering (#554)', () => {
     });
     expect(invalidateQuotesMock).not.toHaveBeenCalled();
 
-    // Second send finishes -> invalidation starts, navigation waits on invGate
     await act(async () => {
       send2.resolve({ ok: true, json: async () => ({ emailSent: true }) });
     });
     await waitFor(() => expect(invalidateQuotesMock).toHaveBeenCalledTimes(1));
+    expect(invalidateOrdersMock).not.toHaveBeenCalled();
     expect(screen.queryByText('quotes list')).not.toBeInTheDocument();
 
     await act(async () => {
@@ -616,7 +612,7 @@ describe('quote builder: cache invalidation & send ordering (#554)', () => {
     await waitFor(() => expect(screen.getByText('quotes list')).toBeInTheDocument());
   });
 
-  it('send failure: alerts error, invalidates persisted draft state, and does NOT navigate', async () => {
+  it('send failure: alerts, refreshes the list, and leaves the builder so Send cannot create a second copy', async () => {
     const store = useInternalQuoteStore.getState();
     store.createQuote();
     store.addItemsToQuote([file('p1', 'a.stl', 1000)], { price: false });
@@ -641,10 +637,13 @@ describe('quote builder: cache invalidation & send ordering (#554)', () => {
 
     await waitFor(() => expect(alertSpy).toHaveBeenCalled());
     expect(alertSpy.mock.calls[0][0]).toMatch(/failed to send/i);
+    expect(alertSpy.mock.calls[0][0]).toMatch(/resend those from the quote list/i);
     expect(invalidateQuotesMock).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText('quotes list')).not.toBeInTheDocument();
-    // Quote remains in builder so staff doesn't lose their work
-    expect(useInternalQuoteStore.getState().currentInternalQuote?.items).toHaveLength(1);
+    // The quote is saved: the builder is cleared and staff land on the list,
+    // where they resend. Staying here with Send enabled would POST a second
+    // quote group (nothing cancels the first for a quote with no order).
+    await waitFor(() => expect(screen.getByText('quotes list')).toBeInTheDocument());
+    expect(useInternalQuoteStore.getState().currentInternalQuote?.items ?? []).toHaveLength(0);
     alertSpy.mockRestore();
   });
 

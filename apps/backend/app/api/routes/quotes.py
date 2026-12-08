@@ -614,11 +614,8 @@ async def get_quote_group(
         line_ids = [r.id for r in rows] or [group_id]
         items = [await get_quote_line_item(line_id, current_user) for line_id in line_ids]
 
-        # Line total = unit price x quantity, the same total
-        # create_order_from_quote_lines charges -- the page must never show
-        # less than the order will cost.
-        parts_subtotal = round(sum((i.get("calculatedPrice") or 0.0) * (i.get("quantity") or 1) for i in items), 2)
-        tax, shipping = await _quote_charges(items, parts_subtotal)
+        totals = await _quote_totals(items)
+        parts_subtotal = totals["subtotal"]
 
         snapshot = extract_quote_group_snapshot(rows) or extract_quote_group_snapshot(items)
         if snapshot is not None:
@@ -627,7 +624,7 @@ async def get_quote_group(
                 custom_line_items=snapshot.get("customLineItems"),
                 discount_percent=float(snapshot.get("discountPercent") or 0.0),
                 discount_reason=snapshot.get("discountReason"),
-                applicable_shipping=shipping,
+                applicable_shipping=totals["shippingPrice"],
             )
             safe = customer_safe_snapshot(revalidated)
             return {
@@ -645,6 +642,7 @@ async def get_quote_group(
                 "discountedSubtotal": safe["discountedSubtotal"],
                 "taxAmount": safe["taxAmount"],
                 "shippingPrice": safe["shippingPrice"],
+                "total": safe["totalAmount"],
                 "totalAmount": safe["totalAmount"],
                 "createdAt": items[0].get("createdAt"),
             }
@@ -653,24 +651,53 @@ async def get_quote_group(
             "id": group_id,
             "items": items,
             "status": items[0].get("status"),
-            "subtotal": parts_subtotal,
-            "partsSubtotal": parts_subtotal,
+            "subtotal": totals["subtotal"],
+            "partsSubtotal": totals["subtotal"],
             "customLineItems": [],
             "customServicesSubtotal": 0.0,
-            "grossSubtotal": parts_subtotal,
+            "grossSubtotal": totals["subtotal"],
             "discountPercent": 0.0,
             "discountReason": None,
             "discountAmount": 0.0,
-            "discountedSubtotal": parts_subtotal,
-            "taxAmount": tax,
-            "shippingPrice": shipping,
-            "totalAmount": round(parts_subtotal + tax + shipping, 2),
+            "discountedSubtotal": totals["subtotal"],
+            "taxAmount": totals["taxAmount"],
+            "shippingPrice": totals["shippingPrice"],
+            "total": totals["total"],
+            "totalAmount": totals["total"],
             "createdAt": items[0].get("createdAt"),
         }
     except HTTPException:
         raise
     except Exception:
         raise server_error(500, "Failed to load quote")
+
+
+async def _quote_totals(items: list) -> typing.Dict[str, float]:
+    """What the customer pays for one quote: unit price x quantity (the total
+    create_order_from_quote_lines charges), then _quote_charges' tax and
+    shipping. The customer's quote page and both quote-ready emails use
+    this, so they always show the same figure (#563). `items` are serialized
+    lines, or _totals_view() of rows."""
+    subtotal = round(sum((i.get("calculatedPrice") or 0.0) * (i.get("quantity") or 1) for i in items), 2)
+    tax, shipping = await _quote_charges(items, subtotal)
+    return {
+        "subtotal": subtotal,
+        "taxAmount": tax,
+        "shippingPrice": shipping,
+        "total": round(subtotal + tax + shipping, 2),
+    }
+
+
+def _totals_view(line: typing.Any) -> typing.Dict[str, typing.Any]:
+    """The fields _quote_totals reads, from a QuoteLineItem row."""
+    order_id = getattr(line, "orderId", None)
+    return {
+        "calculatedPrice": getattr(line, "calculatedPrice", None),
+        "quantity": getattr(line, "quantity", None),
+        "taxAmount": getattr(line, "taxAmount", None),
+        "shippingPrice": getattr(line, "shippingPrice", None),
+        "order": {"id": order_id} if isinstance(order_id, str) and order_id else None,
+    }
 
 
 async def _quote_charges(items: list, subtotal: float) -> typing.Tuple[float, float]:
@@ -1305,6 +1332,46 @@ async def send_quote_line_item(
             if item.status == "sent":
                 return _serialize_line_item(item)
             raise HTTPException(status_code=400, detail=f"Cannot send quote in status: {item.status}")
+
+        # #539: an order-backed quote line must not send a partial single-item
+        # quote when it belongs to a quote group or a multi-part order.
+        order_id = getattr(item, "orderId", None)
+        group_id = getattr(item, "quoteGroupId", None)
+        if order_id:
+            if group_id:
+                group_result = await send_quote_group(group_id, current_user)
+                matched = next(
+                    (it for it in group_result.get("items", []) if isinstance(it, dict) and it.get("id") == item_id),
+                    None,
+                )
+                return {**(matched or {}), **group_result}
+            linked_order = await db.order.find_unique(where={"id": order_id}, include={"items": True})
+            if not linked_order:
+                raise HTTPException(status_code=404, detail="Order not found")
+            # The same gate as send_quote_group and the order page's send
+            # (#539 review): a quote re-prices the order and emails the
+            # customer, so only an unpaid order still awaiting its quote.
+            if str(getattr(linked_order, "status", "")) != "placed" or is_paid(linked_order):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"A quote can't be sent for an order in '{linked_order.status}' status.",
+                )
+            order_items = getattr(linked_order, "items", None) or []
+            other_active_quotes = await db.quotelineitem.find_many(
+                where={
+                    "orderId": order_id,
+                    "id": {"not": item_id},
+                    "status": {"in": [QuoteStatus.draft, QuoteStatus.sent, QuoteStatus.viewed]},
+                }
+            )
+            if len(order_items) > 1 or len(other_active_quotes) > 0:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        "This order has other parts or another active quote. "
+                        "Send the complete quote from the order page."
+                    ),
+                )
             
         actor_id = current_user.get("id") or current_user.get("sub") if current_user else None
         send_time = datetime.utcnow()
@@ -1387,13 +1454,17 @@ async def send_quote_line_item(
                 from app.services.email_identity import support_identity
                 frontend_url = os.environ.get("FRONTEND_URL", "http://localhost:5173")
                 _from_addr, _from_name, _reply_to = await support_identity()
+                # What the customer will pay, the figure the quote page shows:
+                # unit price x quantity, plus GST and shipping (#563). It
+                # used to say the price of one unit.
+                quote_total = (await _quote_totals([_totals_view(updated)]))["total"]
                 await send_email_async(
                     to=recipient_email,
                     subject="Your Fracktal Works quote is ready",
                     body=(
                         f"Hi {recipient_name},\n\n"
                         f"{'Quote for ' + recipient_company + '.' + chr(10) + chr(10) if recipient_company else ''}"
-                        f"A new quote is ready for you: Rs.{updated.calculatedPrice:.2f}"
+                        f"A new quote is ready for you: Rs.{quote_total:.2f}"
                         f"{' for ' + updated.material.name if updated.material else ''}.\n\n"
                         f"View it here: {frontend_url}/quote/{updated.id}\n\n"
                         "— Fracktal Works"
@@ -1613,16 +1684,13 @@ async def send_quote_group(
                 
                 # We link the group ID in the email so the frontend can load the whole group
                 # If they visit /quote/<group_id>, the frontend will fetch it.
-                # What the customer will actually pay: unit price x quantity,
-                # plus GST, plus shipping once for the whole quote.
+                # What the customer will actually pay, the figure the quote
+                # page shows (#563): for an order, its delivery cost and GST
+                # on the subtotal, which the lines' own shipping (0) left out.
                 group_total = (
                     revalidated_snapshot["totalAmount"]
                     if revalidated_snapshot is not None
-                    else (
-                        sum((i.calculatedPrice or 0.0) * (i.quantity or 1) for i in updated_items)
-                        + sum(i.taxAmount or 0.0 for i in updated_items)
-                        + max((i.shippingPrice or 0.0 for i in updated_items), default=0.0)
-                    )
+                    else (await _quote_totals([_totals_view(i) for i in updated_items]))["total"]
                 )
                 await send_email_async(
                     to=recipient_email,
@@ -1972,6 +2040,10 @@ def _serialize_line_item(item, for_customer: bool = False) -> typing.Optional[ty
             "id": item.order.id,
             "orderNumber": item.order.orderNumber,
             "status": item.order.status,
+            # What the customer pays for the whole order: every part, GST
+            # and its delivery cost (#564). Their own order, so customers
+            # may see it too.
+            "totalAmount": getattr(item.order, "totalAmount", None),
         }
     if getattr(item, "project", None):
         d["project"] = {

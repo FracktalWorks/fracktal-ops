@@ -5,6 +5,7 @@ rejected from a revised quote, or marked unprintable.
 
 import os
 import unittest
+from fastapi import HTTPException
 from unittest.mock import patch, AsyncMock
 
 os.environ.setdefault("JWT_SECRET_KEY", "ci-test-secret-not-for-production-use")
@@ -186,6 +187,11 @@ class TestDeliveryRecalculationRoutes(unittest.IsolatedAsyncioTestCase):
         mock_db.orderitem.delete = AsyncMock()
         mock_db.orderitem.find_many = AsyncMock(return_value=[light_item])
         mock_db.order.update = AsyncMock()
+        # The delete runs under the order lock in a transaction (#402).
+        mock_db.tx.return_value.__aenter__ = AsyncMock(return_value=mock_db)
+        mock_db.tx.return_value.__aexit__ = AsyncMock(return_value=False)
+        mock_db.query_raw = AsyncMock(return_value=[])
+        mock_db.orderitem.count = AsyncMock(return_value=2)
 
         res = await remove_item_from_order("ord-1", "i2", current_user=None)
         self.assertTrue(res["success"])
@@ -202,7 +208,11 @@ class TestDeliveryRecalculationRoutes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(update_data["totalAmountPaise"], 40200)
 
     @patch("app.api.routes.customer.db")
-    async def test_remove_all_items_sets_delivery_cost_to_zero(self, mock_db):
+    async def test_the_only_item_cannot_be_removed(self, mock_db):
+        """#402: removing the last part used to leave an empty Rs 0 order
+        (subtotal 0, delivery 0). It is now refused and nothing changes.
+        An empty order's delivery is still 0: see
+        test_all_parts_removed_or_unprintable_returns_zero."""
         only_item = DummyOrderItem(
             id="i1", orderId="ord-1", unitPrice=300.0, totalPrice=300.0, quantity=1, filamentGrams=500.0
         )
@@ -218,14 +228,11 @@ class TestDeliveryRecalculationRoutes(unittest.IsolatedAsyncioTestCase):
         mock_db.orderitem.find_many = AsyncMock(return_value=[])
         mock_db.order.update = AsyncMock()
 
-        res = await remove_item_from_order("ord-1", "i1", current_user=None)
-        self.assertTrue(res["success"])
-
-        update_data = mock_db.order.update.call_args[1]["data"]
-        self.assertEqual(update_data["subtotal"], 0.0)
-        self.assertEqual(update_data["deliveryCost"], 0.0)
-        self.assertEqual(update_data["deliveryCostPaise"], 0)
-        self.assertEqual(update_data["totalAmount"], 0.0)
+        with self.assertRaises(HTTPException) as ctx:
+            await remove_item_from_order("ord-1", "i1", current_user=None)
+        self.assertEqual(ctx.exception.status_code, 409)
+        mock_db.orderitem.delete.assert_not_awaited()
+        mock_db.order.update.assert_not_awaited()
 
     @patch("app.api.routes.quotes.db")
     async def test_sync_order_pricing_from_quotes_recalculates_delivery_on_partial_accept(self, mock_db):
