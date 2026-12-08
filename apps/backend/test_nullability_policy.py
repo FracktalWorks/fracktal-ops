@@ -442,6 +442,8 @@ class TestRouteInvariantEnforcement(unittest.IsolatedAsyncioTestCase):
             id="quote-1",
             status="draft",
             calculatedPrice=None,  # uncalculated price
+            orderId=None,
+            quoteGroupId=None,
         )
         with patch("app.api.routes.quotes.db") as mock_db:
             mock_db.quotelineitem.find_unique = AsyncMock(return_value=fake_quote)
