@@ -303,7 +303,7 @@ async def _release_open_review_draft(draft: typing.Any, draft_status: str) -> No
                 where={"id": line.id},
                 data=typing.cast(typing.Any, {"status": "draft", "order": {"disconnect": True}}),
             )
-        delivery = draft.deliveryCost or 0
+        delivery = current.deliveryCost or 0  # read under the lock
         await transaction.order.update(
             where={"id": draft.id},
             data=typing.cast(typing.Any, {
