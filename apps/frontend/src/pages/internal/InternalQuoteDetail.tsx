@@ -11,6 +11,7 @@ import { formatINR } from "@/lib/money";
 
 interface QuoteItem {
   id: string;
+  quoteGroupId?: string | null;
   customer: { name: string; company?: string; email: string } | null;
   order: { id: string; orderNumber: string; status?: string; totalAmount?: number | null } | null;
   fileName?: string | null;
@@ -57,16 +58,20 @@ export default function InternalQuoteDetail() {
   const partTotal = lineSubtotal + (item?.taxAmount || 0) + (item?.shippingPrice || 0);
   const error = queryError ? (queryError as Error).message || "Failed to load quote item" : null;
   const [sending, setSending] = useState(false);
-  const { invalidateQuote, invalidateQuotes } = useInvalidateInternalData();
+  const { invalidateQuote, invalidateQuotes, invalidateOrder, invalidateOrders } = useInvalidateInternalData();
 
   const handleSend = async () => {
     if (!item?.id) return;
     try {
       setSending(true);
       const result = await sendQuote(item.id);
-      // Refetch this item (status changed) and the list it appears in.
+      // Refetch this item (status changed), the quotes list, and any linked order.
       invalidateQuote(item.id);
       invalidateQuotes();
+      if (item.order?.id) {
+        invalidateOrder(item.order.id);
+        invalidateOrders();
+      }
       // /send can 200 with status flipped to "sent" but no email actually
       // delivered if no customer/order/project had a resolvable address —
       // see quotes.py's emailSent field. Previously silent here.
@@ -74,7 +79,7 @@ export default function InternalQuoteDetail() {
         alert('Marked sent, but this quote has no customer email on file — nothing was actually emailed. Set a customer and resend.');
       }
     } catch (err: any) {
-      alert(`Failed to send quote: ${err.message || 'Unknown error'}`);
+      alert(`Failed to send quote: ${err.response?.data?.detail || err.message || 'Unknown error'}`);
     } finally {
       setSending(false);
     }
@@ -142,9 +147,10 @@ export default function InternalQuoteDetail() {
                 className="btn-primary flex items-center gap-2"
                 onClick={handleSend}
                 disabled={sending}
+                title={item.order ? "Sends the complete quote for this order to the customer" : undefined}
               >
                 {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
-                {sending ? "Sending..." : "Send to Customer"}
+                {sending ? "Sending..." : item.order ? "Send Order Quote to Customer" : "Send to Customer"}
               </button>
             )}
           </div>
