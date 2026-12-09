@@ -289,6 +289,7 @@ class TestPR475OrderReviewFixes(unittest.IsolatedAsyncioTestCase):
 
         db_mock = MagicMock()
         db_mock.order.find_unique = AsyncMock(return_value=order)
+        db_mock.payment.find_many = AsyncMock(return_value=[])
         db_mock.tx = MagicMock()
 
         with patch("app.api.routes.customer.db", db_mock), \
@@ -309,6 +310,7 @@ class TestPR475OrderReviewFixes(unittest.IsolatedAsyncioTestCase):
         order = SimpleNamespace(id="ord-recall", orderNumber="ORD-REC", status="quote_approved")
         db_mock = MagicMock()
         db_mock.order.find_unique = AsyncMock(return_value=order)
+        db_mock.payment.find_many = AsyncMock(return_value=[])
         db_mock.tx = MagicMock()
 
         with patch("app.api.routes.customer.db", db_mock), \
@@ -322,16 +324,19 @@ class TestPR475OrderReviewFixes(unittest.IsolatedAsyncioTestCase):
             self.assertIn("payment is currently pending", ctx.exception.detail)
             db_mock.tx.assert_not_called()
 
-    async def test_recall_quote_refuses_when_order_status_is_pending_payment(self):
-        """Pavan B: recall_order_quote returns 409 Conflict when order.status is pending_payment."""
+    async def test_recall_quote_refuses_while_a_checkout_is_in_flight(self):
+        """Pavan B: recall returns 409 while the customer's checkout is live.
+        An abandoned one (older than PENDING_PAYMENT_TTL_MINUTES) no longer
+        blocks it (#481, test_recall_payment_race.py)."""
         order = SimpleNamespace(id="ord-recall-2", orderNumber="ORD-REC-2", status="pending_payment")
         db_mock = MagicMock()
         db_mock.order.find_unique = AsyncMock(return_value=order)
+        db_mock.payment.find_many = AsyncMock(return_value=[])
         db_mock.tx = MagicMock()
 
         with patch("app.api.routes.customer.db", db_mock), \
              patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False)), \
-             patch("app.api.routes.customer.has_pending_payment", AsyncMock(return_value=False)):
+             patch("app.api.routes.customer.has_pending_payment", AsyncMock(return_value=True)):
 
             with self.assertRaises(HTTPException) as ctx:
                 await recall_order_quote(order_id="ord-recall-2", current_user=self.staff_user)
@@ -583,6 +588,7 @@ class TestPR475OrderReviewFixes(unittest.IsolatedAsyncioTestCase):
         order = SimpleNamespace(id="ord-err", orderNumber="FW-ERR-1", status="quote_approved", quoteLineItems=[])
         db_mock = MagicMock()
         db_mock.order.find_unique = AsyncMock(return_value=order)
+        db_mock.payment.find_many = AsyncMock(return_value=[])
         db_mock.tx = MagicMock()
 
         with patch("app.api.routes.customer.db", db_mock):
@@ -634,6 +640,7 @@ class TestPR475OrderReviewFixes(unittest.IsolatedAsyncioTestCase):
     async def test_recall_quote_aborts_if_payment_claims_order_concurrently(self):
         order = SimpleNamespace(id="ord-race", orderNumber="FW-RACE", status="quote_approved", quoteLineItems=[])
         tx = MagicMock()
+        tx.query_raw = AsyncMock(return_value=[])
         tx.order.find_unique = AsyncMock(return_value=order)
         tx.order.update_many = AsyncMock(return_value=0)
         tx.payment.find_first = AsyncMock(return_value=None)
@@ -648,11 +655,13 @@ class TestPR475OrderReviewFixes(unittest.IsolatedAsyncioTestCase):
 
         db_mock = MagicMock()
         db_mock.order.find_unique = AsyncMock(return_value=order)
+        db_mock.payment.find_many = AsyncMock(return_value=[])
         db_mock.tx = MagicMock(return_value=_TxCtx())
 
         with patch("app.api.routes.customer.db", db_mock), \
              patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False)), \
-             patch("app.api.routes.customer.has_pending_payment", AsyncMock(return_value=False)):
+             patch("app.api.routes.customer.has_pending_payment", AsyncMock(return_value=False)), \
+             patch("app.api.routes.customer.expire_stale_pending_payments", AsyncMock(return_value=0)):
             with self.assertRaises(HTTPException) as ctx:
                 await recall_order_quote(order_id="ord-race", current_user=self.staff_user)
             self.assertEqual(ctx.exception.status_code, 409)
@@ -772,6 +781,7 @@ class TestPR475OrderReviewFixes(unittest.IsolatedAsyncioTestCase):
             return None
 
         tx = MagicMock()
+        tx.query_raw = AsyncMock(return_value=[])
         tx.order.find_unique = AsyncMock(side_effect=_find_order)
         tx.order.update = AsyncMock(side_effect=_update_order)
         tx.order.update_many = AsyncMock(side_effect=_update_order_many)
@@ -795,12 +805,14 @@ class TestPR475OrderReviewFixes(unittest.IsolatedAsyncioTestCase):
         db_mock.activitylog.create = AsyncMock()
         db_mock.quotelineitem.find_many = AsyncMock(side_effect=_find_ql_many)
         db_mock.payment.find_first = AsyncMock(return_value=None)
+        db_mock.payment.find_many = AsyncMock(return_value=[])
         db_mock.tx = MagicMock(return_value=_TxCtx())
 
         with patch("app.api.routes.customer.db", db_mock), \
              patch("app.api.routes.quotes.db", db_mock), \
              patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False)), \
              patch("app.api.routes.customer.has_pending_payment", AsyncMock(return_value=False)), \
+             patch("app.api.routes.customer.expire_stale_pending_payments", AsyncMock(return_value=0)), \
              patch("app.services.email.send_email_async", AsyncMock(return_value=True)):
             # 1. Send initial quote & customer approves. The part has no weight,
             #    so delivery is the Rs 40 minimum (#480): 1000 + 40 + 180 = 1220.

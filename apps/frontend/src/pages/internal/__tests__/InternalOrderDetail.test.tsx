@@ -43,12 +43,14 @@ const mockOrder = {
 
 const mockInvalidateOrder = vi.fn();
 const mockInvalidateOrders = vi.fn();
+const mockInvalidateQuotes = vi.fn();
 
 vi.mock('@/hooks/useInternalData', () => ({
   useOrderDetailQuery: vi.fn(),
   useInvalidateInternalData: () => ({
     invalidateOrder: mockInvalidateOrder,
     invalidateOrders: mockInvalidateOrders,
+    invalidateQuotes: mockInvalidateQuotes,
   }),
 }));
 
@@ -177,6 +179,29 @@ describe('InternalOrderDetail — Issue #338', () => {
 
     expect(mockInvalidateOrder).toHaveBeenCalledWith('ord_123');
     expect(mockInvalidateOrders).toHaveBeenCalled();
+    // A status change moves the order out of 'placed', which changes its
+    // row in All Quotes (review stage, needs-quote filter): refresh it (#538).
+    expect(mockInvalidateQuotes).toHaveBeenCalled();
+  });
+
+  it('refreshes All Quotes when a quote-rejected order is cancelled from the status menu (#538)', async () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: { ...mockOrder, reviewBeforePayment: true, reviewStage: 'quote_rejected', allowedNextStatuses: ['cancelled'] },
+      isLoading: false,
+      error: null,
+    } as any);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderPage();
+
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'cancelled' } });
+
+    await waitFor(() => {
+      expect(window.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/customers/orders/ord_123/status'),
+        expect.objectContaining({ body: JSON.stringify({ status: 'cancelled' }) }),
+      );
+    });
+    await waitFor(() => expect(mockInvalidateQuotes).toHaveBeenCalled());
   });
 
   // The portal is the handoff (2026-10-24): the factory needs each part's
@@ -522,5 +547,140 @@ describe('InternalOrderDetail — Issue #338', () => {
     // The amounts are paise (#556): 100000 paise is Rs 1,000, not Rs 10.
     expect(banner).toHaveTextContent('Captured ₹1,000.00');
     expect(banner).toHaveTextContent('vs Expected ₹2,000.00');
+  });
+});
+
+describe('InternalOrderDetail — quotes cache invalidation (#538)', () => {
+  const quoteReadyOrder = {
+    ...mockOrder,
+    reviewBeforePayment: true,
+    reviewStage: 'needs_quote',
+    items: [
+      {
+        id: 'item_1',
+        quantity: 1,
+        unitPrice: 500,
+        totalPrice: 500,
+        fileName: 'bracket.stl',
+        reviewReason: null,
+      },
+    ],
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: quoteReadyOrder,
+      isLoading: false,
+      error: null,
+    } as any);
+    window.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ success: true }),
+    } as any);
+    vi.spyOn(window, 'alert').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const renderPage = () =>
+    render(
+      <MemoryRouter initialEntries={['/dashboard/orders/ord_123']}>
+        <Routes>
+          <Route path="/dashboard/orders/:id" element={<InternalOrderDetail />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+  it('invalidates quotes, order, and orders caches after sending a quote', async () => {
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: /Send Quote to Customer/i }));
+
+    await waitFor(() => {
+      expect(window.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/customers/orders/ord_123/send-quote'),
+        expect.objectContaining({ method: 'POST' })
+      );
+      expect(mockInvalidateOrder).toHaveBeenCalledWith('ord_123');
+      expect(mockInvalidateOrders).toHaveBeenCalledTimes(1);
+      expect(mockInvalidateQuotes).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('invalidates quotes, order, and orders caches after direct quote approval', async () => {
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: /mark approved \(customer agreed\)/i }));
+
+    fireEvent.change(screen.getByTestId('agreed-via'), { target: { value: 'phone' } });
+    fireEvent.click(screen.getByTestId('confirm-agreed'));
+
+    await waitFor(() => {
+      expect(window.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/customers/orders/ord_123/approve-quote'),
+        expect.objectContaining({ method: 'POST' })
+      );
+      expect(mockInvalidateOrder).toHaveBeenCalledWith('ord_123');
+      expect(mockInvalidateOrders).toHaveBeenCalledTimes(1);
+      expect(mockInvalidateQuotes).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('invalidates quotes, order, and orders caches after recalling a quote', async () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: { ...quoteReadyOrder, reviewStage: 'quote_sent' },
+      isLoading: false,
+      error: null,
+    } as any);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: /Recall Quote/i }));
+
+    await waitFor(() => {
+      expect(window.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/customers/orders/ord_123/recall-quote'),
+        expect.objectContaining({ method: 'POST' })
+      );
+      expect(mockInvalidateOrder).toHaveBeenCalledWith('ord_123');
+      expect(mockInvalidateOrders).toHaveBeenCalledTimes(1);
+      expect(mockInvalidateQuotes).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('does not invalidate quotes or order caches when a quote action fails', async () => {
+    window.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: async () => ({ detail: 'Server error' }),
+    } as any);
+
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: /Send Quote to Customer/i }));
+
+    await waitFor(() => {
+      expect(window.alert).toHaveBeenCalledWith('Server error');
+    });
+    expect(mockInvalidateQuotes).not.toHaveBeenCalled();
+    expect(mockInvalidateOrder).not.toHaveBeenCalled();
+    expect(mockInvalidateOrders).not.toHaveBeenCalled();
+  });
+
+  it('does not call recall API or invalidate quotes when recall confirmation is cancelled', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: { ...quoteReadyOrder, reviewStage: 'quote_sent' },
+      isLoading: false,
+      error: null,
+    } as any);
+    vi.spyOn(window, 'confirm').mockReturnValue(false);
+
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: /Recall Quote/i }));
+
+    expect(window.fetch).not.toHaveBeenCalled();
+    expect(mockInvalidateQuotes).not.toHaveBeenCalled();
+    expect(mockInvalidateOrder).not.toHaveBeenCalled();
+    expect(mockInvalidateOrders).not.toHaveBeenCalled();
   });
 });

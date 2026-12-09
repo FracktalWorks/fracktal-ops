@@ -444,13 +444,14 @@ async def process_pending_events(batch_size: int = 10, worker_id: Optional[str] 
     """
     Worker entrypoint to claim and process a batch of pending events.
     """
-    claimed = await claim_events(batch_size=batch_size, worker_id=worker_id)
+    worker = worker_id or f"worker-{uuid.uuid4().hex[:8]}"
+    claimed = await claim_events(batch_size=batch_size, worker_id=worker)
     processed_count = 0
     errors = []
 
     for ev in claimed:
         try:
-            await process_event(ev.id, worker_id=worker_id)
+            await process_event(ev.id, worker_id=worker)
             processed_count += 1
         except Exception as err:
             err_str = str(err)
@@ -642,10 +643,13 @@ async def get_dead_letter_deliveries(limit: int = 50, offset: int = 0) -> Dict[s
     failed_events_total = 0
     failed_events: List[Any] = []
     if hasattr(db, "notificationevent"):
+        stale_cutoff = datetime.now(timezone.utc) - timedelta(minutes=5)
         ev_where: Dict[str, Any] = {
-            "processedAt": {"not": None},
-            "lastError": {"not": None},
             "attemptCount": {"gte": MAX_EVENT_ATTEMPTS},
+            "OR": [
+                {"processedAt": {"not": None}, "lastError": {"not": None}},
+                {"processedAt": None, "lockedAt": {"lt": stale_cutoff}},
+            ],
         }
         cnt_res = db.notificationevent.count(where=ev_where)
         if inspect.isawaitable(cnt_res):
@@ -696,3 +700,46 @@ async def get_dead_letter_deliveries(limit: int = 50, offset: int = 0) -> Dict[s
             for ev in failed_events
         ],
     }
+
+
+class EventNotFoundError(Exception):
+    """Raised when a notification event ID does not exist."""
+
+
+class EventNotReplayableError(Exception):
+    """Raised when a notification event is not an eligible failed terminal event."""
+
+
+async def replay_failed_event(event_id: str) -> Dict[str, Any]:
+    """
+    Staff-only replay for a failed terminal notification event (#543):
+    verifies eligibility, resets processedAt/attemptCount/lastError, and dispatches.
+    """
+    event = await db.notificationevent.find_unique(where={"id": event_id})
+    if not event:
+        raise EventNotFoundError(f"Notification event '{event_id}' not found")
+
+    attempts = getattr(event, "attemptCount", 0) or 0
+    processed_at = getattr(event, "processedAt", None)
+    last_error = getattr(event, "lastError", None)
+
+    is_terminal_failed = processed_at is not None and bool(last_error) and attempts >= MAX_EVENT_ATTEMPTS
+    is_crashed_last_attempt = processed_at is None and attempts >= MAX_EVENT_ATTEMPTS
+    if not (is_terminal_failed or is_crashed_last_attempt):
+        raise EventNotReplayableError(
+            f"Notification event '{event_id}' is not eligible for replay"
+        )
+
+    await db.notificationevent.update(
+        where={"id": event_id},
+        data={
+            "processedAt": None,
+            "attemptCount": 0,
+            "lastError": None,
+            "nextAttemptAt": None,
+            "lockedAt": None,
+            "lockedBy": None,
+        },
+    )
+    result = await process_event(event_id)
+    return {"eventId": event_id, "replayed": True, "result": result}

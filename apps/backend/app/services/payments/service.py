@@ -9,7 +9,7 @@ _PROVIDERS; this file does not change.
 """
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import os
@@ -171,13 +171,33 @@ async def create_payment_intent(order_id: str) -> dict:
     # create a row. Both then see the same oldest row here; the later one
     # drops its own row and returns the oldest, so the customer only ever
     # holds one open intent. (Its unused gateway order simply expires.)
-    reusable = {"orderId": order.id, "status": "pending", "gateway": provider.name, "amount": amount_paise}
+    from app.services.production_gate import _stale_before
+    reusable = {
+        "orderId": order.id,
+        "status": "pending",
+        "gateway": provider.name,
+        "amount": amount_paise,
+        "createdAt": {"gte": _stale_before()},
+    }
     oldest = await db.payment.find_first(where=reusable, order={"createdAt": "asc"})
+    held_id = created.id
     if oldest and oldest.id != created.id:
         reused = await provider.reuse_intent(oldest.intentId, amount_paise=amount_paise)
         if reused:
             await db.payment.delete(where={"id": created.id})
             intent = reused
+            held_id = oldest.id
+
+    # Staff may have recalled the quote while this checkout was starting
+    # (#481). Recall refuses while a live pending payment exists, so check
+    # the order once more now that ours does: if it moved, close ours.
+    current = await db.order.find_unique(where={"id": order.id})
+    if not current or str(current.status) != "pending_payment":
+        await db.payment.update_many(where={"id": held_id, "status": "pending"}, data={"status": "failed"})
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "This order changed while checkout was starting (the quote may have been recalled). Refresh the page.",
+        )
 
     return _intent_response(order, intent)
 
@@ -324,7 +344,14 @@ async def _check_pending_intents_captured(pending_payments: list[typing.Any], *,
 
 
 async def _reuse_or_guard_existing_intents(order: typing.Any, provider: PaymentProvider, amount_paise: int):
-    reusable = {"orderId": order.id, "status": "pending", "gateway": provider.name, "amount": amount_paise}
+    from app.services.production_gate import _stale_before
+    reusable = {
+        "orderId": order.id,
+        "status": "pending",
+        "gateway": provider.name,
+        "amount": amount_paise,
+        "createdAt": {"gte": _stale_before()},
+    }
     existing = await db.payment.find_first(where=reusable, order={"createdAt": "asc"})
     if existing:
         intent = await provider.reuse_intent(existing.intentId, amount_paise=amount_paise)
@@ -836,9 +863,23 @@ async def _settle_late_capture(
     # Otherwise restore only the exact quote lines rejected by the corresponding
     # decline after checking transitions.
     decline_log = await client.activitylog.find_first(
-        where={"orderId": payment.orderId, "action": {"in": ["quote_declined", "quote_rejected"]}},
+        where={"orderId": payment.orderId,
+               "action": {"in": ["quote_declined", "quote_rejected", "quote_recalled"]}},
         order={"createdAt": "desc"},
     )
+    if decline_log is not None and getattr(decline_log, "action", None) == "quote_recalled":
+        # Staff recalled the quote to revise it (#509 allows that from an
+        # abandoned checkout). A capture on that checkout must not restore
+        # an earlier round's declined lines or mark the order paid; staff
+        # decide whether to keep the money or refund it.
+        return await flag(
+            "late_capture_review_required",
+            f"A payment was captured on order {order_number} after its quote was recalled by staff. "
+            f"The order was NOT marked paid. To keep it, record it with Record payment (use the gateway payment id as the reference); otherwise refund it in {provider.name}.",
+            f"[ACTION REQUIRED] Payment captured after quote recall on order {order_number}",
+            f"Payment was captured for order {order_number} ({order.id}) after staff recalled its quote.\n"
+            f"Order remains 'placed'. paymentId={payment.id}, intentId={intent_id}, amountPaise={captured_paise}.\n",
+        )
     declined_line_ids = _parse_declined_line_ids(decline_log)
     restorable_ids: list[str] = []
     if declined_line_ids:

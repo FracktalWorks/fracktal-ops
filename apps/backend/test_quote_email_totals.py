@@ -72,11 +72,11 @@ def _durable_notif_db(quote_or_items, order=None):
     ndb.notification.create = AsyncMock(return_value=SimpleNamespace(id="notif-1"))
     ndb.notificationdelivery.find_first = AsyncMock(return_value=None)
     ndb.notificationdelivery.create = AsyncMock(
-        return_value=SimpleNamespace(
+        side_effect=lambda data: SimpleNamespace(
             id="del-1",
             status="pending",
-            channel="email",
-            destination="jane@example.com",
+            channel=data.get("channel", "email"),
+            destination=data.get("destination", "jane@example.com"),
             attemptCount=0,
             sentAt=None,
         )

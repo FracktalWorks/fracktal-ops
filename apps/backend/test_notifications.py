@@ -1830,6 +1830,186 @@ class TestPR466ReviewBlockers(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(dl["failedEvents"]), 1)
         self.assertEqual(dl["failedEvents"][0]["id"], "evt-exhausted")
 
+    async def test_process_pending_events_passes_same_worker_id_and_completes_under_lock(self):
+        """Item 1: process_pending_events generates one worker_id, passes it to
+        claim_events and real process_event, and completes even when lockedAt is set."""
+        recipient = ResolvedRecipient(email="c@example.com", user_id=None, name="Cust", role="customer", is_internal=False)
+        event_row = MagicMock(
+            id="evt-sched-1",
+            eventType=EVENT_ORDER_CREATED,
+            entityType="order",
+            entityId="order-1",
+            payloadJson={"orderNumber": "ORD-1"},
+            processedAt=None,
+            lockedAt=None,
+            lockedBy=None,
+            attemptCount=0,
+        )
+
+        async def fake_find_many(where=None, order=None, take=None):
+            return [event_row] if event_row.processedAt is None else []
+
+        async def fake_update_many(where=None, data=None):
+            # Enforce lockedAt check: if already locked, a claim with lockedAt: None matches 0 rows
+            if where and "OR" in where and event_row.lockedAt is not None:
+                return 0
+            for k, v in (data or {}).items():
+                if isinstance(v, dict) and "increment" in v:
+                    setattr(event_row, k, getattr(event_row, k, 0) + v["increment"])
+                else:
+                    setattr(event_row, k, v)
+            return 1
+
+        async def fake_find_unique(where=None):
+            return event_row if (where or {}).get("id") == event_row.id else None
+
+        async def fake_update(where=None, data=None):
+            for k, v in (data or {}).items():
+                setattr(event_row, k, v)
+            return event_row
+
+        with patch("app.services.notifications.dispatcher.db") as mock_db, \
+             patch("app.services.notifications.dispatcher.resolve_recipients", AsyncMock(return_value=[recipient])) as resolve_mock, \
+             patch("app.services.notifications.dispatcher.resolve_channels_for_recipient", AsyncMock(return_value=[CHANNEL_EMAIL])), \
+             patch("app.services.notifications.dispatcher.render_notification", return_value={"category": "order", "subject": "S", "body": "B", "title": "T"}), \
+             patch("app.services.notifications.dispatcher.execute_single_delivery", AsyncMock(return_value=STATUS_SENT)):
+            mock_db.notificationevent.find_many = AsyncMock(side_effect=fake_find_many)
+            mock_db.notificationevent.update_many = AsyncMock(side_effect=fake_update_many)
+            mock_db.notificationevent.find_unique = AsyncMock(side_effect=fake_find_unique)
+            mock_db.notificationevent.update = AsyncMock(side_effect=fake_update)
+            mock_db.notification.find_many = AsyncMock(return_value=[])
+            mock_db.notification.create = AsyncMock(return_value=MagicMock(id="notif-1"))
+            mock_db.notificationdelivery.find_first = AsyncMock(return_value=None)
+            mock_db.notificationdelivery.create = AsyncMock(return_value=MagicMock(id="del-1", status=STATUS_PENDING))
+
+            summary = await process_pending_events(batch_size=5)
+
+        self.assertEqual(summary["claimed"], 1)
+        self.assertEqual(summary["processed"], 1)
+        resolve_mock.assert_awaited_once()
+        self.assertIsNotNone(event_row.processedAt)
+
+    async def test_crashed_last_attempt_stale_locked_event_appears_in_dead_letters(self):
+        """Item 3: a crashed last-attempt event (attemptCount >= MAX_EVENT_ATTEMPTS,
+        processedAt=None, stale lockedAt) is surfaced in /dead-letters."""
+        crashed_evt = MagicMock(
+            id="evt-crashed",
+            eventType=EVENT_ORDER_CREATED,
+            entityType="order",
+            entityId="ord-1",
+            attemptCount=MAX_EVENT_ATTEMPTS,
+            lastError=None,
+            processedAt=None,
+        )
+
+        with patch("app.services.notifications.dispatcher.db") as mock_db:
+            mock_db.notificationdelivery.count = AsyncMock(return_value=0)
+            mock_db.notificationdelivery.find_many = AsyncMock(return_value=[])
+            mock_db.notificationevent.count = AsyncMock(return_value=1)
+            mock_db.notificationevent.find_many = AsyncMock(return_value=[crashed_evt])
+
+            dl = await get_dead_letter_deliveries(limit=50)
+
+        ev_where = mock_db.notificationevent.count.await_args.kwargs["where"]
+        self.assertEqual(ev_where["attemptCount"], {"gte": MAX_EVENT_ATTEMPTS})
+        self.assertTrue(any(clause.get("processedAt") is None and "lockedAt" in clause for clause in ev_where["OR"]))
+        self.assertEqual(dl["failedEventsTotal"], 1)
+        self.assertEqual(dl["failedEvents"][0]["id"], "evt-crashed")
+
+    async def test_resolve_recipients_prisma_error_schedules_retry_without_processed_at(self):
+        """Item 5: PrismaError raised from resolve_recipients during process_pending_events
+        schedules nextAttemptAt and leaves processedAt unset."""
+        from prisma.errors import PrismaError
+
+        ev = MagicMock(
+            id="evt-prisma-1",
+            eventType=EVENT_ORDER_CREATED,
+            entityType="order",
+            entityId="ord-1",
+            payloadJson={"orderNumber": "ORD-1"},
+            attemptCount=1,
+            processedAt=None,
+        )
+
+        with patch("app.services.notifications.dispatcher.claim_events", AsyncMock(return_value=[ev])), \
+             patch("app.services.notifications.dispatcher.resolve_recipients", AsyncMock(side_effect=PrismaError("connection lost"))), \
+             patch("app.services.notifications.dispatcher.db") as mock_db:
+            mock_db.notificationevent.find_unique = AsyncMock(return_value=ev)
+            mock_db.notificationevent.update = AsyncMock()
+
+            summary = await process_pending_events(batch_size=10, worker_id="w-1")
+
+        self.assertEqual(summary["processed"], 0)
+        self.assertEqual(len(summary["errors"]), 1)
+        update_data = mock_db.notificationevent.update.await_args.kwargs["data"]
+        self.assertIsNotNone(update_data["nextAttemptAt"])
+        self.assertNotIn("processedAt", update_data)
+
+    async def test_replay_failed_event_authorization_eligibility_reset_and_dispatch(self):
+        """Item 6: staff-only replay rejects unauthorized callers, rejects non-eligible
+        events, resets processedAt/attemptCount/lastError, and dispatches eligible failed events."""
+        cust_token = create_access_token(data={"sub": "cust-1", "role": "customer"})
+        staff_token = create_access_token(data={"sub": "staff-1", "role": "internal"})
+        cust_user = MagicMock(id="cust-1", email="c@example.com", role="customer", createdAt=datetime.now(timezone.utc))
+        staff_user = MagicMock(id="staff-1", email="s@example.com", role="internal", passwordHash="hash", createdAt=datetime.now(timezone.utc))
+
+        # 1. Unauthorized (no auth / customer role)
+        with patch("app.api.routes.auth.db") as mock_auth_db:
+            mock_auth_db.user.find_unique = AsyncMock(return_value=cust_user)
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                r_unauth = await client.post("/internal/notifications/dead-letters/evt-1/replay")
+                r_cust = await client.post(
+                    "/internal/notifications/dead-letters/evt-1/replay",
+                    headers={"Authorization": f"Bearer {cust_token}"},
+                )
+        self.assertEqual(r_unauth.status_code, 403)
+        self.assertEqual(r_cust.status_code, 403)
+
+        # 2. Not found (404) & Ineligible succeeded event (409)
+        succeeded_evt = MagicMock(id="evt-ok", processedAt=datetime.now(timezone.utc), lastError=None, attemptCount=1)
+        with patch("app.api.routes.auth.db") as mock_auth_db, \
+             patch("app.services.notifications.dispatcher.db") as mock_db:
+            mock_auth_db.user.find_unique = AsyncMock(return_value=staff_user)
+            mock_db.notificationevent.find_unique = AsyncMock(side_effect=[None, succeeded_evt])
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                r_404 = await client.post(
+                    "/internal/notifications/dead-letters/missing/replay",
+                    headers={"Authorization": f"Bearer {staff_token}"},
+                )
+                r_409 = await client.post(
+                    "/internal/notifications/dead-letters/evt-ok/replay",
+                    headers={"Authorization": f"Bearer {staff_token}"},
+                )
+        self.assertEqual(r_404.status_code, 404)
+        self.assertEqual(r_409.status_code, 409)
+
+        # 3. Eligible failed terminal event: resets processedAt, attemptCount, lastError and dispatches
+        terminal_evt = MagicMock(
+            id="evt-term",
+            processedAt=datetime.now(timezone.utc),
+            lastError="db connection lost",
+            attemptCount=MAX_EVENT_ATTEMPTS,
+        )
+        with patch("app.api.routes.auth.db") as mock_auth_db, \
+             patch("app.services.notifications.dispatcher.db") as mock_db, \
+             patch("app.services.notifications.dispatcher.process_event", AsyncMock(return_value={"eventId": "evt-term", "deliveriesCount": 1})) as proc_mock:
+            mock_auth_db.user.find_unique = AsyncMock(return_value=staff_user)
+            mock_db.notificationevent.find_unique = AsyncMock(return_value=terminal_evt)
+            mock_db.notificationevent.update = AsyncMock()
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                r_ok = await client.post(
+                    "/internal/notifications/dead-letters/evt-term/replay",
+                    headers={"Authorization": f"Bearer {staff_token}"},
+                )
+
+        self.assertEqual(r_ok.status_code, 200)
+        self.assertTrue(r_ok.json()["replayed"])
+        reset_data = mock_db.notificationevent.update.await_args.kwargs["data"]
+        self.assertIsNone(reset_data["processedAt"])
+        self.assertEqual(reset_data["attemptCount"], 0)
+        self.assertIsNone(reset_data["lastError"])
+        proc_mock.assert_awaited_once_with("evt-term")
+
 
 if __name__ == "__main__":
     unittest.main()

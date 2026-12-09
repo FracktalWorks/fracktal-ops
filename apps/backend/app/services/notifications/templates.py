@@ -288,9 +288,9 @@ def render_notification(
         }
 
     elif event_type == EVENT_QUOTE_SENT:
-        quote_id = payload.get("quoteId", "")
+        quote_target = payload.get("quoteGroupId") or payload.get("quoteId", "")
         total = payload.get("total", 0.0)
-        action_url = f"{base_url}/quote/{quote_id}"
+        action_url = f"{base_url}/quote/{quote_target}"
 
         body = (
             f"Hi {name},\n\n"

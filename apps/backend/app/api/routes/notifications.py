@@ -15,10 +15,13 @@ from pydantic import BaseModel
 from app.api.core.db import db
 from app.api.routes.auth import get_current_user, get_current_user_optional
 from app.services.notifications.dispatcher import (
+    EventNotFoundError,
+    EventNotReplayableError,
     get_dead_letter_deliveries,
     process_event,
     process_pending_deliveries,
     process_pending_events,
+    replay_failed_event,
 )
 
 logger = logging.getLogger("uvicorn")
@@ -372,3 +375,14 @@ async def list_dead_letters(
 ):
     """Internal query to view dead-lettered deliveries for observability."""
     return await get_dead_letter_deliveries(limit=limit, offset=offset)
+
+
+@internal_router.post("/dead-letters/{event_id}/replay", dependencies=[Depends(require_internal_worker_auth)])
+async def replay_dead_letter_event(event_id: str):
+    """Staff-only replay of an eligible failed terminal notification event (#543)."""
+    try:
+        return await replay_failed_event(event_id)
+    except EventNotFoundError as err:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(err))
+    except EventNotReplayableError as err:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(err))

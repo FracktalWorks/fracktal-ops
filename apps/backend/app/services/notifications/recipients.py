@@ -248,21 +248,18 @@ async def resolve_recipients(
 
         # For production handoff, also check production_handoff_email
         if event_type in (EVENT_PRODUCTION_HANDOFF_SENT, EVENT_PRODUCTION_HANDOFF_FAILED):
-            try:
-                from app.api.routes.app_settings import get_app_setting
-                prod_email = await get_app_setting("production_handoff_email", default="")
-                if prod_email and prod_email.strip():
-                    staff_list.append(
-                        ResolvedRecipient(
-                            email=prod_email.strip(),
-                            user_id=None,
-                            name="Production Team",
-                            role="production",
-                            is_internal=True,
-                        )
+            from app.api.routes.app_settings import get_app_setting
+            prod_email = await get_app_setting("production_handoff_email", default="")
+            if prod_email and prod_email.strip():
+                staff_list.append(
+                    ResolvedRecipient(
+                        email=prod_email.strip(),
+                        user_id=None,
+                        name="Production Team",
+                        role="production",
+                        is_internal=True,
                     )
-            except Exception as e:
-                logger.warning(f"Could not read production_handoff_email setting: {e}")
+                )
 
         recipients.extend(staff_list)
 
