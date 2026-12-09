@@ -294,10 +294,22 @@ async def _drop_excluded_order_items(order_items: list, accepted_lines: list, cl
         return order_items
     client = client or db
     kept = {canonical_file_url(getattr(line, "folderPath", None)) for line in accepted_lines}
+    to_drop = [oi for oi in order_items
+               if canonical_file_url(oi.folderPath) in excluded
+               and canonical_file_url(oi.folderPath) not in kept]
+    if order_items and len(to_drop) == len(order_items):
+        # Never empty the order (#574). A sent quote always prices at least
+        # one part, so this means its lines no longer match the order's
+        # files: keep everything and let staff look, rather than leave an
+        # order with nothing on it.
+        logger.error(
+            f"Order {order_items[0].orderId}: the accepted quote excludes every part on the order; "
+            "nothing was removed. Check the quote against the order's files."
+        )
+        return order_items
     remaining = []
     for oi in order_items:
-        path = canonical_file_url(oi.folderPath)
-        if path in excluded and path not in kept:
+        if oi in to_drop:
             await client.orderitem.delete(where={"id": oi.id})
             logger.info(f"Order {oi.orderId}: removed {oi.fileName or oi.id}, not included in the accepted quote")
         else:
