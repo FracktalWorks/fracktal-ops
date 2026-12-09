@@ -831,7 +831,7 @@ async def _settle_late_capture(
         return await flag(
             "late_capture_review_required",
             f"A payment was captured on order {order_number} after its quote was recalled by staff. "
-            f"The order was NOT marked paid. Keep the payment against the revised quote, or refund it in {provider.name}.",
+            f"The order was NOT marked paid. To keep it, record it with Record payment (use the gateway payment id as the reference); otherwise refund it in {provider.name}.",
             f"[ACTION REQUIRED] Payment captured after quote recall on order {order_number}",
             f"Payment was captured for order {order_number} ({order.id}) after staff recalled its quote.\n"
             f"Order remains 'placed'. paymentId={payment.id}, intentId={intent_id}, amountPaise={captured_paise}.\n",
