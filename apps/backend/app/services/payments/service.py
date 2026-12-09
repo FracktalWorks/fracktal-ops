@@ -819,9 +819,23 @@ async def _settle_late_capture(
     # Otherwise restore only the exact quote lines rejected by the corresponding
     # decline after checking transitions.
     decline_log = await client.activitylog.find_first(
-        where={"orderId": payment.orderId, "action": {"in": ["quote_declined", "quote_rejected"]}},
+        where={"orderId": payment.orderId,
+               "action": {"in": ["quote_declined", "quote_rejected", "quote_recalled"]}},
         order={"createdAt": "desc"},
     )
+    if decline_log is not None and getattr(decline_log, "action", None) == "quote_recalled":
+        # Staff recalled the quote to revise it (#509 allows that from an
+        # abandoned checkout). A capture on that checkout must not restore
+        # an earlier round's declined lines or mark the order paid; staff
+        # decide whether to keep the money or refund it.
+        return await flag(
+            "late_capture_review_required",
+            f"A payment was captured on order {order_number} after its quote was recalled by staff. "
+            f"The order was NOT marked paid. Keep the payment against the revised quote, or refund it in {provider.name}.",
+            f"[ACTION REQUIRED] Payment captured after quote recall on order {order_number}",
+            f"Payment was captured for order {order_number} ({order.id}) after staff recalled its quote.\n"
+            f"Order remains 'placed'. paymentId={payment.id}, intentId={intent_id}, amountPaise={captured_paise}.\n",
+        )
     declined_line_ids = _parse_declined_line_ids(decline_log)
     restorable_ids: list[str] = []
     if declined_line_ids:

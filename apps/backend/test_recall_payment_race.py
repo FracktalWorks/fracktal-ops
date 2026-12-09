@@ -510,6 +510,60 @@ class WebhookPaidAtAndLateCaptureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(flag_data["details"].data["reason"], "late_capture_review_required")
 
 
+class CaptureAfterRecallWithAnEarlierDecline(unittest.IsolatedAsyncioTestCase):
+    """#509 re-review: an earlier round was declined (L1 rejected), the new
+    quote was accepted, its checkout abandoned and recalled. A capture on that
+    checkout used to act on the OLD decline: L1 restored, order marked paid,
+    no flag. The recall is the latest event, so staff are flagged instead."""
+
+    async def test_a_capture_after_recall_never_restores_an_older_decline(self):
+        payment = SimpleNamespace(id="pay-2", orderId="o1", gateway="razorpay", intentId="order_rzp_2",
+                                  status="failed", amount=150000, eventId=None)
+        placed_order = SimpleNamespace(id="o1", orderNumber="FW-1", status="placed", paidAt=None,
+                                       totalAmountPaise=150000, totalAmount=1500.0)
+        decline = SimpleNamespace(action="quote_declined", details={"quoteLineIds": ["L1"]})
+        recall = SimpleNamespace(action="quote_recalled", details={})
+        l1 = SimpleNamespace(id="L1", status="rejected", sentAt=NOW, calculatedPrice=1500.0)
+
+        async def latest_log(where, order=None):
+            actions = (where.get("action") or {}).get("in", [])
+            return recall if "quote_recalled" in actions else decline  # the recall is newer
+
+        db = MagicMock()
+        db.payment.find_first = AsyncMock(side_effect=[payment, None])
+        db.payment.update = AsyncMock()
+        db.payment.find_many = AsyncMock(return_value=[])
+        db.order.find_unique = AsyncMock(return_value=placed_order)
+        db.order.update_many = AsyncMock(return_value=1)
+        db.activitylog.find_many = AsyncMock(return_value=[])
+        db.activitylog.find_first = AsyncMock(side_effect=latest_log)
+        db.activitylog.create = AsyncMock()
+        # Only the decline lookup (by id) finds L1; no line is sent or viewed.
+        db.quotelineitem.find_many = AsyncMock(
+            side_effect=lambda where, **kw: [l1] if "id" in where else [])
+        db.quotelineitem.update_many = AsyncMock(return_value=1)
+        db.query_raw = AsyncMock(return_value=[])
+        db.tx = MagicMock(side_effect=lambda *a, **k: _TxCtx(db))
+        provider = _FakeProvider(
+            outcome=WebhookOutcome(result="captured", intent_id="order_rzp_2", event_id="evt_2", amount_paise=150000)
+        )
+        alert = AsyncMock()
+        with patch("app.services.payments.service.db", db), \
+             patch("app.services.payments.service.get_provider", return_value=provider), \
+             patch("app.services.payments.service._alert_staff_payment_issue", alert):
+            await handle_webhook("razorpay", b"{}", Headers({}))
+
+        for call in db.order.update_many.await_args_list:
+            self.assertNotEqual(call.kwargs["data"].get("status"), "paid")
+            self.assertNotIn("paidAt", call.kwargs["data"])
+        db.quotelineitem.update_many.assert_not_awaited()  # L1 stays rejected
+        db.activitylog.create.assert_awaited_once()
+        flag_data = db.activitylog.create.await_args.kwargs["data"]
+        self.assertEqual(flag_data["action"], "payment_reconciliation_required")
+        self.assertEqual(flag_data["details"].data["reason"], "late_capture_review_required")
+        alert.assert_awaited_once()
+
+
 class ConfigValidationTests(unittest.TestCase):
     def test_pending_ttl_must_exceed_decline_lock(self):
         import importlib
