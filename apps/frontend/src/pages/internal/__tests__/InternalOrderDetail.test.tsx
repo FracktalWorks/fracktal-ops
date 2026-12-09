@@ -692,6 +692,17 @@ describe('InternalOrderDetail — quotes cache invalidation (#538)', () => {
     expect(screen.queryByTestId('quote-accepted-awaiting-payment')).not.toBeInTheDocument();
   });
 
+  it('offers no Recall for an order that never went through review (#577)', () => {
+    // A Quote Builder order the customer accepted has no review loop to go back to.
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: { ...quoteReadyOrder, status: 'pending_payment', reviewBeforePayment: false, reviewStage: null, paidAt: null },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+    expect(screen.queryByTestId('quote-accepted-awaiting-payment')).not.toBeInTheDocument();
+  });
+
   it('does not invalidate quotes or order caches when a quote action fails', async () => {
     window.fetch = vi.fn().mockResolvedValue({
       ok: false,
