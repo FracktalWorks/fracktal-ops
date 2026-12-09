@@ -261,6 +261,17 @@ async def get_current_user(request: Request) -> dict:
             detail="User not found",
         )
 
+    # A staff account whose password was cleared is locked out (#497's
+    # lock-out, #527 step 2): its sessions end now, not when the token
+    # expires. Login already refuses a user with no password, and every
+    # account the app creates has one. Staff only, the accounts #527 is about.
+    if user.role in STAFF_ROLES and not getattr(user, "passwordHash", None):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="This account is disabled.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
     # Staff sessions end after STAFF_ACCESS_TOKEN_EXPIRE_MINUTES, judged by
     # the role the user has now, not the one in the token (#527).
     if user.role in STAFF_ROLES:

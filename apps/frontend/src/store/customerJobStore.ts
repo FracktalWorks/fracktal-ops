@@ -75,7 +75,9 @@ interface CustomerJobActions {
 
   // Checkout actions
   setCheckoutInfo: (info: Partial<CheckoutInfo>) => void;
-  placeOrderWithCheckout: (info: Partial<CheckoutInfo>) => Order | null;
+  /** deliveryCost: the server's charge (checkout's estimate, which the
+   *  server checks), not a guess (#571). */
+  placeOrderWithCheckout: (info: Partial<CheckoutInfo>, deliveryCost?: number) => Order | null;
   placeOrder: () => Order | null;
 
   // Quote actions
@@ -593,7 +595,7 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
         }));
       },
 
-      placeOrderWithCheckout: (info) => {
+      placeOrderWithCheckout: (info, serverDeliveryCost = 0) => {
         const { cart, checkoutInfo } = get();
         const mergedCheckout = { ...checkoutInfo, ...info };
 
@@ -603,7 +605,8 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
 
         const subtotal = cart.reduce((sum, item) => sum + item.totalPrice, 0);
         const tax = subtotal * GST_RATE;
-        const deliveryCost = mergedCheckout.delivery.method === 'courier' ? 150 : 0;
+        // The server's weight-based charge, never a flat ₹150 (#558, #571).
+        const deliveryCost = mergedCheckout.delivery.method === 'courier' ? serverDeliveryCost : 0;
         const total = subtotal + tax + deliveryCost;
 
         const order: Order = {
@@ -642,7 +645,9 @@ export const useCustomerJobStore = create<CustomerJobState & CustomerJobActions>
 
         const subtotal = cart.reduce((sum, item) => sum + item.totalPrice, 0);
         const tax = subtotal * GST_RATE;
-        const deliveryCost = checkoutInfo.delivery.method === 'courier' ? 150 : 0;
+        // Delivery is priced by the server from weight (#558, #571); this
+        // local copy has no server figure, so it doesn't invent one.
+        const deliveryCost = 0;
         const total = subtotal + tax + deliveryCost;
 
         const order: Order = {

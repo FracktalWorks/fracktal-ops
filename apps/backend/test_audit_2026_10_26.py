@@ -34,6 +34,11 @@ class PartRemoval(unittest.IsolatedAsyncioTestCase):
         db.orderitem.delete = AsyncMock()
         db.orderitem.find_many = AsyncMock(return_value=[SimpleNamespace(totalPrice=50.0, quantity=1)])
         db.order.update = AsyncMock()
+        # The removal locks the order and works in a transaction (#402).
+        db.tx.return_value.__aenter__ = AsyncMock(return_value=db)
+        db.tx.return_value.__aexit__ = AsyncMock(return_value=False)
+        db.query_raw = AsyncMock(return_value=[])
+        db.orderitem.count = AsyncMock(return_value=2)
         with patch("app.api.routes.customer.db", db):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
                 r = await c.delete("/api/customers/orders/o1/items/i1")
