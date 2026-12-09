@@ -8,7 +8,7 @@ import unittest
 import uuid
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi import FastAPI
 from httpx import AsyncClient
@@ -492,6 +492,206 @@ class TestQuoteCustomLinesAndDiscountsAPI(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(data["totalAmount"], 748.0)
                 self.assertEqual(data["customLineItems"], [])
                 self.assertEqual(data["discountPercent"], 0.0)
+
+    async def test_assembly_custom_line_category_saves_successfully(self):
+        with patch("app.api.routes.quotes.db", self.fake_db), \
+             patch("app.api.routes.auth.db", self.fake_db):
+            async with AsyncClient(transport=ASGITransport(app=test_app), base_url="http://test") as client:
+                res = await client.post(
+                    "/api/quotes/",
+                    headers={"Authorization": f"Bearer {self.staff_token}"},
+                    json={
+                        "items": [{"customerId": self.customer_id, "orderId": self.order_id, "calculatedPrice": 500.0, "quantity": 1}],
+                        "customLineItems": [
+                            {"description": "Final Assembly", "category": "assembly", "quantity": 1, "unitPrice": 200.0, "totalPrice": 200.0}
+                        ],
+                        "discountPercent": 0,
+                    },
+                )
+        self.assertEqual(res.status_code, 201, res.text)
+        snap = res.json()["quoteGroup"]
+        self.assertEqual(snap["customLineItems"][0]["category"], "assembly")
+        self.assertEqual(snap["customServicesSubtotal"], 200.0)
+        self.assertEqual(snap["totalAmount"], 866.0)
+
+    async def test_single_line_send_email_matches_discounted_standalone_quote_total(self):
+        email_mock = AsyncMock()
+        with patch("app.api.routes.quotes.db", self.fake_db), \
+             patch("app.api.routes.auth.db", self.fake_db), \
+             patch("app.services.email.send_email_async", email_mock), \
+             patch("app.services.email_identity.support_identity", AsyncMock(return_value=("noreply@test", "Fracktal", "reply@test"))):
+            async with AsyncClient(transport=ASGITransport(app=test_app), base_url="http://test") as client:
+                create_res = await client.post(
+                    "/api/quotes/",
+                    headers={"Authorization": f"Bearer {self.staff_token}"},
+                    json={
+                        "items": [{"customerId": self.customer_id, "calculatedPrice": 1000.0, "quantity": 1}],
+                        "customLineItems": [],
+                        "discountPercent": 10,
+                        "discountReason": "Loyalty",
+                    },
+                )
+                self.assertEqual(create_res.status_code, 201, create_res.text)
+                line_id = create_res.json()["items"][0]["id"]
+                group_id = create_res.json()["items"][0]["quoteGroupId"]
+                self.fake_db.quotelineitem.rows[-1].customer = self.customer
+
+                send_res = await client.post(
+                    f"/api/quotes/{line_id}/send",
+                    headers={"Authorization": f"Bearer {self.staff_token}"},
+                )
+                self.assertEqual(send_res.status_code, 200, send_res.text)
+
+                group_res = await client.get(
+                    f"/api/quotes/groups/{group_id}",
+                    headers={"Authorization": f"Bearer {self.cust_token}"},
+                )
+                self.assertEqual(group_res.status_code, 200, group_res.text)
+                self.assertEqual(group_res.json()["total"], 1062.0)
+                self.assertEqual(group_res.json()["totalAmount"], 1062.0)
+
+        email_mock.assert_awaited_once()
+        body = email_mock.await_args.kwargs["body"]
+        self.assertIn("Rs.1062.00", body)
+        self.assertNotIn("Rs.1180.00", body)
+
+    async def test_rejected_builder_quote_resending_from_order_page_does_not_leak_snapshot(self):
+        from app.api.routes.customer import approve_order_quote, send_order_quote
+
+        old_snapshot = {
+            "partsSubtotal": 1000.0,
+            "customLineItems": [
+                {"id": "c1", "description": "Rush", "category": "rush", "quantity": 1, "unitPrice": 200.0, "totalPrice": 200.0},
+                {"id": "c2", "description": "Delivery", "category": "shipping", "quantity": 1, "unitPrice": 150.0, "totalPrice": 150.0},
+            ],
+            "customServicesSubtotal": 350.0,
+            "grossSubtotal": 1350.0,
+            "discountPercent": 10.0,
+            "discountReason": "Promo",
+            "discountAmount": 135.0,
+            "discountedSubtotal": 1215.0,
+            "taxAmount": 218.7,
+            "shippingPrice": 0.0,
+            "totalAmount": 1433.7,
+        }
+        rejected_ql = SimpleNamespace(
+            id="ql-rej",
+            status="rejected",
+            configJson={"fileName": "part.stl", "quoteGroupSnapshot": old_snapshot},
+        )
+        order_item = SimpleNamespace(
+            id="oi-1",
+            orderId="ord-leak",
+            quantity=1,
+            unitPrice=1000.0,
+            totalPrice=1000.0,
+            folderPath="orders/ord-leak/part.stl",
+            color=None,
+            fileName="part.stl",
+            quoteLineId="ql-rej",
+            reviewReason=None,
+            quoteLine=rejected_ql,
+        )
+        order_obj = SimpleNamespace(
+            id="ord-leak",
+            orderNumber="FW-LEAK",
+            status="placed",
+            userId=self.cust_user_id,
+            customerId=self.customer_id,
+            customer=self.customer,
+            contactEmail="buyer@acme.test",
+            billingName="Acme Buyer",
+            reviewBeforePayment=True,
+            deliveryMethod="courier",
+            deliveryCost=40.0,
+            subtotal=1000.0,
+            taxAmount=180.0,
+            totalAmount=1220.0,
+            paidAt=None,
+            items=[order_item],
+            quoteLineItems=[rejected_ql],
+        )
+
+        created_quotes = []
+
+        async def _create_ql(data=None):
+            d = dict(data or {})
+            cfg = d.get("configJson")
+            if hasattr(cfg, "data"):
+                cfg = cfg.data
+            ql = SimpleNamespace(
+                id=f"ql-new-{len(created_quotes) + 1}",
+                orderId=d.get("orderId"),
+                quoteGroupId=d.get("quoteGroupId"),
+                status=str(getattr(d.get("status"), "value", d.get("status"))),
+                calculatedPrice=d.get("calculatedPrice"),
+                taxAmount=d.get("taxAmount"),
+                shippingPrice=d.get("shippingPrice"),
+                quantity=d.get("quantity", 1),
+                configJson=cfg,
+                sentAt=d.get("sentAt"),
+            )
+            created_quotes.append(ql)
+            order_obj.quoteLineItems = [ql]
+            order_item.quoteLine = ql
+            order_item.quoteLineId = ql.id
+            return ql
+
+        async def _update_order(where=None, data=None):
+            for k, v in (data or {}).items():
+                if k == "status":
+                    order_obj.status = str(getattr(v, "value", v))
+                elif hasattr(order_obj, k):
+                    setattr(order_obj, k, v)
+            return order_obj
+
+        async def _update_order_many(where=None, data=None):
+            await _update_order(where=where, data=data)
+            return 1
+
+        tx = MagicMock()
+        tx.query_raw = AsyncMock(return_value=[])
+        tx.order.find_unique = AsyncMock(return_value=order_obj)
+        tx.order.update = AsyncMock(side_effect=_update_order)
+        tx.order.update_many = AsyncMock(side_effect=_update_order_many)
+        tx.quotelineitem.create = AsyncMock(side_effect=_create_ql)
+        tx.quotelineitem.find_unique = AsyncMock(return_value=rejected_ql)
+        tx.quotelineitem.update_many = AsyncMock(side_effect=lambda where=None, data=None: len(order_obj.quoteLineItems))
+        tx.quotelineitem.find_many = AsyncMock(side_effect=lambda where=None: order_obj.quoteLineItems)
+        tx.orderitem.update = AsyncMock()
+        tx.activitylog.create = AsyncMock()
+
+        class _TxCtx:
+            async def __aenter__(self_inner):
+                return tx
+            async def __aexit__(self_inner, *a):
+                return False
+
+        db_mock = MagicMock()
+        db_mock.order.find_unique = AsyncMock(return_value=order_obj)
+        db_mock.order.update = AsyncMock(side_effect=_update_order)
+        db_mock.payment.find_many = AsyncMock(return_value=[])
+        db_mock.quotelineitem.find_many = AsyncMock(side_effect=lambda where=None: order_obj.quoteLineItems)
+        db_mock.tx = MagicMock(return_value=_TxCtx())
+
+        staff_user = {"id": self.staff_id, "email": "staff@fracktal.test", "role": "internal"}
+        cust_user = {"id": self.cust_user_id, "email": "buyer@acme.test", "role": "customer"}
+
+        with patch("app.api.routes.customer.db", db_mock), \
+             patch("app.api.routes.quotes.db", db_mock), \
+             patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False)), \
+             patch("app.services.email.send_email_async", AsyncMock(return_value=True)):
+            await send_order_quote("ord-leak", current_user=staff_user)
+            sent_ql = created_quotes[-1]
+            self.assertNotIn("quoteGroupSnapshot", sent_ql.configJson)
+
+            await approve_order_quote("ord-leak", current_user=cust_user)
+
+        self.assertEqual(order_obj.status, "quote_approved")
+        self.assertEqual(order_obj.subtotal, 1000.0)
+        self.assertEqual(order_obj.taxAmount, 180.0)
+        self.assertEqual(order_obj.deliveryCost, 40.0)
+        self.assertEqual(order_obj.totalAmount, 1220.0)
 
 
 if __name__ == "__main__":

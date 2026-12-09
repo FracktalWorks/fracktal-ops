@@ -16,8 +16,8 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.services.money import DEFAULT_GST_RATE, to_paise
 
-ALLOWED_CUSTOM_LINE_CATEGORIES = ("design", "finishing", "shipping", "rush", "other")
-CustomLineCategory = Literal["design", "finishing", "shipping", "rush", "other"]
+ALLOWED_CUSTOM_LINE_CATEGORIES = ("design", "finishing", "assembly", "shipping", "rush", "other")
+CustomLineCategory = Literal["design", "finishing", "assembly", "shipping", "rush", "other"]
 
 
 def paise_to_rupees(paise: int) -> float:

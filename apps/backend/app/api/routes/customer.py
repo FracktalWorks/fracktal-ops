@@ -964,7 +964,6 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
     it's for.
     """
     from app.api.routes.quotes import _serialize_line_item
-    from app.services.quote_totals import compute_quote_group_snapshot, extract_quote_group_snapshot
 
     try:
         caller_id = current_user.get("id") or current_user.get("sub")
@@ -1057,20 +1056,11 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
                 
             # The card links to /quote/<id>, which loads the whole group.
             d["id"] = gid
-            snapshot = extract_quote_group_snapshot(group)
-            if snapshot is not None:
-                applicable_shipping = (
-                    (getattr(first_item.order, "deliveryCost", 0.0) or 0.0)
-                    if getattr(first_item, "order", None)
-                    else max((getattr(i, "shippingPrice", 0) or 0 for i in group), default=0.0)
-                )
-                revalidated = compute_quote_group_snapshot(
-                    group,
-                    custom_line_items=snapshot.get("customLineItems"),
-                    discount_percent=float(snapshot.get("discountPercent") or 0.0),
-                    discount_reason=snapshot.get("discountReason"),
-                    applicable_shipping=applicable_shipping,
-                )
+            from app.api.routes.quotes import _quote_totals, _totals_view
+
+            group_totals = await _quote_totals([_totals_view(i) for i in group])
+            revalidated = group_totals.get("snapshot")
+            if revalidated is not None:
                 d["calculatedPrice"] = revalidated["discountedSubtotal"]
                 d["quantity"] = 1
                 d["taxAmount"] = revalidated["taxAmount"]
@@ -1087,10 +1077,10 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
                 # carries the group's line total with quantity 1, its summed
                 # GST, and shipping once. A one-line quote keeps its real unit
                 # price and quantity.
-                d["calculatedPrice"] = sum((getattr(i, "calculatedPrice", 0) or 0) * (getattr(i, "quantity", 1) or 1) for i in group)
+                d["calculatedPrice"] = group_totals["subtotal"]
                 d["quantity"] = 1
-                d["taxAmount"] = sum(getattr(i, "taxAmount", 0) or 0 for i in group)
-                d["shippingPrice"] = max((getattr(i, "shippingPrice", 0) or 0 for i in group), default=0.0)
+                d["taxAmount"] = group_totals["taxAmount"]
+                d["shippingPrice"] = group_totals["shippingPrice"]
                 d["fileName"] = f"Project ({len(group)} files)"
                 
             quotes_out.append(d)
@@ -1964,6 +1954,7 @@ async def send_order_quote(
                 else:
                     merged_config.pop("excludedParts", None)
                 merged_config["priceSource"] = "manual"
+                merged_config.pop("quoteGroupSnapshot", None)
                 if current_user and current_user.get("email"):
                     merged_config["pricedBy"] = current_user.get("email")
 
@@ -2248,6 +2239,7 @@ async def approve_order_quote(
                     else:
                         merged_config.pop("excludedParts", None)
                     merged_config["priceSource"] = "manual"
+                    merged_config.pop("quoteGroupSnapshot", None)
                     merged_config["approvedOffline"] = True
                     merged_config["agreedVia"] = agreed_via
                     if current_user.get("email"):

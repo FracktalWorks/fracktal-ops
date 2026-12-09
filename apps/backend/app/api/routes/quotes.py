@@ -614,19 +614,11 @@ async def get_quote_group(
         line_ids = [r.id for r in rows] or [group_id]
         items = [await get_quote_line_item(line_id, current_user) for line_id in line_ids]
 
-        totals = await _quote_totals(items)
-        parts_subtotal = totals["subtotal"]
-
-        snapshot = extract_quote_group_snapshot(rows) or extract_quote_group_snapshot(items)
+        source_for_totals = [_totals_view(r) for r in rows] if extract_quote_group_snapshot(rows) is not None else items
+        totals = await _quote_totals(source_for_totals, include_snapshot=True)
+        snapshot = totals.get("snapshot")
         if snapshot is not None:
-            revalidated = compute_quote_group_snapshot(
-                items,
-                custom_line_items=snapshot.get("customLineItems"),
-                discount_percent=float(snapshot.get("discountPercent") or 0.0),
-                discount_reason=snapshot.get("discountReason"),
-                applicable_shipping=totals["shippingPrice"],
-            )
-            safe = customer_safe_snapshot(revalidated)
+            safe = customer_safe_snapshot(snapshot)
             return {
                 "id": group_id,
                 "items": items,
@@ -672,31 +664,60 @@ async def get_quote_group(
         raise server_error(500, "Failed to load quote")
 
 
-async def _quote_totals(items: list) -> typing.Dict[str, float]:
+async def _quote_totals(items: list, *, include_snapshot: bool = False) -> typing.Dict[str, typing.Any]:
     """What the customer pays for one quote: unit price x quantity (the total
     create_order_from_quote_lines charges), then _quote_charges' tax and
-    shipping. The customer's quote page and both quote-ready emails use
-    this, so they always show the same figure (#563). `items` are serialized
-    lines, or _totals_view() of rows."""
+    shipping, or the revalidated quoteGroupSnapshot if one is stored.
+    The customer's quote page, list_my_quotes, and both quote-ready emails
+    use this, so they always show the same figure (#553, #563)."""
     subtotal = round(sum((i.get("calculatedPrice") or 0.0) * (i.get("quantity") or 1) for i in items), 2)
     tax, shipping = await _quote_charges(items, subtotal)
-    return {
+    snapshot = extract_quote_group_snapshot(items)
+    if snapshot is not None:
+        revalidated = compute_quote_group_snapshot(
+            items,
+            custom_line_items=snapshot.get("customLineItems"),
+            discount_percent=float(snapshot.get("discountPercent") or 0.0),
+            discount_reason=snapshot.get("discountReason"),
+            applicable_shipping=shipping,
+        )
+        out: typing.Dict[str, typing.Any] = {
+            "subtotal": revalidated["discountedSubtotal"],
+            "taxAmount": revalidated["taxAmount"],
+            "shippingPrice": revalidated["shippingPrice"],
+            "total": revalidated["totalAmount"],
+        }
+        if include_snapshot:
+            out["snapshot"] = revalidated
+        return out
+    out = {
         "subtotal": subtotal,
         "taxAmount": tax,
         "shippingPrice": shipping,
         "total": round(subtotal + tax + shipping, 2),
     }
+    if include_snapshot:
+        out["snapshot"] = None
+    return out
 
 
 def _totals_view(line: typing.Any) -> typing.Dict[str, typing.Any]:
     """The fields _quote_totals reads, from a QuoteLineItem row."""
-    order_id = getattr(line, "orderId", None)
+    order_obj = getattr(line, "order", None)
+    order_id = getattr(line, "orderId", None) or (getattr(order_obj, "id", None) if order_obj else None)
+    order_dict: typing.Optional[typing.Dict[str, typing.Any]] = None
+    if isinstance(order_id, str) and order_id:
+        order_dict = {"id": order_id}
+        delivery_cost = getattr(order_obj, "deliveryCost", None) if order_obj else None
+        if isinstance(delivery_cost, (int, float)):
+            order_dict["deliveryCost"] = float(delivery_cost)
     return {
         "calculatedPrice": getattr(line, "calculatedPrice", None),
         "quantity": getattr(line, "quantity", None),
         "taxAmount": getattr(line, "taxAmount", None),
         "shippingPrice": getattr(line, "shippingPrice", None),
-        "order": {"id": order_id} if isinstance(order_id, str) and order_id else None,
+        "configJson": getattr(line, "configJson", None),
+        "order": order_dict,
     }
 
 
@@ -711,6 +732,16 @@ async def _quote_charges(items: list, subtotal: float) -> typing.Tuple[float, fl
     """
     order_ids = {(i.get("order") or {}).get("id") for i in items} - {None}
     if len(order_ids) == 1:
+        known_delivery = next(
+            (
+                (i.get("order") or {}).get("deliveryCost")
+                for i in items
+                if isinstance((i.get("order") or {}).get("deliveryCost"), (int, float))
+            ),
+            None,
+        )
+        if known_delivery is not None:
+            return round(subtotal * DEFAULT_GST_RATE, 2), float(known_delivery)
         order = await db.order.find_unique(where={"id": next(iter(order_ids))})
         if order:
             return round(subtotal * DEFAULT_GST_RATE, 2), order.deliveryCost or 0.0
@@ -1685,13 +1716,8 @@ async def send_quote_group(
                 # We link the group ID in the email so the frontend can load the whole group
                 # If they visit /quote/<group_id>, the frontend will fetch it.
                 # What the customer will actually pay, the figure the quote
-                # page shows (#563): for an order, its delivery cost and GST
-                # on the subtotal, which the lines' own shipping (0) left out.
-                group_total = (
-                    revalidated_snapshot["totalAmount"]
-                    if revalidated_snapshot is not None
-                    else (await _quote_totals([_totals_view(i) for i in updated_items]))["total"]
-                )
+                # page shows (#553, #563): shared _quote_totals calculation.
+                group_total = (await _quote_totals([_totals_view(i) for i in updated_items]))["total"]
                 await send_email_async(
                     to=recipient_email,
                     subject="Your Fracktal Works quote is ready",
