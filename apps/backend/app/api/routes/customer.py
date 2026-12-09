@@ -1589,6 +1589,14 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
             raise last_part
         async with db.tx() as tx:
             await _lock_order(tx, order_id)
+            # Checked again under the lock: checkout or a payment may have
+            # moved the order on since it was read above (#576 review).
+            locked = await tx.order.find_unique(where={"id": order_id})
+            if locked is None or str(getattr(locked, "status", "")) != "model_confirmed":
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    f"Order {order.orderNumber} has been placed; parts can no longer be removed from it.",
+                )
             if await tx.orderitem.count(where={"orderId": order_id}) <= 1:
                 raise last_part
             removed = next((it for it in (order.items or []) if it.id == item_id), None)
