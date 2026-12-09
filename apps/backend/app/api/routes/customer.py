@@ -1591,7 +1591,19 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
             await _lock_order(tx, order_id)
             if await tx.orderitem.count(where={"orderId": order_id}) <= 1:
                 raise last_part
+            removed = next((it for it in (order.items or []) if it.id == item_id), None)
+            line_id = getattr(removed, "quoteLineId", None)
             await tx.orderitem.delete(where={"id": item_id})
+            # Its quote line goes back to draft and off this order (#574), as
+            # a review resubmission releases a draft's lines: it no longer
+            # shows on the order, and the part can be ordered again.
+            if isinstance(line_id, str) and line_id:
+                line = await tx.quotelineitem.find_unique(where={"id": line_id})
+                if line is not None and getattr(line, "orderId", None) == order_id:
+                    await tx.quotelineitem.update(
+                        where={"id": line_id},
+                        data=typing.cast(typing.Any, {"status": "draft", "order": {"disconnect": True}}),
+                    )
 
             # Recalculate totals under the same lock (#402 review): done
             # after the commit, a removal running at the same moment could
