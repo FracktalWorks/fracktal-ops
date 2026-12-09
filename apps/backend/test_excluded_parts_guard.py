@@ -2,13 +2,16 @@
 
 _drop_excluded_order_items takes off the order the parts an accepted quote
 leaves out. It must still do that, but if it would remove every part (the
-quote's lines no longer match the order's files), it keeps them all instead
-of leaving an order with nothing on it. Mocked DB, no network.
+quote's lines no longer match the order's files), it refuses the accept with
+a 409 and removes nothing. Its callers run in a transaction, so the refusal
+also rolls back the accept and re-pricing. Mocked DB, no network.
 """
 import os
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
+
+from fastapi import HTTPException
 
 os.environ.setdefault("JWT_SECRET_KEY", "ci-test-secret-not-for-production-use")
 
@@ -39,13 +42,14 @@ class DropExcludedParts(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(remaining, [a])
         client.orderitem.delete.assert_awaited_once_with(where={"id": "oi-b"})
 
-    async def test_a_quote_that_would_drop_every_part_drops_nothing(self):
+    async def test_a_quote_that_would_drop_every_part_is_refused(self):
         client = MagicMock()
         client.orderitem.delete = AsyncMock()
         a, b = item("a", A), item("b", B)
         # The accepted line is for a file not on the order, and it excludes both parts.
-        remaining = await _drop_excluded_order_items([a, b], [line(C, excluded=[A, B])], client)
-        self.assertEqual(remaining, [a, b])
+        with self.assertRaises(HTTPException) as ctx:
+            await _drop_excluded_order_items([a, b], [line(C, excluded=[A, B])], client)
+        self.assertEqual(ctx.exception.status_code, 409)
         client.orderitem.delete.assert_not_awaited()
 
     async def test_nothing_excluded_changes_nothing(self):
