@@ -625,6 +625,67 @@ async def process_pending_deliveries(batch_size: int = 20, worker_id: Optional[s
     return {"attempted": attempted, "results": results}
 
 
+_MISCONFIGURED_LOGGED_ONLY_MARKERS = (
+    "not configured",
+    "not set up",
+    "missing",
+    "unavailable",
+    "logged to console only",
+)
+
+
+def _is_accidental_misconfigured_logged_only(last_error: Optional[str]) -> bool:
+    if not last_error:
+        return False
+    lower = last_error.lower()
+    if "intentional log-only" in lower:
+        return False
+    return any(marker in lower for marker in _MISCONFIGURED_LOGGED_ONLY_MARKERS)
+
+
+async def requeue_misconfigured_logged_only_deliveries(batch_size: int = 50) -> Dict[str, Any]:
+    """Safely requeue historical email deliveries marked logged_only due to
+    missing/misconfigured provider credentials without reopening intentional
+    EMAIL_PROVIDER=log deliveries (#521)."""
+    now = datetime.now(timezone.utc)
+    candidates = await db.notificationdelivery.find_many(
+        where={
+            "channel": CHANNEL_EMAIL,
+            "status": STATUS_LOGGED_ONLY,
+        },
+        order={"createdAt": "asc"},
+        take=batch_size,
+    )
+
+    requeued_ids: List[str] = []
+    skipped_intentional = 0
+    for delivery in candidates:
+        if not _is_accidental_misconfigured_logged_only(getattr(delivery, "lastError", None)):
+            skipped_intentional += 1
+            continue
+        updated = await db.notificationdelivery.update_many(
+            where={"id": delivery.id, "status": STATUS_LOGGED_ONLY},
+            data={
+                "status": STATUS_PENDING,
+                "sentAt": None,
+                "nextAttemptAt": now,
+                "attemptCount": 0,
+                "lastError": None,
+                "lockedAt": None,
+                "lockedBy": None,
+            },
+        )
+        if isinstance(updated, int) and updated > 0:
+            requeued_ids.append(delivery.id)
+
+    return {
+        "scanned": len(candidates),
+        "requeued": len(requeued_ids),
+        "skippedIntentional": skipped_intentional,
+        "requeuedIds": requeued_ids,
+    }
+
+
 async def get_dead_letter_deliveries(limit: int = 50, offset: int = 0) -> Dict[str, Any]:
     """
     Internal query to retrieve dead-lettered notification deliveries and

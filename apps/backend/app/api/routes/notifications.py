@@ -19,6 +19,7 @@ from app.services.notifications.dispatcher import (
     process_event,
     process_pending_deliveries,
     process_pending_events,
+    requeue_misconfigured_logged_only_deliveries,
 )
 
 logger = logging.getLogger("uvicorn")
@@ -372,3 +373,12 @@ async def list_dead_letters(
 ):
     """Internal query to view dead-lettered deliveries for observability."""
     return await get_dead_letter_deliveries(limit=limit, offset=offset)
+
+
+@internal_router.post("/requeue-misconfigured", dependencies=[Depends(require_internal_worker_auth)])
+async def requeue_misconfigured_deliveries(
+    batch_size: int = Query(50, ge=1, le=200),
+):
+    """Safely requeue historical email deliveries accidentally marked logged_only
+    due to provider misconfiguration (#521), leaving intentional log-only untouched."""
+    return await requeue_misconfigured_logged_only_deliveries(batch_size=batch_size)

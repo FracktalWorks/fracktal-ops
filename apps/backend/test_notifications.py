@@ -1830,6 +1830,57 @@ class TestPR466ReviewBlockers(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(dl["failedEvents"]), 1)
         self.assertEqual(dl["failedEvents"][0]["id"], "evt-exhausted")
 
+    async def test_requeue_misconfigured_logged_only_skips_intentional_and_clears_sent_at(self):
+        from app.services.notifications.dispatcher import requeue_misconfigured_logged_only_deliveries
+
+        accidental = MagicMock(
+            id="del-bad-1",
+            status=STATUS_LOGGED_ONLY,
+            lastError="SMTP server not configured; logged to console only",
+            sentAt=datetime.now(timezone.utc),
+        )
+        intentional = MagicMock(
+            id="del-log-1",
+            status=STATUS_LOGGED_ONLY,
+            lastError="Intentional log-only delivery (EMAIL_PROVIDER=log)",
+            sentAt=None,
+        )
+
+        with patch("app.services.notifications.dispatcher.db") as mock_db:
+            mock_db.notificationdelivery.find_many = AsyncMock(side_effect=[[accidental, intentional], [intentional]])
+            mock_db.notificationdelivery.update_many = AsyncMock(return_value=1)
+
+            first = await requeue_misconfigured_logged_only_deliveries(batch_size=50)
+            second = await requeue_misconfigured_logged_only_deliveries(batch_size=50)
+
+        self.assertEqual(first["scanned"], 2)
+        self.assertEqual(first["requeued"], 1)
+        self.assertEqual(first["skippedIntentional"], 1)
+        self.assertEqual(first["requeuedIds"], ["del-bad-1"])
+        update_kwargs = mock_db.notificationdelivery.update_many.await_args.kwargs
+        self.assertEqual(update_kwargs["where"], {"id": "del-bad-1", "status": STATUS_LOGGED_ONLY})
+        self.assertEqual(update_kwargs["data"]["status"], STATUS_PENDING)
+        self.assertIsNone(update_kwargs["data"]["sentAt"])
+        self.assertIsNotNone(update_kwargs["data"]["nextAttemptAt"])
+        self.assertEqual(update_kwargs["data"]["attemptCount"], 0)
+
+        # Idempotent: second run only sees the intentional log-only row and requeues 0
+        self.assertEqual(second["requeued"], 0)
+        self.assertEqual(second["skippedIntentional"], 1)
+
+    async def test_internal_requeue_misconfigured_endpoint(self):
+        with patch("app.api.routes.notifications.requeue_misconfigured_logged_only_deliveries", AsyncMock(return_value={"scanned": 1, "requeued": 1, "skippedIntentional": 0, "requeuedIds": ["del-bad-1"]})) as mock_req, \
+             patch.dict("os.environ", {"INTERNAL_SERVICE_TOKEN": "test-internal-tok"}):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                res = await client.post(
+                    "/internal/notifications/requeue-misconfigured?batch_size=25",
+                    headers={"X-Internal-Service-Token": "test-internal-tok"},
+                )
+
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["requeued"], 1)
+        mock_req.assert_awaited_once_with(batch_size=25)
+
 
 if __name__ == "__main__":
     unittest.main()

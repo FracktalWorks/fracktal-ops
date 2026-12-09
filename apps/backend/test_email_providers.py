@@ -26,7 +26,7 @@ from app.services.email import (
 )
 from app.services.notifications.retry import is_retryable_error
 
-CLEAN_ENV = {"EMAIL_PROVIDER": "", "BREVO_API_KEY": "", "SMTP_HOST": "", "SMTP_FROM": "", "SMTP_USER": ""}
+CLEAN_ENV = {"EMAIL_PROVIDER": "", "BREVO_API_KEY": "", "SMTP_HOST": "", "SMTP_FROM": "", "SMTP_USER": "", "K_SERVICE": ""}
 
 
 def sample_email(**overrides):
@@ -101,6 +101,12 @@ class ChoosingTheProvider(unittest.TestCase):
         with self.assertLogs("uvicorn", level="ERROR"):
             with self.assertRaises(EmailDeliveryUnavailable) as ctx:
                 self.provider(EMAIL_PROVIDER="smtp", SMTP_HOST="smtp.example.com", SMTP_USER="relay-user")
+        self.assertTrue(is_retryable_error(ctx.exception))
+
+    def test_unset_provider_in_cloud_run_without_smtp_raises_unavailable(self):
+        with self.assertLogs("uvicorn", level="ERROR"):
+            with self.assertRaises(EmailDeliveryUnavailable) as ctx:
+                self.provider(K_SERVICE="backend")
         self.assertTrue(is_retryable_error(ctx.exception))
 
 
@@ -180,6 +186,13 @@ class SendEmail(unittest.TestCase):
                 patch("app.services.email.get_email_provider", return_value=provider):
             self.assertTrue(email.send_email(to="a@b.co", subject="s", body="b"))
         self.assertEqual(provider.send.call_args.args[0].from_address, "3dprint@fracktal.in")
+
+    def test_smtp_transport_errors_retry_and_5xx_is_permanent(self):
+        import smtplib
+        self.assertTrue(is_retryable_error(smtplib.SMTPConnectError(421, b"Service not available")))
+        self.assertTrue(is_retryable_error(smtplib.SMTPServerDisconnected("Connection unexpectedly closed")))
+        self.assertTrue(is_retryable_error(smtplib.SMTPResponseException(451, b"Try again later")))
+        self.assertFalse(is_retryable_error(smtplib.SMTPResponseException(550, b"Mailbox unavailable")))
 
 
 if __name__ == "__main__":
