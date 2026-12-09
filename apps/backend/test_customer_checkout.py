@@ -255,6 +255,7 @@ class TestRemoveItemPaiseRecompute(unittest.IsolatedAsyncioTestCase):
             # outside it would fail this test.
             tx = MagicMock()
             tx.query_raw = AsyncMock(return_value=[])
+            tx.order.find_unique = AsyncMock(return_value=order_mock)  # status re-read under the lock
             tx.orderitem.count = AsyncMock(return_value=2)
             tx.orderitem.delete = AsyncMock()
             tx.orderitem.find_many = AsyncMock(return_value=[remaining_item])
@@ -301,6 +302,30 @@ class TestRemoveItemPaiseRecompute(unittest.IsolatedAsyncioTestCase):
         self.assertIn("only part", res.json()["detail"])
         mock_db.orderitem.delete.assert_not_awaited()
         mock_db.order.update.assert_not_awaited()
+
+    async def test_an_order_placed_meanwhile_keeps_its_parts(self):
+        """#576 review: the status was checked only before the lock. If
+        checkout placed the order in between, a part was still removed."""
+        order_id = str(uuid.uuid4())
+        item_id = str(uuid.uuid4())
+        draft = MagicMock(id=order_id, userId=None, orderNumber="FW-1", status="model_confirmed",
+                          items=[MagicMock(id=item_id), MagicMock(id=str(uuid.uuid4()))])
+        tx = MagicMock()
+        tx.query_raw = AsyncMock(return_value=[])
+        tx.order.find_unique = AsyncMock(return_value=MagicMock(id=order_id, status="placed"))
+        tx.orderitem.count = AsyncMock(return_value=2)
+        tx.orderitem.delete = AsyncMock()
+        tx.order.update = AsyncMock()
+        with patch("app.api.routes.customer.db") as mock_db:
+            mock_db.order.find_unique = AsyncMock(return_value=draft)  # read before the checkout committed
+            mock_db.tx.return_value.__aenter__ = AsyncMock(return_value=tx)
+            mock_db.tx.return_value.__aexit__ = AsyncMock(return_value=False)
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.delete(f"/api/customers/orders/{order_id}/items/{item_id}")
+        self.assertEqual(res.status_code, 409, res.text)
+        self.assertIn("has been placed", res.json()["detail"])
+        tx.orderitem.delete.assert_not_awaited()
+        tx.order.update.assert_not_awaited()
 
     async def test_two_removals_at_once_cannot_empty_the_order(self):
         """#402 review: both requests read 2 parts before either deleted. The
