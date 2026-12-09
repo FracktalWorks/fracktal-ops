@@ -34,7 +34,13 @@ from app.api.core.db import db
 from app.api.routes.auth import get_current_user_optional, require_role, get_current_user
 from app.services.money import to_paise, rupees_of, DEFAULT_GST_RATE, compute_shipping_price, calculate_order_delivery_cost
 from app.services.workflow_service import allowed_next_order_statuses
-from app.services.production_gate import has_succeeded_payment, has_pending_payment, is_paid, production_block_reason
+from app.services.production_gate import (
+    expire_stale_pending_payments,
+    has_pending_payment,
+    has_succeeded_payment,
+    is_paid,
+    production_block_reason,
+)
 from app.services.email_claims import email_claim_window, is_guest_order_owner
 from app.services.guest_security import mask_order_response
 from app.services.workflow_service import validate_order_transition
@@ -2516,7 +2522,16 @@ async def recall_order_quote(
                 detail=f"Cannot recall quote for order {order_number}: order is already {order_status}."
             )
 
-        has_pending = order_status == "pending_payment" or await has_pending_payment(order_id)
+        from app.services.payments import verify_no_captured_payment
+        from app.services.payments.service import _lock_order
+
+        await verify_no_captured_payment(order_id, db_client=db)
+
+        # Only a checkout still in flight blocks a recall. One abandoned
+        # longer than PENDING_PAYMENT_TTL_MINUTES doesn't, so the order isn't
+        # stuck in pending_payment (#481); a late payment on it is flagged
+        # for staff by the webhook.
+        has_pending = await has_pending_payment(order_id)
 
         if has_pending:
             raise HTTPException(
@@ -2528,6 +2543,7 @@ async def recall_order_quote(
         actor_id = current_user.get("id") if current_user else None
 
         async with db.tx() as tx:
+            await _lock_order(tx, order_id)
             tx_order = await tx.order.find_unique(where={"id": order_id})
             if not tx_order:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
@@ -2537,24 +2553,27 @@ async def recall_order_quote(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=f"Cannot recall quote for order {order_number}: order is already {tx_status}."
                 )
-            if tx_status == "pending_payment" or await has_pending_payment(order_id, client=tx):
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"Cannot recall quote for order {order_number}: a payment is currently pending or checkout is in flight."
-                )
 
-            # Cancel active sent or viewed quote lines
+            # Preserve lock order: order -> lines -> payments (#509).
+            # If a live pending payment exists, raising 409 below rolls back this tx.
             await tx.quotelineitem.update_many(
                 where={"orderId": order_id, "status": {"in": [QuoteStatus.sent, QuoteStatus.viewed]}},
                 data=typing.cast(typing.Any, {"status": QuoteStatus.cancelled, "statusUpdatedAt": now}),
             )
 
+            stale_closed = await expire_stale_pending_payments(order_id, client=tx, now=now)
+            if await has_pending_payment(order_id, client=tx, now=now):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot recall quote for order {order_number}: a payment is currently pending or checkout is in flight."
+                )
+
             # Atomically return quote_approved -> placed; if a concurrent checkout
             # claimed quote_approved -> pending_payment, update_many matches 0 rows
             # and rolls back this transaction with HTTP 409.
-            if tx_status == "quote_approved":
+            if tx_status in ("quote_approved", "pending_payment"):
                 moved = await tx.order.update_many(
-                    where={"id": order_id, "status": "quote_approved"},
+                    where={"id": order_id, "status": tx_status},
                     data=typing.cast(typing.Any, {"status": OrderStatus.placed}),
                 )
                 if not moved:
@@ -2571,6 +2590,7 @@ async def recall_order_quote(
                     "details": Json({
                         "recalledBy": current_user.get("email") if current_user else None,
                         "previousStatus": tx_status,
+                        "expiredCheckouts": stale_closed,
                     })
                 })
             )
