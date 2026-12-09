@@ -255,6 +255,23 @@ describe('InternalOrderDetail — Issue #338', () => {
     expect(screen.queryByRole('button', { name: /send to production/i })).not.toBeInTheDocument();
   });
 
+  it('says to cancel, and offers no Send or Approve, when every part is Cannot Print (#574)', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: {
+        ...mockOrder,
+        status: 'placed',
+        items: [{ ...mockOrder.items[0], cannotPrint: true, cannotPrintNote: 'Walls too thin' }],
+      },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+    expect(screen.getByTestId('all-cannot-print')).toHaveTextContent(/cancel the order/i);
+    expect(screen.queryByRole('button', { name: /send quote to customer/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /mark approved/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/ready to send to customer/i)).not.toBeInTheDocument();
+  });
+
   it('shows a sent order as sent, and does not send it again', () => {
     vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
       data: { ...mockOrder, status: 'in_production', sentToProductionAt: '2026-10-24T10:08:00Z' },
@@ -452,11 +469,11 @@ describe('InternalOrderDetail — Issue #338', () => {
 
     // Issue 7: Unprintable part is NOT counted in unpriced items!
     expect(screen.queryByTestId('unpriced-parts-note')).not.toBeInTheDocument();
-    expect(screen.getByTestId('unprintable-parts-note')).toHaveTextContent(
-      '1 part marked as cannot print (excluded from total).'
-    );
-    expect(screen.getByText(/All parts reviewed! Ready to send to customer/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Send Quote to Customer/i })).toBeInTheDocument();
+    // #574: with every part Cannot Print there is nothing to quote (the server
+    // refuses to send a Rs 0 quote), so the page says to cancel instead of
+    // offering Send.
+    expect(screen.getByTestId('all-cannot-print')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Send Quote to Customer/i })).not.toBeInTheDocument();
   });
 
   it('correctly distinguishes unpriced printable parts from unprintable parts in summary', () => {

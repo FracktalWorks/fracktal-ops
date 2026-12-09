@@ -1140,6 +1140,12 @@ export default function InternalOrderDetail() {
                   </button>
                 </div>
               </div>
+            ) : order.items.length > 0 && !hasPrintableParts && (order.status === 'placed' || order.status === 'model_confirmed' || order.status === 'confirmed') ? (
+              // Every part is Cannot Print (#574): nothing to quote, and the
+              // server refuses to send, approve or charge a Rs 0 order.
+              <div className="p-4 bg-muted/30 border-t border-border text-xs text-amber-700 dark:text-amber-400 font-medium" data-testid="all-cannot-print">
+                Every part is marked Cannot Print, so there is nothing to quote. Cancel the order from the status menu: the customer is emailed why each part can't be printed.
+              </div>
             ) : order.reviewBeforePayment && !order.paidAt && !order.sentToProductionAt
                 && (order.status === 'quote_approved' || order.status === 'pending_payment') ? (
               // Accepted but not paid: staff can take the quote back if the
