@@ -332,6 +332,7 @@ async def process_event(event_id: str, worker_id: Optional[str] = None) -> Dict[
             where={"id": event.id},
             data={
                 "processedAt": datetime.now(timezone.utc),
+                "lastError": None,
                 "nextAttemptAt": None,
                 "lockedAt": None,
                 "lockedBy": None,
@@ -421,14 +422,35 @@ async def process_event(event_id: str, worker_id: Optional[str] = None) -> Dict[
         where={"id": event.id},
         data={
             "processedAt": datetime.now(timezone.utc),
+            "lastError": None,
+            "nextAttemptAt": None,
             "lockedAt": None,
             "lockedBy": None,
         },
     )
 
-    # 4. Execute deliveries independently
+    # 4. Execute deliveries independently (claim each delivery atomically first)
     delivery_results = {}
     for deliv, rend, rec in created_deliveries:
+        claim_now = datetime.now(timezone.utc)
+        stale_cutoff = claim_now - timedelta(minutes=5)
+        claimed_deliv = await db.notificationdelivery.update_many(
+            where={
+                "id": deliv.id,
+                "status": STATUS_PENDING,
+                "OR": [
+                    {"lockedAt": None},
+                    {"lockedAt": {"lt": stale_cutoff}},
+                ],
+            },
+            data={
+                "status": STATUS_PROCESSING,
+                "lockedAt": claim_now,
+                "lockedBy": worker_id or "immediate-dispatch",
+            },
+        )
+        if isinstance(claimed_deliv, int) and claimed_deliv == 0:
+            continue
         res = await execute_single_delivery(deliv, rend, payload, event_type, rec)
         delivery_results[deliv.id] = res
 
@@ -604,8 +626,8 @@ async def process_pending_deliveries(batch_size: int = 20, worker_id: Optional[s
             continue
 
         if rec is None:
-            # The lookups return None on a database error too (#543), so this
-            # may be passing: retry with backoff, dead-letter at the limit.
+            # Recipient entity was deleted or has no resolvable address; retry
+            # with backoff and dead-letter at the attempt limit.
             res = await _retry_later_or_dead_letter(
                 d, f"Unable to resolve recipient context for notification '{notif.id}' retry"
             )
@@ -713,25 +735,25 @@ class EventNotReplayableError(Exception):
 async def replay_failed_event(event_id: str) -> Dict[str, Any]:
     """
     Staff-only replay for a failed terminal notification event (#543):
-    verifies eligibility, resets processedAt/attemptCount/lastError, and dispatches.
+    atomically claims/resets eligible failed terminal events and dispatches.
     """
-    event = await db.notificationevent.find_unique(where={"id": event_id})
-    if not event:
-        raise EventNotFoundError(f"Notification event '{event_id}' not found")
-
-    attempts = getattr(event, "attemptCount", 0) or 0
-    processed_at = getattr(event, "processedAt", None)
-    last_error = getattr(event, "lastError", None)
-
-    is_terminal_failed = processed_at is not None and bool(last_error) and attempts >= MAX_EVENT_ATTEMPTS
-    is_crashed_last_attempt = processed_at is None and attempts >= MAX_EVENT_ATTEMPTS
-    if not (is_terminal_failed or is_crashed_last_attempt):
-        raise EventNotReplayableError(
-            f"Notification event '{event_id}' is not eligible for replay"
-        )
-
-    await db.notificationevent.update(
-        where={"id": event_id},
+    now = datetime.now(timezone.utc)
+    stale_cutoff = now - timedelta(minutes=5)
+    reset_count = await db.notificationevent.update_many(
+        where={
+            "id": event_id,
+            "attemptCount": {"gte": MAX_EVENT_ATTEMPTS},
+            "OR": [
+                {"processedAt": {"not": None}, "lastError": {"not": None}},
+                {
+                    "processedAt": None,
+                    "OR": [
+                        {"lockedAt": None},
+                        {"lockedAt": {"lt": stale_cutoff}},
+                    ],
+                },
+            ],
+        },
         data={
             "processedAt": None,
             "attemptCount": 0,
@@ -741,5 +763,13 @@ async def replay_failed_event(event_id: str) -> Dict[str, Any]:
             "lockedBy": None,
         },
     )
+    if reset_count != 1:
+        event = await db.notificationevent.find_unique(where={"id": event_id})
+        if not event:
+            raise EventNotFoundError(f"Notification event '{event_id}' not found")
+        raise EventNotReplayableError(
+            f"Notification event '{event_id}' is not eligible for replay"
+        )
+
     result = await process_event(event_id)
     return {"eventId": event_id, "replayed": True, "result": result}

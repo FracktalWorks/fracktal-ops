@@ -308,12 +308,12 @@ def render_notification(
         }
 
     elif event_type == EVENT_QUOTE_ACCEPTED:
-        quote_id = payload.get("quoteId", "")
-        action_url = f"{base_url}/quote/{quote_id}"
+        quote_target = payload.get("quoteGroupId") or payload.get("quoteId", "")
+        action_url = f"{base_url}/quote/{quote_target}"
 
         body = (
             f"Hi {name},\n\n"
-            f"Thank you for accepting quote {quote_id}. Your order is being prepared for fulfillment.\n\n"
+            f"Thank you for accepting quote {quote_target}. Your order is being prepared for fulfillment.\n\n"
             f"View details: {action_url}\n\n"
             "— Fracktal Works"
         )
@@ -327,12 +327,12 @@ def render_notification(
         }
 
     elif event_type == EVENT_QUOTE_REJECTED:
-        quote_id = payload.get("quoteId", "")
-        action_url = f"{base_url}/quote/{quote_id}"
+        quote_target = payload.get("quoteGroupId") or payload.get("quoteId", "")
+        action_url = f"{base_url}/quote/{quote_target}"
 
         body = (
             f"Hi {name},\n\n"
-            f"We noted that quote {quote_id} was declined. If you would like to adjust specifications or request an alternative configuration, our team is happy to help.\n\n"
+            f"We noted that quote {quote_target} was declined. If you would like to adjust specifications or request an alternative configuration, our team is happy to help.\n\n"
             f"View quote: {action_url}\n\n"
             "— Fracktal Works"
         )

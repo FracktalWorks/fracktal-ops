@@ -82,6 +82,7 @@ def _durable_notif_db(quote_or_items, order=None):
         )
     )
     ndb.notificationdelivery.update = AsyncMock()
+    ndb.notificationdelivery.update_many = AsyncMock(return_value=1)
 
     if isinstance(quote_or_items, list):
         ndb.quotelineitem.find_unique = AsyncMock(

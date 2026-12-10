@@ -244,4 +244,5 @@ The email channel wraps `send_email_async`:
 
 4. **Verify Rollout**:
    - Check `/internal/notifications/dead-letters` for zero unexpected failures.
+   - To replay a failed terminal or stale crashed event (staff-only), call `POST /internal/notifications/dead-letters/{event_id}/replay`.
    - Verify unread badge in frontend navbar.

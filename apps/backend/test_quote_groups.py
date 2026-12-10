@@ -695,7 +695,7 @@ class SingleItemSendCompletenessTests(_Base):
         self.assertEqual(r.status_code, 200, r.text)
         self.assertEqual({wid for wid, _ in writes}, {item1.id, item2.id})
         sync_mock.assert_awaited_once_with("ord-1")
-        send_email.assert_awaited()
+        send_email.assert_awaited_once()
         email_kw = send_email.await_args_list[0].kwargs
         self.assertEqual(email_kw["to"], "asha@example.com")
         self.assertIn("Rs.335.00", email_kw["body"])

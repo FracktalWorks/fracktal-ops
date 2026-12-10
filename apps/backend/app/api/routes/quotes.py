@@ -1559,29 +1559,26 @@ async def send_quote_group(
                 # page shows (#563): for an order, its delivery cost and GST
                 # on the subtotal, which the lines' own shipping (0) left out.
                 group_total = (await _quote_totals([_totals_view(i) for i in updated_items]))["total"]
-                sent_any = False
-                queued_any = False
-                for item in updated_items:
-                    send_gen = item.sentAt.isoformat() if getattr(item, "sentAt", None) else "1"
-                    notif_event = await publish_quote_event(
-                        quote_id=item.id,
-                        event_type=EVENT_QUOTE_SENT,
-                        payload={
-                            "quoteId": item.id,
-                            "quoteGroupId": group_id,
-                            "total": group_total,
-                        },
-                        send_generation=send_gen,
-                        actor_user_id=current_user.get("id") if current_user else None,
-                    )
-                    if notif_event:
-                        queued_any = True
-                        dispatch_res = await process_event(notif_event.id)
-                        results = dispatch_res.get("results", {}) if isinstance(dispatch_res, dict) else {}
-                        if any(r in (STATUS_SENT, STATUS_DELIVERED) for r in results.values()):
-                            sent_any = True
-                email_queued = queued_any
-                email_sent = sent_any
+                first_item = updated_items[0]
+                send_gen = first_item.sentAt.isoformat() if getattr(first_item, "sentAt", None) else "1"
+                notif_event = await publish_quote_event(
+                    quote_id=first_item.id,
+                    group_id=group_id,
+                    event_type=EVENT_QUOTE_SENT,
+                    payload={
+                        "quoteId": first_item.id,
+                        "quoteGroupId": group_id,
+                        "total": group_total,
+                    },
+                    send_generation=send_gen,
+                    actor_user_id=current_user.get("id") if current_user else None,
+                )
+                if notif_event:
+                    email_queued = True
+                    dispatch_res = await process_event(notif_event.id)
+                    results = dispatch_res.get("results", {}) if isinstance(dispatch_res, dict) else {}
+                    if any(r in (STATUS_SENT, STATUS_DELIVERED) for r in results.values()):
+                        email_sent = True
             except Exception as e:
                 logger.error(f"Quote group {group_id} sent, but durable notification failed: {e}")
 
@@ -1729,16 +1726,18 @@ async def update_quote_group_status(
                 publish_quote_event,
             )
             ev_type = EVENT_QUOTE_ACCEPTED if target_status == "accepted" else (EVENT_QUOTE_REJECTED if target_status == "rejected" else None)
-            if ev_type:
-                for itm in items:
-                    q_event = await publish_quote_event(
-                        quote_id=itm.id,
-                        event_type=ev_type,
-                        payload={"quoteId": itm.id, "quoteGroupId": group_id, "status": target_status},
-                        actor_user_id=actor_id,
-                    )
-                    if q_event:
-                        await process_event(q_event.id)
+            if ev_type and items:
+                first_item = items[0]
+                q_event = await publish_quote_event(
+                    quote_id=first_item.id,
+                    group_id=group_id,
+                    event_type=ev_type,
+                    payload={"quoteId": first_item.id, "quoteGroupId": group_id, "status": target_status},
+                    transition_id=now.isoformat(),
+                    actor_user_id=actor_id,
+                )
+                if q_event:
+                    await process_event(q_event.id)
         except Exception as q_notif_err:
             logger.warning(f"Failed to process quote group {group_id} {target_status} notification: {q_notif_err}")
 
