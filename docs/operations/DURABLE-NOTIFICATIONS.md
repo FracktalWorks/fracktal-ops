@@ -141,7 +141,7 @@ Normal deliveries run **immediately post-commit** inside the originating request
   - Returns a list of exhausted deliveries in `dead_letter` status and exhausted events (`failedEvents` with `processedAt != NULL`, `lastError != NULL`, and `attemptCount >= 4`) with error messages and attempt counts.
 
 - `POST /internal/notifications/requeue-misconfigured`
-  - Safely requeues bounded batches (`batch_size`, default 50, max 200) of historical `email` deliveries accidentally marked `logged_only` due to provider misconfiguration (`sentAt` cleared, `status` reset to `pending`, `nextAttemptAt` set to now), while skipping intentional `EMAIL_PROVIDER=log` deliveries. Idempotent across repeated calls.
+  - Safely requeues bounded batches (`batch_size`, default 50, max 200) of `dead_letter` `email` deliveries whose `lastError` matches an `EmailDeliveryUnavailable` provider configuration error (filtered in the DB query so non-matching rows cannot stall pagination; `sentAt` cleared, `status` reset to `pending`, `attemptCount` reset to `0`, `nextAttemptAt` set to now), while leaving intentional `EMAIL_PROVIDER=log` and unrelated failures untouched. Idempotent across repeated calls.
 
 ### Scheduled Retry Worker (Google Cloud Scheduler)
 
@@ -247,4 +247,5 @@ The email channel wraps `send_email_async`:
 
 4. **Verify Rollout**:
    - Check `/internal/notifications/dead-letters` for zero unexpected failures.
+   - To replay a failed terminal or stale crashed event (staff-only), call `POST /internal/notifications/dead-letters/{event_id}/replay`.
    - Verify unread badge in frontend navbar.

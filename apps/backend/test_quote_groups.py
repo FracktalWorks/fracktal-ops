@@ -640,5 +640,163 @@ class OrderSyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(db.orderitem.update.await_args.kwargs["data"]["quoteLineId"], "staff-1")
 
 
+class SingleItemSendCompletenessTests(_Base):
+    """#539: POST /api/quotes/{item_id}/send must not send a partial quote for a multi-part order.
+    Paid means orders.paidAt (#503): these orders are unpaid unless a test sets it."""
+
+    async def test_single_item_send_for_grouped_multipart_order_sends_whole_group(self):
+        self.as_(STAFF)
+        customer = SimpleNamespace(id="cust-1", name="Asha", email="asha@example.com", company="Acme")
+        order_obj = SimpleNamespace(id="ord-1", orderNumber="ORD-1", status="placed", customer=customer, deliveryCost=40.0)
+        item1 = line(1, status="draft", orderId="ord-1", quoteGroupId=GID, calculatedPrice=100.0, quantity=2, taxAmount=36.0, shippingPrice=40.0)
+        item2 = line(2, status="draft", orderId="ord-1", quoteGroupId=GID, calculatedPrice=50.0, quantity=1, taxAmount=9.0, shippingPrice=40.0)
+        group_items = [item1, item2]
+        writes = []
+
+        from test_quote_email_totals import _durable_notif_db
+
+        updated_lines = []
+
+        class Tx:
+            async def __aenter__(self):
+                tx = MagicMock()
+
+                async def update(where, data, include=None):
+                    writes.append((where["id"], data))
+                    src = next(i for i in group_items if i.id == where["id"])
+                    upd = SimpleNamespace(**{**vars(src), **data, "customer": customer, "order": order_obj, "project": None})
+                    updated_lines.append(upd)
+                    return upd
+
+                tx.quotelineitem.update = update
+                tx.quotelineitem.update_many = AsyncMock()
+                tx.activitylog.create = AsyncMock()
+                return tx
+
+            async def __aexit__(self, *a):
+                return False
+
+        db = MagicMock()
+        db.quotelineitem.find_unique = AsyncMock(return_value=item1)
+        db.quotelineitem.find_many = AsyncMock(return_value=group_items)
+        db.order.find_unique = AsyncMock(return_value=order_obj)
+        db.tx = MagicMock(return_value=Tx())
+
+        with (
+            patch("app.api.routes.quotes.db", db),
+            _durable_notif_db(updated_lines, order=order_obj),
+            patch("app.api.routes.quotes._sync_order_pricing_from_quotes", AsyncMock()) as sync_mock,
+            patch("app.api.routes.quotes._serialize_line_item", side_effect=lambda i, **k: {"id": i.id, "status": str(i.status), "quoteGroupId": i.quoteGroupId}),
+            patch("app.services.notifications.channels.send_email_async", new_callable=AsyncMock, return_value=True) as send_email,
+            patch("app.services.email_identity.support_identity", AsyncMock(return_value=("s@example.com", "Support", "s@example.com"))),
+        ):
+            r = await self.call("POST", f"/api/quotes/{item1.id}/send")
+
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual({wid for wid, _ in writes}, {item1.id, item2.id})
+        sync_mock.assert_awaited_once_with("ord-1")
+        send_email.assert_awaited_once()
+        email_kw = send_email.await_args_list[0].kwargs
+        self.assertEqual(email_kw["to"], "asha@example.com")
+        self.assertIn("Rs.335.00", email_kw["body"])
+        self.assertIn(f"/quote/{GID}", email_kw["body"])
+        self.assertEqual(order_obj.status, "placed")
+
+    async def test_single_item_send_for_ungrouped_multipart_order_fails_safely(self):
+        self.as_(STAFF)
+        item1 = line(1, status="draft", orderId="ord-1", quoteGroupId=None, calculatedPrice=100.0)
+        order_obj = SimpleNamespace(
+            id="ord-1",
+            status="placed",
+            items=[SimpleNamespace(id="oi-1"), SimpleNamespace(id="oi-2")],
+        )
+        db = MagicMock()
+        db.quotelineitem.find_unique = AsyncMock(return_value=item1)
+        db.order.find_unique = AsyncMock(return_value=order_obj)
+        db.quotelineitem.find_many = AsyncMock(return_value=[])
+        db.quotelineitem.update = AsyncMock()
+
+        with (
+            patch("app.api.routes.quotes.db", db),
+            patch("app.api.routes.quotes._sync_order_pricing_from_quotes", AsyncMock()) as sync_mock,
+            patch("app.services.email.send_email_async", new_callable=AsyncMock) as send_email,
+        ):
+            r = await self.call("POST", f"/api/quotes/{item1.id}/send")
+
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertIn("Send the complete quote from the order page", r.json()["detail"])
+        db.quotelineitem.update.assert_not_awaited()
+        sync_mock.assert_not_awaited()
+        send_email.assert_not_awaited()
+
+    async def test_single_item_send_for_valid_single_part_order_succeeds(self):
+        self.as_(STAFF)
+        customer = SimpleNamespace(id="cust-1", name="Asha", email="asha@example.com", company=None)
+        order_obj = SimpleNamespace(id="ord-1", status="placed", items=[SimpleNamespace(id="oi-1")], customer=customer,
+                                    deliveryCost=40.0)
+        item1 = line(1, status="draft", orderId="ord-1", quoteGroupId=None, calculatedPrice=150.0)
+        updated_item = SimpleNamespace(**{**vars(item1), "status": "sent", "customer": customer, "order": order_obj, "project": None, "material": None, "machine": None, "process": None})
+
+        db = MagicMock()
+        db.quotelineitem.find_unique = AsyncMock(return_value=item1)
+        db.order.find_unique = AsyncMock(return_value=order_obj)
+        db.quotelineitem.find_many = AsyncMock(return_value=[])
+        db.quotelineitem.update = AsyncMock(return_value=updated_item)
+
+        from test_quote_email_totals import _durable_notif_db
+
+        with (
+            patch("app.api.routes.quotes.db", db),
+            _durable_notif_db(updated_item, order=order_obj),
+            patch("app.api.routes.quotes._sync_order_pricing_from_quotes", AsyncMock()) as sync_mock,
+            patch("app.api.routes.quotes._serialize_line_item_required", return_value={"id": item1.id, "status": "sent"}),
+            patch("app.services.notifications.channels.send_email_async", new_callable=AsyncMock, return_value=True) as send_email,
+            patch("app.services.email_identity.support_identity", AsyncMock(return_value=("s@example.com", "Support", "s@example.com"))),
+        ):
+            r = await self.call("POST", f"/api/quotes/{item1.id}/send")
+
+        self.assertEqual(r.status_code, 200, r.text)
+        db.quotelineitem.update.assert_awaited_once()
+        sync_mock.assert_awaited_once_with("ord-1")
+        send_email.assert_awaited_once()
+        self.assertIn(f"/quote/{item1.id}", send_email.await_args.kwargs["body"])
+        # The order's total since #565: 150 + 18% GST (27) + the order's delivery (40).
+        self.assertIn("Rs.217.00", send_email.await_args.kwargs["body"])
+
+    async def test_single_part_send_refuses_a_paid_or_moved_on_order(self):
+        """#539 review: the single-part path re-priced and emailed an
+        in-production order. Same gate as the group send: 409, nothing written."""
+        from datetime import datetime, timezone
+        self.as_(STAFF)
+        customer = SimpleNamespace(id="cust-1", name="Asha", email="asha@example.com", company=None)
+        cases = [
+            ("in_production", datetime.now(timezone.utc)),
+            ("placed", datetime.now(timezone.utc)),  # paid but still placed
+            ("pending_payment", None),
+        ]
+        for order_status, paid_at in cases:
+            with self.subTest(status=order_status, paid=paid_at is not None):
+                order_obj = SimpleNamespace(id="ord-1", status=order_status, paidAt=paid_at,
+                                            items=[SimpleNamespace(id="oi-1")], customer=customer)
+                item1 = line(1, status="draft", orderId="ord-1", quoteGroupId=None, calculatedPrice=999.0)
+                db = MagicMock()
+                db.quotelineitem.find_unique = AsyncMock(return_value=item1)
+                db.order.find_unique = AsyncMock(return_value=order_obj)
+                db.quotelineitem.find_many = AsyncMock(return_value=[])
+                db.quotelineitem.update = AsyncMock()
+                with (
+                    patch("app.api.routes.quotes.db", db),
+                    patch("app.api.routes.quotes._sync_order_pricing_from_quotes", AsyncMock()) as sync_mock,
+                    patch("app.services.email.send_email_async", new_callable=AsyncMock) as send_email,
+                ):
+                    r = await self.call("POST", f"/api/quotes/{item1.id}/send")
+
+                self.assertEqual(r.status_code, 409, r.text)
+                self.assertIn(order_status, r.json()["detail"])
+                db.quotelineitem.update.assert_not_awaited()
+                sync_mock.assert_not_awaited()
+                send_email.assert_not_awaited()
+
+
 if __name__ == "__main__":
     unittest.main()

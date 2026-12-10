@@ -204,12 +204,18 @@ export default function InternalOrderDetail() {
   const [isShipOpen, setIsShipOpen] = useState(false);
   const [trackingDraft, setTrackingDraft] = useState('');
   const [viewingModel, setViewingModel] = useState<{ url: string; name: string; rotationDeg?: [number, number, number] } | null>(null);
-  const { invalidateOrder, invalidateOrders } = useInvalidateInternalData();
+  const { invalidateOrder, invalidateOrders, invalidateQuotes } = useInvalidateInternalData();
 
+  // Every order action refreshes All Quotes too (#538): the list's status
+  // and its needs-quote / awaiting-customer filters come from the order
+  // (review_stage), so a status change, Send to Production or a recorded
+  // payment changes them as much as sending a quote does. Only mounted
+  // queries refetch, so this costs nothing on this page.
   const refetchOrder = () => {
     if (!id) return;
     invalidateOrder(id);
     invalidateOrders();
+    invalidateQuotes();
   };
 
   const [isDownloadingInvoice, setIsDownloadingInvoice] = useState(false);

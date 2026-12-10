@@ -332,6 +332,7 @@ async def process_event(event_id: str, worker_id: Optional[str] = None) -> Dict[
             where={"id": event.id},
             data={
                 "processedAt": datetime.now(timezone.utc),
+                "lastError": None,
                 "nextAttemptAt": None,
                 "lockedAt": None,
                 "lockedBy": None,
@@ -421,14 +422,35 @@ async def process_event(event_id: str, worker_id: Optional[str] = None) -> Dict[
         where={"id": event.id},
         data={
             "processedAt": datetime.now(timezone.utc),
+            "lastError": None,
+            "nextAttemptAt": None,
             "lockedAt": None,
             "lockedBy": None,
         },
     )
 
-    # 4. Execute deliveries independently
+    # 4. Execute deliveries independently (claim each delivery atomically first)
     delivery_results = {}
     for deliv, rend, rec in created_deliveries:
+        claim_now = datetime.now(timezone.utc)
+        stale_cutoff = claim_now - timedelta(minutes=5)
+        claimed_deliv = await db.notificationdelivery.update_many(
+            where={
+                "id": deliv.id,
+                "status": STATUS_PENDING,
+                "OR": [
+                    {"lockedAt": None},
+                    {"lockedAt": {"lt": stale_cutoff}},
+                ],
+            },
+            data={
+                "status": STATUS_PROCESSING,
+                "lockedAt": claim_now,
+                "lockedBy": worker_id or "immediate-dispatch",
+            },
+        )
+        if isinstance(claimed_deliv, int) and claimed_deliv == 0:
+            continue
         res = await execute_single_delivery(deliv, rend, payload, event_type, rec)
         delivery_results[deliv.id] = res
 
@@ -444,13 +466,14 @@ async def process_pending_events(batch_size: int = 10, worker_id: Optional[str] 
     """
     Worker entrypoint to claim and process a batch of pending events.
     """
-    claimed = await claim_events(batch_size=batch_size, worker_id=worker_id)
+    worker = worker_id or f"worker-{uuid.uuid4().hex[:8]}"
+    claimed = await claim_events(batch_size=batch_size, worker_id=worker)
     processed_count = 0
     errors = []
 
     for ev in claimed:
         try:
-            await process_event(ev.id, worker_id=worker_id)
+            await process_event(ev.id, worker_id=worker)
             processed_count += 1
         except Exception as err:
             err_str = str(err)
@@ -603,8 +626,8 @@ async def process_pending_deliveries(batch_size: int = 20, worker_id: Optional[s
             continue
 
         if rec is None:
-            # The lookups return None on a database error too (#543), so this
-            # may be passing: retry with backoff, dead-letter at the limit.
+            # Recipient entity was deleted or has no resolvable address; retry
+            # with backoff and dead-letter at the attempt limit.
             res = await _retry_later_or_dead_letter(
                 d, f"Unable to resolve recipient context for notification '{notif.id}' retry"
             )
@@ -625,46 +648,42 @@ async def process_pending_deliveries(batch_size: int = 20, worker_id: Optional[s
     return {"attempted": attempted, "results": results}
 
 
-_MISCONFIGURED_LOGGED_ONLY_MARKERS = (
-    "not configured",
-    "not set up",
-    "missing",
-    "unavailable",
-    "logged to console only",
+_EXACT_MISCONFIGURED_ERRORS = [
+    "EMAIL_PROVIDER=brevo is set but BREVO_API_KEY is missing.",
+    "EMAIL_PROVIDER=smtp is set but SMTP_HOST is missing.",
+    "Incomplete SMTP credentials: both SMTP_USER and SMTP_PASSWORD must be set together.",
+    "EMAIL_PROVIDER is unset and SMTP_HOST is missing in Cloud Run environment.",
+]
+
+_MISCONFIGURED_ERROR_PREFIXES = (
+    "Invalid SMTP_PORT value: ",
+    "Unsupported EMAIL_PROVIDER=",
 )
 
 
-def _is_accidental_misconfigured_logged_only(last_error: Optional[str]) -> bool:
-    if not last_error:
-        return False
-    lower = last_error.lower()
-    if "intentional log-only" in lower:
-        return False
-    return any(marker in lower for marker in _MISCONFIGURED_LOGGED_ONLY_MARKERS)
-
-
 async def requeue_misconfigured_logged_only_deliveries(batch_size: int = 50) -> Dict[str, Any]:
-    """Safely requeue historical email deliveries marked logged_only due to
-    missing/misconfigured provider credentials without reopening intentional
-    EMAIL_PROVIDER=log deliveries (#521)."""
+    """Safely requeue dead-lettered email deliveries caused by EmailDeliveryUnavailable
+    provider misconfiguration (#521), filtering in the DB query so non-matching rows
+    cannot stall batch pagination and intentional EMAIL_PROVIDER=log rows stay untouched."""
     now = datetime.now(timezone.utc)
+    where_filter: Dict[str, Any] = {
+        "channel": CHANNEL_EMAIL,
+        "status": STATUS_DEAD_LETTER,
+        "OR": [
+            {"lastError": {"in": _EXACT_MISCONFIGURED_ERRORS}},
+            *({"lastError": {"startswith": prefix}} for prefix in _MISCONFIGURED_ERROR_PREFIXES),
+        ],
+    }
     candidates = await db.notificationdelivery.find_many(
-        where={
-            "channel": CHANNEL_EMAIL,
-            "status": STATUS_LOGGED_ONLY,
-        },
+        where=where_filter,
         order={"createdAt": "asc"},
         take=batch_size,
     )
 
     requeued_ids: List[str] = []
-    skipped_intentional = 0
     for delivery in candidates:
-        if not _is_accidental_misconfigured_logged_only(getattr(delivery, "lastError", None)):
-            skipped_intentional += 1
-            continue
         updated = await db.notificationdelivery.update_many(
-            where={"id": delivery.id, "status": STATUS_LOGGED_ONLY},
+            where={"id": delivery.id, "status": STATUS_DEAD_LETTER},
             data={
                 "status": STATUS_PENDING,
                 "sentAt": None,
@@ -681,7 +700,6 @@ async def requeue_misconfigured_logged_only_deliveries(batch_size: int = 50) -> 
     return {
         "scanned": len(candidates),
         "requeued": len(requeued_ids),
-        "skippedIntentional": skipped_intentional,
         "requeuedIds": requeued_ids,
     }
 
@@ -703,10 +721,13 @@ async def get_dead_letter_deliveries(limit: int = 50, offset: int = 0) -> Dict[s
     failed_events_total = 0
     failed_events: List[Any] = []
     if hasattr(db, "notificationevent"):
+        stale_cutoff = datetime.now(timezone.utc) - timedelta(minutes=5)
         ev_where: Dict[str, Any] = {
-            "processedAt": {"not": None},
-            "lastError": {"not": None},
             "attemptCount": {"gte": MAX_EVENT_ATTEMPTS},
+            "OR": [
+                {"processedAt": {"not": None}, "lastError": {"not": None}},
+                {"processedAt": None, "lockedAt": {"lt": stale_cutoff}},
+            ],
         }
         cnt_res = db.notificationevent.count(where=ev_where)
         if inspect.isawaitable(cnt_res):
@@ -757,3 +778,54 @@ async def get_dead_letter_deliveries(limit: int = 50, offset: int = 0) -> Dict[s
             for ev in failed_events
         ],
     }
+
+
+class EventNotFoundError(Exception):
+    """Raised when a notification event ID does not exist."""
+
+
+class EventNotReplayableError(Exception):
+    """Raised when a notification event is not an eligible failed terminal event."""
+
+
+async def replay_failed_event(event_id: str) -> Dict[str, Any]:
+    """
+    Staff-only replay for a failed terminal notification event (#543):
+    atomically claims/resets eligible failed terminal events and dispatches.
+    """
+    now = datetime.now(timezone.utc)
+    stale_cutoff = now - timedelta(minutes=5)
+    reset_count = await db.notificationevent.update_many(
+        where={
+            "id": event_id,
+            "attemptCount": {"gte": MAX_EVENT_ATTEMPTS},
+            "OR": [
+                {"processedAt": {"not": None}, "lastError": {"not": None}},
+                {
+                    "processedAt": None,
+                    "OR": [
+                        {"lockedAt": None},
+                        {"lockedAt": {"lt": stale_cutoff}},
+                    ],
+                },
+            ],
+        },
+        data={
+            "processedAt": None,
+            "attemptCount": 0,
+            "lastError": None,
+            "nextAttemptAt": None,
+            "lockedAt": None,
+            "lockedBy": None,
+        },
+    )
+    if reset_count != 1:
+        event = await db.notificationevent.find_unique(where={"id": event_id})
+        if not event:
+            raise EventNotFoundError(f"Notification event '{event_id}' not found")
+        raise EventNotReplayableError(
+            f"Notification event '{event_id}' is not eligible for replay"
+        )
+
+    result = await process_event(event_id)
+    return {"eventId": event_id, "replayed": True, "result": result}

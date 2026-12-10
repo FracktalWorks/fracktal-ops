@@ -195,5 +195,33 @@ class SendEmail(unittest.TestCase):
         self.assertFalse(is_retryable_error(smtplib.SMTPResponseException(550, b"Mailbox unavailable")))
 
 
+class SendResumeLinkCloudRunTests(unittest.IsolatedAsyncioTestCase):
+    async def test_send_resume_link_returns_200_on_cloud_run_without_smtp(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from fastapi import FastAPI
+        from httpx import ASGITransport, AsyncClient
+        from app.api.routes.projects import router as projects_router
+
+        test_app = FastAPI()
+        test_app.include_router(projects_router, prefix="/api/projects")
+        fake_project = SimpleNamespace(
+            id="proj-1",
+            customerEmail="owner@example.com",
+            user=None,
+        )
+
+        with patch.dict(os.environ, {**CLEAN_ENV, "K_SERVICE": "backend"}), \
+             patch("app.api.routes.projects.db") as mock_db, \
+             patch("app.services.email_identity.support_identity", AsyncMock(return_value=("noreply@test", "Support", "reply@test"))):
+            mock_db.project.find_unique = AsyncMock(return_value=fake_project)
+            mock_db.project.update = AsyncMock(return_value=fake_project)
+            async with AsyncClient(transport=ASGITransport(app=test_app), base_url="http://test") as client:
+                res = await client.post("/api/projects/proj-1/resume-link", json={"email": "owner@example.com"})
+
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertIn("message", res.json())
+
+
 if __name__ == "__main__":
     unittest.main()

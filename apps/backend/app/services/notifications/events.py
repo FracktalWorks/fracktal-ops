@@ -206,21 +206,23 @@ async def publish_quote_event(
     quote_id: str,
     event_type: str,
     payload: Dict[str, Any],
+    group_id: Optional[str] = None,
     send_generation: Optional[Any] = None,
     transition_id: Optional[str] = None,
     actor_user_id: Optional[str] = None,
     transaction: Optional[Any] = None,
 ) -> Any:
     """Helper to publish quote events with deterministic idempotency keys."""
+    target_key = group_id or quote_id
     if event_type == EVENT_QUOTE_SENT:
         gen = str(send_generation) if send_generation is not None else "1"
-        key = f"quote.sent:{quote_id}:{gen}"
+        key = f"quote.sent:{target_key}:{gen}"
     elif event_type in (EVENT_QUOTE_ACCEPTED, EVENT_QUOTE_REJECTED):
         trans = str(transition_id) if transition_id else "1"
-        key = f"{event_type}:{quote_id}:{trans}"
+        key = f"{event_type}:{target_key}:{trans}"
     else:
         suffix = f":{transition_id}" if transition_id else ""
-        key = f"{event_type}:{quote_id}{suffix}"
+        key = f"{event_type}:{target_key}{suffix}"
 
     return await publish_event(
         event_type=event_type,

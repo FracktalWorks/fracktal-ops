@@ -67,24 +67,18 @@ async def resolve_channels_for_recipient(
         return candidates
 
     # 3. Check database preferences for this user and event type
-    try:
-        user_prefs = await db.notificationpreference.find_many(
-            where={
-                "userId": recipient.user_id,
-                "eventType": event_type,
-            }
-        )
-        pref_map = {p.channel: p.enabled for p in user_prefs}
+    # Let DB errors propagate so event processing retries instead of emailing opted-out users.
+    user_prefs = await db.notificationpreference.find_many(
+        where={
+            "userId": recipient.user_id,
+            "eventType": event_type,
+        }
+    )
+    pref_map = {p.channel: p.enabled for p in user_prefs}
 
-        resolved: List[str] = []
-        for ch in candidates:
-            # If explicit preference exists, use it; otherwise use default True
-            if pref_map.get(ch, True):
-                resolved.append(ch)
-        return resolved
-    except Exception as err:
-        logger.error(
-            f"Failed to lookup notification preferences for user '{recipient.user_id}' on event '{event_type}': {err}. "
-            "Falling back to default channels."
-        )
-        return candidates
+    resolved: List[str] = []
+    for ch in candidates:
+        # If explicit preference exists, use it; otherwise use default True
+        if pref_map.get(ch, True):
+            resolved.append(ch)
+    return resolved

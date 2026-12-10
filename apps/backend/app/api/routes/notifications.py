@@ -15,10 +15,13 @@ from pydantic import BaseModel
 from app.api.core.db import db
 from app.api.routes.auth import get_current_user, get_current_user_optional
 from app.services.notifications.dispatcher import (
+    EventNotFoundError,
+    EventNotReplayableError,
     get_dead_letter_deliveries,
     process_event,
     process_pending_deliveries,
     process_pending_events,
+    replay_failed_event,
     requeue_misconfigured_logged_only_deliveries,
 )
 
@@ -379,6 +382,17 @@ async def list_dead_letters(
 async def requeue_misconfigured_deliveries(
     batch_size: int = Query(50, ge=1, le=200),
 ):
-    """Safely requeue historical email deliveries accidentally marked logged_only
-    due to provider misconfiguration (#521), leaving intentional log-only untouched."""
+    """Safely requeue bounded batches of dead-lettered email deliveries caused
+    by EmailDeliveryUnavailable provider misconfiguration (#521)."""
     return await requeue_misconfigured_logged_only_deliveries(batch_size=batch_size)
+
+
+@internal_router.post("/dead-letters/{event_id}/replay", dependencies=[Depends(require_internal_worker_auth)])
+async def replay_dead_letter_event(event_id: str):
+    """Staff-only replay of an eligible failed terminal notification event (#543)."""
+    try:
+        return await replay_failed_event(event_id)
+    except EventNotFoundError as err:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(err))
+    except EventNotReplayableError as err:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(err))
