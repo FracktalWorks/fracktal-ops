@@ -633,6 +633,9 @@ async def resolve_payment_reconciliation(
         )
         if not flag:
             raise ReconciliationFlagNotFound(flag_id)
+        # The id as stored, not as typed: an upper-case UUID in the URL finds
+        # the same row but would never match get_payment_reconciliation.
+        flag_id = str(flag.id)
         if flag_id in await _reconciliation_resolutions(tx, order_id):
             raise ReconciliationAlreadyResolved(flag_id)
         flag_details = _parse_activity_details(getattr(flag, "details", None))

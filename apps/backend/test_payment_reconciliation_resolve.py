@@ -31,7 +31,12 @@ class FakeActivityLog:
         self._clock = datetime(2026, 12, 12, tzinfo=timezone.utc)
 
     def _match(self, row, where):
-        return all(getattr(row, k, None) == v for k, v in where.items())
+        def eq(k, v):
+            have = getattr(row, k, None)
+            if k == "id" and isinstance(have, str) and isinstance(v, str):
+                return have.lower() == v.lower()  # Postgres compares UUIDs, not text
+            return have == v
+        return all(eq(k, v) for k, v in where.items())
 
     async def find_many(self, where=None, order=None, **_):
         rows = [r for r in self.rows if self._match(r, where or {})]
@@ -136,6 +141,14 @@ class TestResolveService(unittest.IsolatedAsyncioTestCase):
             await service.resolve_payment_reconciliation(ORDER_ID, flag_id, note="again", actor_id=None, actor_name="B")
         (item,) = await service.get_payment_reconciliation(ORDER_ID, client=self.fake)
         self.assertEqual((item["resolvedBy"], item["resolutionNote"]), ("A", "refunded"))
+
+    async def test_upper_case_flag_id_resolves_the_same_flag(self):
+        flag_id = await _flag(self.fake)
+        await service.resolve_payment_reconciliation(ORDER_ID, flag_id.upper(), note="refunded", actor_id=None, actor_name="A")
+        (item,) = await service.get_payment_reconciliation(ORDER_ID, client=self.fake)
+        self.assertIsNotNone(item["resolvedAt"])
+        with self.assertRaises(service.ReconciliationAlreadyResolved):
+            await service.resolve_payment_reconciliation(ORDER_ID, flag_id, note="again", actor_id=None, actor_name="B")
 
     async def test_flag_of_another_order_or_unknown_id_is_not_found(self):
         flag_id = await _flag(self.fake)
