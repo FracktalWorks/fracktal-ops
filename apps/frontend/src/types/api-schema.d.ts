@@ -3210,6 +3210,11 @@ export interface components {
             /** Appliedrotation */
             appliedRotation: number[];
         };
+        /** SendToProduction */
+        SendToProduction: {
+            /** Overridereason */
+            overrideReason?: string | null;
+        };
         /** ShippingEstimateRequest */
         ShippingEstimateRequest: {
             /** Orderid */
@@ -4941,7 +4946,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SendToProduction"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

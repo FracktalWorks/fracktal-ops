@@ -35,6 +35,7 @@ from app.api.routes.auth import get_current_user_optional, require_role, get_cur
 from app.services.money import to_paise, rupees_of, DEFAULT_GST_RATE, compute_shipping_price, calculate_order_delivery_cost
 from app.services.workflow_service import allowed_next_order_statuses
 from app.services.production_gate import (
+    can_override_unpaid,
     expire_stale_pending_payments,
     has_pending_payment,
     has_succeeded_payment,
@@ -1414,6 +1415,10 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
         )
         o_dict["paymentRecord"] = await _latest_payment_record(order.id)
         if is_staff:
+            # Staff may send it before payment, with a reason (#479), and the
+            # page shows who did and why once they have.
+            o_dict["productionOverrideAllowed"] = blocked_reason is not None and can_override_unpaid(order)
+            o_dict["productionOverride"] = await _unpaid_production_override(order.id) if order.sentToProductionAt else None
             from app.services.payments.service import get_payment_reconciliation
             try:
                 o_dict["paymentReconciliation"] = await get_payment_reconciliation(order.id, client=db)
@@ -2987,8 +2992,41 @@ async def _latest_payment_record(order_id: str) -> typing.Optional[dict]:
     }
 
 
+async def _unpaid_production_override(order_id: str) -> typing.Optional[dict]:
+    """Who sent this order to production before payment, and why (#479)."""
+    try:
+        log = await db.activitylog.find_first(
+            where={"orderId": order_id, "action": "sent_to_production"}, order={"createdAt": "desc"},
+        )
+    except Exception as e:
+        logger.warning(f"Could not load the production handoff for order {order_id}: {e}")
+        return None
+    details = getattr(log, "details", None) if log else None
+    if not isinstance(details, dict) or not details.get("unpaidOverrideReason"):
+        return None
+    return {
+        "reason": details.get("unpaidOverrideReason"), "by": details.get("by"),
+        "at": log.createdAt.isoformat() if getattr(log, "createdAt", None) else None,
+    }
+
+
+class SendToProduction(BaseModel):
+    # Only for an unpaid bank transfer / Pay Later order that skipped review
+    # (production_gate.can_override_unpaid): why it goes before the money is
+    # in, e.g. "Acme Ltd, net-30 terms agreed by Pavan". Logged (#479).
+    overrideReason: typing.Optional[str] = Field(None, max_length=500)
+
+
+# Long enough to say who agreed it and why, not just "ok".
+_MIN_OVERRIDE_REASON = 10
+
+
 @router.post("/orders/{order_id}/send-to-production", dependencies=[Depends(require_role(["admin", "internal"]))])
-async def send_order_to_production(order_id: str, current_user: dict = Depends(get_current_user)):
+async def send_order_to_production(
+    order_id: str,
+    body: typing.Optional[SendToProduction] = None,
+    current_user: dict = Depends(get_current_user),
+):
     from datetime import datetime
 
     order = await db.order.find_unique(where={"id": order_id}, include={"items": True, "customer": True})
@@ -3008,17 +3046,24 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
             f"Order {order.orderNumber} is {order.status.replace('_', ' ')}: it can't be sent to production.",
         )
 
-    # Hard gate, per Pavan 2026-09-09: a card/UPI order must have a confirmed
-    # payment (paidAt, set by the Razorpay/Pine Labs webhook, never by
-    # this route) before production can be handed the job -- no manual
-    # override. bank_transfer/pay_later stay on the pre-existing flagged-
-    # note behavior below: those methods have no automated payment status
-    # at all, so gating them the same way would make the button permanently
-    # unusable for a manual-confirmation order.
     # The same rule the order page shows (services/production_gate.py).
+    # Card/UPI (Pavan 2026-09-09) and review orders: paid first, no override.
+    # Bank transfer / Pay Later that skipped review (#479, 2026-12-12): paid
+    # first (a recorded payment), or staff send it anyway with a reason,
+    # which is logged with who sent it.
+    override_reason: typing.Optional[str] = None
     blocked = production_block_reason(order)
     if blocked:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, blocked)
+        reason = ((body.overrideReason if body else None) or "").strip()
+        if not reason or not can_override_unpaid(order):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, blocked)
+        if len(reason) < _MIN_OVERRIDE_REASON:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                f"Say why it goes before payment (at least {_MIN_OVERRIDE_REASON} characters), "
+                "e.g. who agreed credit terms.",
+            )
+        override_reason = reason
 
     update_data: typing.Dict[str, typing.Any] = {"sentToProductionAt": datetime.utcnow()}
     # "paid" included alongside "placed"/"confirmed" -- a card/UPI order's
@@ -3039,17 +3084,26 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
             where={"id": order_id, "sentToProductionAt": None}, data=typing.cast(typing.Any, update_data),
         )
         if sent:
+            details: typing.Dict[str, typing.Any] = {"by": sender, "fromStatus": str(order.status)}
+            if override_reason:
+                details["unpaidOverrideReason"] = override_reason
             await tx.activitylog.create(data=typing.cast(typing.Any, {
                 "action": "sent_to_production",
                 "orderId": order.id,
                 "userId": current_user.get("id"),
-                "details": Json({"by": sender, "fromStatus": str(order.status)}),
+                "details": Json(details),
             }))
     if not sent:
         raise HTTPException(status.HTTP_409_CONFLICT, f"Order {order.orderNumber} was already sent to production.")
-    logger.info(f"Order {order.orderNumber} sent to production by {current_user.get('email')}")
+    if override_reason:
+        logger.warning(
+            f"Order {order.orderNumber} sent to production UNPAID ({order.paymentMethod}) by "
+            f"{current_user.get('email')}: {override_reason}"
+        )
+    else:
+        logger.info(f"Order {order.orderNumber} sent to production by {current_user.get('email')}")
 
-    emailed = await _email_production_handoff(order, current_user)
+    emailed = await _email_production_handoff(order, current_user, override_reason=override_reason)
     return {
         "message": f"Order {order.orderNumber} is in production.",
         "emailed": emailed,
@@ -3061,7 +3115,9 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
 _NOT_SENDABLE = ("in_production", "quality_check", "ready", "shipped", "delivered", "cancelled", "refunded")
 
 
-async def _email_production_handoff(order: typing.Any, current_user: dict) -> bool:
+async def _email_production_handoff(
+    order: typing.Any, current_user: dict, *, override_reason: typing.Optional[str] = None,
+) -> bool:
     """The optional email copy of a handoff: True only if it really went out.
     Never raises: the order is already in production by now."""
     from app.api.routes.app_settings import get_app_setting
@@ -3082,15 +3138,16 @@ async def _email_production_handoff(order: typing.Any, current_user: dict) -> bo
     # Payment status text + invoice attachment -- previously this email
     # carried neither: just part specs, no proof of payment and nothing
     # attached, so Fracktory had no way to confirm a job was actually paid
-    # for from the handoff email alone. Gateway methods are now hard-gated
-    # above; this line is purely informational for bank_transfer/pay_later,
-    # which have no automated status to gate on.
+    # for from the handoff email alone. An unpaid order reaches here only
+    # when staff sent it anyway with a reason (#479), which the email repeats.
     # Paid or not comes from paidAt: the status has moved on by now (#449 H2).
     paid = is_paid(order)
     paid_on = f" on {order.paidAt:%d %b %Y}" if getattr(order, "paidAt", None) else ""
     payment_status_line = f"Payment status: {'PAID' + paid_on if paid else 'NOT PAID'}"
-    if not paid and order.paymentMethod in ("bank_transfer", "pay_later"):
-        payment_status_line += f" (manual {order.paymentMethod.replace('_', ' ')} — confirm payment separately before assuming this is settled)"
+    if not paid and override_reason:
+        sender = current_user.get("name") or current_user.get("email") or "staff"
+        method = str(getattr(order.paymentMethod, "value", order.paymentMethod) or "").replace("_", " ")
+        payment_status_line += f" ({method}). Sent before payment by {sender}: {override_reason}"
 
     identity = resolve_order_customer_identity(order)
     cust_name = identity["name"] or "N/A"

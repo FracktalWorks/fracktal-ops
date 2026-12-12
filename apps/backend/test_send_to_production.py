@@ -22,7 +22,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi import HTTPException
 
-from app.api.routes.customer import send_order_to_production
+from app.api.routes.customer import SendToProduction, send_order_to_production
 
 STAFF = {"id": "u1", "role": "internal", "name": "Staff", "email": "staff@fracktal.in"}
 
@@ -75,14 +75,19 @@ class Handoff:
             self.email = AsyncMock(return_value=email_result)
         self.invoice = MagicMock(return_value=b"%PDF-fake")
 
-    async def send(self):
+    async def send(self, override_reason=None):
+        body = SendToProduction(overrideReason=override_reason) if override_reason is not None else None
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch("app.api.routes.customer.db", self.db))
             stack.enter_context(patch("app.api.routes.app_settings.get_app_setting",
                                       new=AsyncMock(return_value=self.recipient)))
             stack.enter_context(patch("app.services.invoice.generate_invoice_pdf", self.invoice))
             stack.enter_context(patch("app.services.email.send_email_async", self.email))
-            return await send_order_to_production(order_id="order-1", current_user=STAFF)
+            return await send_order_to_production(order_id="order-1", body=body, current_user=STAFF)
+
+    @property
+    def logged(self):
+        return self.tx.activitylog.create.await_args.kwargs["data"]["details"].data
 
     @property
     def update(self):
@@ -176,12 +181,57 @@ class TheHandoff(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.status_code, 400)
         self.assertIn("submitted for review", ctx.exception.detail)
 
-    async def test_an_unpaid_manual_order_keeps_its_status(self):
-        # bank_transfer/pay_later outside review aren't gated (2026-09-09);
-        # the order is marked sent but stays pending payment.
+    async def test_an_unpaid_manual_order_is_blocked_without_a_reason(self):
+        # #479, owner decision 2026-12-12: until then these went through unpaid.
+        for method in ("bank_transfer", "pay_later"):
+            for reason in (None, "", "   "):
+                h = Handoff(make_order(status="placed", payment_method=method))
+                with self.assertRaises(HTTPException) as ctx:
+                    await h.send(override_reason=reason)
+                self.assertEqual(ctx.exception.status_code, 400)
+                self.assertIn("no payment is recorded", ctx.exception.detail)
+                h.tx.order.update_many.assert_not_called()
+
+    async def test_a_too_short_reason_is_refused(self):
+        h = Handoff(make_order(status="placed", payment_method="pay_later"))
+        with self.assertRaises(HTTPException) as ctx:
+            await h.send(override_reason="ok fine")
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("at least 10 characters", ctx.exception.detail)
+        h.tx.order.update_many.assert_not_called()
+
+    async def test_staff_send_an_unpaid_manual_order_with_a_reason_which_is_logged(self):
+        h = Handoff(make_order(status="placed", payment_method="pay_later"))
+        await h.send(override_reason="  Acme Ltd, net-30 terms agreed by Pavan  ")
+        self.assertEqual(h.update["data"]["status"], "in_production")
+        self.assertEqual(h.logged["unpaidOverrideReason"], "Acme Ltd, net-30 terms agreed by Pavan")
+        self.assertEqual(h.logged["by"], "Staff")
+
+    async def test_an_unpaid_manual_order_sent_from_pending_payment_keeps_its_status(self):
         h = Handoff(make_order(status="pending_payment", payment_method="bank_transfer"))
-        await h.send()
+        await h.send(override_reason="Customer's UTR shown on call, bank credit pending")
         self.assertNotIn("status", h.update["data"])
+
+    async def test_no_override_for_card_upi_or_review_orders(self):
+        """The reason only unlocks bank transfer / Pay Later that skipped
+        review; the 2026-09-09 hard gates stay hard."""
+        review = make_order(status="placed", payment_method="pay_later")
+        review.reviewBeforePayment = True
+        for order in (make_order(status="pending_payment", payment_method="card"),
+                      make_order(status="pending_payment", payment_method="upi"), review):
+            h = Handoff(order)
+            with self.assertRaises(HTTPException) as ctx:
+                await h.send(override_reason="Trusted customer, net-30 agreed")
+            self.assertEqual(ctx.exception.status_code, 400)
+            h.tx.order.update_many.assert_not_called()
+
+    async def test_a_paid_manual_order_needs_no_reason(self):
+        order = make_order(status="paid", payment_method="bank_transfer")
+        order.paidAt = datetime.datetime(2026, 12, 10, 9, 30)
+        h = Handoff(order, recipient="")
+        await h.send()
+        self.assertEqual(h.update["data"]["status"], "in_production")
+        self.assertNotIn("unpaidOverrideReason", h.logged)
 
     async def test_missing_order_raises_404(self):
         h = Handoff(None)
@@ -211,10 +261,14 @@ class TheEmailCopy(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Payment status: PAID on 20 Oct 2026", h.email_body)
         self.assertNotIn("confirm payment separately", h.email_body)
 
-    async def test_unpaid_bank_transfer_says_not_paid(self):
+    async def test_unpaid_bank_transfer_says_not_paid_and_why_it_was_sent(self):
         h = Handoff(make_order(status="placed", payment_method="bank_transfer"))
-        await h.send()
-        self.assertIn("Payment status: NOT PAID (manual bank transfer", h.email_body)
+        await h.send(override_reason="Acme Ltd, net-30 terms agreed by Pavan")
+        self.assertIn(
+            "Payment status: NOT PAID (bank transfer). Sent before payment by Staff: "
+            "Acme Ltd, net-30 terms agreed by Pavan",
+            h.email_body,
+        )
 
     async def test_email_links_the_priced_file_not_a_legacy_row_with_the_same_hash(self):
         """The file URL in the production email comes from the quote's own
@@ -240,11 +294,11 @@ class TheEmailCopy(unittest.IsolatedAsyncioTestCase):
         await h.send()
         self.assertIn("Delivery Address: Peenya Phase 3", h.email_body)
 
-    async def test_unpaid_manual_method_flags_it_explicitly_in_the_body(self):
-        h = Handoff(make_order(status="pending_payment", payment_method="bank_transfer"))
-        await h.send()
-        self.assertIn("Payment status: NOT PAID", h.email_body)
-        self.assertIn("manual bank transfer", h.email_body)
+    async def test_unpaid_pay_later_flags_it_explicitly_in_the_body(self):
+        h = Handoff(make_order(status="pending_payment", payment_method="pay_later"))
+        await h.send(override_reason="Repeat customer, invoice on delivery agreed")
+        self.assertIn("Payment status: NOT PAID (pay later)", h.email_body)
+        self.assertIn("Repeat customer, invoice on delivery agreed", h.email_body)
 
     async def test_invoice_generation_failure_does_not_block_the_email(self):
         """Best-effort, same spirit as the order-confirmation email's own
