@@ -207,10 +207,11 @@ class TheHandoff(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(h.logged["unpaidOverrideReason"], "Acme Ltd, net-30 terms agreed by Pavan")
         self.assertEqual(h.logged["by"], "Staff")
 
-    async def test_an_unpaid_manual_order_sent_from_pending_payment_keeps_its_status(self):
+    async def test_an_unpaid_manual_order_sent_from_pending_payment_moves_to_in_production(self):
+        # Left at pending_payment, the status menu could only cancel it.
         h = Handoff(make_order(status="pending_payment", payment_method="bank_transfer"))
         await h.send(override_reason="Customer's UTR shown on call, bank credit pending")
-        self.assertNotIn("status", h.update["data"])
+        self.assertEqual(h.update["data"]["status"], "in_production")
 
     async def test_no_override_for_card_upi_or_review_orders(self):
         """The reason only unlocks bank transfer / Pay Later that skipped

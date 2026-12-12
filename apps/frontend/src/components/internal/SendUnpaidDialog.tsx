@@ -54,7 +54,8 @@ export function SendUnpaidDialog({
         <DialogHeader>
           <DialogTitle>Send {orderNumber} to production unpaid?</DialogTitle>
           <DialogDescription>
-            No payment is recorded for this {(paymentMethod || 'offline').replace(/_/g, ' ')} order ({total}). The factory will make
+            No payment is recorded for this order ({total}
+            {paymentMethod ? `, ${paymentMethod.replace(/_/g, ' ')}` : ''}). The factory will make
             it at our cost before the money is in. If the customer has already paid, record the payment instead.
           </DialogDescription>
         </DialogHeader>

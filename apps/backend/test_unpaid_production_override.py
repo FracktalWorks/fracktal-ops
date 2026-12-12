@@ -113,6 +113,53 @@ class TheRoute(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status_code, 403, r.text)
 
 
+class PaymentAfterAnUnpaidSend(unittest.IsolatedAsyncioTestCase):
+    """Sent with a reason, the order moves on; its money arrives later and
+    must still be recordable (review of #479: in_production -> paid is not a
+    move, so record_manual_payment refused it and paidAt was never set)."""
+
+    def _db(self, o):
+        db = MagicMock()
+        db.order.find_unique = AsyncMock(return_value=o)
+        db.payment.find_first = AsyncMock(return_value=None)
+        tx = MagicMock()
+        tx.payment.create = AsyncMock(return_value=SimpleNamespace(id="pay-1"))
+        tx.order.update = AsyncMock()
+        tx.activitylog.create = AsyncMock()
+        tx.query_raw = AsyncMock(return_value=[])
+        tx.order.find_unique = AsyncMock(return_value=o)
+        db.tx.return_value.__aenter__ = AsyncMock(return_value=tx)
+        db.tx.return_value.__aexit__ = AsyncMock(return_value=False)
+        return db, tx
+
+    async def _record(self, o):
+        from app.api.routes import customer
+        db, tx = self._db(o)
+        body = customer.ManualPayment(method="bank_transfer", reference="UTR998877", amount=1770.0)
+        with patch.object(customer, "db", db):
+            r = await customer.record_manual_payment("o1", body, current_user={"id": "s1", "role": "internal"})
+        return r, tx
+
+    def _sent(self, status):
+        o = order("pay_later", status=status)
+        o.sentToProductionAt = datetime.datetime(2026, 12, 12, 9, 0)
+        o.totalAmount, o.totalAmountPaise = 1770.0, 177000
+        return o
+
+    async def test_a_sent_order_records_its_payment_and_keeps_its_status(self):
+        for status in ("in_production", "quality_check", "ready", "shipped", "delivered"):
+            r, tx = await self._record(self._sent(status))
+            self.assertEqual(r["status"], status)
+            self.assertEqual(list(tx.order.update.await_args.kwargs["data"]), ["paidAt"])
+
+    async def test_a_cancelled_or_refunded_order_is_still_refused(self):
+        from fastapi import HTTPException
+        for status in ("cancelled", "refunded"):
+            with self.assertRaises(HTTPException) as ctx:
+                await self._record(self._sent(status))
+            self.assertEqual(ctx.exception.status_code, 409)
+
+
 class TheOrderPageRecord(unittest.IsolatedAsyncioTestCase):
     async def _read(self, log):
         db = MagicMock()

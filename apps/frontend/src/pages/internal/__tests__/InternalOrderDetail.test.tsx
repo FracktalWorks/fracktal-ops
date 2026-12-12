@@ -319,6 +319,9 @@ describe('InternalOrderDetail — Issue #338', () => {
     expect(note).toHaveTextContent('Sent to production before payment');
     expect(note).toHaveTextContent('Acme Ltd, net-30 terms agreed by Pavan');
     expect(note).toHaveTextContent('Ravi');
+    // The money arrives after the order moved on: it can still be recorded.
+    fireEvent.click(screen.getByTestId('record-payment-after-override'));
+    expect(screen.getByTestId('payment-reference')).toBeInTheDocument();
   });
 
   it('offers no Send to Production for an order already past it', () => {

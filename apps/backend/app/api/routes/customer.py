@@ -2876,10 +2876,15 @@ def _check_manual_payment(order: typing.Any, body: "ManualPayment") -> typing.Tu
     from app.services.money import paise_of, to_paise
     if is_paid(order):
         raise HTTPException(status.HTTP_409_CONFLICT, f"Order {order.orderNumber} is already paid.")
+    current_status = str(getattr(order.status, "value", order.status))
+    if current_status in ("cancelled", "refunded"):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"An order in '{order.status}' can't be marked paid.")
     # An unpaid order already at Confirmed (#545: it got there before #535 was
     # fixed) records its payment and stays at Confirmed, which comes after
-    # Paid. Without this, nothing could unblock it.
-    keep_status = str(getattr(order.status, "value", order.status)) == "confirmed"
+    # Paid. Without this, nothing could unblock it. Likewise an order already
+    # sent to production before payment, with a reason (#479): its money
+    # arrives while it is in production or later, and it keeps that status.
+    keep_status = current_status == "confirmed" or getattr(order, "sentToProductionAt", None) is not None
     if not keep_status:
         try:
             validate_order_transition(order.status, OrderStatus.paid)
@@ -2970,7 +2975,8 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
     except UniqueViolationError:
         raise HTTPException(status.HTTP_409_CONFLICT, _duplicate_reference_message(body.method, reference, None))
     logger.info(f"Order {order.orderNumber}: {body.method} payment {reference} recorded by {current_user.get('email')}")
-    return {"orderId": order.id, "status": "confirmed" if keep_status else "paid", "paymentId": payment.id}
+    kept = str(getattr(current.status, "value", current.status))
+    return {"orderId": order.id, "status": kept if keep_status else "paid", "paymentId": payment.id}
 
 
 async def _latest_payment_record(order_id: str) -> typing.Optional[dict]:
@@ -3075,7 +3081,10 @@ async def send_order_to_production(
     # #169), since OrderPage.tsx's own stepper already (correctly) treats
     # "paid" as equivalent to "placed" for display, but the backend never
     # advanced it past that point.
-    if order.status in ("model_confirmed", "placed", "quote_approved", "confirmed", "paid"):
+    # pending_payment: only an offline order sent with a reason gets here
+    # unpaid (#479; an unpaid card/UPI order is refused above). Left at
+    # pending_payment it could only be cancelled from the status menu.
+    if order.status in ("model_confirmed", "placed", "quote_approved", "confirmed", "paid", "pending_payment"):
         update_data["status"] = "in_production"
     sender = current_user.get("name") or current_user.get("email") or current_user.get("id")
     async with db.tx() as tx:

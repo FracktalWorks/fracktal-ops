@@ -785,7 +785,18 @@ export default function InternalOrderDetail() {
             {order.productionOverride.by ? ` — ${order.productionOverride.by}` : ''}
             {order.productionOverride.at ? `, ${new Date(order.productionOverride.at).toLocaleString()}` : ''}
           </p>
-          <p className="text-xs text-muted-foreground">Record the payment once it arrives.</p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-muted-foreground">Record the payment once it arrives.</p>
+            {!['cancelled', 'refunded'].includes(order.status) && (
+              <button
+                onClick={() => setIsRecordPaymentOpen(true)}
+                className="btn-secondary text-xs px-2 py-1"
+                data-testid="record-payment-after-override"
+              >
+                Record payment
+              </button>
+            )}
+          </div>
         </div>
       )}
 
