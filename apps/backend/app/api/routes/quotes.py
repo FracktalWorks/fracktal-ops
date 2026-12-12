@@ -1000,6 +1000,20 @@ async def _customer_id_for(order_id: Optional[str], project_id: Optional[str]) -
     return None
 
 
+def _assert_order_open_for_quote(order: typing.Any, *, action: str) -> None:
+    """Only an unpaid order still in 'placed' status may have quotes created,
+    edited, or sent (#539, #581)."""
+    if order is None:
+        raise HTTPException(status_code=404, detail="Order not found")
+    raw_status = getattr(order, "status", None)
+    order_status = str(getattr(raw_status, "value", raw_status) if raw_status is not None else "")
+    if order_status != "placed" or is_paid(order):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"A quote can't be {action} for an order in '{order_status}' status.",
+        )
+
+
 @router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["internal", "admin"]))])
 async def create_quote_line_items(body: List[QuoteLineItemCreate], current_user: dict = Depends(get_current_user)):
     try:
@@ -1031,6 +1045,10 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate], current_user:
         tax_remaining = group_tax
 
         order_ids = {item.orderId for item in body if item.orderId and is_valid_uuid(item.orderId)}
+        for oid in sorted(order_ids):
+            linked_order = await db.order.find_unique(where={"id": oid})
+            _assert_order_open_for_quote(linked_order, action="created")
+
         async with db.tx() as tx:
             # One open staff draft per order: saving again replaces the last
             # unsent one. Save as Draft twice, or a draft then Save & Send,
@@ -1121,6 +1139,8 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate], current_user:
         # item prices at once (2026-10-26). The order follows a quote once it
         # is sent or accepted.
         return {"items": created}
+    except HTTPException:
+        raise
     except Exception:
         raise server_error(500, "Failed to create quote")
 
@@ -1150,11 +1170,12 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
             return _serialize_line_item_required(current, for_customer=False)
 
         touches_price = bool(_PRICE_AFFECTING_FIELDS & update_data.keys())
-        if touches_price:
-            current = await db.quotelineitem.find_unique(where={"id": item_id})
+        touches_order = "orderId" in update_data
+        if touches_price or touches_order:
+            current = await db.quotelineitem.find_unique(where={"id": item_id}, include={"order": True})
             if not current:
                 raise HTTPException(status_code=404, detail="Item not found")
-            if current.status == "accepted":
+            if touches_price and current.status == "accepted":
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
@@ -1162,7 +1183,16 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
                         "price fields are locked. Edit the order directly if it needs correcting."
                     ),
                 )
-            if current.status == "sent" and "status" not in update_data:
+            existing_order_id = getattr(current, "orderId", None)
+            if existing_order_id:
+                existing_order = getattr(current, "order", None) or await db.order.find_unique(where={"id": existing_order_id})
+                _assert_order_open_for_quote(existing_order, action="updated")
+            if touches_order:
+                new_order_id = update_data.get("orderId")
+                if new_order_id and is_valid_uuid(new_order_id) and new_order_id != existing_order_id:
+                    new_order = await db.order.find_unique(where={"id": new_order_id})
+                    _assert_order_open_for_quote(new_order, action="updated")
+            if touches_price and current.status == "sent" and "status" not in update_data:
                 # The customer has already been emailed this quote at its
                 # current price. Revising a price-affecting field now must
                 # not leave it silently acceptable at a number they never
@@ -1176,10 +1206,11 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
                     f"Fields changed: {sorted(_PRICE_AFFECTING_FIELDS & update_data.keys())}"
                 )
 
-            # Invalidate any stored pricing engine snapshot since manual price
-            # edits break the link between the snapshotted config and the new price.
-            update_data["engineSnapshotJson"] = Json(None)
-            update_data["engineVersion"] = None
+            if touches_price:
+                # Invalidate any stored pricing engine snapshot since manual price
+                # edits break the link between the snapshotted config and the new price.
+                update_data["engineSnapshotJson"] = Json(None)
+                update_data["engineVersion"] = None
 
         # Extract connections
         connections: typing.Dict[str, typing.Any] = {}
@@ -1251,16 +1282,7 @@ async def send_quote_line_item(
                 )
                 return {**(matched or {}), **group_result}
             linked_order = await db.order.find_unique(where={"id": order_id}, include={"items": True})
-            if not linked_order:
-                raise HTTPException(status_code=404, detail="Order not found")
-            # The same gate as send_quote_group and the order page's send
-            # (#539 review): a quote re-prices the order and emails the
-            # customer, so only an unpaid order still awaiting its quote.
-            if str(getattr(linked_order, "status", "")) != "placed" or is_paid(linked_order):
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"A quote can't be sent for an order in '{linked_order.status}' status.",
-                )
+            _assert_order_open_for_quote(linked_order, action="sent")
             order_items = getattr(linked_order, "items", None) or []
             other_active_quotes = await db.quotelineitem.find_many(
                 where={
@@ -1427,15 +1449,7 @@ async def send_quote_group(
         linked_order = None
         if order_ids:
             linked_order = await db.order.find_unique(where={"id": order_ids[0]})
-            if linked_order is None:
-                raise HTTPException(status_code=404, detail="Order not found")
-            # Paid means orders.paidAt (#503); a capture flagged for a refund
-            # (#489) leaves it unset and must not block re-quoting.
-            if linked_order.status != "placed" or is_paid(linked_order):
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"A quote can't be sent for an order in '{linked_order.status}' status.",
-                )
+            _assert_order_open_for_quote(linked_order, action="sent")
 
         actor_id = current_user.get("id") or current_user.get("sub") if current_user else None
         now = datetime.utcnow()

@@ -537,7 +537,7 @@ class QuoteCustomerTests(_Base):
     async def test_a_quote_without_a_customer_takes_its_orders_customer(self):
         oid, cid = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"
         data = await self._create([{"calculatedPrice": 10.0, "quantity": 1, "orderId": oid}],
-                                  order=SimpleNamespace(id=oid, customerId=cid))
+                                  order=SimpleNamespace(id=oid, customerId=cid, status="placed"))
         self.assertEqual(data["customer"], {"connect": {"id": cid}})
 
     async def test_a_project_quote_takes_the_customer_with_the_projects_email(self):
@@ -568,7 +568,7 @@ class QuoteCustomerTests(_Base):
         oid = "11111111-1111-1111-1111-111111111113"
         await self._create([{"calculatedPrice": 10.0, "quantity": 1, "orderId": oid,
                              "customerContact": {"email": "someone@else.com"}}],
-                           order=SimpleNamespace(id=oid, customerId=None))
+                           order=SimpleNamespace(id=oid, customerId=None, status="placed"))
         self.db.customer.create.assert_not_awaited()
 
     async def test_an_unknown_customer_is_left_empty_never_guessed(self):
@@ -786,6 +786,96 @@ class SingleItemSendCompletenessTests(_Base):
                 db.quotelineitem.update.assert_not_awaited()
                 sync_mock.assert_not_awaited()
                 send_email.assert_not_awaited()
+
+
+class OrderQuoteMutationGateTests(_Base):
+    """#581: POST /api/quotes/ and PATCH /api/quotes/{item_id} must reject
+    paid, in-production, or cancelled orders before mutating any quote rows."""
+
+    async def test_create_quote_rejects_paid_in_production_or_cancelled_order(self):
+        from datetime import datetime, timezone
+        self.as_(STAFF)
+        order_uuid = "11111111-1111-4111-8111-111111111111"
+        for order_status, paid_at in [
+            ("in_production", None),
+            ("cancelled", None),
+            ("quote_approved", None),
+            ("placed", datetime.now(timezone.utc)),
+        ]:
+            with self.subTest(order_status=order_status, paid_at=paid_at):
+                order_obj = SimpleNamespace(
+                    id=order_uuid, status=order_status, paidAt=paid_at, customerId="cust-1"
+                )
+                db = MagicMock()
+                db.order.find_unique = AsyncMock(return_value=order_obj)
+                db.tx = MagicMock()
+                with patch("app.api.routes.quotes.db", db):
+                    r = await self.call(
+                        "POST",
+                        "/api/quotes/",
+                        json=[{"orderId": order_uuid, "calculatedPrice": 250.0, "quantity": 1}],
+                    )
+                self.assertEqual(r.status_code, 409, r.text)
+                self.assertIn(order_status, r.json()["detail"])
+                db.tx.assert_not_called()
+
+    async def test_create_quote_rejects_unknown_order_id_with_404(self):
+        self.as_(STAFF)
+        order_uuid = "11111111-1111-4111-8111-111111111112"
+        db = MagicMock()
+        db.order.find_unique = AsyncMock(return_value=None)
+        db.tx = MagicMock()
+        with patch("app.api.routes.quotes.db", db):
+            r = await self.call(
+                "POST",
+                "/api/quotes/",
+                json=[{"orderId": order_uuid, "calculatedPrice": 250.0, "quantity": 1}],
+            )
+        self.assertEqual(r.status_code, 404, r.text)
+        db.tx.assert_not_called()
+
+    async def test_patch_quote_rejects_price_edit_on_paid_or_locked_order(self):
+        from datetime import datetime, timezone
+        self.as_(STAFF)
+        order_uuid = "11111111-1111-4111-8111-111111111113"
+        for order_status, paid_at in [
+            ("in_production", None),
+            ("cancelled", None),
+            ("placed", datetime.now(timezone.utc)),
+        ]:
+            with self.subTest(order_status=order_status, paid_at=paid_at):
+                order_obj = SimpleNamespace(id=order_uuid, status=order_status, paidAt=paid_at)
+                draft_line = line(1, status="draft", orderId=order_uuid, order=order_obj)
+                db = MagicMock()
+                db.quotelineitem.find_unique = AsyncMock(return_value=draft_line)
+                db.quotelineitem.update = AsyncMock()
+                with patch("app.api.routes.quotes.db", db):
+                    r = await self.call(
+                        "PATCH",
+                        f"/api/quotes/{draft_line.id}",
+                        json={"calculatedPrice": 999.0},
+                    )
+                self.assertEqual(r.status_code, 409, r.text)
+                self.assertIn(order_status, r.json()["detail"])
+                db.quotelineitem.update.assert_not_awaited()
+
+    async def test_patch_quote_rejects_linking_to_paid_or_locked_order(self):
+        self.as_(STAFF)
+        locked_order_uuid = "11111111-1111-4111-8111-111111111114"
+        draft_line = line(1, status="draft", orderId=None, order=None)
+        locked_order = SimpleNamespace(id=locked_order_uuid, status="cancelled", paidAt=None)
+        db = MagicMock()
+        db.quotelineitem.find_unique = AsyncMock(return_value=draft_line)
+        db.order.find_unique = AsyncMock(return_value=locked_order)
+        db.quotelineitem.update = AsyncMock()
+        with patch("app.api.routes.quotes.db", db):
+            r = await self.call(
+                "PATCH",
+                f"/api/quotes/{draft_line.id}",
+                json={"orderId": locked_order_uuid},
+            )
+        self.assertEqual(r.status_code, 409, r.text)
+        db.quotelineitem.update.assert_not_awaited()
 
 
 if __name__ == "__main__":
