@@ -152,6 +152,12 @@ class PaymentAfterAnUnpaidSend(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r["status"], status)
             self.assertEqual(list(tx.order.update.await_args.kwargs["data"]), ["paidAt"])
 
+    async def test_an_old_send_left_at_pending_payment_moves_on_to_paid(self):
+        # Sent before #479 from pending_payment (the send kept that status).
+        r, tx = await self._record(self._sent("pending_payment"))
+        self.assertEqual(r["status"], "paid")
+        self.assertEqual(tx.order.update.await_args.kwargs["data"]["status"], "paid")
+
     async def test_a_cancelled_or_refunded_order_is_still_refused(self):
         from fastapi import HTTPException
         for status in ("cancelled", "refunded"):

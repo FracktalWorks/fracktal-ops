@@ -2884,7 +2884,11 @@ def _check_manual_payment(order: typing.Any, body: "ManualPayment") -> typing.Tu
     # Paid. Without this, nothing could unblock it. Likewise an order already
     # sent to production before payment, with a reason (#479): its money
     # arrives while it is in production or later, and it keeps that status.
-    keep_status = current_status == "confirmed" or getattr(order, "sentToProductionAt", None) is not None
+    # Not pending_payment: an order sent from there before #479 stayed at
+    # pending_payment, and moving it on to paid is what unsticks it.
+    keep_status = current_status == "confirmed" or (
+        getattr(order, "sentToProductionAt", None) is not None and current_status != "pending_payment"
+    )
     if not keep_status:
         try:
             validate_order_transition(order.status, OrderStatus.paid)
