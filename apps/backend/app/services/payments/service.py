@@ -570,17 +570,106 @@ async def _flag_payment_reconciliation(
     return True
 
 
+RECONCILIATION_FLAG_ACTION = "payment_reconciliation_required"
+RECONCILIATION_RESOLVED_ACTION = "payment_reconciliation_resolved"
+
+
+def _iso(value: typing.Any) -> typing.Any:
+    return value.isoformat() if hasattr(value, "isoformat") else value
+
+
+async def _reconciliation_resolutions(client: typing.Any, order_id: str) -> dict[str, dict[str, typing.Any]]:
+    """Resolutions on this order, by the flag (activity log id) they resolve.
+
+    A resolution is its own activity log entry (#550). The flag itself is
+    never edited, so the duplicate-flag check and _refund_flagged_payment_ids
+    still see a resolved payment as flagged and don't treat it as paid.
+    """
+    logs = await client.activitylog.find_many(
+        where={"orderId": order_id, "action": RECONCILIATION_RESOLVED_ACTION},
+        order={"createdAt": "asc"},
+    ) or []
+    resolved: dict[str, dict[str, typing.Any]] = {}
+    for log in logs:
+        details = _parse_activity_details(getattr(log, "details", None))
+        flag_id = details.get("flagId")
+        if flag_id and str(flag_id) not in resolved:  # the first resolution counts
+            resolved[str(flag_id)] = {
+                "note": details.get("note"),
+                "by": details.get("by"),
+                "at": _iso(getattr(log, "createdAt", None)),
+            }
+    return resolved
+
+
+class ReconciliationFlagNotFound(Exception):
+    """No reconciliation flag with that id on that order."""
+
+
+class ReconciliationAlreadyResolved(Exception):
+    """The flag was already marked resolved."""
+
+
+async def resolve_payment_reconciliation(
+    order_id: str,
+    flag_id: str,
+    *,
+    note: str,
+    actor_id: typing.Optional[str],
+    actor_name: typing.Optional[str],
+) -> None:
+    """Staff mark a reconciliation flag resolved, with a note (#550).
+
+    For when the money was refunded or reconciled outside the app, in the
+    gateway dashboard. This moves no money: it records who, when and the
+    note, and the order page stops showing the flag as needing action.
+    """
+    async with db.tx() as tx:
+        # Two staff resolving at once: the second waits here, then sees the
+        # first one's resolution and gets ReconciliationAlreadyResolved.
+        await _lock_order(tx, order_id)
+        flag = await tx.activitylog.find_first(
+            where={"id": flag_id, "orderId": order_id, "action": RECONCILIATION_FLAG_ACTION},
+        )
+        if not flag:
+            raise ReconciliationFlagNotFound(flag_id)
+        if flag_id in await _reconciliation_resolutions(tx, order_id):
+            raise ReconciliationAlreadyResolved(flag_id)
+        flag_details = _parse_activity_details(getattr(flag, "details", None))
+        await tx.activitylog.create(
+            data=typing.cast(
+                typing.Any,
+                {
+                    "orderId": order_id,
+                    "userId": actor_id,
+                    "action": RECONCILIATION_RESOLVED_ACTION,
+                    "details": Json({
+                        "flagId": flag_id,
+                        "paymentId": flag_details.get("paymentId"),
+                        "reason": flag_details.get("reason"),
+                        "note": note,
+                        "by": actor_name,
+                    }),
+                },
+            )
+        )
+
+
 async def get_payment_reconciliation(order_id: str, *, client: typing.Any = None) -> list[dict[str, typing.Any]]:
-    """Return staff-facing payment reconciliation flags for an order."""
+    """Return staff-facing payment reconciliation flags for an order, each
+    with its resolution (resolvedAt/resolvedBy/resolutionNote), or None
+    while it still needs action."""
     target_db = client or db
     logs = await target_db.activitylog.find_many(
-        where={"orderId": order_id, "action": "payment_reconciliation_required"},
+        where={"orderId": order_id, "action": RECONCILIATION_FLAG_ACTION},
         order={"createdAt": "desc"},
     ) or []
+    resolutions = await _reconciliation_resolutions(target_db, order_id) if logs else {}
     items: list[dict[str, typing.Any]] = []
     for log in logs:
         details = _parse_activity_details(getattr(log, "details", None))
         created_at = getattr(log, "createdAt", None)
+        resolution = resolutions.get(str(getattr(log, "id", None))) or {}
         items.append({
             "id": getattr(log, "id", None),
             "reason": details.get("reason") or "payment_reconciliation_required",
@@ -593,7 +682,10 @@ async def get_payment_reconciliation(order_id: str, *, client: typing.Any = None
             "orderStatus": details.get("previousOrderStatus") or details.get("orderStatus"),
             "refundRequired": bool(details.get("refundRequired", True)),
             "instructions": details.get("instructions") or "Review this captured payment in the gateway dashboard and issue a manual refund if needed.",
-            "createdAt": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
+            "createdAt": _iso(created_at),
+            "resolvedAt": resolution.get("at"),
+            "resolvedBy": resolution.get("by"),
+            "resolutionNote": resolution.get("note"),
         })
     return items
 

@@ -12,6 +12,7 @@ import { toast } from '@/hooks/use-toast';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { ReviewStageBadge } from '@/components/internal/ReviewStageBadge';
 import { RecordPaymentDialog } from '@/components/internal/RecordPaymentDialog';
+import { ResolveReconciliationDialog } from '@/components/internal/ResolveReconciliationDialog';
 import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
 import { ModelViewer } from '@/components/quote/ModelViewer';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
@@ -97,6 +98,19 @@ interface PaymentReconciliationItem {
   refundRequired?: boolean;
   instructions: string;
   createdAt?: string | null;
+  /** Set once staff mark it resolved (#550); null while it still needs action. */
+  resolvedAt?: string | null;
+  resolvedBy?: string | null;
+  resolutionNote?: string | null;
+}
+
+function reconciliationSummary(item: PaymentReconciliationItem): string {
+  return [
+    item.reason.replace(/_/g, ' '),
+    item.gateway ? ` (${item.gateway})` : '',
+    typeof item.amountPaise === 'number' ? ` — Captured ${formatINR(item.amountPaise)}` : '',
+    typeof item.expectedOrderTotalPaise === 'number' ? ` vs Expected ${formatINR(item.expectedOrderTotalPaise)}` : '',
+  ].join('');
 }
 
 interface Order {
@@ -236,6 +250,20 @@ export default function InternalOrderDetail() {
   };
 
   const [isRecordPaymentOpen, setIsRecordPaymentOpen] = useState(false);
+  const [resolvingFlag, setResolvingFlag] = useState<PaymentReconciliationItem | null>(null);
+  const handleResolveReconciliation = async (note: string) => {
+    if (!resolvingFlag?.id) return;
+    const res = await fetch(
+      `${BACKEND}/api/customers/orders/${id}/payment-reconciliation/${resolvingFlag.id}/resolve`,
+      { method: 'POST', headers: getAuthHeaders(), body: JSON.stringify({ note }) },
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `HTTP ${res.status}`);
+    setResolvingFlag(null);
+    toast({ title: 'Marked resolved', description: 'The payment issue is recorded as resolved on this order.' });
+    refetchOrder();
+  };
+
   const handleRecordPayment = async (payment: { method: string; reference: string; amount: number }) => {
     const res = await fetch(`${BACKEND}/api/customers/orders/${id}/payments/manual`, {
       method: 'POST',
@@ -343,6 +371,9 @@ export default function InternalOrderDetail() {
   const existingStaffQuotes = order?.quoteLineItems?.filter((q) => q.statusActorId).length || 0;
   const unprintableItems = (order?.items ?? []).filter(isItemUnprintable);
   const printableItems = (order?.items ?? []).filter((item) => !isItemUnprintable(item));
+  // Resolved flags leave the red banner but stay listed, with who and why (#550).
+  const openReconciliation = (order?.paymentReconciliation ?? []).filter((r) => !r.resolvedAt);
+  const resolvedReconciliation = (order?.paymentReconciliation ?? []).filter((r) => r.resolvedAt);
   // Printable items that still need an engineering review / price quote.
   const unpricedItems = printableItems.filter((item) => !item.quoteLine && !(item.totalPrice > 0));
   const hasPrintableParts = printableItems.length > 0;
@@ -726,7 +757,14 @@ export default function InternalOrderDetail() {
         onClose={() => setIsRecordPaymentOpen(false)}
       />
 
-      {order.paymentReconciliation && order.paymentReconciliation.length > 0 && (
+      <ResolveReconciliationDialog
+        open={resolvingFlag !== null}
+        summary={resolvingFlag ? reconciliationSummary(resolvingFlag) : ''}
+        onSubmit={handleResolveReconciliation}
+        onClose={() => setResolvingFlag(null)}
+      />
+
+      {openReconciliation.length > 0 && (
         <div
           data-testid="payment-reconciliation"
           className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive space-y-2"
@@ -736,17 +774,20 @@ export default function InternalOrderDetail() {
             <span>Payment Reconciliation / Manual Refund Required</span>
           </div>
           <ul className="space-y-2 pl-6 list-disc">
-            {order.paymentReconciliation.map((item, idx) => (
+            {openReconciliation.map((item, idx) => (
               <li key={item.id || item.paymentId || idx} className="space-y-0.5">
-                <div className="font-medium">
-                  {item.reason.replace(/_/g, ' ')}
-                  {item.gateway ? ` (${item.gateway})` : ''}
-                  {typeof item.amountPaise === 'number'
-                    ? ` — Captured ${formatINR(item.amountPaise)}`
-                    : ''}
-                  {typeof item.expectedOrderTotalPaise === 'number'
-                    ? ` vs Expected ${formatINR(item.expectedOrderTotalPaise)}`
-                    : ''}
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="font-medium">{reconciliationSummary(item)}</div>
+                  {item.id && (
+                    <button
+                      type="button"
+                      onClick={() => setResolvingFlag(item)}
+                      className="btn-secondary text-xs px-2 py-1 text-foreground"
+                      data-testid={`resolve-reconciliation-${item.id}`}
+                    >
+                      Mark resolved
+                    </button>
+                  )}
                 </div>
                 <p className="text-xs text-destructive/90">{item.instructions}</p>
                 {(item.paymentId || item.intentId || item.gatewayPaymentId) && (
@@ -760,6 +801,30 @@ export default function InternalOrderDetail() {
                       .join(' · ')}
                   </p>
                 )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {resolvedReconciliation.length > 0 && (
+        <div
+          data-testid="payment-reconciliation-resolved"
+          className="rounded-lg border border-border bg-muted/40 p-4 text-sm space-y-2"
+        >
+          <div className="flex items-center gap-2 font-semibold text-foreground">
+            <CheckCircle className="h-4 w-4 shrink-0 text-success" />
+            <span>Resolved payment issues</span>
+          </div>
+          <ul className="space-y-2 pl-6 list-disc text-muted-foreground">
+            {resolvedReconciliation.map((item, idx) => (
+              <li key={item.id || item.paymentId || idx} className="space-y-0.5">
+                <div className="font-medium text-foreground">{reconciliationSummary(item)}</div>
+                <p className="text-xs">“{item.resolutionNote}”</p>
+                <p className="text-xs">
+                  Resolved{item.resolvedBy ? ` by ${item.resolvedBy}` : ''}
+                  {item.resolvedAt ? ` · ${new Date(item.resolvedAt).toLocaleString()}` : ''}
+                </p>
               </li>
             ))}
           </ul>
