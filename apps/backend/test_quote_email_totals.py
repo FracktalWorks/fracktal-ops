@@ -39,7 +39,9 @@ def _email_patches():
 class QuoteTotalsTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_line_on_its_own_is_unit_times_quantity_plus_its_tax_and_shipping(self):
         totals = await quotes._quote_totals([quotes._totals_view(row())])
-        self.assertEqual(totals, {"subtotal": 1500.0, "taxAmount": 270.0, "shippingPrice": 40.0, "total": 1810.0})
+        # No weight on the line: courier is the Rs 40 minimum, if delivered (#566).
+        self.assertEqual(totals, {"subtotal": 1500.0, "taxAmount": 270.0, "shippingPrice": 40.0, "total": 1810.0,
+                                  "shippingIfDelivered": True, "pickupTotal": 1770.0})
 
     async def test_an_order_quote_uses_the_orders_delivery_cost_and_gst(self):
         db = MagicMock()
@@ -47,7 +49,8 @@ class QuoteTotalsTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(quotes, "db", db):
             totals = await quotes._quote_totals([quotes._totals_view(row(orderId="ord-1", shippingPrice=0.0))])
         # 1500 + 18% GST (270) + the order's delivery (150)
-        self.assertEqual(totals, {"subtotal": 1500.0, "taxAmount": 270.0, "shippingPrice": 150.0, "total": 1920.0})
+        self.assertEqual(totals, {"subtotal": 1500.0, "taxAmount": 270.0, "shippingPrice": 150.0, "total": 1920.0,
+                                  "shippingIfDelivered": False, "pickupTotal": 1770.0})
 
 
 class SingleLineEmailTests(unittest.IsolatedAsyncioTestCase):

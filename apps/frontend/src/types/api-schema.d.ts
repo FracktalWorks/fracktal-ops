@@ -2897,6 +2897,50 @@ export interface components {
             /** Items */
             items?: components["schemas"]["ProjectItemCreate"][] | null;
         };
+        /** QuoteAcceptAddress */
+        QuoteAcceptAddress: {
+            /**
+             * Line1
+             * @default
+             */
+            line1: string;
+            /** Line2 */
+            line2?: string | null;
+            /**
+             * City
+             * @default
+             */
+            city: string;
+            /**
+             * State
+             * @default
+             */
+            state: string;
+            /**
+             * Postalcode
+             * @default
+             */
+            postalCode: string;
+            /**
+             * Country
+             * @default India
+             */
+            country: string;
+        };
+        /**
+         * QuoteAcceptDelivery
+         * @description How the customer gets the parts of a quote that has no order yet (#566).
+         */
+        QuoteAcceptDelivery: {
+            /**
+             * Method
+             * @enum {string}
+             */
+            method: "pickup" | "courier";
+            address?: components["schemas"]["QuoteAcceptAddress"] | null;
+            /** Expecteddeliverycostpaise */
+            expectedDeliveryCostPaise?: number | null;
+        };
         /** QuoteLineItemCreate */
         QuoteLineItemCreate: {
             /** Id */
@@ -3009,6 +3053,7 @@ export interface components {
         QuoteLineItemStatusUpdate: {
             /** Status */
             status: string;
+            delivery?: components["schemas"]["QuoteAcceptDelivery"] | null;
             /** Overridereason */
             overrideReason?: string | null;
             /** Reasoncode */

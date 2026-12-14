@@ -31,6 +31,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { AcceptQuoteDialog, type AcceptDelivery } from '@/components/customer/AcceptQuoteDialog';
+import { formatINR } from '@/lib/money';
 
 // Must match apps/backend/app/services/quote_rejection.py REJECTION_REASONS.
 const REJECTION_REASONS: Array<{ code: string; label: string }> = [
@@ -84,7 +86,10 @@ interface QuoteLineItem {
   material?: { id: string; name: string };
   process?: { id: string; name: string };
   order?: { id: string; orderNumber: string; status: string };
-  customer?: { name?: string; email?: string; phone?: string; company?: string | null };
+  customer?: {
+    name?: string; email?: string; phone?: string; company?: string | null;
+    address?: string | null; city?: string | null; state?: string | null; pincode?: string | null;
+  };
 }
 
 function formatPrintTime(seconds?: number): string {
@@ -114,6 +119,11 @@ interface QuoteGroup {
   subtotal: number;
   taxAmount: number;
   shippingPrice: number;
+  /** No order yet (#566): shippingPrice is the courier figure, charged only
+   *  if the customer chooses delivery when they accept. */
+  shippingIfDelivered?: boolean;
+  /** What the customer pays if they collect the parts instead. */
+  pickupTotal?: number;
   createdAt: string;
 }
 
@@ -128,6 +138,7 @@ export default function QuoteDetailPage() {
   const [rejectCode, setRejectCode] = useState('');
   const [rejectText, setRejectText] = useState('');
   const [paying, setPaying] = useState(false);
+  const [acceptOpen, setAcceptOpen] = useState(false);
   // Which part the 3D preview and specs show (#433: always the first one).
   const [selectedIndex, setSelectedIndex] = useState(0);
 
@@ -153,7 +164,10 @@ export default function QuoteDetailPage() {
     fetchQuote();
   }, [id]);
 
-  const updateStatus = async (target: 'accepted' | 'rejected', extra: { reasonCode?: string; reason?: string } = {}) => {
+  const updateStatus = async (
+    target: 'accepted' | 'rejected',
+    extra: { reasonCode?: string; reason?: string; delivery?: AcceptDelivery } = {},
+  ) => {
     if (!id) return;
     try {
       setActing(true);
@@ -164,17 +178,18 @@ export default function QuoteDetailPage() {
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
+        // The shipping figure changed since the page loaded: show the new one.
+        if (res.status === 409) await fetchQuote();
         throw new Error(body.detail || `HTTP ${res.status}`);
       }
-      const updated = await res.json();
-      // The API returns the items, but we need to fetch the whole group again
-      // or we can just fetch Quote group again
+      // The API returns the lines; the group's totals come from the group GET.
+      setAcceptOpen(false);
       await fetchQuote();
       toast({
         title: target === 'accepted' ? 'Quote Approved' : 'Quote Rejected',
         description:
           target === 'accepted'
-            ? 'Your order has been created. Our team will be in touch shortly.'
+            ? 'Your order has been created. You can pay for it on this page.'
             : "Thanks for telling us why. Our team will follow up with a revised quote if we can.",
       });
       if (target === 'rejected') navigate('/quotes');
@@ -287,6 +302,15 @@ export default function QuoteDetailPage() {
 
   const subtotal = quoteGroup.subtotal;
   const total = subtotal + quoteGroup.taxAmount + quoteGroup.shippingPrice;
+  // No order yet (#566): delivery is chosen when the customer accepts.
+  const chooseDelivery = !!quoteGroup.shippingIfDelivered;
+  const pickupTotal = quoteGroup.pickupTotal ?? subtotal + quoteGroup.taxAmount;
+  const savedAddress = quote.customer && {
+    line1: quote.customer.address || '',
+    city: quote.customer.city || '',
+    state: quote.customer.state || '',
+    postalCode: quote.customer.pincode || '',
+  };
   const isMultiFile = quoteGroup.items.length > 1;
   // Every line of a quote carries the same list; show it once.
   const excludedParts = quoteGroup.items.find((i) => i.excludedParts?.length)?.excludedParts ?? [];
@@ -705,20 +729,29 @@ export default function QuoteDetailPage() {
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-muted-foreground text-xs">Delivery</span>
-                <span className="font-mono text-xs text-foreground font-medium">
-                  ₹{quoteGroup.shippingPrice.toLocaleString()}
+                <span className="text-muted-foreground text-xs">
+                  {chooseDelivery ? 'Shipping (if delivered)' : 'Delivery'}
+                </span>
+                <span className="font-mono text-xs text-foreground font-medium" data-testid="quote-shipping">
+                  {formatINR(quoteGroup.shippingPrice, false)}
                 </span>
               </div>
             </div>
 
-            <div className="pt-3.5 border-t border-border">
+            <div className="pt-3.5 border-t border-border space-y-1">
               <div className="flex justify-between items-baseline">
-                <span className="font-semibold text-sm text-foreground">Total (Incl. Taxes)</span>
-                <span className="font-mono font-bold text-2xl text-foreground tracking-tight">
-                  ₹{total.toLocaleString()}
+                <span className="font-semibold text-sm text-foreground">
+                  {chooseDelivery ? 'Total, delivered' : 'Total (Incl. Taxes)'}
+                </span>
+                <span className="font-mono font-bold text-2xl text-foreground tracking-tight" data-testid="quote-total">
+                  {formatINR(total, false)}
                 </span>
               </div>
+              {chooseDelivery && (
+                <p className="text-xs text-muted-foreground text-right" data-testid="quote-pickup-total">
+                  or {formatINR(pickupTotal, false)} if you collect it from us
+                </p>
+              )}
             </div>
 
             {quote.expiresAt && (
@@ -732,7 +765,7 @@ export default function QuoteDetailPage() {
             {status === 'sent' && !isExpired && (
               <div className="space-y-2 pt-2">
                 <button
-                  onClick={() => updateStatus('accepted')}
+                  onClick={() => (chooseDelivery ? setAcceptOpen(true) : updateStatus('accepted'))}
                   disabled={acting}
                   className="w-full btn-primary py-2.5 flex items-center justify-center gap-2 font-medium"
                 >
@@ -749,6 +782,17 @@ export default function QuoteDetailPage() {
                 </button>
               </div>
             )}
+
+            <AcceptQuoteDialog
+              open={acceptOpen}
+              onOpenChange={setAcceptOpen}
+              shipping={quoteGroup.shippingPrice}
+              pickupTotal={pickupTotal}
+              deliveredTotal={total}
+              savedAddress={savedAddress || undefined}
+              submitting={acting}
+              onConfirm={(delivery) => updateStatus('accepted', { delivery })}
+            />
 
             <Dialog open={rejectOpen} onOpenChange={setRejectOpen}>
               <DialogContent>
@@ -812,7 +856,7 @@ export default function QuoteDetailPage() {
                   className="w-full btn-primary py-3 flex items-center justify-center gap-2 text-base font-semibold shadow-lg shadow-primary/20 hover:shadow-primary/30 transition-all"
                 >
                   {paying ? <Loader2 className="h-5 w-5 animate-spin" /> : <CreditCard className="h-5 w-5" />}
-                  Pay ₹{total.toLocaleString()}
+                  Pay {formatINR(total, false)}
                 </button>
                 <p className="text-[11px] text-muted-foreground text-center">
                   Order <span className="font-mono font-medium">{quote.order.orderNumber}</span> — payment required to start production

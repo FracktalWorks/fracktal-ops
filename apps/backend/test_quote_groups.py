@@ -116,7 +116,8 @@ class GroupStatusTests(_Base):
         with patch("app.api.routes.quotes.db", db), \
              patch("app.api.routes.quotes._assert_quote_owner", AsyncMock()), \
              patch("app.services.orders.create_order_from_quote_lines", AsyncMock()) as create_order:
-            await self.call("PATCH", f"/api/quotes/groups/{GID}/status", json={"status": "accepted"})
+            await self.call("PATCH", f"/api/quotes/groups/{GID}/status",
+                            json={"status": "accepted", "delivery": {"method": "pickup"}})
         create_order.assert_awaited_once()
         self.assertEqual(create_order.await_args.args[0], [GID])
 
