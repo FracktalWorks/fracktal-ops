@@ -294,10 +294,28 @@ async def _drop_excluded_order_items(order_items: list, accepted_lines: list, cl
         return order_items
     client = client or db
     kept = {canonical_file_url(getattr(line, "folderPath", None)) for line in accepted_lines}
+    to_drop = [oi for oi in order_items
+               if canonical_file_url(oi.folderPath) in excluded
+               and canonical_file_url(oi.folderPath) not in kept]
+    if order_items and len(to_drop) == len(order_items):
+        # Never empty the order (#574). A sent quote always prices at least
+        # one part, so this means its lines no longer match the order's
+        # files. Refuse the accept: both callers run in a transaction, so
+        # nothing is accepted, re-priced or removed, and the order is not
+        # left payable for parts it no longer matches.
+        logger.error(
+            f"Order {order_items[0].orderId}: the accepted quote excludes every part on the order; "
+            "accept refused. Check the quote against the order's files."
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This quote no longer matches the parts on the order, so it can't be accepted. "
+                   "Please contact us and we'll send an updated quote.",
+        )
+    drop_ids = {oi.id for oi in to_drop}
     remaining = []
     for oi in order_items:
-        path = canonical_file_url(oi.folderPath)
-        if path in excluded and path not in kept:
+        if oi.id in drop_ids:
             await client.orderitem.delete(where={"id": oi.id})
             logger.info(f"Order {oi.orderId}: removed {oi.fileName or oi.id}, not included in the accepted quote")
         else:
