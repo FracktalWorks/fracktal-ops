@@ -10,6 +10,7 @@ import { PageHeader } from '@/components/shared/PageHeader';
 import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 import { PROCESS_FAMILIES, processFamilyLabel } from '@/config/processFamilies';
 import { tidyColors } from '@/lib/materialColors';
+import { extractErrorMessage } from '@/lib/api';
 
 type Tab = 'fracktal' | 'generic';
 
@@ -328,10 +329,10 @@ export default function InternalMaterials() {
     } catch (err) {
       toast({
         title: modalMode === 'add' ? 'Cannot add material' : 'Cannot update material',
-        description:
-          isAxiosError(err) && err.response?.data?.detail
-            ? err.response.data.detail
-            : 'An unexpected error occurred while saving the material.',
+        // A 422 from Pydantic (e.g. a fractional pricePerGram, which the
+        // backend types as int) has an array `detail`; rendering it raw
+        // crashes the toast, so flatten it to text.
+        description: extractErrorMessage(err, 'An unexpected error occurred while saving the material.'),
         variant: 'destructive',
       });
     }
