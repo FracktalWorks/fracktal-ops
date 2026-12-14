@@ -458,7 +458,8 @@ class TestCreatePaymentIntentOrchestration(unittest.IsolatedAsyncioTestCase):
 
         with patch("app.services.payments.service.db") as mock_db, \
              patch("app.services.payments.service.get_provider", return_value=fake):
-            mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.order.find_unique = AsyncMock(side_effect=[order, make_mock_order(status="pending_payment")])
+            mock_db.payment.update_many = AsyncMock(return_value=0)  # expiry of abandoned checkouts (#481)
             mock_db.payment.find_first = AsyncMock(return_value=None)
             mock_db.payment.find_many = AsyncMock(return_value=[])
             mock_db.payment.create = AsyncMock()
@@ -479,7 +480,8 @@ class TestCreatePaymentIntentOrchestration(unittest.IsolatedAsyncioTestCase):
         fake = FakeProvider(intent=PaymentIntent(intent_id="same_1", amount_paise=150000, currency="INR"))
         dup = UniqueViolationError({"user_facing_error": {"message": "Unique constraint failed", "error_code": "P2002"}})
         with patch("app.services.payments.service.db") as mock_db,              patch("app.services.payments.service.get_provider", return_value=fake):
-            mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.order.find_unique = AsyncMock(side_effect=[order, make_mock_order(status="pending_payment")])
+            mock_db.payment.update_many = AsyncMock(return_value=0)
             mock_db.payment.find_many = AsyncMock(return_value=[])
             mock_db.payment.find_first = AsyncMock(side_effect=[None, MagicMock(orderId=order.id)])
             mock_db.payment.create = AsyncMock(side_effect=dup)
@@ -492,7 +494,8 @@ class TestCreatePaymentIntentOrchestration(unittest.IsolatedAsyncioTestCase):
         fake = FakeProvider(intent=PaymentIntent(intent_id="same_1", amount_paise=150000, currency="INR"))
         dup = UniqueViolationError({"user_facing_error": {"message": "Unique constraint failed", "error_code": "P2002"}})
         with patch("app.services.payments.service.db") as mock_db,              patch("app.services.payments.service.get_provider", return_value=fake):
-            mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.order.find_unique = AsyncMock(side_effect=[order, make_mock_order(status="pending_payment")])
+            mock_db.payment.update_many = AsyncMock(return_value=0)
             mock_db.payment.find_many = AsyncMock(return_value=[])
             mock_db.payment.find_first = AsyncMock(side_effect=[None, MagicMock(orderId="someone-else")])
             mock_db.payment.create = AsyncMock(side_effect=dup)
@@ -508,8 +511,9 @@ class TestCreatePaymentIntentOrchestration(unittest.IsolatedAsyncioTestCase):
         dup = UniqueViolationError({"user_facing_error": {"message": "Unique constraint failed", "error_code": "P2002"}})
         with patch("app.services.payments.service.db") as mock_db, \
              patch("app.services.payments.service.get_provider", return_value=fake):
-            mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.order.find_unique = AsyncMock(side_effect=[order, make_mock_order(status="pending_payment")])
             mock_db.order.update_many = AsyncMock(return_value=1)
+            mock_db.payment.update_many = AsyncMock(return_value=0)
             mock_db.payment.find_many = AsyncMock(return_value=[])
             mock_db.payment.find_first = AsyncMock(side_effect=[None, MagicMock(orderId="someone-else")])
             mock_db.payment.create = AsyncMock(side_effect=dup)
@@ -528,7 +532,7 @@ class TestCreatePaymentIntentOrchestration(unittest.IsolatedAsyncioTestCase):
     async def test_paid_order_cannot_create_payment_intent(self):
         order = make_mock_order(status="paid")
         with patch("app.services.payments.service.db") as mock_db:
-            mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.order.find_unique = AsyncMock(side_effect=[order, make_mock_order(status="pending_payment")])
             with self.assertRaises(HTTPException) as ctx:
                 await create_payment_intent("order-1")
             self.assertEqual(ctx.exception.status_code, 409)
@@ -537,7 +541,7 @@ class TestCreatePaymentIntentOrchestration(unittest.IsolatedAsyncioTestCase):
     async def test_non_pending_payment_order_cannot_create_payment_intent(self):
         order = make_mock_order(status="cancelled")
         with patch("app.services.payments.service.db") as mock_db:
-            mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.order.find_unique = AsyncMock(side_effect=[order, make_mock_order(status="pending_payment")])
             with self.assertRaises(HTTPException) as ctx:
                 await create_payment_intent("order-1")
             self.assertEqual(ctx.exception.status_code, 409)
@@ -551,7 +555,7 @@ class TestCreatePaymentIntentOrchestration(unittest.IsolatedAsyncioTestCase):
              patch("app.services.payments.service.get_provider", return_value=FakeProvider()), \
              patch("app.services.payments.service._reuse_or_guard_existing_intents",
                    AsyncMock(side_effect=HTTPException(status_code=502, detail="gateway timed out"))):
-            mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.order.find_unique = AsyncMock(side_effect=[order, make_mock_order(status="pending_payment")])
             mock_db.order.update_many = AsyncMock(return_value=1)
             mock_db.payment.create = AsyncMock()
             with self.assertRaises(HTTPException) as ctx:
@@ -566,7 +570,7 @@ class TestCreatePaymentIntentOrchestration(unittest.IsolatedAsyncioTestCase):
         order = make_mock_order(status="pending_payment")
         order.paidAt = datetime(2026, 12, 4, tzinfo=timezone.utc)
         with patch("app.services.payments.service.db") as mock_db:
-            mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.order.find_unique = AsyncMock(side_effect=[order, make_mock_order(status="pending_payment")])
             mock_db.payment.create = AsyncMock()
             with self.assertRaises(HTTPException) as ctx:
                 await create_payment_intent("order-1")
@@ -588,8 +592,9 @@ class TestCreatePaymentIntentOrchestration(unittest.IsolatedAsyncioTestCase):
 
         with patch("app.services.payments.service.db") as mock_db, \
              patch("app.services.payments.service.get_provider", return_value=fake):
-            mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.order.find_unique = AsyncMock(side_effect=[order, make_mock_order(status="pending_payment")])
             mock_db.order.update_many = AsyncMock(return_value=1)
+            mock_db.payment.update_many = AsyncMock(return_value=0)
             mock_db.payment.find_first = AsyncMock(side_effect=find_first)
             mock_db.payment.find_many = AsyncMock(return_value=[])
             mock_db.payment.create = AsyncMock(return_value=MagicMock(id="pay-new"))
@@ -607,8 +612,8 @@ class TestCreatePaymentIntentOrchestration(unittest.IsolatedAsyncioTestCase):
 
         with patch("app.services.payments.service.db") as mock_db, \
              patch("app.services.payments.service.get_provider", return_value=fake):
-            mock_db.order.find_unique = AsyncMock(return_value=order)
-            # The reuse lookup finds the open pending payment.
+            mock_db.order.find_unique = AsyncMock(side_effect=[order, make_mock_order(status="pending_payment")])
+            mock_db.payment.update_many = AsyncMock(return_value=0)  # expiry of abandoned checkouts (#481)
             mock_db.payment.find_first = AsyncMock(side_effect=[pending_payment])
             mock_db.payment.create = AsyncMock()
 
@@ -625,7 +630,8 @@ class TestCreatePaymentIntentOrchestration(unittest.IsolatedAsyncioTestCase):
 
         with patch("app.services.payments.service.db") as mock_db, \
              patch("app.services.payments.service.get_provider", return_value=fake):
-            mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.order.find_unique = AsyncMock(side_effect=[order, make_mock_order(status="pending_payment")])
+            mock_db.payment.update_many = AsyncMock(return_value=0)  # expiry of abandoned checkouts (#481)
             mock_db.payment.find_first = AsyncMock(return_value=None)
             mock_db.payment.find_many = AsyncMock(return_value=[])
             mock_db.payment.create = AsyncMock()
@@ -646,6 +652,7 @@ class TestCreatePaymentIntentOrchestration(unittest.IsolatedAsyncioTestCase):
         mock_db.payment.create = AsyncMock(return_value=MagicMock(id="pay-new"))
         mock_db.payment.delete = AsyncMock()
         mock_db.payment.update = AsyncMock()
+        mock_db.payment.update_many = AsyncMock(return_value=0)  # expiry of abandoned checkouts (#481)
 
     async def test_retry_reuses_open_intent_without_a_new_row(self):
         order = make_mock_order()
@@ -658,9 +665,11 @@ class TestCreatePaymentIntentOrchestration(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result["intentId"], "intent_old")
         mock_db.payment.create.assert_not_awaited()
-        # Only same-gateway, same-amount intents are reusable.
+        # Only same-gateway, same-amount, within-TTL intents are reusable.
         where = mock_db.payment.find_first.await_args.kwargs["where"]
-        self.assertEqual(where, {"orderId": order.id, "status": "pending", "gateway": "fake", "amount": 150000})
+        for key, val in {"orderId": order.id, "status": "pending", "gateway": "fake", "amount": 150000}.items():
+            self.assertEqual(where[key], val)
+        self.assertIn("gte", where["createdAt"])
 
     async def test_non_reusable_gateway_keeps_old_row_so_its_webhook_still_matches(self):
         # A redirect gateway (Pine Labs) can't re-open an old link. The old
@@ -711,11 +720,13 @@ class TestAcceptedQuoteIsPayable(unittest.IsolatedAsyncioTestCase):
     async def test_an_accepted_quote_becomes_pending_payment_and_gets_an_intent(self):
         order = make_mock_order(status="quote_approved")
         with patch("app.services.payments.service.db") as mock_db,              patch("app.services.payments.service.get_provider", return_value=FakeProvider()):
-            mock_db.order.find_unique = AsyncMock(return_value=order)
-            mock_db.order.update_many = AsyncMock()
+            # After the claim the order reads pending_payment, as the database would.
+            mock_db.order.find_unique = AsyncMock(side_effect=[order, make_mock_order(status="pending_payment")])
+            mock_db.order.update_many = AsyncMock(return_value=1)
             mock_db.payment.find_first = AsyncMock(return_value=None)
             mock_db.payment.find_many = AsyncMock(return_value=[])
             mock_db.payment.create = AsyncMock()
+            mock_db.payment.update_many = AsyncMock(return_value=0)
             result = await create_payment_intent("order-1")
         mock_db.order.update_many.assert_awaited_once_with(
             where={"id": order.id, "status": "quote_approved"}, data={"status": "pending_payment"})
@@ -726,7 +737,7 @@ class TestAcceptedQuoteIsPayable(unittest.IsolatedAsyncioTestCase):
         order = make_mock_order(status="quote_approved")
         order.paidAt = datetime(2026, 12, 4, tzinfo=timezone.utc)
         with patch("app.services.payments.service.db") as mock_db:
-            mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.order.find_unique = AsyncMock(side_effect=[order, make_mock_order(status="pending_payment")])
             mock_db.order.update_many = AsyncMock()
             with self.assertRaises(HTTPException) as ctx:
                 await create_payment_intent("order-1")
@@ -1031,6 +1042,7 @@ class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
         with patch("app.services.payments.service.db") as mock_db, \
              patch("app.services.payments.service.get_provider", return_value=fake), \
              patch("app.services.payments.service._alert_staff_payment_issue", staff_alert):
+            mock_db.payment.update_many = AsyncMock(return_value=0)
             mock_db.payment.find_first = AsyncMock(side_effect=find_first)
             mock_db.payment.update = AsyncMock()
             mock_db.order.update_many = AsyncMock(return_value=0)
@@ -1099,8 +1111,9 @@ class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
 
         with patch("app.services.payments.service.db") as mock_db, \
              patch("app.services.payments.service.get_provider", return_value=fake):
-            mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.order.find_unique = AsyncMock(side_effect=[order, make_mock_order(status="pending_payment")])
             mock_db.order.update_many = AsyncMock()
+            mock_db.payment.update_many = AsyncMock(return_value=0)
             mock_db.payment.find_first = AsyncMock(side_effect=[None, None])
             mock_db.payment.find_many = AsyncMock(return_value=[fresh_old])
             mock_db.payment.create = AsyncMock()
@@ -1244,7 +1257,7 @@ class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
         fake.close_intent = AsyncMock(return_value=False)
         with patch("app.services.payments.service.db") as mock_db, \
              patch("app.services.payments.service.get_provider", return_value=fake):
-            mock_db.order.find_unique = AsyncMock(side_effect=[order, order_after])
+            mock_db.order.find_unique = AsyncMock(side_effect=[order, order_after, order_after])
             mock_db.order.update_many = AsyncMock(return_value=1)
             mock_db.payment.find_first = AsyncMock(return_value=None)
             mock_db.payment.find_many = AsyncMock(return_value=[old])
@@ -1291,6 +1304,7 @@ class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
         with patch("app.services.payments.service.db") as mock_db, \
              patch("app.services.payments.service.get_provider", return_value=fake), \
              patch("app.services.payments.service._alert_staff_payment_issue", alert):
+            mock_db.payment.update_many = AsyncMock(return_value=0)
             mock_db.payment.find_first = AsyncMock(side_effect=find_first)
             mock_db.payment.update = AsyncMock()
             mock_db.order.update_many = AsyncMock(return_value=0)
@@ -1342,6 +1356,7 @@ class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
         with patch("app.services.payments.service.db") as mock_db, \
              patch("app.services.payments.service.get_provider", return_value=fake), \
              patch("app.services.payments.service._alert_staff_payment_issue", alert):
+            mock_db.payment.update_many = AsyncMock(return_value=0)
             mock_db.payment.find_first = AsyncMock(side_effect=find_first)
             mock_db.payment.update = AsyncMock()
             mock_db.order.update_many = AsyncMock(return_value=0)
@@ -1458,7 +1473,7 @@ class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
             mock_db.payment.update = AsyncMock()
             mock_db.order.update_many = AsyncMock(return_value=1)
             _in_one_tx(mock_db)
-            mock_db.order.find_unique = AsyncMock(return_value=order)
+            mock_db.order.find_unique = AsyncMock(side_effect=[order, make_mock_order(status="pending_payment")])
             mock_db.activitylog.find_many = AsyncMock(return_value=[])
             mock_db.activitylog.create = AsyncMock()
 
@@ -1646,6 +1661,7 @@ class TestVerifyNoCapturedPayment(unittest.IsolatedAsyncioTestCase):
                      patch("app.services.payments.service._alert_staff_payment_issue", AsyncMock()):
                     mock_db.order.find_unique = AsyncMock(return_value=order)
                     mock_db.order.update_many = AsyncMock(return_value=1)
+                    mock_db.payment.update_many = AsyncMock(return_value=0)
                     mock_db.payment.find_first = AsyncMock(return_value=None)
                     mock_db.payment.find_many = AsyncMock(return_value=[old])
                     mock_db.payment.update = AsyncMock()

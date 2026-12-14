@@ -17,10 +17,44 @@ paid and sent, then read "Waiting for payment" at In Production (2026-10-26),
 and a paid order moved to Confirmed from the status menu could never be sent.
 """
 
+import math
+import os
 import typing
+from datetime import datetime, timedelta, timezone
 
 from app.api.core.db import db
 from app.services.payments import is_gateway_method
+
+# A checkout the customer abandoned stops counting as "in flight" after this
+# long, so staff can recall the quote instead of the order being stuck in
+# pending_payment forever (#481). A late payment on it is still recorded
+# (handle_webhook flags it for staff). Env, not an EngineSetting: it's an
+# operational timeout, not a price.
+#
+# Relationship with PAYMENT_INTENT_DECLINE_LOCK_SECONDS (default 900s = 15m):
+# Because Razorpay intents cannot be closed remotely, decline is locked for
+# PAYMENT_INTENT_DECLINE_LOCK_SECONDS; PENDING_PAYMENT_TTL_MINUTES must be
+# strictly longer than that lock (at least ceil(lock_seconds / 60) + 1 minutes)
+# so recall never treats an unclosable, still-active checkout as abandoned
+# before the customer's decline lock has elapsed.
+PAYMENT_INTENT_DECLINE_LOCK_SECONDS = int(os.environ.get("PAYMENT_INTENT_DECLINE_LOCK_SECONDS", "900"))
+PENDING_PAYMENT_TTL_MINUTES = int(os.environ.get("PENDING_PAYMENT_TTL_MINUTES", "30"))
+_MIN_PENDING_TTL_MINUTES = math.ceil(max(0, PAYMENT_INTENT_DECLINE_LOCK_SECONDS) / 60) + 1
+if PAYMENT_INTENT_DECLINE_LOCK_SECONDS < 0:
+    raise ValueError(
+        f"PAYMENT_INTENT_DECLINE_LOCK_SECONDS must be non-negative (got {PAYMENT_INTENT_DECLINE_LOCK_SECONDS})."
+    )
+if PENDING_PAYMENT_TTL_MINUTES < _MIN_PENDING_TTL_MINUTES:
+    raise ValueError(
+        f"PENDING_PAYMENT_TTL_MINUTES ({PENDING_PAYMENT_TTL_MINUTES}) must be at least "
+        f"{_MIN_PENDING_TTL_MINUTES} (ceil(PAYMENT_INTENT_DECLINE_LOCK_SECONDS / 60) + 1 for "
+        f"PAYMENT_INTENT_DECLINE_LOCK_SECONDS={PAYMENT_INTENT_DECLINE_LOCK_SECONDS})."
+    )
+
+
+def _stale_before(now: typing.Optional[datetime] = None) -> datetime:
+    current = now or datetime.now(timezone.utc)
+    return current - timedelta(minutes=PENDING_PAYMENT_TTL_MINUTES)
 
 
 def is_paid(order: typing.Any) -> bool:
@@ -42,9 +76,22 @@ async def has_succeeded_payment(order_id: str, client: typing.Any = None) -> boo
     return await target_db.payment.find_first(where={"orderId": order_id, "status": "succeeded"}) is not None
 
 
-async def has_pending_payment(order_id: str, client: typing.Any = None) -> bool:
+async def has_pending_payment(order_id: str, client: typing.Any = None, now: typing.Optional[datetime] = None) -> bool:
+    """A checkout still in flight: a pending payment younger than the TTL."""
     target_db = client or db
-    return await target_db.payment.find_first(where={"orderId": order_id, "status": "pending"}) is not None
+    return await target_db.payment.find_first(
+        where={"orderId": order_id, "status": "pending", "createdAt": {"gte": _stale_before(now)}}
+    ) is not None
+
+
+async def expire_stale_pending_payments(order_id: str, client: typing.Any = None, now: typing.Optional[datetime] = None) -> int:
+    """Mark pending payments older than the TTL failed, so they are neither
+    reused for a new checkout nor treated as in flight. Returns how many."""
+    target_db = client or db
+    return await target_db.payment.update_many(
+        where={"orderId": order_id, "status": "pending", "createdAt": {"lt": _stale_before(now)}},
+        data={"status": "failed"},
+    )
 
 
 def production_block_reason(order: typing.Any) -> typing.Optional[str]:
