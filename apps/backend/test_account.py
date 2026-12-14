@@ -112,6 +112,24 @@ class ForgotAndResetPassword(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(data["passwordHash"], account.passwordHash)
         self.assertIsNotNone(data["emailVerifiedAt"])
 
+    async def test_the_session_after_a_reset_lasts_as_long_as_a_login_for_that_role(self):
+        # #527: staff sessions are short. A reset must not hand a staff
+        # member a customer-length token.
+        from app.api.routes.auth import access_token_lifetime
+        for role in ("customer", "internal", "admin"):
+            with self.subTest(role=role):
+                account = user(role=role)
+                token = password_reset_tokens.issue(account)
+                db = MagicMock()
+                db.user.find_unique = AsyncMock(return_value=account)
+                db.user.update = AsyncMock(return_value=account)
+                with patch("app.api.routes.auth.db", db), patch("app.api.routes.auth._check_login_rate_limit"):
+                    res = await call("POST", "/api/auth/reset-password", json={"token": token, "password": "a-new-password"})
+                self.assertEqual(res.status_code, 200, res.text)
+                claims = jwt.decode(res.json()["access_token"], SECRET_KEY, algorithms=[ALGORITHM])
+                lifetime = claims["exp"] - claims["iat"]
+                self.assertAlmostEqual(lifetime, access_token_lifetime(role).total_seconds(), delta=2)
+
     async def test_a_used_or_forged_link_is_refused(self):
         account = user()
         db = MagicMock()

@@ -657,8 +657,10 @@ async def reset_password(body: ResetPasswordRequest, request: Request):
         data["emailVerifiedAt"] = datetime.now(timezone.utc)
     user = await db.user.update(where={"id": user.id}, data=data)
 
+    # Same lifetime as a login (#527): a staff member resetting here gets a
+    # staff-length session, not a customer's week.
     access_token = create_access_token(
-        data={"sub": user.id, "role": user.role}, expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+        data={"sub": user.id, "role": user.role}, expires_delta=access_token_lifetime(user.role)
     )
     return {
         "access_token": access_token,
