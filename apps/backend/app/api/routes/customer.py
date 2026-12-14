@@ -374,6 +374,15 @@ async def confirm_order(
 # ──────────────────────────────────────────────────────────────────────────────
 
 
+async def _submits_for_review(body: "CheckoutRequest", existing_order: typing.Any) -> bool:
+    """Does this checkout submit the order for engineer review (no payment
+    now)? A draft keeps the mode it was made in; a new order follows the
+    current setting (services/checkout_mode.py)."""
+    if body.orderId:
+        return getattr(existing_order, "reviewBeforePayment", False) is True
+    return await review_before_payment()
+
+
 @router.post("/checkout", status_code=status.HTTP_201_CREATED)
 async def place_order(
     body: CheckoutRequest,
@@ -419,12 +428,29 @@ async def place_order(
                 detail=f"Shipping charge changed to ₹{delivery_cost:.2f}. Please review the updated total and try again.",
             )
 
+        is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
+
+        # Pay Later is credit, and credit is a staff decision per order (#479,
+        # owner decision 2026-12-14): staff send such an order to production
+        # with a logged reason. Checkout no longer offers it (the payment
+        # picker was removed), so only a direct API call could ask for it.
+        # Refused here, before anything is written (#571). A review
+        # submission is stored as pay_later by the server itself, below.
+        if (
+            str(body.payment.method).strip().lower() == "pay_later"
+            and not is_staff
+            and not await _submits_for_review(body, existing_order)
+        ):
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "Pay Later isn't available at checkout. Choose bank transfer, or contact us about credit terms.",
+            )
+
         # ── 2. Safe Customer & Snapshot Handling (Issue #448) ─────────────────
         normalized_email = normalize_customer_email(body.customer.email)
 
         # Authenticated checkout protection: a logged-in customer may not submit
         # a different email address to alter or claim another customer's profile.
-        is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
         if current_user and not is_staff:
             caller_email = normalize_customer_email(current_user.get("email") or "")
             if caller_email and normalized_email != caller_email:
@@ -505,7 +531,7 @@ async def place_order(
         from app.services.payments import is_gateway_method
         # A review order is submitted, not paid: staff quote it, the customer
         # accepts and pays that quote (services/checkout_mode.py).
-        submit_for_review = (getattr(existing_order, "reviewBeforePayment", False) is True) if body.orderId else await review_before_payment()
+        submit_for_review = await _submits_for_review(body, existing_order)
         if submit_for_review:
             payment_method_enum = "pay_later"
 
