@@ -102,8 +102,11 @@ export function AcceptQuoteDialog({
         onChange={set(name)}
         autoComplete={opts.autoComplete}
         aria-invalid={touched && !!errors[name]}
+        aria-describedby={touched && errors[name] ? `accept-${name}-error` : undefined}
       />
-      {touched && errors[name] && <p className="text-[11px] text-destructive">{errors[name]}</p>}
+      {touched && errors[name] && (
+        <p id={`accept-${name}-error`} className="text-[11px] text-destructive">{errors[name]}</p>
+      )}
     </div>
   );
 
@@ -125,7 +128,7 @@ export function AcceptQuoteDialog({
         >
           <Label
             htmlFor="accept-courier"
-            className="flex items-center gap-3 rounded-lg border border-border p-3 cursor-pointer has-[:checked]:border-primary has-[:checked]:bg-primary/5"
+            className="flex items-center gap-3 rounded-lg border border-border p-3 cursor-pointer has-[[data-state=checked]]:border-primary has-[[data-state=checked]]:bg-primary/5"
           >
             <RadioGroupItem id="accept-courier" value="courier" />
             <Truck className="h-4 w-4 text-muted-foreground shrink-0" />
@@ -137,7 +140,7 @@ export function AcceptQuoteDialog({
           </Label>
           <Label
             htmlFor="accept-pickup"
-            className="flex items-center gap-3 rounded-lg border border-border p-3 cursor-pointer has-[:checked]:border-primary has-[:checked]:bg-primary/5"
+            className="flex items-center gap-3 rounded-lg border border-border p-3 cursor-pointer has-[[data-state=checked]]:border-primary has-[[data-state=checked]]:bg-primary/5"
           >
             <RadioGroupItem id="accept-pickup" value="pickup" />
             <Store className="h-4 w-4 text-muted-foreground shrink-0" />

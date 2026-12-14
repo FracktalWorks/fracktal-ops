@@ -142,10 +142,12 @@ export default function QuoteDetailPage() {
   // Which part the 3D preview and specs show (#433: always the first one).
   const [selectedIndex, setSelectedIndex] = useState(0);
 
-  const fetchQuote = async () => {
+  // silent: refresh the figures without the full-page loader, so an open
+  // dialog (and what the customer typed in it) stays put.
+  const fetchQuote = async ({ silent = false }: { silent?: boolean } = {}) => {
     if (!id) return;
     try {
-      setLoading(true);
+      if (!silent) setLoading(true);
       setError(null);
       const res = await fetch(`${BACKEND}/api/quotes/groups/${id}`, { headers: getAuthHeaders() });
       if (res.status === 403) throw new Error('You need to be logged in to view this quote.');
@@ -154,9 +156,9 @@ export default function QuoteDetailPage() {
       const data = await res.json();
       setQuoteGroup(data);
     } catch (err: any) {
-      setError(err.message || 'Failed to load this quote.');
+      if (!silent) setError(err.message || 'Failed to load this quote.');
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
@@ -179,7 +181,7 @@ export default function QuoteDetailPage() {
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         // The shipping figure changed since the page loaded: show the new one.
-        if (res.status === 409) await fetchQuote();
+        if (res.status === 409) await fetchQuote({ silent: true });
         throw new Error(body.detail || `HTTP ${res.status}`);
       }
       // The API returns the lines; the group's totals come from the group GET.

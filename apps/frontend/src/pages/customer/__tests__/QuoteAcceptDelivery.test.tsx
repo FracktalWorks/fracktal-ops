@@ -113,6 +113,23 @@ describe('accepting a quote that has no order (#566)', () => {
     expect(patches[0].delivery.address.city).toBe('Pune');
   });
 
+  it('a changed shipping figure (409) keeps the dialog and what was typed', async () => {
+    renderWith(noOrderGroup(), 409);
+    fireEvent.click(await screen.findByRole('button', { name: /approve quote/i }));
+    fireEvent.click(await screen.findByLabelText(/courier/i));
+    fireEvent.change(screen.getByLabelText(/^address \*/i), { target: { value: '12 MG Road' } });
+    fireEvent.change(screen.getByLabelText(/^city/i), { target: { value: 'Bengaluru' } });
+    fireEvent.change(screen.getByLabelText(/^state/i), { target: { value: 'Karnataka' } });
+    fireEvent.change(screen.getByLabelText(/pin code/i), { target: { value: '560001' } });
+    fireEvent.click(screen.getByTestId('accept-confirm'));
+    await waitFor(() => expect(patches).toHaveLength(1));
+    // The page refreshed its figures without unmounting the dialog.
+    await waitFor(() => expect(screen.getByTestId('accept-confirm')).not.toBeDisabled());
+    expect(screen.getByText(/how should we get your parts/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^address \*/i)).toHaveValue('12 MG Road');
+    expect(screen.getByLabelText(/courier/i)).toHaveAttribute('data-state', 'checked');
+  });
+
   it('a quote for an existing order accepts straight away, keeping its delivery', async () => {
     renderWith(orderGroup());
     expect(await screen.findByText(/^delivery$/i)).toBeInTheDocument();

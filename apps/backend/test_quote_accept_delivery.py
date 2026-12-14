@@ -34,7 +34,9 @@ def line(i, grams, **kw):
         calculatedPrice=500.0, calculatedPricePaise=50000, quantity=1,
         taxAmount=90.0, shippingPrice=40.0, filamentGrams=grams,
         expiresAt=None, dfmScore=None, dfmVerdict=None, dfmAnalysisJson=None,
-        engineSnapshotJson=None, internalNotes=None, geometryHash=None, configJson={},
+        # The engine's own total, unlike the price staff quoted: the order
+        # must charge the quoted figure, not this (review of #566).
+        engineSnapshotJson={"total_price": 512.37}, internalNotes=None, geometryHash=None, configJson={},
         color=None, material=None, process=None, folderPath=None, uploadedFileId=None,
     )
     base.update(kw)
@@ -137,7 +139,8 @@ class AcceptTests(_Http):
         self.assertEqual(kw["delivery_method"], "standard")
         self.assertEqual(kw["delivery_cost"], COMBINED_COURIER)
         self.assertEqual(kw["estimated_days"], 7)
-        self.assertTrue(kw["delivery_chosen"])
+        self.assertTrue(kw["price_as_quoted"])
+        self.assertFalse(kw["reuse_confirmed_order_for_project"], "an accept never merges into another order")
         self.assertEqual(kw["delivery_address"]["deliveryLine1"], "12 MG Road")
         self.assertEqual(kw["delivery_address"]["deliveryPincode"], "560001")
         self.assertEqual(kw["delivery_address"]["deliveryCountry"], "India")
@@ -254,31 +257,50 @@ class PaidMatchesQuotedTests(_Http):
         self.assertIn(f"Rs.{written['totalAmount']:.2f} if you collect it", email)
 
 
-class MergeIntoOpenOrderTests(unittest.IsolatedAsyncioTestCase):
-    async def test_an_open_project_order_takes_the_choice_and_ships_everything_in_one_box(self):
-        """A project's earlier accepted quote is still unpaid: this accept
-        merges into that order. Its shipping becomes courier on the weight of
-        the old part and the three new ones, not its old pickup Rs 0."""
-        existing = SimpleNamespace(id="ord-open", subtotal=1000.0, deliveryCost=0.0, deliveryMethod="pickup",
-                                   billingName=None, contactEmail=None)
-        old_part = SimpleNamespace(quantity=1, reviewReason=None, quoteLine=SimpleNamespace(filamentGrams=1000.0))
-        db, written = _order_db(existing_order=existing, in_order=[old_part])
-        kwargs = quotes._delivery_for_accept(quotes.QuoteAcceptDelivery(method="courier", address=ADDRESS), LINES)
+class OwnOrderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_an_accept_never_merges_into_the_projects_open_order(self):
+        """The project has an unpaid order, e.g. a card checkout with its own
+        courier address. Accepting a quote makes an order of its own: the
+        checkout order's delivery and total are never touched (review of #566)."""
+        checkout = SimpleNamespace(id="ord-checkout", subtotal=1000.0, deliveryCost=80.0, deliveryMethod="standard",
+                                   billingName="Jane", contactEmail="j@example.com")
+        db, written = _order_db(existing_order=checkout)
+        kwargs = quotes._delivery_for_accept(quotes.QuoteAcceptDelivery(method="pickup"), LINES)
         await _create_order(db, {"project_id": "p1", "initial_status": "pending_payment", **kwargs})
-        # 2,000 g x 1.2 = 2.4 kg x Rs 80 = Rs 192
-        self.assertEqual(written["deliveryCost"], 192.0)
-        self.assertEqual(written["deliveryMethod"], "standard")
-        self.assertEqual(written["deliveryLine1"], "12 MG Road")
-        subtotal = 2500.0
-        self.assertEqual(written["totalAmount"], round(subtotal + round(subtotal * 0.18, 2) + 192.0, 2))
+        db.order.find_first.assert_not_awaited()
+        db.tx.assert_not_called()
+        db.order.create.assert_awaited_once()
+        self.assertEqual(written["totalAmount"], 1770.0)
 
     async def test_without_a_choice_the_open_order_keeps_its_delivery(self):
+        """Other callers (confirm-order) still merge, unchanged."""
         existing = SimpleNamespace(id="ord-open", subtotal=1000.0, deliveryCost=50.0, deliveryMethod="standard",
                                    billingName=None, contactEmail=None)
         db, written = _order_db(existing_order=existing)
         await _create_order(db, {"project_id": "p1", "initial_status": "pending_payment"})
         self.assertNotIn("deliveryCost", written)
-        self.assertEqual(written["totalAmount"], round(2500.0 + 450.0 + 50.0, 2))
+        # The snapshot totals (3 x 512.37) as before, plus the order's own delivery.
+        subtotal = 1000.0 + 3 * 512.37
+        self.assertAlmostEqual(written["totalAmount"], round(subtotal + round(subtotal * 0.18, 2) + 50.0, 2))
+
+
+class RoundingTests(_Http):
+    async def test_an_unrounded_engine_total_does_not_change_the_charge(self):
+        """Unit 33.33 x 3 shows Rs 99.99; the engine's own total was Rs 100.00."""
+        odd = [line(1, 100.0, calculatedPrice=33.33, quantity=3, engineSnapshotJson={"total_price": 100.0})]
+        totals = await quotes._quote_totals([quotes._totals_view(x) for x in odd])
+        r, create_order = await self.accept({"delivery": {"method": "pickup"}}, lines=odd)
+        self.assertEqual(r.status_code, 200, r.text)
+        db, written = _order_db()
+        db.quotelineitem.find_unique = AsyncMock(return_value=odd[0])
+        with patch("app.services.orders.db", db), \
+             patch("app.services.config.get_config", AsyncMock(return_value={"settings": {}})), \
+             patch("app.services.orders.resolve_file_names", AsyncMock(return_value={})), \
+             patch("app.services.orders._promote_quote_files", AsyncMock()):
+            await create_order_from_quote_lines([odd[0].id], **create_order.await_args.kwargs)
+        self.assertEqual(written["subtotal"], 99.99)
+        self.assertEqual(written["totalAmount"], totals["pickupTotal"])
+        self.assertEqual(written["totalAmountPaise"], to_paise(totals["pickupTotal"]))
 
 
 if __name__ == "__main__":

@@ -15,7 +15,6 @@ from enum import Enum
 import time
 import typing
 from datetime import datetime, timedelta, timezone
-from types import SimpleNamespace
 
 from fastapi import HTTPException, status
 from starlette.concurrency import run_in_threadpool
@@ -23,7 +22,7 @@ from starlette.concurrency import run_in_threadpool
 from prisma.types import OrderWhereInput
 
 from app.api.core.db import db
-from app.services.money import to_paise, DEFAULT_GST_RATE, calculate_order_delivery_cost
+from app.services.money import to_paise, DEFAULT_GST_RATE
 from app.services.provisional_quotes import provisional_review_reason, review_threshold
 from app.services.storage_service import storage_service, key_from_file_url, order_key_for
 from app.services.file_names import resolve_file_names
@@ -336,7 +335,7 @@ async def create_order_from_quote_lines(
     review_items: typing.Optional[typing.List[dict]] = None,
     customer_notes: typing.Optional[typing.Dict[str, str]] = None,
     customer_snapshot: typing.Optional[dict] = None,
-    delivery_chosen: bool = False,
+    price_as_quoted: bool = False,
     delivery_address: typing.Optional[dict] = None,
 ) -> dict:
     """
@@ -370,12 +369,13 @@ async def create_order_from_quote_lines(
     drop the customer's actual selections — checkout always wants its own
     fresh order instead.
 
-    delivery_chosen / delivery_address — accepting a quote that has no order
-    (#566) is where the customer chooses Courier or Pickup. When it merges
-    into the project's open order, that order takes the choice too, and its
-    shipping is re-figured on the combined weight of every part in it, the
-    old and the new. delivery_address holds the Order delivery* snapshot
-    fields and wins over the customer's saved address.
+    price_as_quoted / delivery_address — accepting a quote that has no order
+    (#566). price_as_quoted charges each line unit price x quantity, what the
+    quote page showed, instead of the engine snapshot's total.
+    delivery_address holds the Order delivery* snapshot fields for the
+    customer's choice and wins over their saved address. That caller also
+    passes reuse_confirmed_order_for_project=False, so the order is charged
+    exactly what the quote page showed and never changes another order.
     """
     if not quote_ids and not review_items:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No quote line items provided.")
@@ -506,7 +506,13 @@ async def create_order_from_quote_lines(
         # to prevent rounding drift from multiplying an already-rounded unit price.
         # This snapshot is only used if valid; if the quote was manually edited by staff,
         # engineSnapshotJson is cleared and we fallback to calculatedPrice.
-        if quote.engineSnapshotJson and isinstance(quote.engineSnapshotJson, dict):
+        # An accepted staff quote charges what its page showed instead (#566):
+        # unit price x quantity, the rule _quote_totals and the order re-pricing
+        # (_sync_order_pricing_from_quotes) use. The snapshot total can differ by
+        # rounding, or more if staff changed the quantity.
+        if price_as_quoted:
+            line_total = round((quote.calculatedPrice or 0.0) * quantity, 2)
+        elif quote.engineSnapshotJson and isinstance(quote.engineSnapshotJson, dict):
             if "total_price" in quote.engineSnapshotJson:
                 line_total = float(quote.engineSnapshotJson["total_price"])
             elif "result" in quote.engineSnapshotJson and isinstance(quote.engineSnapshotJson["result"], dict) and "total_price" in quote.engineSnapshotJson["result"]:
@@ -528,6 +534,8 @@ async def create_order_from_quote_lines(
     if replaced_draft is not None:
         await _release_open_review_draft(replaced_draft, initial_status)
 
+    if price_as_quoted:
+        subtotal = round(subtotal, 2)  # as _quote_totals rounds it
     tax_amount = round(subtotal * DEFAULT_GST_RATE, 2)
     total_amount = round(subtotal + tax_amount + delivery_cost, 2)
 
@@ -590,27 +598,8 @@ async def create_order_from_quote_lines(
                 )
             new_subtotal = bumped.subtotal
             new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
-            order_delivery = existing_order.deliveryCost or 0
-            delivery_fields: typing.Dict[str, typing.Any] = {}
-            if delivery_chosen:
-                # One box for the whole order: its parts and these (#566).
-                in_order = await transaction.orderitem.find_many(
-                    where={"orderId": existing_order.id}, include={"quoteLine": True},
-                )
-                order_delivery = round(calculate_order_delivery_cost(
-                    SimpleNamespace(deliveryMethod=delivery_method),
-                    [*(in_order or []), *(q for q, _, _ in validated)],
-                ), 2)
-                delivery_fields = {
-                    "deliveryMethod": delivery_method,
-                    "deliveryCost": order_delivery,
-                    "deliveryCostPaise": to_paise(order_delivery),
-                    "estimatedDays": estimated_days,
-                    **(delivery_address or {}),
-                }
-            new_total = round(new_subtotal + new_tax + order_delivery, 2)
+            new_total = round(new_subtotal + new_tax + (existing_order.deliveryCost or 0), 2)
             update_fields: typing.Dict[str, typing.Any] = {
-                **delivery_fields,
                 "subtotalPaise": to_paise(new_subtotal),
                 "taxAmount": new_tax,
                 "taxAmountPaise": to_paise(new_tax),

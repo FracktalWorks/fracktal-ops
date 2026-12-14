@@ -744,8 +744,13 @@ def _delivery_for_accept(
         "delivery_method": method,
         "delivery_cost": cost,
         "estimated_days": days,
-        "delivery_chosen": True,
         "delivery_address": address_fields,
+        # Charge exactly what the quote page showed for this choice: the
+        # quote's own prices, in an order of its own. Merging into the
+        # project's open pending_payment order (which can be a card checkout)
+        # would charge a different total and change that order's delivery.
+        "price_as_quoted": True,
+        "reuse_confirmed_order_for_project": False,
     }
 
 
