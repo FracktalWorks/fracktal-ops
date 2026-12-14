@@ -182,12 +182,23 @@ def generate_invoice_pdf(
     delivery_cost = rupees_of(order, "deliveryCost")
     total_amount = rupees_of(order, "totalAmount")
 
-    totals_data = [
+    adjustments = list(getattr(order, "adjustments", None) or [])
+    totals_data = []
+    if adjustments:
+        parts_total = round(sum(rupees_of(it, "totalPrice") for it in items), 2)
+        totals_data.append(["Parts:", _money(parts_total)])
+        for adj in adjustments:
+            desc = (getattr(adj, "description", None) if not isinstance(adj, dict) else adj.get("description")) or "Adjustment"
+            amt = rupees_of(adj, "amount") if not isinstance(adj, dict) else float(adj.get("amount") or 0.0)
+            formatted_amt = f"-{_money(abs(amt))}" if amt < 0 else _money(amt)
+            totals_data.append([f"{desc}:", formatted_amt])
+
+    totals_data.extend([
         ["Subtotal:", _money(subtotal)],
         ["Tax:", _money(tax_amount)],
         ["Delivery:", _money(delivery_cost)],
         ["Total:", _money(total_amount)],
-    ]
+    ])
     totals_table = Table(totals_data, colWidths=[130 * mm, 30 * mm], hAlign="RIGHT")
     totals_table.setStyle(
         TableStyle(

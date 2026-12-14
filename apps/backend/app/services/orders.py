@@ -670,6 +670,15 @@ async def create_order_from_quote_lines(
     if not order:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Failed to create order")
 
+    if quote_group_snapshot and hasattr(db, "orderadjustment"):
+        from app.services.quote_totals import build_order_adjustments_from_snapshot
+        for adj in build_order_adjustments_from_snapshot(quote_group_snapshot):
+            create_adj = getattr(db.orderadjustment, "create", None)
+            if callable(create_adj):
+                res = create_adj(data=typing.cast(typing.Any, {"orderId": order.id, **adj}))
+                if hasattr(res, "__await__"):
+                    await res
+
     order_items_data = []
     for quote, qty, line_total in validated:
         config = quote.configJson if isinstance(quote.configJson, dict) else {}

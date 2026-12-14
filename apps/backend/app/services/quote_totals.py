@@ -183,3 +183,42 @@ def customer_safe_snapshot(snapshot: typing.Dict[str, typing.Any]) -> typing.Dic
         "totalAmount": snapshot.get("totalAmount", 0.0),
     }
 
+
+def build_order_adjustments_from_snapshot(
+    snapshot: typing.Optional[typing.Dict[str, typing.Any]],
+) -> typing.List[typing.Dict[str, typing.Any]]:
+    """Build signed OrderAdjustment payloads from a quoteGroupSnapshot."""
+    if not isinstance(snapshot, dict):
+        return []
+    rows: typing.List[typing.Dict[str, typing.Any]] = []
+    for c in snapshot.get("customLineItems") or []:
+        amt = round(float(c.get("totalPrice") or 0.0), 2)
+        amt_paise = int(c.get("totalPricePaise") or to_paise(amt) or 0)
+        rows.append(
+            {
+                "type": "service",
+                "description": str(c.get("description") or "Additional Service"),
+                "amount": amt,
+                "amountPaise": amt_paise,
+                "taxable": True,
+            }
+        )
+    disc_paise = int(snapshot.get("discountAmountPaise") or 0)
+    disc_amt = round(float(snapshot.get("discountAmount") or 0.0), 2)
+    if disc_paise > 0 or disc_amt > 0:
+        pct = float(snapshot.get("discountPercent") or 0.0)
+        reason = snapshot.get("discountReason")
+        desc = f"Discount ({pct:g}%): {reason}" if reason else f"Discount ({pct:g}%)"
+        signed_paise = -abs(disc_paise or (to_paise(disc_amt) or 0))
+        signed_amt = -abs(disc_amt or paise_to_rupees(abs(signed_paise)))
+        rows.append(
+            {
+                "type": "discount",
+                "description": desc,
+                "amount": signed_amt,
+                "amountPaise": signed_paise,
+                "taxable": True,
+            }
+        )
+    return rows
+

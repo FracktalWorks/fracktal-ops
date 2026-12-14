@@ -693,6 +693,66 @@ class TestQuoteCustomLinesAndDiscountsAPI(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(order_obj.deliveryCost, 40.0)
         self.assertEqual(order_obj.totalAmount, 1220.0)
 
+    def test_order_adjustments_and_invoice_pdf_render_discount_and_services(self):
+        from app.services.quote_totals import build_order_adjustments_from_snapshot
+        from app.services.invoice import generate_invoice_pdf
+
+        snap = compute_quote_group_snapshot(
+            [{"calculatedPrice": 1000.0, "quantity": 1}],
+            custom_line_items=[
+                {"description": "Assembly", "category": "assembly", "quantity": 1, "unitPrice": 200.0, "totalPrice": 200.0}
+            ],
+            discount_percent=10.0,
+            discount_reason="Partner",
+            applicable_shipping=40.0,
+        )
+        adjs = build_order_adjustments_from_snapshot(snap)
+        self.assertEqual(len(adjs), 2)
+        self.assertEqual(adjs[0]["type"], "service")
+        self.assertEqual(adjs[0]["amount"], 200.0)
+        self.assertEqual(adjs[1]["type"], "discount")
+        self.assertEqual(adjs[1]["amount"], -120.0)
+        self.assertEqual(adjs[1]["amountPaise"], -12000)
+        self.assertTrue(adjs[1]["taxable"])
+
+        order_obj = SimpleNamespace(
+            id="ord-inv-1",
+            orderNumber="FW-INV-1",
+            createdAt=datetime.utcnow(),
+            billingName="Acme Buyer",
+            contactEmail="buyer@acme.test",
+            contactPhone=None,
+            deliveryLine1=None,
+            deliveryCity=None,
+            deliveryState=None,
+            deliveryPincode=None,
+            deliveryCountry=None,
+            customer=self.customer,
+            items=[
+                SimpleNamespace(
+                    fileName="bracket.stl",
+                    materialName="PLA",
+                    processName="FDM",
+                    quantity=1,
+                    unitPrice=1000.0,
+                    unitPricePaise=100000,
+                    totalPrice=1000.0,
+                    totalPricePaise=100000,
+                )
+            ],
+            adjustments=[SimpleNamespace(**a) for a in adjs],
+            subtotal=snap["discountedSubtotal"],
+            subtotalPaise=snap["discountedSubtotalPaise"],
+            taxAmount=snap["taxAmount"],
+            taxAmountPaise=snap["taxAmountPaise"],
+            deliveryCost=snap["shippingPrice"],
+            deliveryCostPaise=snap["shippingPricePaise"],
+            totalAmount=snap["totalAmount"],
+            totalAmountPaise=snap["totalAmountPaise"],
+        )
+        pdf_bytes = generate_invoice_pdf(order_obj)
+        self.assertTrue(pdf_bytes.startswith(b"%PDF"))
+
 
 if __name__ == "__main__":
     unittest.main()

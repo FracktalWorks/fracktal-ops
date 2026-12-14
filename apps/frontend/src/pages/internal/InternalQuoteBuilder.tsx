@@ -290,18 +290,6 @@ export default function InternalQuoteBuilder() {
             });
           }
           
-          // The order's own delivery cost, never a flat ₹150 (see money.py's
-          // compute_shipping_price, the one shipping formula).
-          if ((order.deliveryCost || 0) > 0) {
-            addCustomLineItem({
-              description: 'Delivery',
-              quantity: 1,
-              unitPrice: order.deliveryCost,
-              totalPrice: order.deliveryCost,
-              category: 'shipping'
-            });
-          }
-          
         } catch (err) {
           console.error("Error fetching order for quote:", err);
         } finally {

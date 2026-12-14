@@ -264,6 +264,21 @@ async def _sync_order_pricing_from_quotes(
 
     await client.order.update(where={"id": order_id}, data=typing.cast(typing.Any, order_update_data))
 
+    if hasattr(client, "orderadjustment"):
+        from app.services.quote_totals import build_order_adjustments_from_snapshot
+        del_adj = getattr(client.orderadjustment, "delete_many", None)
+        if callable(del_adj):
+            res = del_adj(where={"orderId": order_id})
+            if hasattr(res, "__await__"):
+                await res
+        if snapshot is not None:
+            create_adj = getattr(client.orderadjustment, "create", None)
+            if callable(create_adj):
+                for adj in build_order_adjustments_from_snapshot(snapshot):
+                    res = create_adj(data=typing.cast(typing.Any, {"orderId": order_id, **adj}))
+                    if hasattr(res, "__await__"):
+                        await res
+
     if accepted_lines:
         order_items = await _drop_excluded_order_items(order_items, accepted_lines, client)
 

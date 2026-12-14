@@ -1305,6 +1305,7 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
                 # builder (it showed "Size not measured" on sliced parts).
                 "items": {"include": {"quoteLine": {"include": {"uploadedFile": True}}}},
                 "quoteLineItems": True,
+                "adjustments": True,
             },
         )
         if not order:
@@ -1346,6 +1347,17 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
             }
         o_dict["placedAt"] = o_dict.get("createdAt")
         o_dict["projectName"] = order_display_name(order)
+        raw_adjustments = getattr(order, "adjustments", None) or []
+        o_dict["adjustments"] = [
+            {
+                "id": getattr(adj, "id", None) if not isinstance(adj, dict) else adj.get("id"),
+                "type": getattr(adj, "type", "service") if not isinstance(adj, dict) else adj.get("type", "service"),
+                "description": getattr(adj, "description", "") if not isinstance(adj, dict) else adj.get("description", ""),
+                "amount": rupees_of(adj, "amount") if not isinstance(adj, dict) else float(adj.get("amount") or 0.0),
+                "taxable": bool(getattr(adj, "taxable", True) if not isinstance(adj, dict) else adj.get("taxable", True)),
+            }
+            for adj in raw_adjustments
+        ]
         # Surface the CUSTOMER's original orientation (from the linked
         # QuoteLineItem.configJson, if any) directly on each order item so
         # internal's re-analyze can reproduce the same slice instead of
@@ -1485,6 +1497,7 @@ async def get_order_invoice(
             include={
                 "customer": True,
                 "items": True,
+                "adjustments": True,
             },
         )
         if not order:

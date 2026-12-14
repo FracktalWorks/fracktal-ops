@@ -405,7 +405,7 @@ describe('quote builder: customLineItems & discount persistence (#553)', () => {
     expect(posts[0].items).toHaveLength(1);
   });
 
-  it('saving an order with deliveryCost > 0 includes the auto-added Delivery custom line', async () => {
+  it('saving an order with deliveryCost > 0 does not auto-add a Delivery custom line (server owns delivery)', async () => {
     const orderWithDelivery = { ...orderB, deliveryCost: 40 };
     const posts: any[] = [];
     window.fetch = vi.fn(async (url: any, init: any) => {
@@ -426,15 +426,7 @@ describe('quote builder: customLineItems & discount persistence (#553)', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /save & send to customer/i })); });
 
     await waitFor(() => expect(posts).toHaveLength(1));
-    expect(posts[0].customLineItems).toEqual([
-      expect.objectContaining({
-        description: 'Delivery',
-        category: 'shipping',
-        quantity: 1,
-        unitPrice: 40,
-        totalPrice: 40,
-      }),
-    ]);
+    expect(posts[0].customLineItems).toEqual([]);
   });
 
   it('re-saving after removing customLineItems and clearing discount sends clean empty/zero values', async () => {
