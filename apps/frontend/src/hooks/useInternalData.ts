@@ -106,6 +106,8 @@ export interface FollowUps {
   items: FollowUp[];
   thresholdBusinessDays: number;
   needsFollowUp: number;
+  /** A query hit the server's row cap: the oldest entries may be missing. */
+  truncated: boolean;
 }
 
 export function useFollowUpsQuery(): UseQueryResult<FollowUps> {

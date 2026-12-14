@@ -68,31 +68,40 @@ def _line(i, order_id=None, **kw):
 
 
 def _db(submitted=(), unpaid=(), order_lines=(), standalone=()):
+    """A mock that applies the filters the service sends, so a wrong filter
+    shows up as a wrong result."""
     db = MagicMock()
 
-    async def orders(where=None, include=None, take=None):
-        return list(submitted) if where.get("status") == "placed" else list(unpaid)
+    async def orders(where=None, include=None, take=None, order=None):
+        if where.get("status") == "placed":
+            ids = set(where["id"]["in"])
+            return [o for o in submitted if o.id in ids and o.status == "placed" and o.reviewBeforePayment]
+        return [o for o in unpaid if o.status in where["status"]["in"] and o.paidAt is None
+                and o.sentToProductionAt is None][: take or None]
 
-    async def lines(where=None, include=None, take=None):
+    async def lines(where=None, include=None, take=None, order=None):
         if where.get("orderId") is None and "orderId" in where:
-            return list(standalone)
-        ids = set(where["orderId"]["in"])
-        rows = [q for q in order_lines if q.orderId in ids]
-        if where.get("status") == "accepted":
-            rows = [q for q in rows if q.status == "accepted"]
-        if "sentAt" in where:
-            rows = [q for q in rows if q.sentAt is not None]
-        return rows
+            rows = [q for q in standalone if q.status in where["status"]["in"] and q.sentAt is not None]
+        elif where.get("orderId") == {"not": None}:
+            rows = [q for q in order_lines if q.orderId and q.sentAt is not None and q.status in where["status"]["in"]]
+        else:
+            ids = set(where["orderId"]["in"])
+            rows = [q for q in order_lines if q.orderId in ids and q.status == where["status"]]
+        return rows[: take or None]
 
     db.order.find_many = AsyncMock(side_effect=orders)
     db.quotelineitem.find_many = AsyncMock(side_effect=lines)
     return db
 
 
+async def _items(db, now, threshold=3):
+    return (await waiting_on_customer(db, now=now, threshold=threshold))["items"]
+
+
 class WaitingOnCustomerTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_sent_quote_for_a_submitted_order_is_listed_with_its_wait(self):
         db = _db(submitted=[_order(1, "placed")], order_lines=[_line(1, "o1", sentAt=MON), _line(2, "o1", sentAt=TUE)])
-        [e] = await waiting_on_customer(db, now=FRI, threshold=3)
+        [e] = await _items(db, FRI)
         self.assertEqual(e["kind"], KIND_QUOTE_SENT)
         self.assertEqual(e["orderNumber"], "FW-1")
         self.assertEqual(e["waitingSince"], TUE.isoformat())
@@ -104,7 +113,7 @@ class WaitingOnCustomerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_under_the_threshold_it_is_listed_but_not_flagged(self):
         db = _db(submitted=[_order(1, "placed")], order_lines=[_line(1, "o1", sentAt=WED)])
-        [e] = await waiting_on_customer(db, now=FRI, threshold=3)
+        [e] = await _items(db, FRI)
         self.assertEqual(e["businessDaysWaiting"], 2)
         self.assertFalse(e["needsFollowUp"])
 
@@ -113,12 +122,12 @@ class WaitingOnCustomerTests(unittest.IsolatedAsyncioTestCase):
         rejected = _order(2, "placed")
         db = _db(submitted=[needs_quote, rejected],
                  order_lines=[_line(1, "o1", sentAt=None, status="draft"), _line(2, "o2", status="rejected")])
-        self.assertEqual(await waiting_on_customer(db, now=FRI, threshold=3), [])
+        self.assertEqual(await _items(db, FRI), [])
 
     async def test_accepted_but_unpaid_waits_from_the_accept(self):
         order = _order(3, "quote_approved", updatedAt=FRI)
         db = _db(unpaid=[order], order_lines=[_line(5, "o3", status="accepted", statusUpdatedAt=MON)])
-        [e] = await waiting_on_customer(db, now=THU + timedelta(days=7), threshold=3)
+        [e] = await _items(db, THU + timedelta(days=7))
         self.assertEqual(e["kind"], KIND_ACCEPTED_UNPAID)
         self.assertEqual(e["waitingSince"], MON.isoformat())
         self.assertEqual(e["orderStatus"], "quote_approved")
@@ -127,23 +136,68 @@ class WaitingOnCustomerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_an_unpaid_checkout_without_quote_lines_waits_from_its_last_update(self):
         db = _db(unpaid=[_order(4, "pending_payment", reviewBeforePayment=False, updatedAt=THU)])
-        [e] = await waiting_on_customer(db, now=NEXT_MON, threshold=3)
+        [e] = await _items(db, NEXT_MON)
         self.assertEqual(e["waitingSince"], THU.isoformat())
         self.assertEqual(e["businessDaysWaiting"], 2)  # Fri, Mon
 
-    async def test_the_unpaid_query_skips_paid_and_sent_to_production_orders(self):
+    async def test_the_queries_ask_for_exactly_what_is_listed(self):
         db = _db()
         await waiting_on_customer(db, now=FRI, threshold=3)
-        where = db.order.find_many.await_args_list[1].kwargs["where"]
-        self.assertEqual(where, {"status": {"in": ["quote_approved", "pending_payment"]}, "paidAt": None,
-                                 "sentToProductionAt": None})
+        sent, standalone = (c.kwargs for c in db.quotelineitem.find_many.await_args_list)
+        self.assertEqual(sent["where"], {"orderId": {"not": None}, "sentAt": {"not": None},
+                                         "status": {"in": ["sent", "viewed"]}})
+        self.assertEqual(standalone["where"], {"orderId": None, "sentAt": {"not": None},
+                                               "status": {"in": ["sent", "viewed"]}})
+        unpaid = db.order.find_many.await_args.kwargs
+        self.assertEqual(unpaid["where"], {"status": {"in": ["quote_approved", "pending_payment"]}, "paidAt": None,
+                                           "sentToProductionAt": None})
+        # Newest first, so a cap drops the oldest, never an arbitrary set.
+        self.assertEqual((sent["order"], standalone["order"], unpaid["order"]),
+                         ({"sentAt": "desc"}, {"sentAt": "desc"}, {"createdAt": "desc"}))
+
+    async def test_a_resent_quote_restarts_the_wait(self):
+        """Review of #592: a re-send keeps the first sentAt; it moves statusUpdatedAt."""
+        db = _db(submitted=[_order(1, "placed")], order_lines=[_line(1, "o1", sentAt=MON, statusUpdatedAt=THU)])
+        [e] = await _items(db, FRI)
+        self.assertEqual(e["waitingSince"], THU.isoformat())
+        self.assertEqual(e["businessDaysWaiting"], 1)
+        self.assertFalse(e["needsFollowUp"])
+        db = _db(standalone=[_line(7, quoteGroupId="g1", sentAt=MON, statusUpdatedAt=THU)])
+        [e] = await _items(db, FRI)
+        self.assertEqual(e["waitingSince"], THU.isoformat())
+
+    async def test_an_accepted_order_shows_its_quote_expiry(self):
+        order = _order(3, "quote_approved")
+        db = _db(unpaid=[order], order_lines=[_line(5, "o3", status="accepted", statusUpdatedAt=MON,
+                                                    expiresAt=TUE)])
+        [e] = await _items(db, FRI)
+        self.assertEqual(e["quoteExpiresAt"], TUE.isoformat())
+        self.assertTrue(e["quoteExpired"])
+
+    async def test_closed_paid_or_handed_over_orders_are_not_listed(self):
+        db = _db(
+            submitted=[_order(1, "cancelled")],
+            unpaid=[_order(2, "refunded"), _order(3, "quote_approved", paidAt=MON),
+                    _order(4, "pending_payment", sentToProductionAt=TUE)],
+            order_lines=[_line(1, "o1")],
+            standalone=[_line(9, quoteGroupId="g9", status="rejected"), _line(10, quoteGroupId="g10", status="cancelled")],
+        )
+        self.assertEqual(await _items(db, FRI), [])
+
+    async def test_a_capped_query_says_the_list_is_incomplete(self):
+        with patch.object(follow_ups, "LIMIT", 2):
+            db = _db(standalone=[_line(i, quoteGroupId=f"g{i}") for i in range(3)])
+            result = await waiting_on_customer(db, now=FRI, threshold=3)
+        self.assertTrue(result["truncated"])
+        db = _db(standalone=[_line(1, quoteGroupId="g1")])
+        self.assertFalse((await waiting_on_customer(db, now=FRI, threshold=3))["truncated"])
 
     async def test_a_standalone_quote_is_one_entry_per_quote(self):
         customer = SimpleNamespace(name="Asha", company="Acme", email="asha@acme.in", phone="98")
         lines = [_line(7, quoteGroupId="g1", customer=customer, sentAt=MON),
                  _line(8, quoteGroupId="g1", sentAt=MON, expiresAt=MON - timedelta(days=1))]
         db = _db(standalone=lines)
-        [e] = await waiting_on_customer(db, now=FRI, threshold=3)
+        [e] = await _items(db, FRI)
         self.assertEqual(e["kind"], KIND_STANDALONE_QUOTE)
         self.assertEqual((e["quoteId"], e["parts"], e["total"]), ("g1", 2, 2000.0))
         self.assertEqual(e["customer"]["company"], "Acme")
@@ -156,7 +210,7 @@ class WaitingOnCustomerTests(unittest.IsolatedAsyncioTestCase):
             order_lines=[_line(1, "o1", sentAt=THU), _line(2, "o2", sentAt=MON)],
             standalone=[_line(9, quoteGroupId="g9", sentAt=TUE)],
         )
-        got = await waiting_on_customer(db, now=FRI, threshold=3)
+        got = await _items(db, FRI)
         self.assertEqual([(e.get("orderNumber") or e["quoteId"], e["needsFollowUp"]) for e in got],
                          [("FW-2", True), ("g9", True), ("FW-1", False)])
 
@@ -194,6 +248,15 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(body["thresholdBusinessDays"], 3)
                 self.assertEqual(len(body["items"]), 1)
                 self.assertEqual(body["needsFollowUp"], sum(i["needsFollowUp"] for i in body["items"]))
+                self.assertFalse(body["truncated"])
+
+    async def test_a_failure_is_a_500_not_an_empty_list(self):
+        app.dependency_overrides[get_current_user] = lambda: {"id": "s1", "email": "s@example.com", "role": "internal"}
+        with patch("app.api.routes.follow_ups.waiting_on_customer", AsyncMock(side_effect=RuntimeError("db"))), \
+             patch("app.api.routes.follow_ups.follow_up_threshold", AsyncMock(return_value=3)):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+                r = await c.get("/api/internal/follow-ups/")
+        self.assertEqual(r.status_code, 500)
 
     async def test_customers_cannot_see_it(self):
         r = await self.get({"id": "c1", "email": "c@example.com", "role": "customer"})

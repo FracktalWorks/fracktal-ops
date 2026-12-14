@@ -18,11 +18,13 @@ router = APIRouter(dependencies=[Depends(require_role(["internal", "admin"]))])
 async def list_follow_ups():
     try:
         threshold = await follow_up_threshold()
-        items = await waiting_on_customer(db, threshold=threshold)
+        found = await waiting_on_customer(db, threshold=threshold)
     except Exception:
         raise server_error(500, "Failed to load follow-ups")
+    items = found["items"]
     return {
         "items": items,
+        "truncated": found["truncated"],
         "thresholdBusinessDays": threshold,
         "needsFollowUp": sum(1 for i in items if i["needsFollowUp"]),
     }

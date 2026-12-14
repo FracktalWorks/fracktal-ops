@@ -33,7 +33,7 @@ function renderPanel(limit?: number) {
 
 describe('Waiting on customer (#592)', () => {
   beforeEach(() => {
-    response = { items, thresholdBusinessDays: 3, needsFollowUp: 1 };
+    response = { items, thresholdBusinessDays: 3, needsFollowUp: 1, truncated: false };
     window.fetch = vi.fn(async () => ({ ok: true, json: async () => response })) as any;
   });
 
@@ -48,7 +48,7 @@ describe('Waiting on customer (#592)', () => {
     const first = within(rows[0]);
     expect(first.getByRole('link', { name: 'Acme' })).toHaveAttribute('href', '/dashboard/orders/o1');
     expect(first.getByText('Accept or reject our quote')).toBeInTheDocument();
-    expect(first.getByText('Quote expired')).toBeInTheDocument();
+    expect(first.getByTestId('follow-up-expiry')).toHaveTextContent('Quote expired');
     expect(first.getByTestId('follow-up-wait')).toHaveTextContent('Follow up · 5 business days');
     expect(first.getByRole('link', { name: /asha@acme\.in/ })).toHaveAttribute('href', 'mailto:asha@acme.in');
     expect(first.getByText('₹2,360.00')).toBeInTheDocument();
@@ -63,6 +63,29 @@ describe('Waiting on customer (#592)', () => {
     expect(third.getByText('—')).toBeInTheDocument();
   });
 
+  it('shows a future expiry date, and nothing when there is none', async () => {
+    response = { ...response, items: [{ ...items[1], quoteExpiresAt: '2026-12-20T06:30:00Z' }, items[2]] };
+    renderPanel();
+    const rows = await screen.findAllByTestId('follow-up-row');
+    expect(within(rows[0]).getByTestId('follow-up-expiry')).toHaveTextContent('Quote expires 20 Dec');
+    expect(within(rows[1]).queryByTestId('follow-up-expiry')).toBeNull();
+  });
+
+  it('a failed load says so instead of looking like nobody is waiting', async () => {
+    window.fetch = vi.fn(async () => ({ ok: false, status: 500, json: async () => ({}) })) as any;
+    renderPanel();
+    expect(await screen.findByTestId('follow-ups-error')).toHaveTextContent("Couldn't load");
+    window.fetch = vi.fn(async () => ({ ok: true, json: async () => response })) as any;
+    screen.getByRole('button', { name: 'Retry' }).click();
+    expect(await screen.findByText('Waiting on customer')).toBeInTheDocument();
+  });
+
+  it('says when the server list was cut off', async () => {
+    response = { ...response, truncated: true };
+    renderPanel();
+    expect(await screen.findByTestId('follow-ups-truncated')).toBeInTheDocument();
+  });
+
   it('shows the most urgent first and says how many are hidden', async () => {
     renderPanel(2);
     expect(await screen.findAllByTestId('follow-up-row')).toHaveLength(2);
@@ -70,7 +93,7 @@ describe('Waiting on customer (#592)', () => {
   });
 
   it('stays out of the way when nothing is waiting', async () => {
-    response = { items: [], thresholdBusinessDays: 3, needsFollowUp: 0 };
+    response = { items: [], thresholdBusinessDays: 3, needsFollowUp: 0, truncated: false };
     renderPanel();
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.queryByTestId('follow-ups')).toBeNull();

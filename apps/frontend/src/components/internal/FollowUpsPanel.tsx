@@ -11,6 +11,10 @@ function nextStep(f: FollowUp): string {
   return f.orderStatus === 'pending_payment' ? 'Finish paying (checkout started)' : 'Pay for the accepted quote';
 }
 
+function shortDate(iso: string): string {
+  return new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+}
+
 function waitedLabel(days: number): string {
   if (days === 0) return 'Today';
   return `${days} business day${days === 1 ? '' : 's'}`;
@@ -22,9 +26,20 @@ function waitedLabel(days: number): string {
  * staff know whom to chase. Nothing here closes an order.
  */
 export function FollowUpsPanel({ limit = 8 }: { limit?: number }) {
-  const { data, isLoading, isError } = useFollowUpsQuery();
-  if (isLoading || isError || !data || data.items.length === 0) return null;
-  const { items, needsFollowUp, thresholdBusinessDays } = data;
+  const { data, isLoading, isError, refetch } = useFollowUpsQuery();
+  // A failure must not look like "nobody is waiting" (#592 review).
+  if (isError) {
+    return (
+      <div className="card-industrial p-4 flex items-center justify-between gap-4" role="alert" data-testid="follow-ups-error">
+        <p className="text-sm text-foreground">Couldn't load the customers we're waiting on.</p>
+        <button type="button" className="btn-secondary px-3 py-1.5 text-sm" onClick={() => refetch()}>
+          Retry
+        </button>
+      </div>
+    );
+  }
+  if (isLoading || !data || data.items.length === 0) return null;
+  const { items, needsFollowUp, thresholdBusinessDays, truncated } = data;
 
   return (
     <section className="card-industrial overflow-hidden animate-fade-in" aria-labelledby="follow-ups-heading" data-testid="follow-ups">
@@ -50,9 +65,16 @@ export function FollowUpsPanel({ limit = 8 }: { limit?: number }) {
                     {who}
                   </Link>
                   {f.orderNumber && <span className="font-mono text-xs text-muted-foreground">{f.orderNumber}</span>}
-                  {f.quoteExpired && (
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-muted text-muted-foreground">
-                      Quote expired
+                  {f.quoteExpiresAt && (
+                    <span
+                      className={cn(
+                        'px-2 py-0.5 rounded-full text-[10px] font-medium',
+                        f.quoteExpired ? 'bg-destructive/10 text-destructive' : 'bg-muted text-muted-foreground',
+                      )}
+                      data-testid="follow-up-expiry"
+                      title="The earliest expiry among the quote's parts"
+                    >
+                      {f.quoteExpired ? 'Quote expired' : `Quote expires ${shortDate(f.quoteExpiresAt)}`}
                     </span>
                   )}
                 </div>
@@ -94,6 +116,11 @@ export function FollowUpsPanel({ limit = 8 }: { limit?: number }) {
       {items.length > limit && (
         <p className="p-3 text-center text-xs text-muted-foreground border-t border-border">
           Showing the {limit} most urgent of {items.length}.
+        </p>
+      )}
+      {truncated && (
+        <p className="p-3 text-center text-xs text-amber-700 dark:text-amber-400 border-t border-border" data-testid="follow-ups-truncated">
+          Only the newest entries were checked; some older ones may be missing.
         </p>
       )}
     </section>

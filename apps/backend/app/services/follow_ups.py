@@ -78,6 +78,13 @@ def _earliest(values: typing.Iterable[typing.Any]) -> typing.Optional[datetime]:
     return min(found) if found else None
 
 
+def _sent_at(line: typing.Any) -> typing.Optional[datetime]:
+    """When the customer last got this quote. sentAt is the FIRST send
+    (quotes.py keeps it on a re-send); a re-send moves statusUpdatedAt, and
+    while a line is sent nothing else does."""
+    return _latest([getattr(line, "sentAt", None), getattr(line, "statusUpdatedAt", None)])
+
+
 def _iso(value: typing.Optional[datetime]) -> typing.Optional[str]:
     return value.isoformat() if value else None
 
@@ -105,9 +112,10 @@ def _line_contact(line: typing.Any) -> dict:
 
 
 async def waiting_on_customer(client: typing.Any = None, now: typing.Optional[datetime] = None,
-                              threshold: typing.Optional[int] = None) -> typing.List[dict]:
+                              threshold: typing.Optional[int] = None) -> dict:
     """Everything waiting on the customer, follow-ups first, then the
-    longest wait first."""
+    longest wait first: {"items": [...], "truncated": bool}. truncated: a
+    query hit LIMIT rows (newest kept), so older entries may be missing."""
     if client is None:
         from app.api.core.db import db as client
     now = now or datetime.now(timezone.utc)
@@ -128,61 +136,75 @@ async def waiting_on_customer(client: typing.Any = None, now: typing.Optional[da
             **fields,
         }
 
+    truncated = False
+
+    def capped(rows: list) -> list:
+        nonlocal truncated
+        if len(rows) >= LIMIT:
+            truncated = True
+        return rows
+
     # 1. Quotes we sent for a submitted order: the customer accepts or rejects.
-    submitted = await client.order.find_many(
-        where={"status": "placed", "reviewBeforePayment": True},
-        include={"customer": True}, take=LIMIT,
-    )
-    if submitted:
+    # Start from the sent lines, so orders still waiting on us never count
+    # toward the cap.
+    sent_lines = capped(await client.quotelineitem.find_many(
+        where={"orderId": {"not": None}, "sentAt": {"not": None}, "status": {"in": list(_SENT_STATUSES)}},
+        order={"sentAt": "desc"}, take=LIMIT,
+    ))
+    if sent_lines:
         lines_by_order: typing.Dict[str, list] = {}
-        for line in await client.quotelineitem.find_many(
-            where={"orderId": {"in": [o.id for o in submitted]}, "sentAt": {"not": None}},
-        ):
+        for line in sent_lines:
             lines_by_order.setdefault(line.orderId, []).append(line)
+        submitted = await client.order.find_many(
+            where={"id": {"in": list(lines_by_order)}, "status": "placed", "reviewBeforePayment": True},
+            include={"customer": True},
+        )
         for order in submitted:
-            lines = lines_by_order.get(order.id, [])
-            if review_stage(order, lines) != QUOTE_SENT:
+            live = lines_by_order.get(order.id, [])
+            if review_stage(order, live) != QUOTE_SENT:
                 continue
-            live = [q for q in lines if str(getattr(q, "status", "")) in _SENT_STATUSES]
             entries.append(entry(
-                KIND_QUOTE_SENT, _latest(q.sentAt for q in live),
+                KIND_QUOTE_SENT, _latest(_sent_at(q) for q in live),
                 orderId=order.id, orderNumber=order.orderNumber, href=f"/dashboard/orders/{order.id}",
                 customer=_order_contact(order), total=_quote_value(live),
                 quoteExpiresAt=_earliest(getattr(q, "expiresAt", None) for q in live),
             ))
 
     # 2. Accepted (or checkout started) but not paid: the customer pays.
-    unpaid = await client.order.find_many(
+    unpaid = capped(await client.order.find_many(
         where={"status": {"in": ["quote_approved", "pending_payment"]}, "paidAt": None, "sentToProductionAt": None},
-        include={"customer": True}, take=LIMIT,
-    )
+        include={"customer": True}, order={"createdAt": "desc"}, take=LIMIT,
+    ))
     if unpaid:
-        accepted_at: typing.Dict[str, list] = {}
+        accepted: typing.Dict[str, list] = {}
         for line in await client.quotelineitem.find_many(
             where={"orderId": {"in": [o.id for o in unpaid]}, "status": "accepted"},
         ):
-            accepted_at.setdefault(line.orderId, []).append(getattr(line, "statusUpdatedAt", None))
+            accepted.setdefault(line.orderId, []).append(line)
         for order in unpaid:
-            since = _latest(accepted_at.get(order.id, [])) or _aware(getattr(order, "updatedAt", None))
+            lines = accepted.get(order.id, [])
+            since = _latest(getattr(q, "statusUpdatedAt", None) for q in lines) or _aware(getattr(order, "updatedAt", None))
             entries.append(entry(
                 KIND_ACCEPTED_UNPAID, since,
                 orderId=order.id, orderNumber=order.orderNumber, href=f"/dashboard/orders/{order.id}",
                 customer=_order_contact(order), total=getattr(order, "totalAmount", None),
                 orderStatus=str(order.status),
+                # An expired price can't be paid: staff re-quote first.
+                quoteExpiresAt=_earliest(getattr(q, "expiresAt", None) for q in lines),
             ))
 
     # 3. Staff quotes sent on their own (no order yet): one entry per quote.
-    standalone = await client.quotelineitem.find_many(
+    standalone = capped(await client.quotelineitem.find_many(
         where={"orderId": None, "sentAt": {"not": None}, "status": {"in": list(_SENT_STATUSES)}},
-        include={"customer": True, "project": True}, take=LIMIT,
-    )
+        include={"customer": True, "project": True}, order={"sentAt": "desc"}, take=LIMIT,
+    ))
     groups: typing.Dict[str, list] = {}
     for line in standalone:
         groups.setdefault(getattr(line, "quoteGroupId", None) or line.id, []).append(line)
     for group_id, lines in groups.items():
         first = lines[0]
         entries.append(entry(
-            KIND_STANDALONE_QUOTE, _latest(q.sentAt for q in lines),
+            KIND_STANDALONE_QUOTE, _latest(_sent_at(q) for q in lines),
             quoteId=group_id, href=f"/dashboard/quote/{first.id}",
             customer=_line_contact(next((q for q in lines if getattr(q, "customer", None)), first)),
             total=_quote_value(lines), parts=len(lines),
@@ -190,4 +212,4 @@ async def waiting_on_customer(client: typing.Any = None, now: typing.Optional[da
         ))
 
     entries.sort(key=lambda e: (not e["needsFollowUp"], e["waitingSince"] or "9999"))
-    return entries
+    return {"items": entries, "truncated": truncated}
