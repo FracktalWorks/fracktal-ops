@@ -977,6 +977,113 @@ class OrderQuoteMutationGateTests(_Base):
         self.assertEqual(r_patch.status_code, 200, r_patch.text)
         db_patch.quotelineitem.update.assert_awaited_once()
 
+    async def test_patch_customer_id_only_on_paid_or_locked_order_is_409(self):
+        """customerId is a connection, not a price field: it used to skip the
+        order check and still re-sync the paid order's totals."""
+        from datetime import datetime, timezone
+        self.as_(STAFF)
+        order_uuid = "11111111-1111-4111-8111-111111111117"
+        for order_status, paid_at in [("in_production", None), ("placed", datetime.now(timezone.utc))]:
+            with self.subTest(order_status=order_status, paid_at=paid_at):
+                order_obj = SimpleNamespace(id=order_uuid, status=order_status, paidAt=paid_at)
+                accepted_line = line(1, status="accepted", orderId=order_uuid, order=order_obj)
+                db = MagicMock()
+                db.quotelineitem.find_unique = AsyncMock(return_value=accepted_line)
+                db.quotelineitem.update = AsyncMock()
+                with patch("app.api.routes.quotes.db", db), \
+                     patch("app.api.routes.quotes._sync_order_pricing_from_quotes", AsyncMock()) as sync_mock:
+                    r = await self.call("PATCH", f"/api/quotes/{accepted_line.id}",
+                                        json={"customerId": "44444444-4444-4444-8444-444444444444"})
+                self.assertEqual(r.status_code, 409, r.text)
+                db.quotelineitem.update.assert_not_awaited()
+                sync_mock.assert_not_awaited()
+
+    async def test_a_line_with_no_order_accepts_any_patch(self):
+        """The order check needs an order: a standalone or project quote line
+        is edited as before, whatever the field."""
+        self.as_(STAFF)
+        for payload in [
+            {"internalNotes": "x"},
+            {"status": "sent"},
+            {"folderPath": "https://x/api/files/quote/other.stl"},
+            {"quoteGroupId": "22222222-2222-4222-8222-222222222222"},
+            {"projectId": "33333333-3333-4333-8333-333333333333"},
+            {"customerId": "44444444-4444-4444-8444-444444444444"},
+            {"calculatedPrice": 120.0},
+        ]:
+            with self.subTest(payload=payload):
+                draft_line = line(1, status="draft", orderId=None, order=None)
+                db = MagicMock()
+                db.quotelineitem.find_unique = AsyncMock(return_value=draft_line)
+                db.quotelineitem.update = AsyncMock(return_value=draft_line)
+                db.order.find_unique = AsyncMock()
+                with patch("app.api.routes.quotes.db", db), \
+                     patch("app.api.routes.quotes._sync_order_pricing_from_quotes", AsyncMock()) as sync_mock, \
+                     patch("app.api.routes.quotes._serialize_line_item", side_effect=lambda i, **k: {"id": i.id}):
+                    r = await self.call("PATCH", f"/api/quotes/{draft_line.id}", json=payload)
+                self.assertEqual(r.status_code, 200, r.text)
+                db.quotelineitem.update.assert_awaited_once()
+                db.order.find_unique.assert_not_awaited()
+                sync_mock.assert_not_awaited()
+
+    async def test_reprice_still_refuses_an_order_past_placed_or_paid(self):
+        """The backstop covers the plain re-price (no new_status, no
+        accepted_lines) for every non-'placed' status, model_confirmed too."""
+        from datetime import datetime, timezone
+        from app.api.routes.quotes import _sync_order_pricing_from_quotes
+        for order_status, paid_at in [
+            ("model_confirmed", None), ("quote_approved", None), ("confirmed", None),
+            ("in_production", None), ("placed", datetime.now(timezone.utc)),
+        ]:
+            with self.subTest(order_status=order_status, paid_at=paid_at):
+                db = MagicMock()
+                db.order.find_unique = AsyncMock(return_value=SimpleNamespace(
+                    id="o1", status=order_status, paidAt=paid_at, items=[], deliveryCost=0.0))
+                db.quotelineitem.find_many = AsyncMock(return_value=[line(1, orderId="o1")])
+                db.order.update = AsyncMock()
+                with patch("app.api.routes.quotes.db", db):
+                    with self.assertRaises(HTTPException) as ctx:
+                        await _sync_order_pricing_from_quotes("o1")
+                self.assertEqual(ctx.exception.status_code, 409)
+                db.quotelineitem.find_many.assert_not_awaited()
+                db.order.update.assert_not_awaited()
+
+    async def test_single_line_accept_still_moves_a_model_confirmed_or_quote_approved_order(self):
+        """The single-line accept re-prices with new_status and no
+        accepted_lines. _order_ready_for_accept allows 'model_confirmed' and
+        'quote_approved', so the backstop must not turn that into a 409."""
+        self.as_(STAFF)
+        order_uuid = "11111111-1111-4111-8111-111111111118"
+        for order_status in ("model_confirmed", "quote_approved", "placed"):
+            with self.subTest(order_status=order_status):
+                order_obj = SimpleNamespace(id=order_uuid, orderNumber="FW-9", status=order_status,
+                                            paidAt=None, userId=None, items=[], deliveryCost=0.0)
+                sent_line = line(1, status="sent", quoteGroupId=None, orderId=order_uuid, folderPath=None)
+                tx = MagicMock()
+                tx.quotelineitem.update_many = AsyncMock(return_value=1)
+                tx.order.find_unique = AsyncMock(return_value=order_obj)
+                tx.quotelineitem.find_many = AsyncMock(return_value=[sent_line])
+                tx.order.update = AsyncMock()
+                tx.orderitem.update = AsyncMock()
+
+                class Tx:
+                    async def __aenter__(self):
+                        return tx
+
+                    async def __aexit__(self, *a):
+                        return False
+
+                db = MagicMock()
+                db.quotelineitem.find_unique = AsyncMock(return_value=sent_line)
+                db.order.find_unique = AsyncMock(return_value=order_obj)
+                db.tx = MagicMock(return_value=Tx())
+                with patch("app.api.routes.quotes.db", db), \
+                     patch("app.api.routes.quotes._serialize_line_item", side_effect=lambda i, **k: {"id": i.id}):
+                    r = await self.call("PATCH", f"/api/quotes/{sent_line.id}/status", json={"status": "accepted"})
+                self.assertEqual(r.status_code, 200, r.text)
+                tx.order.update.assert_awaited_once()
+                self.assertEqual(tx.order.update.await_args.kwargs["data"]["status"], "quote_approved")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -170,7 +170,12 @@ async def _sync_order_pricing_from_quotes(
     if not order:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
 
-    if not accepted_lines:
+    # A plain re-price (a staff PATCH or send) is only for an unpaid order
+    # still awaiting its quote (#581). An accept passes new_status and is
+    # gated by _order_ready_for_accept and the transition check below: it
+    # may legitimately move a 'model_confirmed' order, or re-accept on one
+    # already 'quote_approved', so it must not hit the 'placed'-only check.
+    if new_status is None and not accepted_lines:
         _assert_order_open_for_quote(order, action="re-priced")
 
     quote_lines = accepted_lines or await client.quotelineitem.find_many(
