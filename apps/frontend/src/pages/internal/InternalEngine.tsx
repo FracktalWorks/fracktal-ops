@@ -8,6 +8,7 @@ import { useMaterialsQuery, useProcessesQuery, useInvalidateReferenceData } from
 import { PROCESS_FAMILIES, processFamilyLabel } from '@/config/processFamilies';
 import type { ProcessOption } from '@/types/internal';
 import { extractErrorMessage } from '@/lib/api';
+import { toast } from '@/hooks/use-toast';
 
 // Same default as lib/api.ts: the backend mounts these under /api (#557).
 const API_BASE_URL = import.meta.env.VITE_API_URL || '/api';
@@ -420,6 +421,32 @@ export default function InternalEngine() {
     }
   };
 
+  const patchRule = async (id: string, patch: Partial<Pick<DfmRule, 'action' | 'isActive'>>) => {
+    try {
+      await engineApi.patch(`/dfm-rules/${id}`, patch);
+      setRules((prev) => prev.map((x) => (x.id === id ? { ...x, ...patch } : x)));
+    } catch (err: any) {
+      toast({
+        title: 'Failed to update DFM rule',
+        description: extractErrorMessage(err, 'Could not save DFM rule change.'),
+        variant: 'destructive',
+      });
+    }
+  };
+
+  const patchChargeActive = async (id: string, isActive: boolean) => {
+    try {
+      await engineApi.patch(`/charges/${id}`, { isActive });
+      setCharges((prev) => prev.map((x) => (x.id === id ? { ...x, isActive } : x)));
+    } catch (err: any) {
+      toast({
+        title: 'Failed to update charge',
+        description: extractErrorMessage(err, 'Could not save charge status.'),
+        variant: 'destructive',
+      });
+    }
+  };
+
   const topTabs: { id: TopTab; label: string; icon: any; inactive?: boolean }[] = [
     { id: 'global', label: 'Global Settings', icon: Gauge },
     ...processes.map((p) => ({ id: p.id, label: p.name, icon: Layers, inactive: !p.isActive })),
@@ -778,12 +805,9 @@ export default function InternalEngine() {
                     </td>
                     <td className="px-6 py-3">
                       <select
+                        aria-label={`Action for ${r.check}`}
                         value={r.action}
-                        onChange={async (e) => {
-                          const action = e.target.value;
-                          await engineApi.patch(`/dfm-rules/${r.id}`, { action });
-                          setRules((prev) => prev.map((x) => (x.id === r.id ? { ...x, action } : x)));
-                        }}
+                        onChange={(e) => patchRule(r.id, { action: e.target.value })}
                         className="input-field text-sm py-1.5"
                       >
                         {['pass', 'warn', 'surcharge', 'consult', 'block'].map((a) => (
@@ -795,12 +819,9 @@ export default function InternalEngine() {
                     <td className="px-6 py-3">
                       <input
                         type="checkbox"
+                        aria-label={`Active for ${r.check}`}
                         checked={r.isActive}
-                        onChange={async (e) => {
-                          const isActive = e.target.checked;
-                          await engineApi.patch(`/dfm-rules/${r.id}`, { isActive });
-                          setRules((prev) => prev.map((x) => (x.id === r.id ? { ...x, isActive } : x)));
-                        }}
+                        onChange={(e) => patchRule(r.id, { isActive: e.target.checked })}
                         className="h-4 w-4 accent-primary"
                       />
                     </td>
@@ -926,12 +947,9 @@ export default function InternalEngine() {
                     <td className="px-6 py-3">
                       <input
                         type="checkbox"
+                        aria-label={`Active for ${c.name}`}
                         checked={c.isActive}
-                        onChange={async (e) => {
-                          const isActive = e.target.checked;
-                          await engineApi.patch(`/charges/${c.id}`, { isActive });
-                          setCharges((prev) => prev.map((x) => (x.id === c.id ? { ...x, isActive } : x)));
-                        }}
+                        onChange={(e) => patchChargeActive(c.id, e.target.checked)}
                         className="h-4 w-4 accent-primary"
                       />
                     </td>
