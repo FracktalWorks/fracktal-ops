@@ -67,6 +67,13 @@ def setUpModule():
     app.dependency_overrides[get_ordering_user] = lambda: CUSTOMER
 
 
+def _as_logged_in_customer():
+    """Put back the module's logged-in customer after a test that cleared
+    every override to drive the real get_ordering_user."""
+    from app.api.routes.customer import get_ordering_user
+    app.dependency_overrides[get_ordering_user] = lambda: CUSTOMER
+
+
 def tearDownModule():
     from app.api.routes.customer import get_ordering_user
     app.dependency_overrides.pop(get_ordering_user, None)
@@ -818,8 +825,15 @@ class TestCheckoutFollowups571(unittest.IsolatedAsyncioTestCase):
     staff may act on someone else's order (a legacy 'user' role is not staff),
     and a multi-part cart's shipping uses every part's weight x quantity."""
 
+    # These drive the real get_ordering_user through get_current_user_optional,
+    # so the module's logged-in customer must be off while they run, and back
+    # on after: clear() alone left later classes ordering as guests (401).
+    def setUp(self):
+        app.dependency_overrides.clear()
+
     def tearDown(self):
         app.dependency_overrides.clear()
+        _as_logged_in_customer()
 
     def _as(self, user):
         from app.api.routes.auth import get_current_user_optional
@@ -906,8 +920,15 @@ class TestConfirmOrderLinksOnlyYourOwnAccount(unittest.IsolatedAsyncioTestCase):
     """#571 (found in #572's review): confirm-order let a legacy 'user'-role
     token create an order linked to another user's account."""
 
+    # These drive the real get_ordering_user through get_current_user_optional,
+    # so the module's logged-in customer must be off while they run, and back
+    # on after: clear() alone left later classes ordering as guests (401).
+    def setUp(self):
+        app.dependency_overrides.clear()
+
     def tearDown(self):
         app.dependency_overrides.clear()
+        _as_logged_in_customer()
 
     async def test_only_staff_may_link_an_order_to_another_users_account(self):
         from app.api.routes.auth import get_current_user_optional
