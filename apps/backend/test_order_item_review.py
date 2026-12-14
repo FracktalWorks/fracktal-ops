@@ -542,10 +542,13 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         order.status = "placed"
         order.orderNumber = "FW-RECALL"
         mock_db.order.find_unique = AsyncMock(return_value=order)
+        mock_db.payment.find_many = AsyncMock(return_value=[])
 
         mock_tx = AsyncMock()
         mock_db.tx.return_value.__aenter__.return_value = mock_tx
+        mock_tx.query_raw = AsyncMock(return_value=[])
         mock_tx.order.find_unique = AsyncMock(return_value=order)
+        mock_tx.payment.update_many = AsyncMock(return_value=0)
         mock_tx.quotelineitem.update_many = AsyncMock()
         mock_tx.activitylog.create = AsyncMock()
 
