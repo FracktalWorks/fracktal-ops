@@ -32,6 +32,7 @@ export const INTERNAL_QUERY_KEYS = {
   orders: ['internal', 'orders'] as const,
   awaitingCheckoutOrders: ['internal', 'orders', 'awaiting-checkout'] as const,
   order: (id: string) => ['internal', 'order', id] as const,
+  followUps: ['internal', 'follow-ups'] as const,
 };
 
 // ── Quotes ───────────────────────────────────────────────────────────────
@@ -78,6 +79,40 @@ export function useAwaitingCheckoutOrdersQuery(enabled = true): UseQueryResult<a
     },
     staleTime: STALE_TIME,
     enabled,
+  });
+}
+
+// ── Follow-ups (#592) ─────────────────────────────────────────────────────
+// Everything waiting on the customer: a quote we sent, or an accepted order
+// not yet paid. needsFollowUp after N business days (server setting, 3).
+export interface FollowUp {
+  kind: 'quote_sent' | 'standalone_quote' | 'accepted_unpaid';
+  orderId?: string;
+  orderNumber?: string;
+  orderStatus?: string;
+  quoteId?: string;
+  parts?: number;
+  href: string;
+  customer: { name?: string | null; company?: string | null; email?: string | null; phone?: string | null } | null;
+  total: number | null;
+  waitingSince: string | null;
+  businessDaysWaiting: number;
+  needsFollowUp: boolean;
+  quoteExpiresAt: string | null;
+  quoteExpired: boolean;
+}
+
+export interface FollowUps {
+  items: FollowUp[];
+  thresholdBusinessDays: number;
+  needsFollowUp: number;
+}
+
+export function useFollowUpsQuery(): UseQueryResult<FollowUps> {
+  return useQuery({
+    queryKey: INTERNAL_QUERY_KEYS.followUps,
+    queryFn: () => fetchJson('/api/internal/follow-ups/'),
+    staleTime: STALE_TIME,
   });
 }
 
