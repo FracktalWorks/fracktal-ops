@@ -3,8 +3,8 @@ test_notifications_db.py — Integration tests for Durable Notification Workflow
 
 Covers:
 - Foreign-key deletion behavior:
-  - Deleting a user referenced by Notification.recipientUserId fails (RESTRICT).
-  - Deleting a user referenced by NotificationPreference.userId fails (RESTRICT).
+  - Deleting a user referenced by Notification.recipientUserId sets recipientUserId to NULL (SET NULL).
+  - Deleting a user referenced by NotificationPreference.userId deletes the preference (CASCADE).
   - Deleting a notification deletes its related delivery rows (CASCADE).
   - Deleting a notification event sets Notification.eventId to NULL (SET NULL).
 - Event-to-notification idempotency against database:
@@ -20,7 +20,6 @@ import unittest
 import uuid
 from typing import Any, cast
 
-from prisma.errors import ForeignKeyViolationError
 from app.api.core.db import db
 from app.services.notifications.constants import (
     CHANNEL_EMAIL,
@@ -78,7 +77,7 @@ class TestNotificationDatabaseConstraints(unittest.IsolatedAsyncioTestCase):
                 pass
         await db.disconnect()
 
-    async def test_deleting_user_referenced_by_notification_fails(self):
+    async def test_deleting_user_sets_notification_recipient_user_id_to_null(self):
         notif = await db.notification.create(
             data=cast(Any, {
                 "recipientUserId": self.user.id,
@@ -91,17 +90,15 @@ class TestNotificationDatabaseConstraints(unittest.IsolatedAsyncioTestCase):
         )
         self.created_notifs.append(notif.id)
 
-        # Deleting user must fail loudly with foreign key constraint violation (RESTRICT)
-        with self.assertRaises((ForeignKeyViolationError, Exception)):
-            await db.user.delete(where={"id": self.user.id})
+        await db.user.delete(where={"id": self.user.id})
 
-        # Confirm user and notification still exist
         user_db = await db.user.find_unique(where={"id": self.user.id})
-        self.assertNotNull(user_db) if hasattr(self, "assertNotNull") else self.assertIsNotNone(user_db)
+        self.assertIsNone(user_db)
         notif_db = await db.notification.find_unique(where={"id": notif.id})
         self.assertIsNotNone(notif_db)
+        self.assertIsNone(notif_db.recipientUserId)
 
-    async def test_deleting_user_referenced_by_notification_preference_fails(self):
+    async def test_deleting_user_cascades_to_notification_preferences(self):
         pref = await db.notificationpreference.create(
             data={
                 "userId": self.user.id,
@@ -112,13 +109,12 @@ class TestNotificationDatabaseConstraints(unittest.IsolatedAsyncioTestCase):
         )
         self.created_prefs.append(pref.id)
 
-        # Deleting user must fail loudly with foreign key constraint violation (RESTRICT)
-        with self.assertRaises((ForeignKeyViolationError, Exception)):
-            await db.user.delete(where={"id": self.user.id})
+        await db.user.delete(where={"id": self.user.id})
 
-        # Confirm user and preference still exist
+        user_db = await db.user.find_unique(where={"id": self.user.id})
+        self.assertIsNone(user_db)
         pref_db = await db.notificationpreference.find_unique(where={"id": pref.id})
-        self.assertIsNotNone(pref_db)
+        self.assertIsNone(pref_db)
 
     async def test_deleting_notification_cascades_to_deliveries(self):
         notif = await db.notification.create(
