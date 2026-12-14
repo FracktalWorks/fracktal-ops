@@ -519,6 +519,7 @@ async def create_order_from_quote_lines(
     if replaced_draft is not None:
         await _release_open_review_draft(replaced_draft, initial_status)
 
+    revalidated: typing.Optional[dict] = None
     if quote_group_snapshot is not None:
         from app.services.quote_totals import compute_quote_group_snapshot
 
@@ -670,9 +671,10 @@ async def create_order_from_quote_lines(
     if not order:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Failed to create order")
 
-    if quote_group_snapshot and hasattr(db, "orderadjustment"):
+    if revalidated is not None and hasattr(db, "orderadjustment"):
         from app.services.quote_totals import build_order_adjustments_from_snapshot
-        for adj in build_order_adjustments_from_snapshot(quote_group_snapshot):
+        # The re-validated snapshot priced this order; the rows must add up to it.
+        for adj in build_order_adjustments_from_snapshot(revalidated):
             create_adj = getattr(db.orderadjustment, "create", None)
             if callable(create_adj):
                 res = create_adj(data=typing.cast(typing.Any, {"orderId": order.id, **adj}))

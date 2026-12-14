@@ -220,6 +220,7 @@ async def _sync_order_pricing_from_quotes(
         subtotal += (ql.calculatedPrice or 0.0) * (ql.quantity or 1)
 
     snapshot = extract_quote_group_snapshot(active_quote_lines)
+    revalidated: typing.Optional[typing.Dict[str, typing.Any]] = None
     if snapshot is not None:
         base_delivery = calculate_order_delivery_cost(order, active_quote_lines)
         revalidated = compute_quote_group_snapshot(
@@ -271,10 +272,13 @@ async def _sync_order_pricing_from_quotes(
             res = del_adj(where={"orderId": order_id})
             if hasattr(res, "__await__"):
                 await res
-        if snapshot is not None:
+        if revalidated is not None:
+            # From the re-validated snapshot the order was just priced from,
+            # not the stored one (stale after a line's price was edited), so
+            # Parts + adjustments = Subtotal on the order page and invoice.
             create_adj = getattr(client.orderadjustment, "create", None)
             if callable(create_adj):
-                for adj in build_order_adjustments_from_snapshot(snapshot):
+                for adj in build_order_adjustments_from_snapshot(revalidated):
                     res = create_adj(data=typing.cast(typing.Any, {"orderId": order_id, **adj}))
                     if hasattr(res, "__await__"):
                         await res

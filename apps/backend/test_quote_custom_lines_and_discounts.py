@@ -754,5 +754,81 @@ class TestQuoteCustomLinesAndDiscountsAPI(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(pdf_bytes.startswith(b"%PDF"))
 
 
+
+class TestOrderAdjustmentsMatchTheOrderTotals(unittest.IsolatedAsyncioTestCase):
+    """The adjustment rows must explain the totals written to the order:
+    Parts + services - discount = Subtotal on the invoice. The stored
+    quoteGroupSnapshot can be stale (a staff PATCH changed a line's price after
+    it was sent), and the order is priced from the re-validated snapshot, so
+    the rows have to come from that one too."""
+
+    async def test_sync_writes_the_discount_row_from_the_revalidated_snapshot(self):
+        from app.api.routes import quotes as quotes_mod
+
+        # Saved when the part cost 1000: a 10% discount of 100.
+        stale = compute_quote_group_snapshot([{"calculatedPrice": 1000.0, "quantity": 1}], discount_percent=10.0)
+        self.assertEqual(stale["discountAmount"], 100.0)
+        # The line now costs 2000, so the order's discount is 200.
+        line = SimpleNamespace(
+            id="ql-1", orderId="ord-1", calculatedPrice=2000.0, quantity=1, folderPath="a.stl",
+            sentAt=datetime.utcnow(), quoteGroupId="g-1", status="sent",
+            configJson={"quoteGroupSnapshot": stale},
+        )
+        order = SimpleNamespace(id="ord-1", orderNumber="FW-1", status="placed", items=[])
+        client = MagicMock()
+        client.order.find_unique = AsyncMock(return_value=order)
+        client.order.update = AsyncMock()
+        client.quotelineitem.find_many = AsyncMock(return_value=[line])
+        client.orderadjustment.delete_many = AsyncMock()
+        client.orderadjustment.create = AsyncMock()
+
+        with patch.object(quotes_mod, "calculate_order_delivery_cost", return_value=0.0):
+            await quotes_mod._sync_order_pricing_from_quotes("ord-1", client=client)
+
+        order_data = client.order.update.await_args.kwargs["data"]
+        self.assertEqual(order_data["subtotal"], 1800.0)
+        rows = [c.kwargs["data"] for c in client.orderadjustment.create.await_args_list]
+        discounts = [r for r in rows if r["type"] == "discount"]
+        self.assertEqual(len(discounts), 1)
+        self.assertEqual(discounts[0]["amount"], -200.0)
+        self.assertEqual(discounts[0]["amountPaise"], -20000)
+        # Parts + adjustments reconcile with the subtotal written to the order.
+        self.assertEqual(2000.0 + sum(r["amount"] for r in rows), order_data["subtotal"])
+
+
+    async def test_order_created_from_a_quote_writes_adjustments_from_the_revalidated_snapshot(self):
+        from app.services import orders as orders_mod
+
+        stale = compute_quote_group_snapshot([{"calculatedPrice": 1000.0, "quantity": 1}], discount_percent=10.0)
+        # Same MagicMock quote shape test_orders_service.py uses.
+        quote = MagicMock(
+            id="ql-1", expiresAt=None, dfmScore=None, quantity=1,
+            calculatedPrice=2000.0, calculatedPricePaise=200000, geometryHash=None,
+            configJson={"quoteGroupSnapshot": stale}, color=None, material=None, process=None,
+        )
+        created_order = SimpleNamespace(id="ord-new", orderNumber="FW-NEW")
+        mock_db = MagicMock()
+        mock_db.quotelineitem.find_unique = AsyncMock(return_value=quote)
+        mock_db.quotelineitem.update = AsyncMock()
+        mock_db.orderitem.find_first = AsyncMock(return_value=None)
+        mock_db.order.find_first = AsyncMock(return_value=None)
+        mock_db.order.create = AsyncMock(return_value=created_order)
+        mock_db.order.update = AsyncMock(return_value=created_order)
+        mock_db.orderadjustment.create = AsyncMock()
+
+        with patch.object(orders_mod, "db", mock_db), \
+                patch.object(orders_mod, "resolve_file_names", AsyncMock(return_value={})), \
+                patch.object(orders_mod, "_promote_quote_files", AsyncMock()):
+            result = await orders_mod.create_order_from_quote_lines(
+                ["ql-1"], quote_group_snapshot=stale, delivery_cost=0.0,
+            )
+
+        self.assertEqual(result["subtotal"], 1800.0)
+        rows = [c.kwargs["data"] for c in mock_db.orderadjustment.create.await_args_list]
+        discounts = [r for r in rows if r["type"] == "discount"]
+        self.assertEqual([d["amount"] for d in discounts], [-200.0])
+        self.assertEqual(2000.0 + sum(r["amount"] for r in rows), result["subtotal"])
+
+
 if __name__ == "__main__":
     unittest.main()

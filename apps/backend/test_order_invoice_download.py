@@ -100,7 +100,7 @@ class TestOrderInvoiceDownload(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(response.content.startswith(b"%PDF"))
         db_mock.order.find_unique.assert_awaited_once_with(
             where={"id": "order-1"},
-            include={"customer": True, "items": True},
+            include={"customer": True, "items": True, "adjustments": True},
         )
 
     async def test_customer_cannot_download_another_customers_order_summary(self):
