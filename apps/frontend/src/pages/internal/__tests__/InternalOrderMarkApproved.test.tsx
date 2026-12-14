@@ -48,9 +48,9 @@ describe('InternalOrderDetail — Quote Approval & ₹0 Guards', () => {
       </MemoryRouter>,
     );
 
-    const markApprovedBtn = screen.getByRole('button', { name: /mark approved \(customer agreed\)/i });
-    expect(markApprovedBtn).toBeDisabled();
-    expect(markApprovedBtn).toHaveAttribute('title', expect.stringContaining('Cannot approve an order with ₹0 subtotal'));
+    // #574: nothing to quote, so no Approve at all; the page says to cancel.
+    expect(screen.queryByRole('button', { name: /mark approved \(customer agreed\)/i })).not.toBeInTheDocument();
+    expect(screen.getByTestId('all-cannot-print')).toBeInTheDocument();
   });
 
   it('hides Mark Approved when printable parts are unpriced', () => {
