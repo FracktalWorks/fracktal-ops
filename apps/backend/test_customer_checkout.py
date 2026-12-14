@@ -92,6 +92,7 @@ class TestListOrdersGuestLinkage(unittest.IsolatedAsyncioTestCase):
             mock_auth_db.user.find_unique = AsyncMock(return_value=mock_user)
             mock_customer_db.order.find_many = AsyncMock(side_effect=fake_find_many)
             mock_customer_db.order.count = AsyncMock(return_value=0)
+            mock_customer_db.activitylog.find_many = AsyncMock(return_value=[])  # closed drafts (#574)
 
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
                 res = await client.get(
@@ -135,6 +136,7 @@ class TestListOrdersGuestLinkage(unittest.IsolatedAsyncioTestCase):
             mock_auth_db.user.find_unique = AsyncMock(return_value=mock_user)
             mock_customer_db.order.find_many = AsyncMock(side_effect=fake_find_many)
             mock_customer_db.order.count = AsyncMock(return_value=0)
+            mock_customer_db.activitylog.find_many = AsyncMock(return_value=[])  # closed drafts (#574)
 
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
                 res = await client.get(

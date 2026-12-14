@@ -8,6 +8,7 @@ import { guestOrderIdsQueryParam } from '@/lib/guestOrders';
 import { openRazorpayCheckout, pollForOrderPaid, processPaymentRetry } from '@/lib/razorpay';
 import { toast } from '@/hooks/use-toast';
 import axios from 'axios';
+import { DiscardDraftButton } from '@/components/customer/DiscardDraftButton';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
@@ -315,6 +316,13 @@ export default function OrdersListPage() {
                     <div className="text-base font-bold text-foreground font-mono">
                       ₹{(order.totalAmount || 0).toLocaleString('en-IN')}
                     </div>
+                    <div className="flex items-center gap-2">
+                    {/* Drop a draft they won't check out (#574). */}
+                    <DiscardDraftButton
+                      orderId={order.id}
+                      orderNumber={order.orderNumber}
+                      onDiscarded={() => setAwaitingOrders((list) => list.filter((o) => o.id !== order.id))}
+                    />
                     {expiredOn ? (
                       <p className="text-xs text-amber-700 dark:text-amber-400 text-right" data-testid={`prices-expired-${order.id}`}>
                         Prices expired on {expiredOn.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}.
@@ -333,6 +341,7 @@ export default function OrdersListPage() {
                       <ChevronRight className="h-3.5 w-3.5" />
                     </button>
                     )}
+                    </div>
                   </div>
                 </div>
               );

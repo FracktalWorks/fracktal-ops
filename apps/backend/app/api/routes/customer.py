@@ -48,7 +48,10 @@ from datetime import datetime, timezone
 from prisma import Json
 from prisma.enums import OrderStatus, QuoteStatus
 from prisma.errors import UniqueViolationError
-from app.services.order_drafts import has_parts, prices_expired_at
+from app.services.order_drafts import (
+    has_parts, prices_expired_at, draft_expired_at, close_draft, close_expired_drafts,
+    closed_draft_ids, DraftNotOpen, REASON_DISCARDED,
+)
 from app.services.review_stage import review_stage, is_unprintable
 from app.services.dfm_findings import summarize as summarize_dfm
 from app.services.file_names import resolve_file_names
@@ -1198,6 +1201,13 @@ async def list_orders(
                 return {"orders": [], "total": 0}
             where["id"] = {"in": id_list}
 
+        # A closed draft (#574) was never an order: it stays out of the lists.
+        # Staff still find it under the Cancelled filter (owner, 2026-12-14).
+        if status_filter in (None, "", "cancelled") and not (is_staff and status_filter == "cancelled"):
+            hidden = await closed_draft_ids(db)
+            if hidden:
+                where["AND"] = [*where.get("AND", []), {"id": {"not_in": hidden}}]
+
         orders = await db.order.find_many(
             where=where if where else None,
             order={"createdAt": "desc"},
@@ -1216,6 +1226,19 @@ async def list_orders(
                 lines = await db.quotelineitem.find_many(where={"orderId": {"in": [o.id for o in orders]}})
                 for line in lines:
                     expiry_by_order.setdefault(line.orderId, []).append(line)
+                # A draft whose prices expired closes now (#574), so nobody is
+                # shown a total we no longer stand behind. The retention job
+                # closes the ones nobody opens. If closing fails, the draft
+                # stays listed with its "prices expired" label.
+                expired_ids = [o.id for o in orders if draft_expired_at(o, expiry_by_order.get(o.id, []))]
+                if expired_ids:
+                    try:
+                        closed = set(await close_expired_drafts(order_ids=expired_ids, client=db))
+                    except Exception as close_err:
+                        logger.error(f"Closing expired drafts failed: {close_err}")
+                        closed = set()
+                    orders = [o for o in orders if o.id not in closed]
+                    total = max(total - len(closed), 0)
         # Submitted orders: needs a quote / quote sent / quote rejected, so
         # staff and customers see the hand-off without email (review_stage.py).
         lines_by_order: dict = {}
@@ -1529,6 +1552,45 @@ async def get_order_invoice(
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# POST /api/customers/orders/{order_id}/discard  — drop an unplaced draft (#574)
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.post("/orders/{order_id}/discard")
+async def discard_draft_order(order_id: str, current_user: Optional[dict] = Depends(get_current_user_optional)):
+    """The customer drops a draft they never checked out ("Awaiting checkout").
+
+    Same ownership rule as removing a part (CRIT-10): a guest draft by its
+    UUID, one linked to an account only by that user or staff. Only a draft
+    (model_confirmed) can be discarded; anything checked out is a 409. It is
+    cancelled with the reason logged, its parts are freed to order again,
+    and no email is sent (owner decision, 2026-12-12).
+    """
+    try:
+        uuid.UUID(order_id)
+    except ValueError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Order not found.")
+    order = await db.order.find_unique(where={"id": order_id})
+    if not order:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Order not found.")
+    is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
+    if order.userId and not is_staff and (not current_user or current_user.get("id") != order.userId):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to modify this order.")
+    not_a_draft = HTTPException(
+        status.HTTP_409_CONFLICT,
+        f"Order {order.orderNumber} has already been checked out, so it can't be discarded.",
+    )
+    if str(order.status) != "model_confirmed":
+        raise not_a_draft
+    try:
+        await close_draft(order_id, reason=REASON_DISCARDED, actor_id=(current_user or {}).get("id"), client=db)
+    except DraftNotOpen:
+        raise not_a_draft
+    except Exception:
+        raise server_error(500, "Failed to discard the order")
+    return {"orderId": order_id, "orderNumber": order.orderNumber, "status": "cancelled"}
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # DELETE /api/customers/orders/{order_id}/items/{item_id}  — remove item from order
 # ──────────────────────────────────────────────────────────────────────────────
 
@@ -1583,13 +1645,12 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
         # Never leave an empty order behind (#402: four empty Rs 0 orders
         # in production). The last part can't be removed. Counted under the
         # order row lock, so two removals at once can't both pass the check.
-        # An unplaced draft stays in the customer's list as "Awaiting
-        # checkout"; nothing deletes old drafts yet (#402, #213).
+        # A whole draft is dropped with Discard instead (#574).
         from app.services.payments.service import _lock_order
         last_part = HTTPException(
             status.HTTP_409_CONFLICT,
             "This is the only part in the order, so it can't be removed. "
-            "To drop the order, leave checkout without placing it.",
+            "To drop the whole order, discard it from My Orders.",
         )
         if len(order.items or []) <= 1:
             raise last_part
