@@ -44,72 +44,74 @@ function renderWith(item: Record<string, unknown>) {
   );
 }
 
-// #555 & #564: calculatedPrice is per unit; standalone quotes add line tax +
-// shipping, while order-backed quotes display authoritative orderSummary
-// charges and format all currency amounts via formatINR(..., false).
 describe('InternalQuoteDetail totals', () => {
-  it('multiplies the unit price by quantity and formats with two decimals', () => {
+  // #555: calculatedPrice is per unit; the part's total multiplies it by quantity,
+  // as the backend does (quotes.py), and adds the line's tax and shipping.
+  it('multiplies the unit price by quantity', () => {
     renderWith(baseItem);
     expect(screen.getByTestId('quote-unit-price')).toHaveTextContent('₹500.00');
     expect(screen.getByTestId('quote-line-subtotal')).toHaveTextContent('₹1,500.00');
-    expect(screen.getByTestId('quote-line-tax')).toHaveTextContent('₹270.00');
-    expect(screen.getByTestId('quote-line-shipping')).toHaveTextContent('₹40.00');
-    // 1,500 + 270 tax + 40 shipping
+    // 1,500 + 270 tax + 40 shipping, two decimals
     expect(screen.getByTestId('quote-line-total')).toHaveTextContent('₹1,810.00');
-    expect(screen.getByTestId('quote-line-total').textContent).not.toContain('₹₹');
+    expect(screen.queryByTestId('quote-order-total')).not.toBeInTheDocument();
   });
 
-  it('treats a missing or zero quantity as one', () => {
+  it('treats a missing quantity as one', () => {
     renderWith({ ...baseItem, quantity: undefined, taxAmount: 90 });
     expect(screen.getByTestId('quote-line-subtotal')).toHaveTextContent('₹500.00');
     expect(screen.getByTestId('quote-line-total')).toHaveTextContent('₹630.00');
   });
 
-  it('uses authoritative orderSummary delivery and total for a single-part order-backed quote with zero line shipping', () => {
+  // #564: a part of an order has no shipping of its own; the customer pays the
+  // order, which adds the other parts, GST and the delivery cost. The page
+  // shows that total next to this part's own figures.
+  it("shows the order's total next to this part on an order", () => {
     renderWith({
       ...baseItem,
       shippingPrice: 0,
-      order: { id: 'ord-1', orderNumber: 'FW-1001' },
-      orderSummary: {
-        orderId: 'ord-1',
-        orderNumber: 'FW-1001',
-        partCount: 1,
-        subtotal: 1500,
-        taxAmount: 270,
-        deliveryCost: 40,
-        totalAmount: 1810,
-      },
+      order: { id: 'ord_1', orderNumber: 'FW-2026-001', status: 'placed', totalAmount: 1920 },
     });
-
-    expect(screen.getByTestId('quote-line-subtotal')).toHaveTextContent('₹1,500.00');
-    expect(screen.getByTestId('quote-line-tax')).toHaveTextContent('₹270.00');
-    expect(screen.getByTestId('quote-line-shipping')).toHaveTextContent('₹40.00');
-    expect(screen.getByTestId('quote-line-total')).toHaveTextContent('₹1,810.00');
-    expect(screen.getByRole('link', { name: 'Order FW-1001' })).toHaveAttribute('href', '/dashboard/orders/ord-1');
+    expect(screen.getByTestId('quote-line-total')).toHaveTextContent('₹1,770.00'); // this part: 1500 + 270
+    const orderTotal = screen.getByTestId('quote-order-total');
+    expect(orderTotal).toHaveTextContent('Order FW-2026-001 total now');
+    expect(orderTotal).toHaveTextContent('₹1,920.00');
+    // The order's state, not a promise of what is paid: a cancelled or
+    // review order may never be charged this figure.
+    expect(screen.getByTestId('quote-order-total-caption')).toHaveTextContent("The order's current total");
+    expect(screen.getByTestId('quote-order-total-caption')).toHaveTextContent('(order placed)');
   });
 
-  it('keeps line subtotal distinct from orderSummary totals on a multi-part order-backed quote without double-counting', () => {
+  it('names the order status, e.g. cancelled, beside its total', () => {
+    renderWith({
+      ...baseItem,
+      order: { id: 'ord_1', orderNumber: 'FW-2026-001', status: 'cancelled', totalAmount: 1920 },
+    });
+    expect(screen.getByTestId('quote-order-total-caption')).toHaveTextContent('(order cancelled)');
+  });
+
+  it('shows no order total when the order has none (older responses)', () => {
+    renderWith({ ...baseItem, order: { id: 'ord_1', orderNumber: 'FW-2026-001', status: 'placed' } });
+    expect(screen.queryByTestId('quote-order-total')).not.toBeInTheDocument();
+  });
+
+  it('shows persisted order subtotal, GST, and delivery breakdown when present', () => {
     renderWith({
       ...baseItem,
       shippingPrice: 0,
-      order: { id: 'ord-2', orderNumber: 'FW-1002' },
-      orderSummary: {
-        orderId: 'ord-2',
-        orderNumber: 'FW-1002',
-        partCount: 2,
-        subtotal: 2500,
-        taxAmount: 450,
+      order: {
+        id: 'ord_1',
+        orderNumber: 'FW-2026-001',
+        status: 'placed',
+        subtotal: 2000,
+        taxAmount: 360,
         deliveryCost: 40,
-        totalAmount: 2990,
+        totalAmount: 2400,
       },
     });
-
-    expect(screen.getByTestId('quote-line-subtotal')).toHaveTextContent('₹1,500.00');
-    expect(screen.getByTestId('quote-line-tax')).toHaveTextContent('₹270.00');
-    expect(screen.getByTestId('order-summary-subtotal')).toHaveTextContent('₹2,500.00');
-    expect(screen.getByTestId('order-summary-tax')).toHaveTextContent('₹450.00');
-    expect(screen.getByTestId('order-summary-delivery')).toHaveTextContent('₹40.00');
-    expect(screen.getByTestId('order-summary-total')).toHaveTextContent('₹2,990.00');
-    expect(screen.getByRole('link', { name: 'Order FW-1002' })).toHaveAttribute('href', '/dashboard/orders/ord-2');
+    expect(screen.getByTestId('quote-line-total')).toHaveTextContent('₹1,770.00');
+    expect(screen.getByTestId('quote-order-subtotal')).toHaveTextContent('₹2,000.00');
+    expect(screen.getByTestId('quote-order-tax')).toHaveTextContent('₹360.00');
+    expect(screen.getByTestId('quote-order-delivery')).toHaveTextContent('₹40.00');
+    expect(screen.getByTestId('quote-order-total')).toHaveTextContent('₹2,400.00');
   });
 });

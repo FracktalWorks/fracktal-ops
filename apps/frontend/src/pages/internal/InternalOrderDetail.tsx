@@ -204,12 +204,18 @@ export default function InternalOrderDetail() {
   const [isShipOpen, setIsShipOpen] = useState(false);
   const [trackingDraft, setTrackingDraft] = useState('');
   const [viewingModel, setViewingModel] = useState<{ url: string; name: string; rotationDeg?: [number, number, number] } | null>(null);
-  const { invalidateOrder, invalidateOrders } = useInvalidateInternalData();
+  const { invalidateOrder, invalidateOrders, invalidateQuotes } = useInvalidateInternalData();
 
+  // Every order action refreshes All Quotes too (#538): the list's status
+  // and its needs-quote / awaiting-customer filters come from the order
+  // (review_stage), so a status change, Send to Production or a recorded
+  // payment changes them as much as sending a quote does. Only mounted
+  // queries refetch, so this costs nothing on this page.
   const refetchOrder = () => {
     if (!id) return;
     invalidateOrder(id);
     invalidateOrders();
+    invalidateQuotes();
   };
 
   const [isDownloadingInvoice, setIsDownloadingInvoice] = useState(false);
@@ -1133,6 +1139,32 @@ export default function InternalOrderDetail() {
                     Mark Approved (Customer Agreed)
                   </button>
                 </div>
+              </div>
+            ) : order.items.length > 0 && !hasPrintableParts && (order.status === 'placed' || order.status === 'model_confirmed' || order.status === 'confirmed') ? (
+              // Every part is Cannot Print (#574): nothing to quote, and the
+              // server refuses to send, approve or charge a Rs 0 order.
+              <div className="p-4 bg-muted/30 border-t border-border text-xs text-amber-700 dark:text-amber-400 font-medium" data-testid="all-cannot-print">
+                Every part is marked Cannot Print, so there is nothing to quote. Cancel the order from the status menu: the customer is emailed why each part can't be printed.
+              </div>
+            ) : order.reviewBeforePayment && !order.paidAt && !order.sentToProductionAt
+                && (order.status === 'quote_approved' || order.status === 'pending_payment') ? (
+              // Accepted but not paid: staff can take the quote back if the
+              // customer abandoned checkout (#577; the server allows it since
+              // #509 and refuses while a checkout is still open or paid).
+              <div className="p-4 bg-muted/30 border-t border-border flex flex-col sm:flex-row items-center justify-between gap-3 text-sm" data-testid="quote-accepted-awaiting-payment">
+                <span className="flex items-center gap-2 text-foreground">
+                  <Clock className="h-4 w-4" /> The customer accepted the quote ({formatINR(order.totalAmount, false)}) and hasn't paid yet. If they abandoned checkout, recall the quote to revise it. A checkout opened in the last 30 minutes blocks this.
+                </span>
+                <button
+                  type="button"
+                  onClick={handleRecallQuote}
+                  disabled={recallingQuote}
+                  className="btn-secondary text-xs flex items-center gap-1.5 shrink-0"
+                  title="Take the accepted quote back to revise it"
+                >
+                  {recallingQuote ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
+                  Recall Quote to Revise
+                </button>
               </div>
             ) : order.items.length > 0 && (order.status === 'placed' || order.status === 'model_confirmed' || order.status === 'confirmed') && (
               <div className="p-4 bg-muted/30 border-t border-border flex flex-wrap items-center justify-between gap-3">

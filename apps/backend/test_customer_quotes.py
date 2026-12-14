@@ -292,7 +292,7 @@ class TestCustomerQuotesList(unittest.IsolatedAsyncioTestCase):
         leaves the order at exactly the subtotal the quote page showed."""
         staff = await db.user.create(data=cast(Any, {
             "id": str(uuid.uuid4()), "email": f"staff_{uuid.uuid4()}@example.com",
-            "role": "internal", "name": "Staff",
+            "role": "internal", "passwordHash": "test-hash-not-a-real-password", "name": "Staff",
         }))
         staff_headers = {"Authorization": f"Bearer {create_access_token(data={'sub': staff.id, 'role': 'internal'})}"}
         headers = {"Authorization": f"Bearer {self.token}"}
