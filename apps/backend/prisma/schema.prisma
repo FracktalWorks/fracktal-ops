@@ -1062,7 +1062,7 @@ model Notification {
   expiresAt       DateTime?
 
   event           NotificationEvent?     @relation(fields: [eventId], references: [id], onDelete: SetNull)
-  user            User?                  @relation(fields: [recipientUserId], references: [id], onDelete: Restrict)
+  user            User?                  @relation(fields: [recipientUserId], references: [id], onDelete: SetNull)
   deliveries      NotificationDelivery[]
 
   @@index([recipientUserId, readAt, createdAt])
@@ -1107,7 +1107,7 @@ model NotificationPreference {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  user      User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, eventType, channel])
   @@index([userId])
