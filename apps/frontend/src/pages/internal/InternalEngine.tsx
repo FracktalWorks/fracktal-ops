@@ -318,9 +318,35 @@ export default function InternalEngine() {
 
   const handleDeleteProcess = async (proc: ProcessOption) => {
     if (!confirm(`Delete process "${proc.name}"? This cannot be undone.`)) return;
-    await deleteProcess(proc.id);
+    try {
+      await deleteProcess(proc.id);
+    } catch (err: any) {
+      toast({
+        title: 'Failed to delete process',
+        description: extractErrorMessage(err, 'Could not delete the process.'),
+        variant: 'destructive',
+      });
+      return;
+    }
     invalidateProcesses();
     if (tab === proc.id) setTab('global');
+  };
+
+  // Family select + Active checkbox: the store rejects on a failed PATCH and
+  // leaves the cached process untouched, so the controlled inputs snap back
+  // to the saved value; this tells staff why (#583). The name/multiplier
+  // cells don't use this: TextCell/ValueCell already catch and show an error.
+  const toggleProcessField = async (id: string, updates: Pick<Partial<ProcessOption>, 'family' | 'isActive'>) => {
+    try {
+      await updateProcess(id, updates);
+      invalidateProcesses();
+    } catch (err: any) {
+      toast({
+        title: 'Failed to update process',
+        description: extractErrorMessage(err, 'Could not save the process change.'),
+        variant: 'destructive',
+      });
+    }
   };
 
   // ── Add-parameter form ─────────────────────────────────────────────────
@@ -597,8 +623,9 @@ export default function InternalEngine() {
               <div className="flex items-center gap-2">
                 <span className="text-xs text-muted-foreground uppercase tracking-wider">Family</span>
                 <select
+                  aria-label="Process family"
                   value={activeProcess.family}
-                  onChange={async (e) => { await updateProcess(activeProcess.id, { family: e.target.value }); invalidateProcesses(); }}
+                  onChange={(e) => toggleProcessField(activeProcess.id, { family: e.target.value })}
                   className="input-field text-sm py-1.5"
                 >
                   {PROCESS_FAMILIES.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
@@ -614,8 +641,9 @@ export default function InternalEngine() {
               <label className="flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
+                  aria-label="Process active"
                   checked={activeProcess.isActive}
-                  onChange={async (e) => { await updateProcess(activeProcess.id, { isActive: e.target.checked }); invalidateProcesses(); }}
+                  onChange={(e) => toggleProcessField(activeProcess.id, { isActive: e.target.checked })}
                   className="h-4 w-4 accent-primary"
                 />
                 <span className="text-sm text-foreground">Active</span>
