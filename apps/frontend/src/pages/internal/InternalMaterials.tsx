@@ -317,13 +317,24 @@ export default function InternalMaterials() {
   };
 
   const handleFracktalSave = async (data: Omit<MaterialOption, 'id'>) => {
-    if (modalMode === 'add') {
-      await addMaterial({ id: crypto.randomUUID(), ...data });
-    } else if (selectedMaterial) {
-      await updateMaterial(selectedMaterial.id, data);
+    try {
+      if (modalMode === 'add') {
+        await addMaterial({ id: crypto.randomUUID(), ...data });
+      } else if (selectedMaterial) {
+        await updateMaterial(selectedMaterial.id, data);
+      }
+      invalidateMaterials();
+      setIsModalOpen(false);
+    } catch (err) {
+      toast({
+        title: modalMode === 'add' ? 'Cannot add material' : 'Cannot update material',
+        description:
+          isAxiosError(err) && err.response?.data?.detail
+            ? err.response.data.detail
+            : 'An unexpected error occurred while saving the material.',
+        variant: 'destructive',
+      });
     }
-    invalidateMaterials();
-    setIsModalOpen(false);
   };
 
   const handleFracktalDelete = async (id: string) => {
