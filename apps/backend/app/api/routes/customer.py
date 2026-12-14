@@ -429,6 +429,9 @@ async def place_order(
             )
 
         is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
+        # Read once: the Pay Later check below and the payment mapping in
+        # step 3 must agree even if an admin flips the setting mid-request.
+        submit_for_review = await _submits_for_review(body, existing_order)
 
         # Pay Later is credit, and credit is a staff decision per order (#479,
         # owner decision 2026-12-14): staff send such an order to production
@@ -439,7 +442,7 @@ async def place_order(
         if (
             str(body.payment.method).strip().lower() == "pay_later"
             and not is_staff
-            and not await _submits_for_review(body, existing_order)
+            and not submit_for_review
         ):
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
@@ -531,7 +534,7 @@ async def place_order(
         from app.services.payments import is_gateway_method
         # A review order is submitted, not paid: staff quote it, the customer
         # accepts and pays that quote (services/checkout_mode.py).
-        submit_for_review = await _submits_for_review(body, existing_order)
+        # submit_for_review was read once, before the Pay Later check.
         if submit_for_review:
             payment_method_enum = "pay_later"
 
