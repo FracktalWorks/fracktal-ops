@@ -13,10 +13,10 @@ import {
   CheckCircle,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { FollowUpsPanel } from '@/components/internal/FollowUpsPanel';
 import { useQuotesQuery, useOrdersQuery } from '@/hooks/useInternalData';
 import type { OrderItem } from '@/types/internal';
 import { awaitingCustomer, groupQuoteLines, type QuoteLine } from '@/lib/quoteRows';
-import { FollowUpsPanel } from '@/components/internal/FollowUpsPanel';
 
 interface Order {
   id: string;
