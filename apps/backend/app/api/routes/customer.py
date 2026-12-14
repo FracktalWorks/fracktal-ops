@@ -233,6 +233,16 @@ async def _resolve_checkout_shipping(
     return compute_shipping_price(total_weight_grams)
 
 
+def _not_a_draft(order: typing.Any) -> HTTPException:
+    """Checkout of an order that is no longer a draft (#574)."""
+    if str(getattr(order, "status", "")) == "cancelled":
+        detail = (f"Order {order.orderNumber} was closed before checkout. "
+                  "Open your project and confirm the parts again.")
+    else:
+        detail = f"Order {order.orderNumber} has already been placed. Open My Orders to see it."
+    return HTTPException(status.HTTP_409_CONFLICT, detail)
+
+
 @router.post("/checkout/shipping-estimate")
 async def estimate_checkout_shipping(
     body: ShippingEstimateRequest,
@@ -375,16 +385,6 @@ async def confirm_order(
 # ──────────────────────────────────────────────────────────────────────────────
 # POST /api/customers/checkout  — the main "Place Order" endpoint
 # ──────────────────────────────────────────────────────────────────────────────
-
-
-def _not_a_draft(order: typing.Any) -> HTTPException:
-    """Checkout of an order that is no longer a draft (#574)."""
-    if str(getattr(order, "status", "")) == "cancelled":
-        detail = (f"Order {order.orderNumber} was closed before checkout. "
-                  "Open your project and confirm the parts again.")
-    else:
-        detail = f"Order {order.orderNumber} has already been placed. Open My Orders to see it."
-    return HTTPException(status.HTTP_409_CONFLICT, detail)
 
 
 @router.post("/checkout", status_code=status.HTTP_201_CREATED)
