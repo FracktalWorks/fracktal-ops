@@ -8,6 +8,7 @@ import {
   Printer,
   Code2,
   Settings,
+  UserPlus,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -60,6 +61,7 @@ export const navSections: NavSection[] = [
       { icon: Code2, label: 'Pricing Engine', path: '/dashboard/engine', allowedRoles: ['internal', 'admin'] },
       { icon: Settings, label: 'Machine rates', path: '/dashboard/machine-materials', allowedRoles: ['internal', 'admin'] },
       { icon: Settings, label: 'Settings', path: '/dashboard/settings', allowedRoles: ['admin'] },
+      { icon: UserPlus, label: 'Add staff', path: '/dashboard/staff/new', allowedRoles: ['admin'] },
     ],
   },
 ];
@@ -76,4 +78,5 @@ export const dashboardRouteLabels: Record<string, string> = {
   '/dashboard/engine': 'Pricing Engine',
   '/dashboard/machine-materials': 'Machine rates',
   '/dashboard/settings': 'Settings',
+  '/dashboard/staff/new': 'Add staff',
 };

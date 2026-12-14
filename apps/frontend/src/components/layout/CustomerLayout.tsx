@@ -274,7 +274,7 @@ export function CustomerLayout() {
               {!collapsed && (
                 <div className="flex items-center gap-1 pr-2 shrink-0">
                   {openProjectCount > 0 && (
-                    <span className="bg-amber-500/10 text-amber-400 border border-amber-500/20 font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0">
+                    <span className="bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20 font-mono text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0">
                       {openProjectCount}
                     </span>
                   )}
@@ -331,12 +331,12 @@ export function CustomerLayout() {
                   const isExpanded = expandedProjects[project.id] ?? false;
                   const folderColor =
                     project.status === 'ordered'
-                      ? 'text-emerald-400'
+                      ? 'text-emerald-700 dark:text-emerald-400'
                       : project.status === 'quoted'
-                        ? 'text-violet-400'
+                        ? 'text-violet-600 dark:text-violet-400'
                         : project.status === 'in_review'
-                          ? 'text-blue-400'
-                          : 'text-amber-400';
+                          ? 'text-blue-600 dark:text-blue-400'
+                          : 'text-amber-700 dark:text-amber-400';
 
                   return (
                     <div key={project.id} className="space-y-0.5">

@@ -91,7 +91,34 @@ if not SECRET_KEY:
         "a hardcoded/guessable secret — set it in .env (see .env.example)."
     )
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7  # 1 week
+ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7  # 1 week (customers)
+
+# Staff sessions are short (#527): an admin or internal token can change every
+# price, margin and machine rate, and nothing can revoke a token before it
+# expires. get_current_user enforces this by the user's *current* role, so a
+# customer token from before a promotion to staff is held to it too.
+STAFF_ROLES = ("admin", "internal")
+STAFF_ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("STAFF_ACCESS_TOKEN_EXPIRE_MINUTES", str(60 * 12)))
+
+
+def access_token_lifetime(role: Optional[str]) -> timedelta:
+    """How long a newly issued access token for this role lasts."""
+    if role in STAFF_ROLES:
+        return timedelta(minutes=STAFF_ACCESS_TOKEN_EXPIRE_MINUTES)
+    return timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+
+
+def token_issued_at(payload: dict) -> Optional[datetime]:
+    """When the token was issued (naive UTC). Tokens minted before `iat` was
+    added (2026-12-01) all lasted ACCESS_TOKEN_EXPIRE_MINUTES, so their issue
+    time is exp minus that."""
+    iat = payload.get("iat")
+    if iat is not None:
+        return datetime.utcfromtimestamp(iat)
+    exp = payload.get("exp")
+    if exp is not None:
+        return datetime.utcfromtimestamp(exp) - timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    return None
 
 
 # ──────────────────────────────────────────────
@@ -124,11 +151,12 @@ async def find_user_by_email(email: str):
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     to_encode = data.copy()
+    now = datetime.utcnow()
     if expires_delta:
-        expire = datetime.utcnow() + expires_delta
+        expire = now + expires_delta
     else:
-        expire = datetime.utcnow() + timedelta(minutes=15)
-    to_encode.update({"exp": expire})
+        expire = now + timedelta(minutes=15)
+    to_encode.update({"exp": expire, "iat": now})
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
 
@@ -167,9 +195,8 @@ async def create_user_account(
             "role": role,
         }
     )
-    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token = create_access_token(
-        data={"sub": new_user.id, "role": role}, expires_delta=access_token_expires
+        data={"sub": new_user.id, "role": role}, expires_delta=access_token_lifetime(role)
     )
     return new_user, access_token
 
@@ -251,6 +278,29 @@ async def get_current_user(request: Request) -> dict:
             detail="User not found",
         )
 
+    # A staff account whose password was cleared is locked out (#497's
+    # lock-out, #527 step 2): its sessions end now, not when the token
+    # expires. Login already refuses a user with no password, and every
+    # account the app creates has one. Staff only, the accounts #527 is about.
+    if user.role in STAFF_ROLES and not getattr(user, "passwordHash", None):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="This account is disabled.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    # Staff sessions end after STAFF_ACCESS_TOKEN_EXPIRE_MINUTES, judged by
+    # the role the user has now, not the one in the token (#527).
+    if user.role in STAFF_ROLES:
+        issued_at = token_issued_at(payload)
+        max_age = timedelta(minutes=STAFF_ACCESS_TOKEN_EXPIRE_MINUTES)
+        if issued_at is None or datetime.utcnow() - issued_at > max_age:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Token expired",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
     return {
         "id": user.id,
         "name": user.name,
@@ -313,7 +363,9 @@ class RegisterRequest(BaseModel):
 class StaffRegisterRequest(BaseModel):
     name: str
     email: EmailStr
-    phone: str
+    # Optional (#497): the dashboard has no use for a teammate's phone, and the
+    # planned internal_users table (#396) drops it.
+    phone: Optional[str] = None
     password: str
     confirm_password: str
     # Explicit, not inferred from which URL the caller happened to use --
@@ -373,9 +425,10 @@ class StaffRegisterUserOut(BaseModel):
     role: str
 
 class StaffRegisterResponse(BaseModel):
+    # No access_token (#497): this is an admin creating someone else's
+    # account, so a token here would be a working login for that teammate
+    # handed to whoever made or read the request.
     message: str
-    access_token: str
-    token_type: str
     user: StaffRegisterUserOut
 
 
@@ -459,9 +512,8 @@ async def login(body: LoginRequest, request: Request):
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token = create_access_token(
-        data={"sub": user.id, "role": user.role}, expires_delta=access_token_expires
+        data={"sub": user.id, "role": user.role}, expires_delta=access_token_lifetime(user.role)
     )
 
     return {
@@ -502,18 +554,16 @@ async def staff_register(body: StaffRegisterRequest):
             detail="Email is already registered."
         )
 
-    new_user, access_token = await create_user_account(
+    new_user, _ = await create_user_account(
         name=body.name,
         email=str(body.email),
         password=body.password,
         role=body.role,
-        phone=body.phone,
+        phone=body.phone or None,
     )
 
     return {
         "message": f"{body.role.capitalize()} registration successful",
-        "access_token": access_token,
-        "token_type": "bearer",
         "user": {
             "id": new_user.id,
             "name": new_user.name,

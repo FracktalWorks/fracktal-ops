@@ -48,7 +48,7 @@ async def create_order_payment_intent(
             raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to pay this order.")
     # After the ownership check, so a non-owner gets 403 and learns nothing
     # about the order's payment state.
-    if order.status != "pending_payment":
+    if order.status not in ("pending_payment", "quote_approved"):
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             "Order is no longer pending payment."

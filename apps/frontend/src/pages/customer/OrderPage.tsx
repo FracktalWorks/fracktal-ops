@@ -18,12 +18,35 @@ import {
   CreditCard,
   Factory,
   Loader2,
-  FolderOpen,
-  ShoppingCart
+  Download,
+  ShoppingCart,
+  XCircle,
+  type LucideIcon
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import axios from 'axios';
-import { getAuthHeaders, extractErrorMessage } from '@/lib/api';
+import { getAuthHeaders, extractErrorMessage, downloadOrderInvoice } from '@/lib/api';
+import { getOrderStatusCopy, type OrderStatusIcon, type OrderStatusTone } from '@/lib/orderStatusCopy';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import { Label } from '@/components/ui/label';
+import { Textarea } from '@/components/ui/textarea';
+
+// Must match apps/backend/app/services/quote_rejection.py REJECTION_REASONS.
+const REJECTION_REASONS: Array<{ code: string; label: string }> = [
+  { code: 'price_too_high', label: 'Price too high' },
+  { code: 'lead_time_too_long', label: 'Lead time too long' },
+  { code: 'requirements_changed', label: 'Requirements changed' },
+  { code: 'ordered_elsewhere', label: 'Ordered elsewhere' },
+  { code: 'other', label: 'Other' },
+];
 
 // The real fulfillment sequence (schema.prisma's OrderStatus). 'paid' sits
 // before 'placed' is reached by internal staff, so it's treated as
@@ -46,6 +69,27 @@ const statusSteps: Array<{
     { key: 'delivered', label: 'Delivered', icon: CheckCircle },
   ];
 
+
+// Header icon and colours for each status (copy lives in lib/orderStatusCopy).
+const STATUS_ICONS: Record<OrderStatusIcon, LucideIcon> = {
+  stopped: XCircle,
+  quote: FileText,
+  review: Clock,
+  payment: CreditCard,
+  production: Factory,
+  shipped: Truck,
+  delivered: Package,
+  placed: CheckCircle,
+};
+
+const TONE_CLASSES: Record<OrderStatusTone, { circle: string; icon: string }> = {
+  danger: { circle: 'bg-destructive/10', icon: 'text-destructive' },
+  info: { circle: 'bg-primary/10', icon: 'text-primary' },
+  pending: { circle: 'bg-amber-500/10', icon: 'text-amber-600 dark:text-amber-400' },
+  warning: { circle: 'bg-warning/10', icon: 'text-warning' },
+  success: { circle: 'bg-success/10', icon: 'text-success' },
+};
+
 export default function OrderPage() {
   const { id } = useParams();
   const navigate = useNavigate();
@@ -54,14 +98,44 @@ export default function OrderPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isRetrying, setIsRetrying] = useState(false);
+  const [isDownloadingInvoice, setIsDownloadingInvoice] = useState(false);
+
+  const handleDownloadInvoice = async () => {
+    if (!order || isDownloadingInvoice) return;
+    try {
+      setIsDownloadingInvoice(true);
+      await downloadOrderInvoice(order.id, order.orderNumber);
+    } catch (err: any) {
+      toast({
+        title: 'Download failed',
+        description: extractErrorMessage(err, 'Failed to download order summary. Please try again.'),
+        variant: 'destructive',
+      });
+    } finally {
+      setIsDownloadingInvoice(false);
+    }
+  };
+
+  const refreshOrder = async () => {
+    if (!id) return;
+    try {
+      const BACKEND = import.meta.env.VITE_BACKEND_URL || '';
+      const res = await axios.get(`${BACKEND}/api/customers/orders/${id}`, { headers: getAuthHeaders() });
+      if (res?.data) {
+        setOrder(res.data);
+      }
+    } catch {
+      // Preserve current order view if a background refresh fails
+    }
+  };
 
   const handleRetryPayment = async () => {
     if (!order) return;
     try {
       setIsRetrying(true);
       const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
-      
-      const success = await processPaymentRetry(
+
+      await processPaymentRetry(
         order.id,
         `${BACKEND}/api`,
         {
@@ -72,34 +146,123 @@ export default function OrderPage() {
         toast
       );
 
-      // If success or a 409 indicated it was already paid, refresh the order state
-      if (success || !success) {
-        // We'll unconditionally fetch the latest state just in case it's now paid,
-        // unless they merely cancelled the modal, but fetching again is cheap and safe.
+      // Refresh order state after checkout completes, fails, or is dismissed so UI stays
+      // synchronized with backend (e.g. pending_payment vs paid via webhook).
+      try {
         const res = await axios.get(`${BACKEND}/api/customers/orders/${order.id}`, { headers: getAuthHeaders() });
-        setOrder(res.data);
+        if (res?.data) {
+          setOrder(res.data);
+        }
+      } catch (refreshErr: unknown) {
+        toast({
+          title: 'Could not refresh order status',
+          description: extractErrorMessage(refreshErr) || 'Please refresh the page to confirm your order status.',
+          variant: 'destructive',
+        });
       }
     } finally {
       setIsRetrying(false);
     }
   };
 
+  const [isApprovingQuote, setIsApprovingQuote] = useState(false);
+  const [isRejectingQuote, setIsRejectingQuote] = useState(false);
+  const [rejectDialogOpen, setRejectDialogOpen] = useState(false);
+  const [rejectCode, setRejectCode] = useState('');
+  const [rejectText, setRejectText] = useState('');
+
+  const fetchOrder = async () => {
+    if (!id) return;
+    try {
+      setLoading(true);
+      const BACKEND = import.meta.env.VITE_BACKEND_URL || '';
+      const res = await axios.get(`${BACKEND}/api/customers/orders/${id}`, { headers: getAuthHeaders() });
+      setOrder(res.data);
+    } catch (err: any) {
+      setError(extractErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
   useEffect(() => {
-    const fetchOrder = async () => {
-      if (!id) return;
-      try {
-        setLoading(true);
-        const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
-        const res = await axios.get(`${BACKEND}/api/customers/orders/${id}`, { headers: getAuthHeaders() });
-        setOrder(res.data);
-      } catch (err: any) {
-        setError(extractErrorMessage(err));
-      } finally {
-        setLoading(false);
-      }
-    };
     fetchOrder();
   }, [id]);
+
+  const handleApproveQuoteAndPay = async () => {
+    if (!order) return;
+    try {
+      setIsApprovingQuote(true);
+      const BACKEND = import.meta.env.VITE_BACKEND_URL || '';
+      const res = await fetch(`${BACKEND}/api/customers/orders/${order.id}/approve-quote`, {
+        method: 'POST',
+        headers: {
+          ...getAuthHeaders(),
+          'Content-Type': 'application/json',
+        },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      toast({
+        title: 'Quote Approved!',
+        description: 'Launching payment checkout...',
+      });
+      await refreshOrder();
+      await handleRetryPayment();
+    } catch (err: any) {
+      toast({
+        title: 'Could not approve quote',
+        description: err.message || 'Please try again',
+        variant: 'destructive',
+      });
+    } finally {
+      setIsApprovingQuote(false);
+    }
+  };
+
+  const handleRejectQuote = async () => {
+    if (!order || !rejectCode) return;
+    try {
+      setIsRejectingQuote(true);
+      const BACKEND = import.meta.env.VITE_BACKEND_URL || '';
+      const res = await fetch(`${BACKEND}/api/customers/orders/${order.id}/reject-quote`, {
+        method: 'POST',
+        headers: {
+          ...getAuthHeaders(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          reasonCode: rejectCode,
+          reason: rejectText.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 409) {
+          await refreshOrder();
+        }
+        throw new Error(data.detail || `HTTP ${res.status}`);
+      }
+      toast({
+        title: 'Quote Declined',
+        description: 'Our engineering team has been notified.',
+      });
+      setRejectDialogOpen(false);
+      setRejectCode('');
+      setRejectText('');
+      await refreshOrder();
+    } catch (err: any) {
+      toast({
+        title: 'Could not decline quote',
+        description: err.message || 'Please try again',
+        variant: 'destructive',
+      });
+    } finally {
+      setIsRejectingQuote(false);
+    }
+  };
 
   if (loading) {
     return (
@@ -127,8 +290,47 @@ export default function OrderPage() {
     );
   }
 
-  const isPaymentPending = order.status === 'pending_payment';
+  const isPaymentPending = order.status === 'pending_payment' || order.status === 'quote_approved';
   const isTerminalException = order.status === 'cancelled' || order.status === 'refunded';
+  const hasSentQuoteLines =
+    Array.isArray(order.quoteLineItems) &&
+    order.quoteLineItems.some(
+      (q: { sentAt?: string | null; status?: string }) =>
+        Boolean(q?.sentAt) && ['sent', 'viewed', 'accepted'].includes(q?.status || '')
+    );
+  const isQuoteBacked = Boolean(
+    order.quoteBacked ||
+    order.canDeclineQuote ||
+    hasSentQuoteLines ||
+    order.reviewStage === 'quote_sent' ||
+    order.reviewStage === 'quote_rejected'
+  );
+  const canDeclineQuote =
+    typeof order.canDeclineQuote === 'boolean'
+      ? order.canDeclineQuote
+      : Boolean(
+          isQuoteBacked &&
+          !order.hasSucceededPayment &&
+          order.reviewStage !== 'quote_rejected' &&
+          ['placed', 'quote_approved', 'pending_payment'].includes(order.status) &&
+          (order.reviewStage === 'quote_sent' ||
+            hasSentQuoteLines ||
+            (Boolean(order.reviewBeforePayment) && order.status !== 'placed'))
+        );
+  const isInvoiceEligible = Boolean(
+    order &&
+      [
+        'placed',
+        'quote_approved',
+        'paid',
+        'confirmed',
+        'in_production',
+        'quality_check',
+        'ready',
+        'shipped',
+        'delivered',
+      ].includes(order.status),
+  );
   // 'paid' hasn't reached a fulfillment stage yet -- show it at the same
   // point as 'placed' rather than -1 (not found).
   // An approved quote (#321) sits at the same point as a staff confirmation.
@@ -185,18 +387,22 @@ export default function OrderPage() {
     );
   }
 
+  const statusCopy = getOrderStatusCopy(order);
+  const HeaderIcon = STATUS_ICONS[statusCopy.icon];
+  const tone = TONE_CLASSES[statusCopy.tone];
+
   return (
     <div className="max-w-4xl mx-auto space-y-8">
-      {/* Success Header */}
+      {/* Order Status Header */}
       <div className="text-center animate-fade-in">
-        <div className="inline-flex h-20 w-20 items-center justify-center rounded-full bg-success/10 mb-6">
-          <CheckCircle className="h-10 w-10 text-success" />
+        <div className={cn('inline-flex h-20 w-20 items-center justify-center rounded-full mb-6', tone.circle)}>
+          <HeaderIcon className={cn('h-10 w-10', tone.icon)} />
         </div>
         <h1 className="text-3xl font-bold text-foreground">
-          Order Placed Successfully!
+          <span data-testid="order-status-title">{statusCopy.title}</span>
         </h1>
         <p className="mt-2 text-muted-foreground">
-          Thank you for your order. We'll send you updates via email.
+          {statusCopy.subtitle}
         </p>
 
         {/* Order number */}
@@ -219,38 +425,162 @@ export default function OrderPage() {
               Project: {order.projectName}
             </p>
           )}
+          {isInvoiceEligible && (
+            <button
+              type="button"
+              onClick={handleDownloadInvoice}
+              disabled={isDownloadingInvoice}
+              className="btn-secondary inline-flex items-center gap-2 text-sm mt-2"
+              data-testid="download-invoice-btn"
+            >
+              {isDownloadingInvoice ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Download className="h-4 w-4" />
+              )}
+              {isDownloadingInvoice ? 'Downloading...' : 'Download Order Summary'}
+            </button>
+          )}
         </div>
       </div>
 
       {/* Status Timeline */}
       <div className="card-industrial p-6">
         <h2 className="font-semibold text-foreground mb-6">Order Status</h2>
+
+        {/* Custom Quote Ready for Review & Acceptance */}
+        {order.reviewStage === 'quote_sent' && order.status !== 'quote_approved' && order.status !== 'paid' && (
+          <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-xl border border-primary/30 bg-primary/10 p-5 shadow-sm">
+            <div className="flex items-center gap-3.5">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary/20 text-primary">
+                <FileText className="h-6 w-6" />
+              </div>
+              <div>
+                <p className="font-semibold text-base text-foreground">Custom Quote Ready for Approval</p>
+                <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
+                  Our engineering team has reviewed and priced your CAD models. Total: <span className="font-semibold font-mono text-foreground">₹{(order.totalAmount || 0).toLocaleString('en-IN')}</span>. Accept the quote to proceed directly to payment.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setRejectDialogOpen(true)}
+                disabled={isApprovingQuote || isRejectingQuote}
+                className="btn-secondary px-4 py-2.5 text-sm flex items-center gap-2 border border-border hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
+              >
+                <XCircle className="h-4 w-4 text-destructive" />
+                Decline Quote
+              </button>
+              <button
+                type="button"
+                onClick={handleApproveQuoteAndPay}
+                disabled={isApprovingQuote || isRejectingQuote}
+                className="btn-primary shrink-0 flex items-center gap-2 shadow-md px-5 py-2.5"
+              >
+                {isApprovingQuote ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle className="h-4 w-4" />}
+                Accept Quote & Pay
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Quote Declined by Customer / Under Re-review */}
+        {order.reviewStage === 'quote_rejected' && (
+          <div className="mb-6 flex items-start gap-3.5 rounded-xl border border-destructive/30 bg-destructive/10 p-5 text-destructive dark:text-destructive">
+            <XCircle className="h-5 w-5 shrink-0 mt-0.5" />
+            <div className="text-xs leading-relaxed space-y-1">
+              <span className="font-semibold block text-sm text-foreground">Quote Declined</span>
+              <p className="text-muted-foreground">
+                You declined this quote
+                {order.quoteRejection?.reasonLabel ? ` (${order.quoteRejection.reasonLabel})` : ''}.
+                {order.quoteRejection?.reason ? ` Note: “${order.quoteRejection.reason}”` : ''}
+              </p>
+              <p className="text-xs text-muted-foreground/80 mt-1">
+                Our engineering team has been notified and will either review and send an updated quote or close the order.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Waiting for Engineering Review */}
+        {order.reviewStage === 'needs_quote' && order.status === 'placed' && (
+          <div className="mb-6 flex items-start gap-3.5 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-amber-700 dark:text-amber-400">
+            <Clock className="h-5 w-5 shrink-0 mt-0.5" />
+            <div className="text-xs leading-relaxed">
+              <span className="font-semibold block text-sm">Under Engineering Review</span>
+              Our engineering team is currently reviewing your 3D models and preparing custom pricing. You will be notified with your custom quote as soon as it is ready.
+            </div>
+          </div>
+        )}
+
+        {isPaymentPending && isQuoteBacked && (
+          <div className="mb-4 rounded-xl border border-primary/30 bg-primary/5 p-4 flex items-start gap-3">
+            <FileText className="h-5 w-5 text-primary shrink-0 mt-0.5" />
+            <div className="text-xs leading-relaxed">
+              <p className="font-semibold text-sm text-foreground">Custom Quote Details</p>
+              <p className="text-muted-foreground mt-0.5">
+                Approved custom quote for {order.items?.length || 0}{' '}
+                {(order.items?.length || 0) === 1 ? 'part' : 'parts'} — Total:{' '}
+                <span className="font-semibold font-mono text-foreground">
+                  ₹{(order.totalAmount || 0).toLocaleString('en-IN')}
+                </span>
+                . Complete payment below to begin manufacturing, or decline the quote to return it for revision or cancellation.
+              </p>
+            </div>
+          </div>
+        )}
+
         {isPaymentPending && (
           <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-lg border border-warning/30 bg-warning/10 p-4">
             <div className="flex items-center gap-3 text-warning">
               <CreditCard className="h-6 w-6 shrink-0" />
               <div>
                 <p className="font-semibold text-sm">Payment Pending</p>
-                <p className="text-xs text-warning/80 mt-0.5">Payment hasn't been completed for this order yet.</p>
+                <p className="text-xs text-warning/80 mt-0.5">
+                  {isQuoteBacked
+                    ? "Payment hasn't been completed for this quote yet. Retry payment or decline the quote."
+                    : "Payment hasn't been completed for this order yet."}
+                </p>
               </div>
             </div>
-            <button
-              onClick={handleRetryPayment}
-              disabled={isRetrying}
-              className="btn-primary shrink-0 bg-warning hover:bg-warning/90 text-warning-foreground border-none"
-            >
-              {isRetrying ? (
-                <span className="flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Processing...</span>
-              ) : (
-                'Retry Payment'
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              {canDeclineQuote && (
+                <button
+                  type="button"
+                  onClick={() => setRejectDialogOpen(true)}
+                  disabled={isRetrying || isRejectingQuote}
+                  className="btn-secondary px-4 py-2 text-sm flex items-center gap-2 border border-border hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
+                >
+                  <XCircle className="h-4 w-4 text-destructive" />
+                  Decline Quote
+                </button>
               )}
-            </button>
+              <button
+                onClick={handleRetryPayment}
+                disabled={isRetrying || isRejectingQuote}
+                className="btn-primary shrink-0 bg-warning hover:bg-warning/90 text-warning-foreground border-none"
+              >
+                {isRetrying ? (
+                  <span className="flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Processing...</span>
+                ) : (
+                  'Retry Payment'
+                )}
+              </button>
+            </div>
           </div>
         )}
         {isTerminalException && (
-          <div className="mb-6 flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
-            <Package className="h-4 w-4 shrink-0" />
-            This order was {order.status} — it will not proceed further.
+          <div className="mb-6 rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive space-y-2">
+            <div className="flex items-center gap-2 font-semibold">
+              <XCircle className="h-4 w-4 shrink-0" />
+              This order was {order.status} — it will not proceed further.
+            </div>
+            {order.notes && (
+              <p className="text-xs text-muted-foreground leading-relaxed pl-6">
+                <span className="font-medium text-foreground">Reason / Note:</span> {order.notes}
+              </p>
+            )}
           </div>
         )}
         <div className={cn('flex items-center justify-between', isTerminalException && 'opacity-50')}>
@@ -370,19 +700,37 @@ export default function OrderPage() {
                   <p className="text-xs text-muted-foreground">
                     Qty: {item.quantity} {item.materialName && `· ${item.materialName}`}
                   </p>
+                  {(item.reviewReason || item.operatorNotes) && (
+                    <div className={cn(
+                      "mt-1.5 text-xs rounded-md px-2.5 py-1.5 leading-relaxed",
+                      item.cannotPrint === true
+                        ? "bg-destructive/10 text-destructive border border-destructive/20 font-medium"
+                        : "bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20"
+                    )}>
+                      {item.operatorNotes || item.reviewReason}
+                    </div>
+                  )}
                 </div>
-                <div className="text-right">
-                  <p className="font-mono font-semibold">
-                    ₹{item.totalPrice.toLocaleString()}
-                  </p>
+                <div className="text-right shrink-0">
+                  {item.cannotPrint === true ? (
+                    <span className="text-xs font-semibold text-destructive">Cannot be printed</span>
+                  ) : item.totalPrice > 0 ? (
+                    <p className="font-mono font-semibold">
+                      ₹{item.totalPrice.toLocaleString()}
+                    </p>
+                  ) : (
+                    <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">Needs a quote</p>
+                  )}
                   {item.folderPath && (
                     <a
                       href={withDownloadName(getCleanModelUrl(item.folderPath) || item.folderPath, item.fileName)}
                       target="_blank"
                       rel="noopener noreferrer"
+                      download={item.fileName || true}
                       className="inline-flex items-center mt-1 text-[10px] uppercase font-bold text-primary hover:text-primary/80 gap-1"
+                      title={item.fileName ? `Download ${item.fileName}` : 'Download 3D Model'}
                     >
-                      <FolderOpen className="h-3 w-3" /> Project Folder
+                      <Download className="h-3 w-3" /> Download Model
                     </a>
                   )}
                 </div>
@@ -394,22 +742,22 @@ export default function OrderPage() {
           <div className="pt-4 border-t border-border space-y-2 text-sm">
             <div className="flex justify-between">
               <span className="text-muted-foreground">Subtotal</span>
-              <span className="font-mono">₹{order.subtotal.toLocaleString()}</span>
+              <span className="font-mono">₹{(order.subtotal || 0).toLocaleString()}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-muted-foreground">Shipping</span>
               <span className="font-mono">
-                ₹{order.deliveryCost.toLocaleString()}
+                ₹{(order.deliveryCost || 0).toLocaleString()}
               </span>
             </div>
             <div className="flex justify-between">
               <span className="text-muted-foreground">GST</span>
-              <span className="font-mono">₹{order.taxAmount.toLocaleString()}</span>
+              <span className="font-mono">₹{(order.taxAmount || 0).toLocaleString()}</span>
             </div>
             <div className="flex justify-between pt-2 border-t border-border">
               <span className="font-semibold">Total</span>
               <span className="font-mono font-bold text-lg">
-                ₹{order.totalAmount.toLocaleString()}
+                ₹{(order.totalAmount || 0).toLocaleString()}
               </span>
             </div>
           </div>
@@ -495,14 +843,18 @@ export default function OrderPage() {
       </div>
 
       {/* Next Steps */}
-      <div className="card-industrial p-6 text-center">
+      <div className="card-industrial p-6 text-center" data-testid="whats-next-card">
         <h3 className="font-semibold text-foreground mb-2">What's Next?</h3>
-        <p className="text-sm text-muted-foreground mb-4">
-          Our team will review your order and begin production. You'll receive
-          email updates at each stage.
+        <p className="text-sm text-muted-foreground mb-4" data-testid="whats-next-message">
+          {statusCopy.nextStep}
         </p>
         <div className="flex justify-center gap-4">
-          <Link to="/" className="btn-primary group">
+          {statusCopy.action && (
+            <Link to={statusCopy.action.to} className="btn-primary" data-testid="whats-next-action">
+              {statusCopy.action.label}
+            </Link>
+          )}
+          <Link to="/" className={statusCopy.action ? 'btn-secondary group' : 'btn-primary group'}>
             Start New Order
             <ArrowRight className="h-4 w-4 group-hover:translate-x-1 transition-transform" />
           </Link>
@@ -511,6 +863,55 @@ export default function OrderPage() {
           </Link>
         </div>
       </div>
+
+      {/* Decline Quote Modal */}
+      <Dialog open={rejectDialogOpen} onOpenChange={setRejectDialogOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Decline Quote</DialogTitle>
+            <DialogDescription>
+              Tell us why, so our engineering team can revise the quote or cancel the order. Nothing has been charged.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="py-2 space-y-4">
+            <RadioGroup value={rejectCode} onValueChange={setRejectCode} aria-label="Reason">
+              {REJECTION_REASONS.map((r) => (
+                <div key={r.code} className="flex items-center gap-2">
+                  <RadioGroupItem id={`order-reject-${r.code}`} value={r.code} />
+                  <Label htmlFor={`order-reject-${r.code}`} className="text-sm cursor-pointer">{r.label}</Label>
+                </div>
+              ))}
+            </RadioGroup>
+            <Textarea
+              value={rejectText}
+              onChange={(e) => setRejectText(e.target.value)}
+              maxLength={1000}
+              placeholder={rejectCode === 'other' ? 'Tell us briefly why (required)' : 'Anything else we should know? (optional)'}
+              aria-label="Details"
+              className="resize-none h-24 text-sm"
+            />
+          </div>
+          <DialogFooter className="gap-2 sm:gap-0">
+            <button
+              type="button"
+              className="btn-secondary px-4 py-2 text-sm"
+              onClick={() => setRejectDialogOpen(false)}
+              disabled={isRejectingQuote}
+            >
+              Keep Quote
+            </button>
+            <button
+              type="button"
+              className="btn-primary bg-destructive hover:bg-destructive/90 text-destructive-foreground px-4 py-2 text-sm flex items-center gap-2"
+              disabled={isRejectingQuote || !rejectCode || (rejectCode === 'other' && !rejectText.trim())}
+              onClick={handleRejectQuote}
+            >
+              {isRejectingQuote && <Loader2 className="h-4 w-4 animate-spin" />}
+              Decline Quote
+            </button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

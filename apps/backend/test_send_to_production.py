@@ -53,15 +53,14 @@ def make_order(order_number="FW-TEST1", status="paid", payment_method="card", it
     order.customer = MagicMock(name="Jane", email="jane@example.com")
     order.items = items if items is not None else [make_order_item()]
     order.sentToProductionAt = None
+    order.paidAt = None
     return order
 
 
 class Handoff:
     """The route with its database and email mocked; .send() calls it."""
 
-    def __init__(self, order, recipient="ops@fracktal.in", email_result=True, already_sent_meanwhile=False,
-                 has_payment=False):
-        self.has_payment = AsyncMock(return_value=has_payment)
+    def __init__(self, order, recipient="ops@fracktal.in", email_result=True, already_sent_meanwhile=False):
         self.db = MagicMock()
         self.db.order.find_unique = AsyncMock(return_value=order)
         self.tx = MagicMock()
@@ -79,7 +78,6 @@ class Handoff:
     async def send(self):
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch("app.api.routes.customer.db", self.db))
-            stack.enter_context(patch("app.api.routes.customer.has_succeeded_payment", self.has_payment))
             stack.enter_context(patch("app.api.routes.app_settings.get_app_setting",
                                       new=AsyncMock(return_value=self.recipient)))
             stack.enter_context(patch("app.services.invoice.generate_invoice_pdf", self.invoice))
@@ -160,19 +158,19 @@ class TheHandoff(unittest.IsolatedAsyncioTestCase):
         h.tx.order.update_many.assert_not_called()
 
     async def test_a_paid_review_order_moved_on_from_paid_can_still_be_sent(self):
-        # Paid, then moved to Confirmed from the status menu: the payment
-        # row is the proof, not the status (2026-10-26).
+        # Paid, then moved to Confirmed from the status menu: paidAt is the
+        # proof, not the status (2026-10-26, #449 H2).
         order = make_order(status="confirmed", payment_method="pay_later")
         order.reviewBeforePayment = True
-        h = Handoff(order, recipient="", has_payment=True)
+        order.paidAt = datetime.datetime(2026, 10, 20, 9, 30)
+        h = Handoff(order, recipient="")
         await h.send()
         self.assertEqual(h.update["data"]["status"], "in_production")
-        h.has_payment.assert_awaited_once_with("order-1")
 
     async def test_an_unpaid_review_order_is_still_blocked(self):
         order = make_order(status="confirmed", payment_method="pay_later")
         order.reviewBeforePayment = True
-        h = Handoff(order, has_payment=False)
+        h = Handoff(order)
         with self.assertRaises(HTTPException) as ctx:
             await h.send()
         self.assertEqual(ctx.exception.status_code, 400)
@@ -199,9 +197,24 @@ class TheEmailCopy(unittest.IsolatedAsyncioTestCase):
         h.invoice.assert_called_once()
         kw = h.email.await_args.kwargs
         self.assertEqual(kw["to"], "ops@fracktal.in")
-        self.assertEqual(kw["attachments"][0][0], "invoice-FW-TEST1.pdf")
+        self.assertEqual(kw["attachments"][0][0], "order-summary-FW-TEST1.pdf")
         self.assertIn("Payment status: PAID", kw["body"])
         self.assertEqual(kw["reply_to"], "staff@fracktal.in")
+
+    async def test_paid_then_moved_on_says_paid_with_the_date(self):
+        # The email used to print the status: CONFIRMED, and "confirm payment
+        # separately" for a bank transfer staff had already recorded (#449 H2).
+        order = make_order(status="confirmed", payment_method="bank_transfer")
+        order.paidAt = datetime.datetime(2026, 10, 20, 9, 30)
+        h = Handoff(order)
+        await h.send()
+        self.assertIn("Payment status: PAID on 20 Oct 2026", h.email_body)
+        self.assertNotIn("confirm payment separately", h.email_body)
+
+    async def test_unpaid_bank_transfer_says_not_paid(self):
+        h = Handoff(make_order(status="placed", payment_method="bank_transfer"))
+        await h.send()
+        self.assertIn("Payment status: NOT PAID (manual bank transfer", h.email_body)
 
     async def test_email_links_the_priced_file_not_a_legacy_row_with_the_same_hash(self):
         """The file URL in the production email comes from the quote's own
@@ -230,7 +243,7 @@ class TheEmailCopy(unittest.IsolatedAsyncioTestCase):
     async def test_unpaid_manual_method_flags_it_explicitly_in_the_body(self):
         h = Handoff(make_order(status="pending_payment", payment_method="bank_transfer"))
         await h.send()
-        self.assertIn("PENDING_PAYMENT", h.email_body)
+        self.assertIn("Payment status: NOT PAID", h.email_body)
         self.assertIn("manual bank transfer", h.email_body)
 
     async def test_invoice_generation_failure_does_not_block_the_email(self):

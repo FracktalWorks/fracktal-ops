@@ -49,11 +49,11 @@ CUSTOMER_ALLOWED_QUOTE_TRANSITIONS = {
 
 # Order transitions
 VALID_ORDER_TRANSITIONS = {
-    OrderStatus.model_confirmed: {OrderStatus.pending_payment, OrderStatus.paid, OrderStatus.placed, OrderStatus.cancelled},
+    OrderStatus.model_confirmed: {OrderStatus.pending_payment, OrderStatus.paid, OrderStatus.placed, OrderStatus.cancelled, OrderStatus.quote_approved},
     OrderStatus.quote_approved: {OrderStatus.pending_payment, OrderStatus.paid, OrderStatus.confirmed, OrderStatus.cancelled},
     OrderStatus.pending_payment: {OrderStatus.paid, OrderStatus.cancelled},
     OrderStatus.paid: {OrderStatus.confirmed, OrderStatus.in_production, OrderStatus.cancelled, OrderStatus.refunded},
-    OrderStatus.placed: {OrderStatus.confirmed, OrderStatus.in_production, OrderStatus.cancelled, OrderStatus.pending_payment, OrderStatus.paid},
+    OrderStatus.placed: {OrderStatus.confirmed, OrderStatus.in_production, OrderStatus.cancelled, OrderStatus.pending_payment, OrderStatus.paid, OrderStatus.quote_approved},
     OrderStatus.confirmed: {OrderStatus.in_production, OrderStatus.cancelled, OrderStatus.refunded},
     OrderStatus.in_production: {OrderStatus.quality_check, OrderStatus.cancelled, OrderStatus.refunded},
     OrderStatus.quality_check: {OrderStatus.ready, OrderStatus.in_production, OrderStatus.cancelled},
@@ -70,7 +70,18 @@ def validate_support_request_transition(current: ProjectStatus, target: ProjectS
     if is_customer and (current, target) not in CUSTOMER_ALLOWED_PROJECT_TRANSITIONS:
         raise ValueError(f"Customer not authorized to transition from {current} to {target}")
 
-def validate_quote_transition(current: QuoteStatus, target: QuoteStatus, is_customer: bool = False):
+def validate_quote_transition(
+    current: QuoteStatus,
+    target: QuoteStatus,
+    is_customer: bool = False,
+    *,
+    allow_accepted_decline: bool = False,
+    allow_rejected_restore: bool = False,
+):
+    if allow_accepted_decline and current == QuoteStatus.accepted and target == QuoteStatus.rejected:
+        return
+    if allow_rejected_restore and current == QuoteStatus.rejected and target == QuoteStatus.accepted:
+        return
     if target not in VALID_QUOTE_TRANSITIONS.get(current, set()):
         raise ValueError(f"Invalid quote transition from {current} to {target}")
     if is_customer and (current, target) not in CUSTOMER_ALLOWED_QUOTE_TRANSITIONS:
@@ -83,27 +94,51 @@ def validate_order_transition(current: OrderStatus, target: OrderStatus, is_cust
         raise ValueError("Customers cannot directly transition orders")
 
 
-# Review before payment (#390): staff quote the order, the customer pays, and
-# only then does it go to the factory. Until it is paid, these are off limits
-# from the pre-payment states (paid -> confirmed/in_production stays open).
-_PRE_PAYMENT_STATES = {OrderStatus.placed, OrderStatus.quote_approved, OrderStatus.model_confirmed}
+def resolve_quote_decline_order_status(current: OrderStatus, review_before_payment: bool) -> OrderStatus:
+    """Return the valid post-decline OrderStatus for an unpaid quote-backed order.
+
+    Only orders still before payment capture (`placed`, `quote_approved`,
+    `pending_payment`) may decline their quote. Review-before-payment orders
+    revert to `placed` (entering `quote_rejected` for revision/cancellation),
+    while standalone quote-created orders are cancelled cleanly.
+    """
+    if current == OrderStatus.placed:
+        return OrderStatus.placed
+    if current in (OrderStatus.quote_approved, OrderStatus.pending_payment):
+        return OrderStatus.placed if review_before_payment else OrderStatus.cancelled
+    raise ValueError(f"Cannot decline quote for order in '{current.value}' status")
+
+
+# An order production_gate.production_block_reason() blocks (an unpaid
+# review-before-payment or card/UPI order) can't be moved toward the factory
+# from the status menu either, from any state before it (#390, #535, #545).
+# That includes Confirmed: orders reached it unpaid before #535 was fixed, and
+# In Production from there could then never be sent. A paid order is not
+# blocked, whatever its status, the same as Send to Production.
+_BEFORE_PRODUCTION_STATES = {
+    OrderStatus.placed, OrderStatus.quote_approved, OrderStatus.model_confirmed, OrderStatus.confirmed,
+}
 _NEEDS_PAYMENT_FIRST = {OrderStatus.confirmed, OrderStatus.in_production}
 
 
-def allowed_next_order_statuses(current, review_before_payment: bool = False) -> list:
+def allowed_next_order_statuses(current, *, production_blocked: bool = False) -> list:
     """The statuses staff may move an order to from `current` (#377), in the
-    lifecycle order of the OrderStatus enum. Unknown states allow nothing."""
+    lifecycle order of the OrderStatus enum. Unknown states allow nothing.
+    `production_blocked`: production_block_reason(order) is not None."""
     try:
         state = OrderStatus(str(getattr(current, "value", current)))
     except ValueError:
         return []
     allowed = set(VALID_ORDER_TRANSITIONS.get(state, set()))
-    if review_before_payment and state in _PRE_PAYMENT_STATES:
+    if production_blocked and state in _BEFORE_PRODUCTION_STATES:
         allowed -= _NEEDS_PAYMENT_FIRST
     # "Paid" comes from the gateway webhook or from recording a payment
     # (POST .../payments/manual: amount, reference, who), never from the
     # status menu, which marked orders paid with no record (2026-10-23).
     allowed.discard(OrderStatus.paid)
+    # "Quote Approved" comes from customer quote acceptance, never from
+    # the staff status dropdown menu.
+    allowed.discard(OrderStatus.quote_approved)
     return [s.value for s in OrderStatus if s in allowed]
 
 

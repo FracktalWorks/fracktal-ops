@@ -56,6 +56,7 @@ interface InternalQuoteActions {
   setItemAnalysis: (itemId: string, slicerOutput: SlicerOutput, pricing: InternalPricing, options?: { provisional?: boolean }) => void;
   updateItemPricing: (itemId: string, pricing: InternalPricing, pricedConfigKey?: string) => void;
   overrideItemPrice: (itemId: string, price: number) => void;
+  setCannotPrint: (itemId: string, cannotPrint: boolean, reason?: string) => void;
 
   // Custom line items
   addCustomLineItem: (item: Omit<CustomLineItem, 'id'>) => void;
@@ -122,6 +123,27 @@ export const pricingConfigKey = (config: InternalJobItemConfig): string => JSON.
   config.supportMode ?? (config.supportType === 'none' ? 'off' : 'auto'), config.color ?? null,
   config.rotationXDeg ?? 0, config.rotationYDeg ?? 0, config.rotationZDeg ?? 0,
 ]);
+
+// A part's price is out of date when its settings changed after the price
+// was made from a real slice. Cannot Print parts and hand-set prices are
+// never stale. The builder blocks Send while any part is stale.
+export const isPriceStale = (item: InternalQuoteItem): boolean =>
+  !item.cannotPrint
+  && !!item.slicerOutput && !item.slicerOutput.estimate
+  && item.pricing.overridePrice == null
+  && item.pricedConfigKey !== pricingConfigKey(item.config);
+
+// A slice result can come back after staff marked the part Cannot Print.
+// Keep the part at ₹0 then, and keep the new price as the one Cannot Print
+// restores when it is switched off (#486).
+const withSlicedPrice = (
+  item: InternalQuoteItem,
+  slicerOutput: SlicerOutput,
+  pricing: InternalPricing,
+  pricedConfigKey: string | undefined,
+): InternalQuoteItem => (item.cannotPrint
+  ? { ...item, slicerOutput, previousPricing: pricing, previousPricingError: undefined, pricedConfigKey }
+  : { ...item, slicerOutput, pricing, pricingError: undefined, pricedConfigKey });
 
 // The part's orientation, as the customer priced it: re-pricing without it
 // sliced the part as uploaded, a different price (and never a cached slice).
@@ -341,7 +363,7 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
         ...latest,
         items: latest.items.map((i) =>
           i.id === itemId
-            ? { ...i, slicerOutput, pricing, pricingError: undefined, pricedConfigKey: pricingConfigKey(item.config) }
+            ? withSlicedPrice(i, slicerOutput, pricing, pricingConfigKey(item.config))
             : i
         ),
         updatedAt: new Date(),
@@ -389,7 +411,7 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
       if (!currentInternalQuote) return;
 
       const item = currentInternalQuote.items.find((i) => i.id === itemId);
-      if (!item) return;
+      if (!item || item.cannotPrint) return;
 
       const slicerOutput = item.slicerOutput || generateMockSlicerOutput(item.file, item.config);
 
@@ -419,7 +441,7 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
         ...latest,
         items: latest.items.map((i) =>
           i.id === itemId
-            ? { ...i, slicerOutput, pricing, pricingError: undefined, pricedConfigKey: pricingConfigKey(item.config) }
+            ? withSlicedPrice(i, slicerOutput, pricing, pricingConfigKey(item.config))
             : i
         ),
         updatedAt: new Date(),
@@ -521,6 +543,51 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
       get().recalculateTotals();
     },
 
+    setCannotPrint: (itemId, cannotPrint, reason) => {
+      const { currentInternalQuote } = get();
+      if (!currentInternalQuote) return;
+
+      const updatedQuote = {
+        ...currentInternalQuote,
+        items: currentInternalQuote.items.map((item) => {
+          if (item.id !== itemId) return item;
+          if (cannotPrint) {
+            return {
+              ...item,
+              cannotPrint: true,
+              cannotPrintReason: reason || 'Cannot be printed',
+              previousPricing: item.cannotPrint ? (item.previousPricing ?? item.pricing) : item.pricing,
+              previousPricingError: item.cannotPrint ? (item.previousPricingError ?? item.pricingError) : item.pricingError,
+              pricingError: undefined,
+              pricing: {
+                ...item.pricing,
+                calculatedPrice: 0,
+                finalPrice: 0,
+                breakdown: { material_cost: 0, machineTime_price: 0, support_cost: 0, post_processing_cost: 0 },
+                margin_price: 0,
+                marginPercent: 0,
+                overridePrice: 0,
+              },
+            };
+          }
+          return {
+            ...item,
+            cannotPrint: false,
+            cannotPrintReason: undefined,
+            pricing: item.previousPricing ?? item.pricing,
+            pricingError: item.previousPricingError,
+            previousPricing: undefined,
+            previousPricingError: undefined,
+          };
+        }),
+        updatedAt: new Date(),
+      };
+
+      set({ currentInternalQuote: updatedQuote });
+
+      get().recalculateTotals();
+    },
+
     // Custom line items
     addCustomLineItem: (item) => {
       const { currentInternalQuote } = get();
@@ -600,12 +667,14 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
       // Per-unit margin x quantity, minus the discount; % is a markup on
       // cost like each part's own -- see lib/quoteTotals.ts (#374).
       const totals = computeQuoteTotals(
-        currentInternalQuote.items.map((item) => ({
-          quantity: item.config.quantity || 1,
-          finalPrice: item.pricing.finalPrice,
-          marginPerUnit: item.pricing.margin_price,
-          pricedByHand: item.pricing.overridePrice != null,
-        })),
+        currentInternalQuote.items
+          .filter((item) => !item.cannotPrint)
+          .map((item) => ({
+            quantity: item.config.quantity || 1,
+            finalPrice: item.pricing.finalPrice,
+            marginPerUnit: item.pricing.margin_price,
+            pricedByHand: item.pricing.overridePrice != null,
+          })),
         customTotal,
         currentInternalQuote.discountPercent,
       );

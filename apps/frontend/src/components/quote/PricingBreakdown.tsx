@@ -69,10 +69,10 @@ export function PricingBreakdown({ pricing, quantity, isLoading, slicerData }: P
   }
 
   const breakdownItems = [
-    { icon: Package,        label: 'Material Cost',   value: pricing.material_cost,    color: 'text-blue-400' },
-    { icon: Clock,          label: 'Machine Time',    value: pricing.machineTime_price, color: 'text-amber-400' },
-    { icon: Layers,         label: 'Support Cost',    value: pricing.support_cost,      color: 'text-purple-400' },
-    { icon: Rocket,         label: 'Post-Processing', value: pricing.post_processing_cost, color: 'text-emerald-400' },
+    { icon: Package,        label: 'Material Cost',   value: pricing.material_cost,    color: 'text-blue-500 dark:text-blue-400' },
+    { icon: Clock,          label: 'Machine Time',    value: pricing.machineTime_price, color: 'text-amber-700 dark:text-amber-400' },
+    { icon: Layers,         label: 'Support Cost',    value: pricing.support_cost,      color: 'text-purple-500 dark:text-purple-400' },
+    { icon: Rocket,         label: 'Post-Processing', value: pricing.post_processing_cost, color: 'text-emerald-700 dark:text-emerald-400' },
     { icon: Percent,        label: 'Margin',          value: pricing.margin_price,      color: 'text-primary' },
   ];
 
@@ -110,8 +110,8 @@ export function PricingBreakdown({ pricing, quantity, isLoading, slicerData }: P
         <div className="pt-5 border-t border-border space-y-3">
           {pricing.minimumApplied && (
             <div className="flex items-center gap-2 rounded-lg bg-amber-500/10 border border-amber-500/20 px-3 py-2">
-              <AlertCircle className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-              <span className="text-xs text-amber-400">Minimum price floor applied</span>
+              <AlertCircle className="h-3.5 w-3.5 text-amber-700 dark:text-amber-400 shrink-0" />
+              <span className="text-xs text-amber-800 dark:text-amber-400">Minimum price floor applied</span>
             </div>
           )}
           <div className="flex items-center justify-between">

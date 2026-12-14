@@ -316,7 +316,7 @@ export default function OrdersListPage() {
                       ₹{(order.totalAmount || 0).toLocaleString('en-IN')}
                     </div>
                     {expiredOn ? (
-                      <p className="text-xs text-amber-600 dark:text-amber-400 text-right" data-testid={`prices-expired-${order.id}`}>
+                      <p className="text-xs text-amber-700 dark:text-amber-400 text-right" data-testid={`prices-expired-${order.id}`}>
                         Prices expired on {expiredOn.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}.
                         <br />Open the project and press Calculate to re-price.
                       </p>
@@ -419,7 +419,7 @@ export default function OrdersListPage() {
                   )}
                   {quoteReady && (
                     <button
-                      onClick={(e) => { e.stopPropagation(); navigate('/quotes'); }}
+                      onClick={(e) => { e.stopPropagation(); navigate(`/order/${order.id}`); }}
                       className="px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-semibold hover:bg-primary/90 transition-colors"
                       data-testid={`view-quote-${order.id}`}
                     >

@@ -109,12 +109,25 @@ function renderCheckout(entry = '/checkout') {
 
 const placeOrderButton = () => screen.getByRole('button', { name: /place order/i });
 
+// Checkout asks the server for the courier charge (#558); courier can't be
+// ordered until it has one.
+const COURIER_40 = { deliveryMethod: 'courier', deliveryCost: 40, deliveryCostPaise: 4000, estimatedDays: 7 };
+function answerShippingEstimate() {
+  mockPost.mockImplementation((url: string) =>
+    Promise.resolve({ data: String(url).includes('/checkout/shipping-estimate') ? COURIER_40 : {} }));
+}
+// Calls that place an order, not the shipping estimate.
+const checkoutCalls = () => mockPost.mock.calls.filter(
+  ([url]) => String(url).includes('/customers/checkout') && !String(url).includes('shipping-estimate'),
+);
+
 describe('CheckoutPage — an account fills it in', () => {
   beforeEach(() => {
     seedCartWithOnePricedItem();
     useCheckoutFormStore.getState().reset();
     mockPost.mockReset();
     mockPut.mockReset();
+    answerShippingEstimate();
     serveAccount(ACCOUNT);
     logIn();
   });
@@ -162,6 +175,7 @@ describe('CheckoutPage — an account fills it in', () => {
     fireEvent.click(screen.getByRole('button', { name: /courier/i }));
     fireEvent.click(await screen.findByRole('radio', { name: /deliver to a different address/i }));
     expect(placeOrderButton()).toBeDisabled();
+    await waitFor(() => expect(screen.getByTestId('checkout-shipping-cost')).toHaveTextContent('₹40.00'));
 
     fireEvent.change(screen.getByPlaceholderText('Street address, building, suite'), { target: { value: '5 Lab Lane' } });
     fireEvent.change(screen.getByPlaceholderText('City'), { target: { value: 'Pune' } });
@@ -170,9 +184,11 @@ describe('CheckoutPage — an account fills it in', () => {
     expect(screen.getByRole('checkbox', { name: /save this address to my account/i })).toBeChecked();
 
     mockPost.mockImplementation((url: string) =>
-      Promise.resolve({ data: url === '/account/addresses'
-        ? { ...FACTORY, id: 'addr-new', line1: '5 Lab Lane' }
-        : { orderId: 'ord-123', orderNumber: 'FW-1001' } }));
+      String(url).includes('/checkout/shipping-estimate')
+        ? Promise.resolve({ data: COURIER_40 })
+        : Promise.resolve({ data: url === '/account/addresses'
+          ? { ...FACTORY, id: 'addr-new', line1: '5 Lab Lane' }
+          : { orderId: 'ord-123', orderNumber: 'FW-1001' } }));
     fireEvent.click(placeOrderButton());
 
     await waitFor(() => expect(mockPost.mock.calls.some(([url]) => String(url).endsWith('/customers/checkout'))).toBe(true));
@@ -189,7 +205,8 @@ describe('CheckoutPage — an account fills it in', () => {
 
     fireEvent.change(phone, { target: { value: '9876543210' } });
     expect(placeOrderButton()).not.toBeDisabled();
-    expect(mockPost).not.toHaveBeenCalled();
+    // The page asks for a shipping estimate on load (#558); no order is placed.
+    expect(checkoutCalls()).toHaveLength(0);
   });
 
   it('the order email is the login email: it can be seen but not changed', async () => {
@@ -223,5 +240,161 @@ describe('CheckoutPage — an account fills it in', () => {
     } finally {
       (globalThis as any).__reviewBeforePayment = false;
     }
+  });
+
+  it('offers Remove only on a checkout draft with more than one part (#402)', async () => {
+    const order = (status: string, ids: string[]) => ({
+      id: 'o2', orderNumber: 'FW-2', status, subtotal: 200, reviewBeforePayment: false,
+      items: ids.map((id) => ({ id, fileName: `${id}.stl`, quantity: 1, totalPrice: 100, reviewReason: null })),
+    });
+    const cases: [string, string[], number][] = [
+      ['model_confirmed', ['a', 'b'], 2],  // a draft with two parts: each can go
+      ['model_confirmed', ['a'], 0],       // the only part: removing it would leave an empty order
+      ['placed', ['a', 'b'], 0],           // placed: the server refuses any removal
+    ];
+    for (const [status, ids, expected] of cases) {
+      serveAccount(ACCOUNT, order(status, ids));
+      renderCheckout('/checkout?orderId=o2');
+      await screen.findByText(`${ids[0]}.stl`);
+      expect(screen.queryAllByTitle('Remove item')).toHaveLength(expected);
+      cleanup();
+    }
+  });
+
+  // #478: a masked order (the caller isn't its owner) must never put its
+  // masked values into the form; the account still fills it.
+  it('does not prefill customer or delivery fields from a masked order', async () => {
+    serveAccount({ ...ACCOUNT, addresses: [] }, {
+      id: 'guest-ord-1', orderNumber: 'FW-GUEST-1', status: 'model_confirmed',
+      subtotal: 500, deliveryCost: 0, taxAmount: 90, totalAmount: 590, masked: true,
+      customer: {
+        name: 'A*** W***', company: 'C***', email: 'a***@e***.com', phone: '******3210',
+        address: 'Hidden: log in to see', city: 'Hidden', state: 'Hidden', pincode: '000000',
+      },
+      items: [{ id: 'item-1', quantity: 1, material: 'PLA', unitPrice: 500, totalPrice: 500 }],
+    });
+    renderCheckout('/checkout?orderId=guest-ord-1');
+
+    await screen.findByText('3D model file');
+    await screen.findByText('Jane Doe');
+    const form = useCheckoutFormStore.getState();
+    expect(form.customer).toMatchObject({ fullName: 'Jane Doe', email: 'jane@example.com', phone: '9876543210' });
+    expect(form.delivery.address.line1).toBe('');
+    expect(screen.queryByText('A*** W***')).not.toBeInTheDocument();
+  });
+
+  it('prefills the delivery address from the customer\'s own unmasked order', async () => {
+    serveAccount({ ...ACCOUNT, addresses: [] }, {
+      id: 'owner-ord-1', orderNumber: 'FW-OWNER-1', status: 'model_confirmed',
+      subtotal: 500, deliveryCost: 0, taxAmount: 90, totalAmount: 590,
+      customer: {
+        name: 'Jane Doe', company: 'Acme', email: 'jane@example.com', phone: '9876543210',
+        address: '42 Tech Park', city: 'Bengaluru', state: 'Karnataka', pincode: '560001',
+      },
+      items: [{ id: 'item-1', fileName: 'bracket.stl', quantity: 1, materialName: 'PLA', unitPrice: 500, totalPrice: 500 }],
+    });
+    renderCheckout('/checkout?orderId=owner-ord-1');
+
+    await screen.findByText('bracket.stl');
+    await waitFor(() => expect(useCheckoutFormStore.getState().delivery.address.line1).toBe('42 Tech Park'));
+    expect(useCheckoutFormStore.getState().delivery.address.postalCode).toBe('560001');
+    expect(useCheckoutFormStore.getState().customer.email).toBe('jane@example.com');
+  });
+});
+
+describe('CheckoutPage — server-calculated shipping estimate (#558)', () => {
+  beforeEach(() => {
+    seedCartWithOnePricedItem();
+    useCheckoutFormStore.getState().reset();
+    mockPost.mockReset();
+    mockGet.mockReset();
+    serveAccount({ ...ACCOUNT, addresses: [] });
+    logIn();
+  });
+
+  afterEach(() => {
+    cleanup();
+    useCustomerJobStore.setState({ cart: [] });
+    useCustomerAuthStore.setState({ token: null, user: null, isAuthenticated: false, expiredUserId: null });
+  });
+
+  it('displays server-calculated ₹40 courier estimate (not hardcoded ₹150) and updates total when courier is selected', async () => {
+    mockPost.mockImplementation(async (url: string) => {
+      if (url.includes('/checkout/shipping-estimate')) {
+        return { data: COURIER_40 };
+      }
+      return { data: { orderId: 'ord-123', orderNumber: 'FW-1001' } };
+    });
+
+    renderCheckout();
+
+    expect(await screen.findByTestId('delivery-option-cost-courier')).toHaveTextContent('₹40.00');
+    expect(screen.queryByText('₹150')).not.toBeInTheDocument();
+    expect(screen.getByTestId('checkout-shipping-cost')).toHaveTextContent('Free');
+    expect(screen.getByTestId('checkout-total')).toHaveTextContent('₹118.00');
+
+    // Switch to Standard Courier -> shipping row and total update to server estimate
+    fireEvent.click(screen.getByText('Standard Courier'));
+    expect(screen.getByTestId('checkout-shipping-cost')).toHaveTextContent('₹40.00');
+    // Subtotal 100 + Tax 18 + Shipping 40 = 158.00
+    expect(screen.getByTestId('checkout-total')).toHaveTextContent('₹158.00');
+  });
+
+  it('blocks courier submission when shipping estimate fails and never silently falls back to ₹0 or ₹150', async () => {
+    mockPost.mockImplementation(async (url: string) => {
+      if (url.includes('/checkout/shipping-estimate')) {
+        throw new Error('Network error');
+      }
+      return { data: {} };
+    });
+
+    useCheckoutFormStore.getState().setDelivery({
+      method: 'courier',
+      address: { line1: '12 MG Rd', line2: '', city: 'Bengaluru', state: 'Karnataka', postalCode: '560001', country: 'India' },
+    });
+
+    renderCheckout();
+
+    expect(await screen.findByTestId('shipping-estimate-error')).toBeInTheDocument();
+    await screen.findByText('Jane Doe');
+    expect(screen.getByTestId('checkout-shipping-cost')).toHaveTextContent('Unavailable');
+    expect(screen.getByTestId('checkout-total')).toHaveTextContent('—');
+    expect(placeOrderButton()).toBeDisabled();
+  });
+
+  it('sends expectedDeliveryCostPaise on courier checkout and refreshes estimate on 409 stale-shipping conflict', async () => {
+    let estimateCalls = 0;
+    mockPost.mockImplementation(async (url: string, body: any) => {
+      if (url.includes('/checkout/shipping-estimate')) {
+        estimateCalls += 1;
+        return estimateCalls === 1
+          ? { data: COURIER_40 }
+          : { data: { deliveryMethod: 'courier', deliveryCost: 184, deliveryCostPaise: 18400, estimatedDays: 7 } };
+      }
+      if (url.includes('/customers/checkout')) {
+        if (body.expectedDeliveryCostPaise === 4000) {
+          throw { response: { status: 409, data: { detail: 'Shipping charge changed to ₹184.00.' } } };
+        }
+        return { data: { orderId: 'ord-ok', orderNumber: 'FW-OK' } };
+      }
+      return { data: {} };
+    });
+
+    useCheckoutFormStore.getState().setDelivery({
+      method: 'courier',
+      address: { line1: '12 MG Rd', line2: '', city: 'Bengaluru', state: 'Karnataka', postalCode: '560001', country: 'India' },
+    });
+
+    renderCheckout();
+
+    expect(await screen.findByTestId('checkout-shipping-cost')).toHaveTextContent('₹40.00');
+    await screen.findByText('Jane Doe');
+    await waitFor(() => expect(placeOrderButton()).not.toBeDisabled());
+    fireEvent.click(placeOrderButton());
+
+    // 409 triggers re-fetch -> updated ₹184.00 estimate is displayed
+    await waitFor(() => expect(screen.getByTestId('checkout-shipping-cost')).toHaveTextContent('₹184.00'));
+    expect(screen.getByTestId('checkout-total')).toHaveTextContent('₹302.00');
+    expect(checkoutCalls()[0][1]).toMatchObject({ expectedDeliveryCostPaise: 4000 });
   });
 });

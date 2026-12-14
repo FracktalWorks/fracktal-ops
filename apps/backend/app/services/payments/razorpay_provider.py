@@ -12,6 +12,7 @@ Pine Labs (pinelabs_provider.py) is test-mode only, per Pavan 2026-09-08.
 """
 
 import json
+import logging
 import os
 from typing import Mapping, Optional
 
@@ -21,6 +22,8 @@ from starlette.concurrency import run_in_threadpool
 
 from .base import PaymentIntent, PaymentProvider, WebhookOutcome
 from app.api.core.errors import server_error
+
+logger = logging.getLogger("uvicorn")
 
 
 class RazorpayProvider(PaymentProvider):
@@ -68,6 +71,50 @@ class RazorpayProvider(PaymentProvider):
             client_config={"keyId": self._key_id},
         )
 
+    async def is_intent_captured(self, intent_id: str) -> bool:
+        try:
+            payments_resp = await run_in_threadpool(self._client.order.payments, intent_id)
+            items = (payments_resp or {}).get("items") or []
+            if any((p or {}).get("status") == "captured" for p in items):
+                return True
+            order_resp = await run_in_threadpool(self._client.order.fetch, intent_id)
+            return (order_resp or {}).get("status") == "paid"
+        except Exception:
+            raise server_error(502, "Unable to verify payment status with payment gateway")
+
+    async def close_intent(self, intent_id: str) -> bool:
+        # Razorpay Orders API has no endpoint to cancel or expire an unpaid order
+        # (only `notes` can be edited on an order). Unpaid orders remain payable
+        # until paid, so callers must guard fresh intents on our side.
+        return False
+
+    async def refund_payment(
+        self,
+        *,
+        intent_id: str,
+        amount_paise: int,
+        gateway_payment_id: Optional[str] = None,
+        reason: Optional[str] = None,
+    ) -> Optional[str]:
+        try:
+            payment_id = gateway_payment_id
+            if not payment_id:
+                payments_resp = await run_in_threadpool(self._client.order.payments, intent_id)
+                items = (payments_resp or {}).get("items") or []
+                captured = next((p for p in items if (p or {}).get("status") == "captured"), None)
+                payment_id = (captured or {}).get("id")
+            if not payment_id:
+                return None
+            refund_resp = await run_in_threadpool(
+                self._client.payment.refund,
+                payment_id,
+                {"amount": amount_paise, "notes": {"reason": reason or "late_payment_after_cancel"}},
+            )
+            return (refund_resp or {}).get("id") or "submitted"
+        except Exception as exc:
+            logger.warning(f"Razorpay refund failed for intent {intent_id}: {exc}")
+            return None
+
     async def parse_webhook(self, raw_body: bytes, headers: Mapping[str, str]) -> WebhookOutcome:
         webhook_secret = os.environ.get("RAZORPAY_WEBHOOK_SECRET")
         if not webhook_secret:
@@ -103,5 +150,13 @@ class RazorpayProvider(PaymentProvider):
         if not razorpay_order_id:
             return WebhookOutcome(intent_id="", event_id=event_id, result="ignored")
 
+        raw_amount = payload.get("amount")
+        amount_paise = raw_amount if isinstance(raw_amount, int) else None
         result = "captured" if event_type == "payment.captured" else "failed"
-        return WebhookOutcome(intent_id=razorpay_order_id, event_id=event_id, result=result)
+        return WebhookOutcome(
+            intent_id=razorpay_order_id,
+            event_id=event_id,
+            result=result,
+            amount_paise=amount_paise,
+            gateway_payment_id=payload.get("id"),
+        )

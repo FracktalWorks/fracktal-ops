@@ -102,14 +102,17 @@ class Resubmission(unittest.IsolatedAsyncioTestCase):
     2026-10-14: the second submit was a 400 'already been consumed')."""
 
     def _db(self, draft_user):
-        state = {"items": [SimpleNamespace(id="i1", quoteLineId=QID)]}
+        state = {"items": [SimpleNamespace(id="i1", quoteLineId=QID, orderId="o1")]}
         draft = SimpleNamespace(id="o1", userId=draft_user, deliveryCost=0.0, status="model_confirmed")
         db = mock_db(flagged_quote())
         db.order.find_first = AsyncMock(return_value=draft)
         db.orderitem.find_first = AsyncMock(side_effect=lambda where: next(
-            (i for i in state["items"] if i.quoteLineId == where["quoteLineId"]), None))
+            (i for i in state["items"] if i.quoteLineId == where["quoteLineId"]
+             and i.orderId != (where.get("NOT") or {}).get("orderId")), None))
 
         tx = MagicMock()
+        tx.query_raw = AsyncMock(return_value=[])  # the order row lock (#574)
+        tx.order.find_unique = AsyncMock(return_value=draft)
         tx.orderitem.delete_many = AsyncMock(side_effect=lambda where: state["items"].clear())
         tx.quotelineitem.find_many = AsyncMock(return_value=[SimpleNamespace(id=QID)])
         tx.quotelineitem.update = AsyncMock()
@@ -150,6 +153,29 @@ class Resubmission(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException) as e:
             await self._resubmit(db, for_review=True)
         self.assertIn("already been consumed", e.exception.detail)
+        tx.orderitem.delete_many.assert_not_awaited()
+
+    async def test_a_failed_resubmission_leaves_the_draft_as_it_was_574(self):
+        """#574: the draft was emptied before the parts were checked, so a
+        part that failed (here: expired) left the customer with an empty
+        draft. Now nothing is released unless every part passes."""
+        from datetime import datetime, timedelta, timezone
+        db, tx, _ = self._db(draft_user="u1")
+        db.quotelineitem.find_unique = AsyncMock(
+            return_value=flagged_quote(expiresAt=datetime.now(timezone.utc) - timedelta(days=1)))
+        with self.assertRaises(HTTPException) as e:
+            await self._resubmit(db, for_review=True)
+        self.assertIn("expired", e.exception.detail)
+        tx.orderitem.delete_many.assert_not_awaited()
+        tx.order.update.assert_not_awaited()
+
+    async def test_the_release_locks_the_order_and_refuses_a_checked_out_draft_574(self):
+        db, tx, _ = self._db(draft_user="u1")
+        tx.order.find_unique = AsyncMock(return_value=SimpleNamespace(id="o1", status="placed"))
+        with self.assertRaises(HTTPException) as e:
+            await self._resubmit(db, for_review=True)
+        self.assertEqual(e.exception.status_code, 409)
+        self.assertIn("FOR UPDATE", tx.query_raw.await_args.args[0])
         tx.orderitem.delete_many.assert_not_awaited()
 
     async def test_instant_mode_still_refuses_a_consumed_quote(self):
@@ -222,10 +248,10 @@ class Production(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(app.dependency_overrides.pop, get_current_user, None)
         order = SimpleNamespace(id="o1", orderNumber="FW-1", status="placed", paymentMethod="pay_later",
                                 reviewBeforePayment=True, items=[SimpleNamespace()], customer=None,
-                                sentToProductionAt=None)
+                                sentToProductionAt=None, paidAt=None)
         db = MagicMock()
         db.order.find_unique = AsyncMock(return_value=order)
-        with patch("app.api.routes.customer.db", db),              patch("app.api.routes.customer.has_succeeded_payment", new=AsyncMock(return_value=False)):
+        with patch("app.api.routes.customer.db", db):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
                 r = await c.post("/api/customers/orders/o1/send-to-production")
         self.assertEqual(r.status_code, 400)

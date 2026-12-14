@@ -66,6 +66,7 @@ const InternalMachineMaterials = lazy(() => import("@/pages/internal/InternalMac
 // Genuinely admin-only page — require_role(["admin"]) only, kept under
 // pages/admin/ since that name is accurate here, unlike the five above.
 const AdminSettings = lazy(() => import("@/pages/admin/AdminSettings"));
+const AddStaffPage = lazy(() => import("@/pages/admin/AddStaffPage"));
 
 // Standalone public tools (no auth, no portal layout)
 import DfmCheckPage from "@/pages/DfmCheckPage";
@@ -79,7 +80,6 @@ import ResetPasswordPage from "@/pages/auth/ResetPasswordPage";
 import VerifyEmailPage from "@/pages/auth/VerifyEmailPage";
 import AccountPage from "@/pages/customer/AccountPage";
 import StaffLoginPage from "@/pages/auth/StaffLoginPage";
-import StaffRegisterPage from "@/pages/auth/StaffRegisterPage";
 
 /** Redirects an old /internal or /admin :id route to its /dashboard equivalent, carrying the param. */
 function ParamRedirect({ to }: { to: string }) {
@@ -114,19 +114,19 @@ const router = createBrowserRouter(
     },
     // Standalone public tools (no auth, no portal layout)
     { path: "/dfm-check", element: <DfmCheckPage />, errorElement: <RouterErrorBoundary /> },
-    // Staff auth pages (no layout, standalone — not part of the merged shell).
-    // One login page, one register page for BOTH internal and admin —
-    // there is nothing about the form itself that differs by role; role is
-    // either returned by the server (login) or chosen explicitly on the
-    // form (register). See StaffLoginPage.tsx/StaffRegisterPage.tsx.
+    // Staff login (no layout, standalone — not part of the merged shell).
+    // One login page for both internal and admin; the server returns the role.
     { path: "/staff/login", element: <StaffLoginPage />, errorElement: <RouterErrorBoundary /> },
-    { path: "/staff/register", element: <StaffRegisterPage />, errorElement: <RouterErrorBoundary /> },
+    // Adding a teammate is an admin screen inside the dashboard now
+    // (/dashboard/staff/new, #497), not a standalone sign-up-style page. The
+    // old URLs redirect there; its ProtectedRoute sends everyone else away.
+    { path: "/staff/register", element: <Navigate to="/dashboard/staff/new" replace /> },
     // Old separate internal/admin auth URLs — kept as redirects, not
     // duplicate pages, for anyone with one bookmarked.
     { path: "/internal/login", element: <Navigate to="/staff/login" replace /> },
     { path: "/admin/login", element: <Navigate to="/staff/login" replace /> },
-    { path: "/internal/register", element: <Navigate to="/staff/register" replace /> },
-    { path: "/admin/register", element: <Navigate to="/staff/register" replace /> },
+    { path: "/internal/register", element: <Navigate to="/dashboard/staff/new" replace /> },
+    { path: "/admin/register", element: <Navigate to="/dashboard/staff/new" replace /> },
     // The customer Support Requests page was removed (it duplicated My
     // Projects' Needs Help / In Review / Quoted states); anyone with the
     // old URL bookmarked lands on My Projects instead of a 404.
@@ -202,6 +202,14 @@ const router = createBrowserRouter(
           element: (
             <ProtectedRoute allowedRoles={["admin"]}>
               <AdminSettings />
+            </ProtectedRoute>
+          ),
+        },
+        {
+          path: "staff/new",
+          element: (
+            <ProtectedRoute allowedRoles={["admin"]}>
+              <AddStaffPage />
             </ProtectedRoute>
           ),
         },

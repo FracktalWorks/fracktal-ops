@@ -9,8 +9,10 @@ import { PROCESS_FAMILIES, processFamilyLabel } from '@/config/processFamilies';
 import type { ProcessOption } from '@/types/internal';
 import { extractErrorMessage } from '@/lib/api';
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || '';
-const engineApi = axios.create({ baseURL: `${API_BASE_URL}/internal/engine` });
+// Same default as lib/api.ts: the backend mounts these under /api (#557).
+const API_BASE_URL = import.meta.env.VITE_API_URL || '/api';
+export const ENGINE_API_BASE = `${API_BASE_URL}/internal/engine`;
+const engineApi = axios.create({ baseURL: ENGINE_API_BASE });
 engineApi.interceptors.request.use((config) => {
   const token = useStaffAuthStore.getState().token;
   if (token) config.headers.Authorization = `Bearer ${token}`;
@@ -155,7 +157,7 @@ function ScopeBadge({ processFamily, processId }: { processFamily: string | null
     return (
       <span
         title="Applies to every process — editing here changes it everywhere"
-        className="px-2 py-0.5 rounded-full text-[10px] font-medium border border-amber-500/40 text-amber-500 bg-amber-500/10 whitespace-nowrap"
+        className="px-2 py-0.5 rounded-full text-[10px] font-medium border border-amber-500/40 text-amber-700 dark:text-amber-500 bg-amber-500/10 whitespace-nowrap"
       >
         all processes
       </span>

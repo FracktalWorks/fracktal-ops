@@ -275,8 +275,8 @@ export default function QuoteDetailPage() {
 
   const statusConfig = {
     draft: { label: 'Draft', color: 'bg-muted text-muted-foreground', icon: Clock },
-    sent: { label: 'Pending Review', color: 'bg-amber-500/10 text-amber-500', icon: Clock },
-    accepted: { label: 'Approved', color: 'bg-emerald-500/10 text-emerald-500', icon: CheckCircle },
+    sent: { label: 'Pending Review', color: 'bg-amber-500/10 text-amber-700 dark:text-amber-500', icon: Clock },
+    accepted: { label: 'Approved', color: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-500', icon: CheckCircle },
     rejected: { label: 'Rejected', color: 'bg-destructive/10 text-destructive', icon: XCircle },
     expired: { label: 'Expired', color: 'bg-muted text-muted-foreground', icon: Clock },
   };
@@ -343,7 +343,7 @@ export default function QuoteDetailPage() {
               href={withDownloadName(resolvedModelUrl, displayName)}
               download={displayName}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border/80 bg-background/60 hover:bg-muted text-xs font-medium text-foreground transition-all shadow-sm"
-              title="Download original 3D CAD file"
+              title="Download original 3D model file"
             >
               <Download className="h-3.5 w-3.5 text-muted-foreground" />
               Download STL
@@ -355,10 +355,10 @@ export default function QuoteDetailPage() {
       {/* Expiry Alerts */}
       {status === 'sent' && !isExpired && daysRemaining !== null && daysRemaining <= 7 && (
         <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center gap-3">
-          <Clock className="h-5 w-5 text-amber-500 shrink-0" />
+          <Clock className="h-5 w-5 text-amber-700 dark:text-amber-500 shrink-0" />
           <div>
-            <p className="text-sm font-semibold text-amber-500">Quote expires soon</p>
-            <p className="text-xs text-amber-500/80 mt-0.5">
+            <p className="text-sm font-semibold text-amber-800 dark:text-amber-500">Quote expires soon</p>
+            <p className="text-xs text-amber-900 dark:text-amber-500/80 mt-0.5">
               This quote is valid for {daysRemaining} more day{daysRemaining !== 1 ? 's' : ''}. Complete verification and approval to lock in this pricing.
             </p>
           </div>
@@ -386,7 +386,7 @@ export default function QuoteDetailPage() {
             <div className="p-3.5 sm:p-4 border-b border-border flex items-center justify-between bg-card/60">
               <div className="flex items-center gap-2">
                 <Box className="h-4 w-4 text-primary" />
-                <span className="text-sm font-semibold text-foreground">Interactive 3D CAD Preview</span>
+                <span className="text-sm font-semibold text-foreground">Interactive 3D Model Preview</span>
                 <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-primary/10 text-primary border border-primary/20">
                   STL
                 </span>
@@ -445,7 +445,7 @@ export default function QuoteDetailPage() {
                   </div>
                   <p className="text-sm font-medium text-foreground">No 3D file attached to this quote</p>
                   <p className="text-xs text-muted-foreground max-w-sm">
-                    The CAD geometry is stored under our secure internal storage and cannot be streamed directly.
+                    The 3D model for this quote can't be previewed here.
                   </p>
                 </div>
               )}
@@ -794,9 +794,9 @@ export default function QuoteDetailPage() {
 
             {status === 'accepted' && quote.order && PAID_ORDER_STATUSES.has(quote.order.status) && (
               <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-center">
-                <CheckCircle className="h-6 w-6 text-emerald-500 mx-auto mb-1.5" />
-                <p className="text-sm font-semibold text-emerald-500">Payment Received</p>
-                <p className="text-xs text-emerald-500/80 mt-1">
+                <CheckCircle className="h-6 w-6 text-emerald-700 dark:text-emerald-500 mx-auto mb-1.5" />
+                <p className="text-sm font-semibold text-emerald-800 dark:text-emerald-400">Payment Received</p>
+                <p className="text-xs text-emerald-900 dark:text-emerald-400/80 mt-1">
                   Order <span className="font-mono font-semibold">{quote.order.orderNumber}</span> is paid. We'll update its status here as it goes into production.
                 </p>
               </div>
@@ -822,9 +822,9 @@ export default function QuoteDetailPage() {
 
             {status === 'accepted' && !quote.order?.id && (
               <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-center">
-                <CheckCircle className="h-6 w-6 text-emerald-500 mx-auto mb-1.5" />
-                <p className="text-sm font-semibold text-emerald-500">Quote Approved</p>
-                <p className="text-xs text-emerald-500/80 mt-1">Our production team will contact you shortly</p>
+                <CheckCircle className="h-6 w-6 text-emerald-700 dark:text-emerald-500 mx-auto mb-1.5" />
+                <p className="text-sm font-semibold text-emerald-800 dark:text-emerald-400">Quote Approved</p>
+                <p className="text-xs text-emerald-900 dark:text-emerald-400/80 mt-1">Our production team will contact you shortly</p>
               </div>
             )}
 

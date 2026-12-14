@@ -11,7 +11,13 @@ implementation detail behind the PaymentProvider interface (base.py).
 """
 
 from .base import PaymentIntent, PaymentProvider, WebhookOutcome
-from .service import create_payment_intent, get_provider, handle_webhook, is_gateway_method
+from .service import (
+    create_payment_intent,
+    get_provider,
+    handle_webhook,
+    is_gateway_method,
+    verify_no_captured_payment,
+)
 
 __all__ = [
     "PaymentIntent",
@@ -21,4 +27,5 @@ __all__ = [
     "get_provider",
     "handle_webhook",
     "is_gateway_method",
+    "verify_no_captured_payment",
 ]

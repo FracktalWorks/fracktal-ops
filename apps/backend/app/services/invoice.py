@@ -23,6 +23,7 @@ handling beyond the existing Rs./INR convention already used in
 email.py's plain-text bodies and customer.py's confirmation email.
 """
 
+import re
 from datetime import datetime
 from io import BytesIO
 from typing import Optional
@@ -34,8 +35,19 @@ from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, 
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.enums import TA_RIGHT
 
+from app.services.money import rupees_of
+
 COMPANY_NAME = "Fracktal Works"
 COMPANY_TAGLINE = "Automated 3D-Printing Manufacturing"
+
+
+def order_summary_filename(order) -> str:
+    """The PDF's file name, the same for the download and every email
+    attachment: order-summary-<order number>.pdf, with anything outside
+    [A-Za-z0-9_.-] replaced so it is a safe file name."""
+    order_num = getattr(order, "orderNumber", None) or getattr(order, "id", None)
+    safe = re.sub(r"[^a-zA-Z0-9_\-\.]", "_", str(order_num or "")).strip("._-") or "order"
+    return f"order-summary-{safe}.pdf"
 
 
 def _money(value: Optional[float]) -> str:
@@ -68,7 +80,7 @@ def generate_invoice_pdf(
         rightMargin=20 * mm,
         topMargin=18 * mm,
         bottomMargin=18 * mm,
-        title=f"Invoice {getattr(order, 'orderNumber', '')}",
+        title=f"Order Summary {getattr(order, 'orderNumber', '')}",
     )
 
     styles = getSampleStyleSheet()
@@ -98,9 +110,9 @@ def generate_invoice_pdf(
     resolved_address = identity["formatted_address"]
 
     meta_table_data = [
-        ["Invoice for order:", order_number],
+        ["Order summary for:", order_number],
         ["Date:", date_str],
-        ["Bill to:", resolved_name],
+        ["Customer:", resolved_name],
     ]
     if resolved_company:
         meta_table_data.append(["Company:", resolved_company])
@@ -135,8 +147,8 @@ def generate_invoice_pdf(
         process = getattr(item, "processName", None)
         material_label = f"{material} ({process})" if process else material
         qty = getattr(item, "quantity", 0) or 0
-        unit_price = getattr(item, "unitPrice", 0.0)
-        total_price = getattr(item, "totalPrice", 0.0)
+        unit_price = rupees_of(item, "unitPrice")
+        total_price = rupees_of(item, "totalPrice")
         rows.append([part_name, material_label, str(qty), _money(unit_price), _money(total_price)])
 
     if len(rows) == 1:
@@ -164,10 +176,11 @@ def generate_invoice_pdf(
     elements.append(Spacer(1, 8 * mm))
 
     # ── Totals ───────────────────────────────────────────────────────
-    subtotal = getattr(order, "subtotal", 0.0)
-    tax_amount = getattr(order, "taxAmount", 0.0)
-    delivery_cost = getattr(order, "deliveryCost", 0.0)
-    total_amount = getattr(order, "totalAmount", 0.0)
+    # Read from the paise columns: the amounts the payment was taken for (#449 M2).
+    subtotal = rupees_of(order, "subtotal")
+    tax_amount = rupees_of(order, "taxAmount")
+    delivery_cost = rupees_of(order, "deliveryCost")
+    total_amount = rupees_of(order, "totalAmount")
 
     totals_data = [
         ["Subtotal:", _money(subtotal)],
