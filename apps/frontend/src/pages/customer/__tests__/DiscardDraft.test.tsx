@@ -56,6 +56,26 @@ describe('discarding a draft (#574)', () => {
     expect(document.getElementById('awaiting-checkout-d2')).not.toBeNull();
   });
 
+  it('a click on the dialog backdrop never opens checkout', async () => {
+    render(<MemoryRouter><OrdersListPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId('discard-draft-d1'));
+    await screen.findByText('Discard FW-ONE?');
+    const overlay = document.querySelector('[data-state="open"][class*="inset-0"]:not([role])');
+    expect(overlay).not.toBeNull();
+    fireEvent.click(overlay!);
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it('tells the sidebar its count changed', async () => {
+    const changed = vi.fn();
+    window.addEventListener('fracktal:drafts-changed', changed);
+    render(<MemoryRouter><OrdersListPage /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId('discard-draft-d1'));
+    fireEvent.click(await screen.findByTestId('discard-draft-confirm'));
+    await waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+    window.removeEventListener('fracktal:drafts-changed', changed);
+  });
+
   it('keeping it sends nothing', async () => {
     render(<MemoryRouter><OrdersListPage /></MemoryRouter>);
     fireEvent.click(await screen.findByTestId('discard-draft-d1'));

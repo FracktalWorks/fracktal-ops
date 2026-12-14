@@ -16,6 +16,9 @@ import { cn } from '@/lib/utils';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
+/** Fired after a discard, so the sidebar's "Awaiting checkout" count refreshes. */
+export const DRAFTS_CHANGED_EVENT = 'fracktal:drafts-changed';
+
 interface Props {
   orderId: string;
   orderNumber: string;
@@ -46,6 +49,7 @@ export function DiscardDraftButton({ orderId, orderNumber, onDiscarded, classNam
       }
       toast({ title: 'Discarded', description: `${orderNumber} was removed. Your project and its parts are still saved.` });
       setOpen(false);
+      window.dispatchEvent(new Event(DRAFTS_CHANGED_EVENT));
       onDiscarded();
     } catch (err: any) {
       toast({
@@ -58,8 +62,11 @@ export function DiscardDraftButton({ orderId, orderNumber, onDiscarded, classNam
     }
   };
 
+  // The dialog renders in a portal but its events bubble through the React
+  // tree: without this, a click on its backdrop reached the card behind it
+  // and opened checkout.
   return (
-    <>
+    <span className="contents" onClick={(e) => e.stopPropagation()}>
       <button
         type="button"
         data-testid={`discard-draft-${orderId}`}
@@ -76,7 +83,7 @@ export function DiscardDraftButton({ orderId, orderNumber, onDiscarded, classNam
         Discard
       </button>
       <AlertDialog open={open} onOpenChange={(o) => !busy && setOpen(o)}>
-        <AlertDialogContent onClick={(e) => e.stopPropagation()}>
+        <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Discard {orderNumber}?</AlertDialogTitle>
             <AlertDialogDescription>
@@ -101,6 +108,6 @@ export function DiscardDraftButton({ orderId, orderNumber, onDiscarded, classNam
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </>
+    </span>
   );
 }

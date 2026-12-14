@@ -54,9 +54,11 @@ def _db() -> typing.Any:
 DRAFT_CLOSED_ACTION = "draft_closed"
 REASON_EXPIRED = "expired draft"
 REASON_DISCARDED = "discarded by customer"
-# A draft with no line carrying an expiry closes this long after it was
-# made: the same 30 days a quote is valid.
-DRAFT_MAX_AGE_DAYS = 30
+# How long a quoted price is valid (pricing.py sets each line's expiresAt
+# from it). A draft with no line carrying an expiry closes this long after
+# it was made.
+QUOTE_VALIDITY_DAYS = 30
+DRAFT_MAX_AGE_DAYS = QUOTE_VALIDITY_DAYS
 
 
 def draft_expired_at(order: typing.Any, quote_lines: typing.Iterable[typing.Any],

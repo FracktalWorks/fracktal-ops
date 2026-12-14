@@ -50,7 +50,7 @@ from prisma.enums import OrderStatus, QuoteStatus
 from prisma.errors import UniqueViolationError
 from app.services.order_drafts import (
     has_parts, prices_expired_at, draft_expired_at, close_draft, close_expired_drafts,
-    closed_draft_ids, DraftNotOpen, REASON_DISCARDED,
+    closed_draft_ids, DraftNotOpen, REASON_DISCARDED, DRAFT_CLOSED_ACTION,
 )
 from app.services.review_stage import review_stage, is_unprintable
 from app.services.dfm_findings import summarize as summarize_dfm
@@ -377,6 +377,16 @@ async def confirm_order(
 # ──────────────────────────────────────────────────────────────────────────────
 
 
+def _not_a_draft(order: typing.Any) -> HTTPException:
+    """Checkout of an order that is no longer a draft (#574)."""
+    if str(getattr(order, "status", "")) == "cancelled":
+        detail = (f"Order {order.orderNumber} was closed before checkout. "
+                  "Open your project and confirm the parts again.")
+    else:
+        detail = f"Order {order.orderNumber} has already been placed. Open My Orders to see it."
+    return HTTPException(status.HTTP_409_CONFLICT, detail)
+
+
 @router.post("/checkout", status_code=status.HTTP_201_CREATED)
 async def place_order(
     body: CheckoutRequest,
@@ -405,6 +415,12 @@ async def place_order(
                 # Anyone but staff must own the order (#571).
                 if current_user.get("role") not in ("admin", "internal") and existing_order.userId != current_user.get("id"):
                     raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to checkout this order.")
+            # Only a draft is checked out. Nothing checked status before: a
+            # placed, paid or closed order could be checked out again, and a
+            # closed draft (#574) has no quote lines left, so its price expiry
+            # would no longer stop it. Checked again under the lock below.
+            if str(getattr(existing_order, "status", "")) != "model_confirmed":
+                raise _not_a_draft(existing_order)
 
         # Real, weight-based delivery cost (money.py's compute_shipping_price)
         # from the items actually in this order, the same figure
@@ -622,11 +638,19 @@ async def place_order(
                     detail=str(val_err),
                 )
 
-            order = await db.order.update(
-                where={"id": body.orderId},
-                data=update_data,
-                include={"customer": True, "items": True}
-            )
+            # Under the row lock, the same lock closing a draft takes (#574):
+            # a draft closed after it was read above is never revived.
+            from app.services.payments.service import _lock_order
+            async with db.tx() as tx:
+                await _lock_order(tx, body.orderId)
+                locked = await tx.order.find_unique(where={"id": body.orderId})
+                if locked is None or str(getattr(locked, "status", "")) != "model_confirmed":
+                    raise _not_a_draft(existing_order)
+                order = await tx.order.update(
+                    where={"id": body.orderId},
+                    data=update_data,
+                    include={"customer": True, "items": True}
+                )
         else:
             # Legacy flow: create a new order directly from the cart's
             # quote lines. Previously had its own inline copy of exactly
@@ -1575,19 +1599,35 @@ async def discard_draft_order(order_id: str, current_user: Optional[dict] = Depe
     is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
     if order.userId and not is_staff and (not current_user or current_user.get("id") != order.userId):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to modify this order.")
+    discarded = {"orderId": order_id, "orderNumber": order.orderNumber, "status": "cancelled"}
+
+    async def closed_already() -> bool:
+        # Already closed (it expired, or another tab discarded it): the
+        # customer's wish is met, so this is not an error.
+        current = await db.order.find_unique(where={"id": order_id})
+        if current is None or str(current.status) != "cancelled":
+            return False
+        return await db.activitylog.find_first(
+            where={"orderId": order_id, "action": DRAFT_CLOSED_ACTION}
+        ) is not None
+
     not_a_draft = HTTPException(
         status.HTTP_409_CONFLICT,
         f"Order {order.orderNumber} has already been checked out, so it can't be discarded.",
     )
     if str(order.status) != "model_confirmed":
+        if await closed_already():
+            return discarded
         raise not_a_draft
     try:
         await close_draft(order_id, reason=REASON_DISCARDED, actor_id=(current_user or {}).get("id"), client=db)
     except DraftNotOpen:
+        if await closed_already():
+            return discarded
         raise not_a_draft
     except Exception:
         raise server_error(500, "Failed to discard the order")
-    return {"orderId": order_id, "orderNumber": order.orderNumber, "status": "cancelled"}
+    return discarded
 
 
 # ──────────────────────────────────────────────────────────────────────────────

@@ -705,6 +705,19 @@ if __name__ == "__main__":
     unittest.main()
 
 
+
+def _tx_to(db):
+    """db.tx() that runs on the same mock, so checkout's locked draft update
+    (#574) still lands on db.order.update."""
+    class _Tx:
+        async def __aenter__(self):
+            return db
+        async def __aexit__(self, *a):
+            return False
+    db.query_raw = AsyncMock()
+    return MagicMock(return_value=_Tx())
+
+
 class TestCheckoutExistingOrderPaise(unittest.IsolatedAsyncioTestCase):
     """2026-10-15 prod DB audit: checking out an existing order updated the
     rupee totals but not the paise ones, and payments charge totalAmountPaise
@@ -714,9 +727,11 @@ class TestCheckoutExistingOrderPaise(unittest.IsolatedAsyncioTestCase):
         from types import SimpleNamespace
         item = SimpleNamespace(quantity=1, quoteLine=SimpleNamespace(filamentGrams=500.0))
         existing = SimpleNamespace(id="order-1", userId=None, subtotal=100.0, items=[item],
-                                   reviewBeforePayment=False, projectId=None)
+                                   reviewBeforePayment=False, projectId=None,
+                                   status="model_confirmed", orderNumber="FW-TEST")
         with patch("app.api.routes.customer.db") as mock_db:
             mock_db.order.find_unique = AsyncMock(return_value=existing)
+            mock_db.tx = _tx_to(mock_db)
             mock_db.customer.find_unique = AsyncMock(return_value=None)
             mock_db.customer.create = AsyncMock(return_value=_customer_mock())
             mock_db.order.update = AsyncMock(return_value=MagicMock(id="order-1", orderNumber="FW-TEST", projectId=None))
@@ -743,9 +758,11 @@ class TestCheckoutNotes(unittest.IsolatedAsyncioTestCase):
     async def test_existing_order_notes_go_to_notes(self):
         from types import SimpleNamespace
         existing = SimpleNamespace(id="order-1", userId=None, subtotal=100.0, items=[SimpleNamespace(quantity=1, quoteLine=None)],
-                                   reviewBeforePayment=False, projectId=None)
+                                   reviewBeforePayment=False, projectId=None,
+                                   status="model_confirmed", orderNumber="FW-TEST")
         with patch("app.api.routes.customer.db") as mock_db:
             mock_db.order.find_unique = AsyncMock(return_value=existing)
+            mock_db.tx = _tx_to(mock_db)
             mock_db.customer.find_unique = AsyncMock(return_value=None)
             mock_db.customer.create = AsyncMock(return_value=_customer_mock())
             mock_db.order.update = AsyncMock(return_value=MagicMock(id="order-1", orderNumber="FW-TEST", projectId=None))
@@ -824,9 +841,12 @@ class TestCheckoutShippingEstimate(unittest.IsolatedAsyncioTestCase):
             items=[SimpleNamespace(quantity=1, quoteLine=SimpleNamespace(filamentGrams=100.0))],
             reviewBeforePayment=False,
             projectId=None,
+            status="model_confirmed",
+            orderNumber="FW-SHIP",
         )
         with patch("app.api.routes.customer.db") as mock_db:
             mock_db.order.find_unique = AsyncMock(return_value=existing)
+            mock_db.tx = _tx_to(mock_db)
             mock_db.customer.find_unique = AsyncMock(return_value=None)
             mock_db.customer.create = AsyncMock(return_value=_customer_mock())
             mock_db.order.update = AsyncMock(return_value=MagicMock(id="ord-ship-1", orderNumber="FW-SHIP", projectId=None))
@@ -882,7 +902,7 @@ class TestCheckoutFollowups571(unittest.IsolatedAsyncioTestCase):
         return SimpleNamespace(
             id="ord-owned", userId="owner-1", subtotal=500.0,
             items=[SimpleNamespace(quantity=1, quoteLine=SimpleNamespace(filamentGrams=grams))],
-            reviewBeforePayment=False, projectId=None,
+            reviewBeforePayment=False, projectId=None, status="model_confirmed", orderNumber="FW-OWNED",
         )
 
     async def test_a_stale_shipping_409_writes_nothing(self):
@@ -890,6 +910,7 @@ class TestCheckoutFollowups571(unittest.IsolatedAsyncioTestCase):
         self._as({"id": "owner-1", "role": "customer", "email": "jane@example.com"})
         with patch("app.api.routes.customer.db") as mock_db:
             mock_db.order.find_unique = AsyncMock(return_value=existing)
+            mock_db.tx = _tx_to(mock_db)
             mock_db.customer.find_first = AsyncMock(return_value=_customer_mock())
             mock_db.customer.find_unique = AsyncMock(return_value=_customer_mock())
             mock_db.customer.create = AsyncMock(return_value=_customer_mock())
@@ -924,6 +945,7 @@ class TestCheckoutFollowups571(unittest.IsolatedAsyncioTestCase):
                     self._as(user)
                 with patch("app.api.routes.customer.db") as mock_db:
                     mock_db.order.find_unique = AsyncMock(return_value=self._owned_order())
+                    mock_db.tx = _tx_to(mock_db)
                     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
                         est = await client.post(
                             "/api/customers/checkout/shipping-estimate",

@@ -307,5 +307,96 @@ class DiscardTests(_Http):
         self.assertEqual(r.status_code, 404)
 
 
+class DiscardIdempotentTests(_Http):
+    def _db(self, status, logged):
+        order = SimpleNamespace(id=DRAFT_ID, orderNumber="FW-1", status=status, userId=CUSTOMER["id"])
+        db = MagicMock()
+        db.order.find_unique = AsyncMock(return_value=order)
+        db.activitylog.find_first = AsyncMock(return_value=SimpleNamespace(id="log") if logged else None)
+        return db
+
+    async def test_discarding_a_draft_that_already_closed_succeeds(self):
+        db = self._db("cancelled", logged=True)
+        with patch("app.api.routes.customer.close_draft", AsyncMock()) as close:
+            r = await self.call(CUSTOMER, "POST", f"/api/customers/orders/{DRAFT_ID}/discard", db)
+        self.assertEqual(r.status_code, 200, r.text)
+        close.assert_not_awaited()
+        self.assertEqual(db.activitylog.find_first.await_args.kwargs["where"],
+                         {"orderId": DRAFT_ID, "action": DRAFT_CLOSED_ACTION})
+
+    async def test_a_real_cancelled_order_is_still_refused(self):
+        r = await self.call(CUSTOMER, "POST", f"/api/customers/orders/{DRAFT_ID}/discard", self._db("cancelled", logged=False))
+        self.assertEqual(r.status_code, 409, r.text)
+
+    async def test_closed_by_the_job_in_between_succeeds(self):
+        db = self._db("model_confirmed", logged=True)
+        db.order.find_unique = AsyncMock(side_effect=[
+            SimpleNamespace(id=DRAFT_ID, orderNumber="FW-1", status="model_confirmed", userId=CUSTOMER["id"]),
+            SimpleNamespace(id=DRAFT_ID, orderNumber="FW-1", status="cancelled", userId=CUSTOMER["id"]),
+        ])
+        with patch("app.api.routes.customer.close_draft", AsyncMock(side_effect=DraftNotOpen(DRAFT_ID))):
+            r = await self.call(CUSTOMER, "POST", f"/api/customers/orders/{DRAFT_ID}/discard", db)
+        self.assertEqual(r.status_code, 200, r.text)
+
+
+class CheckoutGuardTests(unittest.IsolatedAsyncioTestCase):
+    """Review of #574: checkout never checked the order's status. A closed
+    draft has no quote lines left, so its price expiry no longer stopped it,
+    and it could be revived and charged at expired prices."""
+
+    def tearDown(self):
+        app.dependency_overrides.pop(get_current_user_optional, None)
+
+    async def _checkout(self, read_status, locked_status=None):
+        app.dependency_overrides[get_current_user_optional] = lambda: None
+        order = SimpleNamespace(id=DRAFT_ID, orderNumber="FW-1", userId=None, subtotal=100.0, projectId=None,
+                                reviewBeforePayment=False, status=read_status,
+                                items=[SimpleNamespace(id="i1", quantity=1, quoteLine=None)])
+        db = MagicMock()
+        db.order.find_unique = AsyncMock(return_value=order)
+        db.customer.find_first = AsyncMock(return_value=None)
+        db.customer.find_unique = AsyncMock(return_value=None)
+        db.customer.create = AsyncMock(return_value=MagicMock(id="c1", name="Jane", email="jane@example.com"))
+        db.order.update = AsyncMock(return_value=MagicMock(id=DRAFT_ID, orderNumber="FW-1", projectId=None))
+        tx = MagicMock()
+        tx.query_raw = AsyncMock()
+        tx.order.find_unique = AsyncMock(return_value=SimpleNamespace(status=locked_status or read_status))
+        tx.order.update = AsyncMock(return_value=MagicMock(id=DRAFT_ID, orderNumber="FW-1", projectId=None))
+        db.tx = MagicMock(return_value=_Tx(tx))
+        body = {"orderId": DRAFT_ID, "cart": [], "delivery": {"method": "pickup"}, "payment": {"method": "bank_transfer"},
+                "customer": {"fullName": "Jane", "email": "jane@example.com", "phone": "9990001111"}}
+        with patch("app.api.routes.customer.db", db), \
+             patch("app.api.routes.customer.review_before_payment", AsyncMock(return_value=False)):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+                r = await c.post("/api/customers/checkout", json=body)
+        return r, db, tx
+
+    async def test_a_closed_draft_cannot_be_checked_out(self):
+        r, db, tx = await self._checkout("cancelled")
+        self.assertEqual(r.status_code, 409, r.text)
+        self.assertIn("closed before checkout", r.json()["detail"])
+        db.customer.create.assert_not_awaited()  # refused before anything is written
+        tx.order.update.assert_not_awaited()
+        db.order.update.assert_not_awaited()
+
+    async def test_a_placed_order_cannot_be_checked_out_again(self):
+        r, db, tx = await self._checkout("placed")
+        self.assertEqual(r.status_code, 409, r.text)
+        self.assertIn("already been placed", r.json()["detail"])
+        tx.order.update.assert_not_awaited()
+
+    async def test_a_draft_closed_while_checking_out_is_not_revived(self):
+        r, db, tx = await self._checkout("model_confirmed", locked_status="cancelled")
+        self.assertEqual(r.status_code, 409, r.text)
+        tx.query_raw.assert_awaited_once()  # the order row lock
+        tx.order.update.assert_not_awaited()
+
+    async def test_an_open_draft_is_checked_out_under_the_lock(self):
+        r, db, tx = await self._checkout("model_confirmed")
+        self.assertEqual(r.status_code, 201, r.text)
+        tx.query_raw.assert_awaited_once()
+        self.assertEqual(tx.order.update.await_args.kwargs["data"]["status"], "placed")
+
+
 if __name__ == "__main__":
     unittest.main()
