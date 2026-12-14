@@ -170,6 +170,9 @@ async def _sync_order_pricing_from_quotes(
     if not order:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
 
+    if not accepted_lines:
+        _assert_order_open_for_quote(order, action="re-priced")
+
     quote_lines = accepted_lines or await client.quotelineitem.find_many(
         where={"orderId": order_id, "status": {"not_in": list(_NOT_PRICING_THE_ORDER)}},
         order={"createdAt": "desc"},
@@ -1171,28 +1174,28 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
 
         touches_price = bool(_PRICE_AFFECTING_FIELDS & update_data.keys())
         touches_order = "orderId" in update_data
-        if touches_price or touches_order:
-            current = await db.quotelineitem.find_unique(where={"id": item_id}, include={"order": True})
-            if not current:
-                raise HTTPException(status_code=404, detail="Item not found")
-            if touches_price and current.status == "accepted":
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=(
-                        "This quote has already been accepted and converted to an order -- "
-                        "price fields are locked. Edit the order directly if it needs correcting."
-                    ),
-                )
-            existing_order_id = getattr(current, "orderId", None)
-            if existing_order_id:
-                existing_order = getattr(current, "order", None) or await db.order.find_unique(where={"id": existing_order_id})
-                _assert_order_open_for_quote(existing_order, action="updated")
-            if touches_order:
-                new_order_id = update_data.get("orderId")
-                if new_order_id and is_valid_uuid(new_order_id) and new_order_id != existing_order_id:
-                    new_order = await db.order.find_unique(where={"id": new_order_id})
-                    _assert_order_open_for_quote(new_order, action="updated")
-            if touches_price and current.status == "sent" and "status" not in update_data:
+        current = await db.quotelineitem.find_unique(where={"id": item_id}, include={"order": True})
+        if not current:
+            raise HTTPException(status_code=404, detail="Item not found")
+        if touches_price and current.status == "accepted":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "This quote has already been accepted and converted to an order -- "
+                    "price fields are locked. Edit the order directly if it needs correcting."
+                ),
+            )
+        existing_order_id = getattr(current, "orderId", None)
+        if existing_order_id:
+            existing_order = getattr(current, "order", None) or await db.order.find_unique(where={"id": existing_order_id})
+            _assert_order_open_for_quote(existing_order, action="updated")
+        if touches_order:
+            new_order_id = update_data.get("orderId")
+            if new_order_id and is_valid_uuid(new_order_id) and new_order_id != existing_order_id:
+                new_order = await db.order.find_unique(where={"id": new_order_id})
+                _assert_order_open_for_quote(new_order, action="updated")
+        if touches_price:
+            if current.status == "sent" and "status" not in update_data:
                 # The customer has already been emailed this quote at its
                 # current price. Revising a price-affecting field now must
                 # not leave it silently acceptable at a number they never
@@ -1206,11 +1209,10 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
                     f"Fields changed: {sorted(_PRICE_AFFECTING_FIELDS & update_data.keys())}"
                 )
 
-            if touches_price:
-                # Invalidate any stored pricing engine snapshot since manual price
-                # edits break the link between the snapshotted config and the new price.
-                update_data["engineSnapshotJson"] = Json(None)
-                update_data["engineVersion"] = None
+            # Invalidate any stored pricing engine snapshot since manual price
+            # edits break the link between the snapshotted config and the new price.
+            update_data["engineSnapshotJson"] = Json(None)
+            update_data["engineVersion"] = None
 
         # Extract connections
         connections: typing.Dict[str, typing.Any] = {}
