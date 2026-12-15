@@ -488,8 +488,29 @@ class QuoteLineItemCreate(BaseModel):
     statusUpdatedAt: Optional[datetime] = None
     statusActorId: Optional[str] = None
 
+class QuoteAcceptAddress(BaseModel):
+    line1: str = Field(default="", max_length=200)
+    line2: Optional[str] = Field(default=None, max_length=200)
+    city: str = Field(default="", max_length=100)
+    state: str = Field(default="", max_length=100)
+    postalCode: str = Field(default="", max_length=20)
+    country: str = Field(default="India", max_length=100)
+
+
+class QuoteAcceptDelivery(BaseModel):
+    """How the customer gets the parts of a quote that has no order yet (#566)."""
+    method: Literal["pickup", "courier"]
+    address: Optional[QuoteAcceptAddress] = None
+    # The shipping figure the customer was shown. A different server figure
+    # is a 409, like checkout's expectedDeliveryCostPaise.
+    expectedDeliveryCostPaise: Optional[int] = None
+
+
 class QuoteLineItemStatusUpdate(BaseModel):
     status: str # "accepted" | "rejected"
+    # Required to accept a quote that has no order (#566): accepting creates
+    # the order, and this is the only point that knows its delivery.
+    delivery: Optional[QuoteAcceptDelivery] = None
     # Only meaningful when status="accepted" and the quote's snapshotted
     # dfmScore is below EngineSetting's DFM_MIN_SCORE — mirrors
     # confirm_order's own ignoreDfm/overrideReason pattern. Internal/admin
@@ -620,6 +641,8 @@ async def get_quote_group(
             "taxAmount": totals["taxAmount"],
             "shippingPrice": totals["shippingPrice"],
             "total": totals["total"],
+            "shippingIfDelivered": totals["shippingIfDelivered"],
+            "pickupTotal": totals["pickupTotal"],
             "createdAt": items[0].get("createdAt"),
         }
     except HTTPException:
@@ -635,12 +658,17 @@ async def _quote_totals(items: list) -> typing.Dict[str, float]:
     this, so they always show the same figure (#563). `items` are serialized
     lines, or _totals_view() of rows."""
     subtotal = round(sum((i.get("calculatedPrice") or 0.0) * (i.get("quantity") or 1) for i in items), 2)
-    tax, shipping = await _quote_charges(items, subtotal)
+    tax, shipping, if_delivered = await _quote_charges(items, subtotal)
     return {
         "subtotal": subtotal,
         "taxAmount": tax,
         "shippingPrice": shipping,
         "total": round(subtotal + tax + shipping, 2),
+        # No order yet (#566): the customer picks Courier or Pickup when they
+        # accept, so the shipping is the courier figure, shown "if delivered",
+        # and pickupTotal is what they pay if they collect it instead.
+        "shippingIfDelivered": if_delivered,
+        "pickupTotal": round(subtotal + tax, 2),
     }
 
 
@@ -652,28 +680,108 @@ def _totals_view(line: typing.Any) -> typing.Dict[str, typing.Any]:
         "quantity": getattr(line, "quantity", None),
         "taxAmount": getattr(line, "taxAmount", None),
         "shippingPrice": getattr(line, "shippingPrice", None),
+        "filamentGrams": getattr(line, "filamentGrams", None),
         "order": {"id": order_id} if isinstance(order_id, str) and order_id else None,
     }
 
 
-async def _quote_charges(items: list, subtotal: float) -> typing.Tuple[float, float]:
-    """(tax, shipping) for one quote; shipping is charged once, not per file.
+def _quote_price_text(totals: typing.Dict[str, typing.Any]) -> str:
+    """The price line of a quote-ready email, the figures the quote page shows.
+    With no order yet the customer still chooses delivery, so it gives both."""
+    if totals.get("shippingIfDelivered"):
+        return (
+            f"Rs.{totals['total']:.2f} delivered, including Rs.{totals['shippingPrice']:.2f} shipping, "
+            f"or Rs.{totals['pickupTotal']:.2f} if you collect it from us"
+        )
+    return f"Rs.{totals['total']:.2f}"
+
+
+def _quote_courier_cost(lines: typing.Iterable[typing.Any]) -> float:
+    """Courier cost for every part of one quote shipped in one box (#566).
+
+    The same rule checkout and the order use (money.calculate_order_delivery_cost:
+    the parts' combined weight x quantity). The quote used to show the
+    heaviest single part's figure, which is too low for a multi-part quote.
+    `lines` are QuoteLineItem rows or the dicts the API builds from them.
+    """
+    def weight(line: typing.Any) -> SimpleNamespace:
+        get = line.get if isinstance(line, dict) else (lambda k: getattr(line, k, None))
+        return SimpleNamespace(filamentGrams=get("filamentGrams"), quantity=get("quantity"))
+
+    courier = SimpleNamespace(deliveryMethod="standard")
+    return round(calculate_order_delivery_cost(courier, [weight(line) for line in lines]), 2)
+
+
+_COURIER_ADDRESS_FIELDS = (("line1", "address"), ("city", "city"), ("state", "state"), ("postalCode", "PIN code"))
+
+
+def _delivery_for_accept(
+    delivery: Optional[QuoteAcceptDelivery], lines: typing.List[typing.Any],
+) -> typing.Dict[str, typing.Any]:
+    """create_order_from_quote_lines' delivery arguments for accepting a
+    quote that has no order (#566). Checked before anything is written.
+
+    Courier is charged on the parts' combined weight, the figure the quote
+    page shows; pickup is free. Courier needs the address the order ships to
+    (the same four fields checkout requires).
+    """
+    if delivery is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Choose Courier or Pickup to accept this quote.")
+    address_fields: typing.Optional[typing.Dict[str, typing.Any]] = None
+    if delivery.method == "courier":
+        address = delivery.address
+        missing = [label for field, label in _COURIER_ADDRESS_FIELDS
+                   if not (getattr(address, field, "") or "").strip()]
+        if missing:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                f"Enter the delivery {', '.join(missing)} for Courier, or choose Pickup.",
+            )
+        from app.services.customer_snapshot import build_order_customer_snapshot
+        snapshot = build_order_customer_snapshot(delivery_input=delivery)
+        address_fields = {k: v for k, v in snapshot.items() if k.startswith("delivery")}
+        cost, method, days = _quote_courier_cost(lines), "standard", 7
+    else:
+        cost, method, days = 0.0, "pickup", 3
+    if delivery.expectedDeliveryCostPaise is not None and to_paise(cost) != delivery.expectedDeliveryCostPaise:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Shipping changed to ₹{cost:.2f}. Please review the updated total and try again.",
+        )
+    return {
+        "delivery_method": method,
+        "delivery_cost": cost,
+        "estimated_days": days,
+        "delivery_address": address_fields,
+        # Charge exactly what the quote page showed for this choice: the
+        # quote's own prices, in an order of its own. Merging into the
+        # project's open pending_payment order (which can be a card checkout)
+        # would charge a different total and change that order's delivery.
+        "price_as_quoted": True,
+        "reuse_confirmed_order_for_project": False,
+    }
+
+
+async def _quote_charges(items: list, subtotal: float) -> typing.Tuple[float, float, bool]:
+    """(tax, shipping, shipping_if_delivered) for one quote; shipping is
+    charged once, not per file.
 
     A quote for a submitted order is paid as that order, so it shows the
     order's own sums (_sync_order_pricing_from_quotes): GST on the subtotal, rounded
     once, and the delivery the customer chose at checkout. The lines' own
     shipping (0) quoted less than the payment charges (#433), and adding up
     per-line rounded tax can differ from the order's by a paisa.
+
+    A quote with no order is charged by the order created when the customer
+    accepts it (#566): GST on the subtotal, rounded once, and courier
+    shipping on the combined weight if they choose delivery.
     """
     order_ids = {(i.get("order") or {}).get("id") for i in items} - {None}
     if len(order_ids) == 1:
         order = await db.order.find_unique(where={"id": next(iter(order_ids))})
         if order:
-            return round(subtotal * DEFAULT_GST_RATE, 2), order.deliveryCost or 0.0
-    return (
-        round(sum(i.get("taxAmount") or 0.0 for i in items), 2),
-        max((i.get("shippingPrice") or 0.0 for i in items), default=0.0),
-    )
+            return round(subtotal * DEFAULT_GST_RATE, 2), order.deliveryCost or 0.0, False
+    return round(subtotal * DEFAULT_GST_RATE, 2), _quote_courier_cost(items), True
 
 # ──────────────────────────────────────────────────────────────────────────────
 # GET /api/quotes/  — list all quote line items
@@ -1391,15 +1499,17 @@ async def send_quote_line_item(
                 # What the customer will pay, the figure the quote page shows:
                 # unit price x quantity, plus GST and shipping (#563). It
                 # used to say the price of one unit.
-                quote_total = (await _quote_totals([_totals_view(updated)]))["total"]
+                # With no order yet, both the delivered and the pickup
+                # figure: the customer chooses when they accept (#566).
+                price_text = _quote_price_text(await _quote_totals([_totals_view(updated)]))
                 await send_email_async(
                     to=recipient_email,
                     subject="Your Fracktal Works quote is ready",
                     body=(
                         f"Hi {recipient_name},\n\n"
                         f"{'Quote for ' + recipient_company + '.' + chr(10) + chr(10) if recipient_company else ''}"
-                        f"A new quote is ready for you: Rs.{quote_total:.2f}"
-                        f"{' for ' + updated.material.name if updated.material else ''}.\n\n"
+                        f"A new quote is ready for you"
+                        f"{' (' + updated.material.name + ')' if updated.material else ''}: {price_text}.\n\n"
                         f"View it here: {frontend_url}/quote/{updated.id}\n\n"
                         "— Fracktal Works"
                     ),
@@ -1590,14 +1700,15 @@ async def send_quote_group(
                 # What the customer will actually pay, the figure the quote
                 # page shows (#563): for an order, its delivery cost and GST
                 # on the subtotal, which the lines' own shipping (0) left out.
-                group_total = (await _quote_totals([_totals_view(i) for i in updated_items]))["total"]
+                # With no order yet, both the delivered and the pickup figure (#566).
+                price_text = _quote_price_text(await _quote_totals([_totals_view(i) for i in updated_items]))
                 await send_email_async(
                     to=recipient_email,
                     subject="Your Fracktal Works quote is ready",
                     body=(
                         f"Hi {recipient_name},\n\n"
                         f"{'Quote for ' + recipient_company + '.' + chr(10) + chr(10) if recipient_company else ''}"
-                        f"A new quote is ready for you: Rs.{group_total:.2f}.\n\n"
+                        f"A new quote is ready for you: {price_text}.\n\n"
                         f"View it here: {frontend_url}/quote/{group_id}\n\n"
                         "— Fracktal Works"
                     ),
@@ -1711,7 +1822,10 @@ async def update_quote_group_status(
                     raise HTTPException(status_code=403, detail="Only internal staff can override DFM checks.")
 
                 item_ids = [item.id for item in items]
-                
+                # Courier or Pickup, chosen now: the order charges what the
+                # quote page showed for that choice (#566).
+                delivery_kwargs = _delivery_for_accept(payload.delivery, items)
+
                 await create_order_from_quote_lines(
                     item_ids,
                     project_id=items[0].projectId,
@@ -1720,6 +1834,7 @@ async def update_quote_group_status(
                     dfm_override_reason=payload.overrideReason,
                     payment_method="card",
                     initial_status="pending_payment",
+                    **delivery_kwargs,
                 )
                 async with db.tx() as tx:
                     for item in items:
@@ -1838,6 +1953,8 @@ async def update_quote_status(
                 # "model_confirmed" default, so the order lands in pending_payment
                 # and the customer-facing quote page can offer a real Pay
                 # button instead of a dead "our team will contact you" message.
+                # Delivery is chosen now, as on the group endpoint (#566).
+                delivery_kwargs = _delivery_for_accept(payload.delivery, [item])
                 await create_order_from_quote_lines(
                     [item_id],
                     project_id=item.projectId,
@@ -1846,6 +1963,7 @@ async def update_quote_status(
                     dfm_override_reason=payload.overrideReason,
                     payment_method="card",
                     initial_status="pending_payment",
+                    **delivery_kwargs,
                 )
                 await db.quotelineitem.update(
                     where={"id": item_id},
@@ -1927,6 +2045,13 @@ def _serialize_line_item(item, for_customer: bool = False) -> typing.Optional[ty
             "email": item.customer.email,
             # Was missing, so every quote view showed no company (#375).
             "company": getattr(item.customer, "company", None),
+            # Their saved address fills the delivery form when they accept a
+            # quote with no order (#566). Only the quote's owner and staff
+            # can read a quote (_assert_quote_owner).
+            "address": getattr(item.customer, "address", None),
+            "city": getattr(item.customer, "city", None),
+            "state": getattr(item.customer, "state", None),
+            "pincode": getattr(item.customer, "pincode", None),
         }
     if getattr(item, "order", None):
         d["order"] = {
