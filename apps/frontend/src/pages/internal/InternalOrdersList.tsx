@@ -8,6 +8,7 @@ import { StatusBadge } from '@/components/shared/StatusBadge';
 import { StatCard } from '@/components/dashboard/StatCard';
 import type { OrderItem } from '@/types/internal';
 import { NEEDS_QUOTE } from '@/components/internal/ReviewStageBadge';
+import { formatINR } from '@/lib/money';
 
 interface Order {
   id: string;
@@ -148,7 +149,7 @@ export default function InternalOrdersList() {
       key: 'total',
       header: 'Total',
       align: 'right',
-      render: (order) => <span className="font-mono font-semibold text-foreground">₹{(order.totalAmount || 0).toLocaleString()}</span>,
+      render: (order) => <span className="font-mono font-semibold text-foreground">{formatINR((order.totalAmount || 0), false)}</span>,
     },
     {
       key: 'placed',

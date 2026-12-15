@@ -34,6 +34,7 @@ import { useInvalidateInternalData } from '@/hooks/useInternalData';
 import { useSearchParams} from 'react-router-dom';
 import { defaultMaterial } from '@/lib/defaultMaterial';
 import { formatINR } from '@/lib/money';
+import { priceSourceFor } from '@/lib/priceSource';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
@@ -623,7 +624,7 @@ export default function InternalQuoteBuilder() {
         materialId: i.config.materialId,
         ...(i.file?.name ? { fileName: i.file.name } : {}),
         // A price staff typed, not one from a slice; the server records who.
-        priceSource: i.pricing.overridePrice ? 'manual' : 'slice',
+        priceSource: priceSourceFor(i.pricing.overridePrice),
         ...(allExcludedParts.length > 0 ? { excludedParts: allExcludedParts } : {}),
       },
     }));
@@ -1222,7 +1223,7 @@ export default function InternalQuoteBuilder() {
                   <p className="text-xs text-muted-foreground capitalize">{item.category}</p>
                 </div>
                 <span className="text-xs text-muted-foreground">×{item.quantity}</span>
-                <span className="font-mono text-sm">₹{item.totalPrice.toLocaleString()}</span>
+                <span className="font-mono text-sm">{formatINR(item.totalPrice, false)}</span>
               </div>
             ))}
           </div>
@@ -1330,26 +1331,24 @@ export default function InternalQuoteBuilder() {
                       Parts ({currentInternalQuote.items.filter((i) => !i.cannotPrint).length})
                     </span>
                     <span className="font-mono">
-                      ₹{currentInternalQuote.items
+                      {formatINR(currentInternalQuote.items
                         .filter((i) => !i.cannotPrint)
-                        .reduce((sum, item) => sum + item.pricing.finalPrice, 0)
-                        .toLocaleString()}
+                        .reduce((sum, item) => sum + item.pricing.finalPrice, 0), false)}
                     </span>
                   </div>
                   {currentInternalQuote.customLineItems.length > 0 && (
                     <div className="flex justify-between">
                       <span className="text-muted-foreground">Additional Services</span>
                       <span className="font-mono">
-                        ₹{currentInternalQuote.customLineItems
-                          .reduce((sum, item) => sum + item.totalPrice, 0)
-                          .toLocaleString()}
+                        {formatINR(currentInternalQuote.customLineItems
+                          .reduce((sum, item) => sum + item.totalPrice, 0), false)}
                       </span>
                     </div>
                   )}
                   <div className="flex justify-between pt-2 border-t border-border">
                     <span className="text-muted-foreground">Subtotal</span>
                     <span className="font-mono font-medium">
-                      ₹{currentInternalQuote.subtotal.toLocaleString()}
+                      {formatINR(currentInternalQuote.subtotal, false)}
                     </span>
                   </div>
                 </div>
@@ -1388,19 +1387,19 @@ export default function InternalQuoteBuilder() {
                 <div className="space-y-2 text-sm pt-4 border-t border-border">
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Subtotal</span>
-                    <span className="font-mono">₹{currentInternalQuote.subtotal.toLocaleString()}</span>
+                    <span className="font-mono">{formatINR(currentInternalQuote.subtotal, false)}</span>
                   </div>
                   {currentInternalQuote.discount > 0 && (
                     <div className="flex justify-between text-success">
                       <span>Discount ({currentInternalQuote.discountPercent}%)</span>
                       <span className="font-mono">
-                        -₹{currentInternalQuote.discount.toLocaleString()}
+                        -{formatINR(currentInternalQuote.discount, false)}
                       </span>
                     </div>
                   )}
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">GST (18%)</span>
-                    <span className="font-mono">₹{currentInternalQuote.tax.toLocaleString()}</span>
+                    <span className="font-mono">{formatINR(currentInternalQuote.tax, false)}</span>
                   </div>
                 </div>
 
@@ -1408,7 +1407,7 @@ export default function InternalQuoteBuilder() {
                   <div className="flex justify-between items-center">
                     <span className="font-semibold text-foreground">Total</span>
                     <span className="font-mono font-bold text-2xl text-foreground">
-                      ₹{currentInternalQuote.total.toLocaleString()}
+                      {formatINR(currentInternalQuote.total, false)}
                     </span>
                   </div>
                   <div
@@ -1427,7 +1426,7 @@ export default function InternalQuoteBuilder() {
                       )}
                     </span>
                     <span className="font-mono">
-                      ₹{currentInternalQuote.margin.toLocaleString()} ({currentInternalQuote.marginPercent.toFixed(0)}% on cost)
+                      {formatINR(currentInternalQuote.margin, false)} ({currentInternalQuote.marginPercent.toFixed(0)}% on cost)
                     </span>
                   </div>
                 </div>

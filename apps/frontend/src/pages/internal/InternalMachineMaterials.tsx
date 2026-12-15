@@ -52,8 +52,19 @@ export default function InternalMachineMaterials() {
   };
 
   const handleSave = async () => {
+    // Blank means no override. Anything else must be a real, non-negative
+    // rate: a negative machine cost would lower prices (#606).
+    const overrideText = costPerHourOverride.trim();
+    const overrideVal = overrideText ? Number(overrideText) : null;
+    if (overrideVal !== null && (!Number.isFinite(overrideVal) || overrideVal < 0)) {
+      toast({
+        title: 'Check the cost per hour',
+        description: 'Enter a cost of ₹0 or more, or leave it blank for no override.',
+        variant: 'destructive',
+      });
+      return;
+    }
     try {
-      const overrideVal = costPerHourOverride.trim() ? parseFloat(costPerHourOverride) : null;
       if (modalMode === 'add') {
         await addMachineMaterial({
           machineId,
@@ -70,7 +81,11 @@ export default function InternalMachineMaterials() {
       invalidateMachineMaterials();
       setIsModalOpen(false);
     } catch (err: any) {
-      alert("Failed to save mapping: " + extractErrorMessage(err));
+      toast({
+        title: 'Could not save the override',
+        description: extractErrorMessage(err, 'Failed to save the machine-material override.'),
+        variant: 'destructive',
+      });
     }
   };
 
@@ -188,6 +203,7 @@ export default function InternalMachineMaterials() {
               <input
                 type="number"
                 step="0.01"
+                min={0}
                 value={costPerHourOverride}
                 onChange={(e) => setCostPerHourOverride(e.target.value)}
                 className="input-field"
