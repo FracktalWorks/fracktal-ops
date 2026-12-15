@@ -52,9 +52,6 @@ interface AdminState {
   // Fracktal Materials (DB-backed)
   materials: MaterialOption[];
 
-  // Generic Materials (manually entered, local store)
-  genericMaterials: MaterialOption[];
-
 
   // Infill options
   infillOptions: InfillOption[];
@@ -75,17 +72,6 @@ interface AdminState {
   // Machine Materials (Overrides)
   machineMaterials: MachineMaterial[];
 
-
-  // Settings
-  settings: {
-    companyName: string;
-    companyEmail: string;
-    defaultTaxRate: number;
-    defaultMargin: number;
-    maxFileSize: number;
-    maxFilesPerUpload: number;
-    quoteValidityDays: number;
-  };
 }
 
 interface AdminActions {
@@ -94,10 +80,6 @@ interface AdminActions {
   updateMaterial: (id: string, updates: Partial<MaterialOption>) => void;
   deleteMaterial: (id: string) => void;
 
-  // Generic Materials
-  addGenericMaterial: (material: MaterialOption) => void;
-  updateGenericMaterial: (id: string, updates: Partial<MaterialOption>) => void;
-  deleteGenericMaterial: (id: string) => void;
 
 
   // Infill
@@ -132,9 +114,6 @@ interface AdminActions {
   deleteMachineMaterial: (id: string) => Promise<void>;
 
 
-  // Settings
-  updateSettings: (updates: Partial<AdminState['settings']>) => void;
-
   // Sync Configurations
   fetchConfigurations: () => Promise<void>;
 }
@@ -145,7 +124,6 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       // Initial state with defaults
       configsLoaded: false,
       materials: [],
-      genericMaterials: [],
       infillOptions: [],
       precisionOptions: [
         { id: 'opt-ultra', name: 'Ultra', layerHeight: 0.1 },
@@ -156,15 +134,6 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       machines: [],
       processes: [],
       machineMaterials: [],
-      settings: {
-        companyName: 'Fracktal Works',
-        companyEmail: 'quotes@fracktal.in',
-        defaultTaxRate: 18,
-        defaultMargin: 35,
-        maxFileSize: 50 * 1000 * 1000, // 50MB (decimal) — display default only, see note below; not read by any real upload enforcement path
-        maxFilesPerUpload: 50,
-        quoteValidityDays: 30,
-      },
 
       // Materials
       addMaterial: async (material) => {
@@ -226,20 +195,6 @@ export const useAdminStore = create<AdminState & AdminActions>()(
           throw err;
         }
       },
-
-      // Generic Materials
-      addGenericMaterial: (material) =>
-        set((state) => ({ genericMaterials: [...state.genericMaterials, material] })),
-      updateGenericMaterial: (id, updates) =>
-        set((state) => ({
-          genericMaterials: state.genericMaterials.map((m) =>
-            m.id === id ? { ...m, ...updates } : m
-          ),
-        })),
-      deleteGenericMaterial: (id) =>
-        set((state) => ({
-          genericMaterials: state.genericMaterials.filter((m) => m.id !== id),
-        })),
 
       // Infill
       addInfillOption: async (option) => {
@@ -535,12 +490,6 @@ export const useAdminStore = create<AdminState & AdminActions>()(
         }
       },
 
-      // Settings
-      updateSettings: (updates) =>
-        set((state) => ({
-          settings: { ...state.settings, ...updates },
-        })),
-
       // Sync Configurations
       fetchConfigurations: async () => {
         if (configsFetchPromise) return configsFetchPromise;
@@ -676,6 +625,15 @@ export const useAdminStore = create<AdminState & AdminActions>()(
     }),
     {
       name: 'fracktal-admin-store',
+      // v1 (#585, #602): the local-only `settings` and `genericMaterials`
+      // were removed. Drop them from any browser that saved them, so a stale
+      // copy never comes back.
+      version: 1,
+      migrate: (persisted) => {
+        const { settings: _settings, genericMaterials: _generic, ...rest } =
+          (persisted ?? {}) as Record<string, unknown>;
+        return rest as unknown as AdminState & AdminActions;
+      },
       // configsLoaded must NOT survive a page reload via the persisted
       // snapshot — it exists specifically to distinguish "fresh fetch
       // resolved this session" from "materials array happens to be
