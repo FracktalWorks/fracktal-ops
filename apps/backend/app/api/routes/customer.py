@@ -2983,6 +2983,48 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
     return {"orderId": order.id, "status": kept if keep_status else "paid", "paymentId": payment.id}
 
 
+class ResolveReconciliation(BaseModel):
+    note: str = Field(..., min_length=3, max_length=500)
+
+
+@router.post(
+    "/orders/{order_id}/payment-reconciliation/{flag_id}/resolve",
+    dependencies=[Depends(require_role(["admin", "internal"]))],
+)
+async def resolve_payment_reconciliation_flag(
+    order_id: str, flag_id: str, body: ResolveReconciliation, current_user: dict = Depends(get_current_user),
+):
+    """Staff mark a payment reconciliation flag resolved (#550), after
+    refunding or reconciling the money in the gateway dashboard. Records who,
+    when and the note; moves no money (refunds stay in the dashboard, owner
+    decision 2026-12-12). Returns the order's flags as the order page shows them."""
+    import uuid
+    from app.services.payments.service import (
+        ReconciliationAlreadyResolved, ReconciliationFlagNotFound,
+        get_payment_reconciliation, resolve_payment_reconciliation,
+    )
+    note = body.note.strip()
+    if len(note) < 3:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Add a note saying how it was resolved (at least 3 characters).")
+    try:
+        uuid.UUID(order_id)
+        uuid.UUID(flag_id)
+    except ValueError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Payment reconciliation flag not found.")
+    try:
+        await resolve_payment_reconciliation(
+            order_id, flag_id, note=note,
+            actor_id=current_user.get("id"),
+            actor_name=current_user.get("name") or current_user.get("email"),
+        )
+    except ReconciliationFlagNotFound:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Payment reconciliation flag not found.")
+    except ReconciliationAlreadyResolved:
+        raise HTTPException(status.HTTP_409_CONFLICT, "This payment issue is already marked resolved.")
+    logger.info(f"Order {order_id}: payment reconciliation flag {flag_id} resolved by {current_user.get('email')}")
+    return {"orderId": order_id, "paymentReconciliation": await get_payment_reconciliation(order_id, client=db)}
+
+
 async def _latest_payment_record(order_id: str) -> typing.Optional[dict]:
     """The last payment staff recorded by hand on this order, for the order page."""
     try:
