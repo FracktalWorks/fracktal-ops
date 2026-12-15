@@ -7,6 +7,10 @@ import InternalDashboard from '../InternalDashboard';
 // unwraps `data.quotes` / `data.orders`). Totals are in RUPEES, so the page
 // must call formatINR(amount, false).
 vi.mock('@/hooks/useInternalData', () => ({
+  // The dashboard's Waiting on customer panel (#597); empty here.
+  useFollowUpsQuery: () => ({
+    data: { items: [], thresholdBusinessDays: 3, needsFollowUp: 0, truncated: false }, isLoading: false, isError: false,
+  }),
   useQuotesQuery: () => ({
     isLoading: false,
     data: [
