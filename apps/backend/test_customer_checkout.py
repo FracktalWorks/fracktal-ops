@@ -585,12 +585,15 @@ class TestCheckoutRefusesPayLater(unittest.IsolatedAsyncioTestCase):
         """Checkout of an existing draft: it keeps the mode it was made in."""
         from types import SimpleNamespace
         item = SimpleNamespace(quantity=1, quoteLine=SimpleNamespace(filamentGrams=100.0, expiresAt=None))
+        # A draft (#591: checkout only takes model_confirmed), updated under its row lock.
         existing = SimpleNamespace(id="order-1", userId=None, subtotal=100.0, items=[item],
-                                   reviewBeforePayment=review_draft, projectId=None)
+                                   reviewBeforePayment=review_draft, projectId=None,
+                                   status="model_confirmed", orderNumber="FW-TEST")
         with patch("app.api.routes.customer.db") as mock_db, \
              patch("app.api.routes.customer.review_before_payment", AsyncMock(return_value=not review_draft)), \
              patch("app.services.config.get_config", new_callable=AsyncMock, return_value={"settings": {}}):
             mock_db.order.find_unique = AsyncMock(return_value=existing)
+            mock_db.tx = _tx_to(mock_db)
             mock_db.customer.find_first = AsyncMock(return_value=None)
             mock_db.customer.find_unique = AsyncMock(return_value=None)
             mock_db.customer.create = AsyncMock(return_value=_customer_mock())
