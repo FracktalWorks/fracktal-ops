@@ -13,7 +13,15 @@ interface QuoteItem {
   id: string;
   quoteGroupId?: string | null;
   customer: { name: string; company?: string; email: string } | null;
-  order: { id: string; orderNumber: string; status?: string; totalAmount?: number | null } | null;
+  order: {
+    id: string;
+    orderNumber: string;
+    status?: string;
+    subtotal?: number | null;
+    taxAmount?: number | null;
+    deliveryCost?: number | null;
+    totalAmount?: number | null;
+  } | null;
   fileName?: string | null;
   configJson?: { pricedBy?: { name?: string | null } | null } | null;
   pricedByHand?: boolean;
@@ -289,7 +297,25 @@ export default function InternalQuoteDetail() {
             {item.order && typeof item.order.totalAmount === 'number' && (
               // A part of an order: the customer pays the order, which adds
               // the other parts, GST on the whole and the delivery cost (#564).
-              <div className="rounded-md border border-border bg-muted/40 p-3 space-y-1" data-testid="quote-order-total">
+              <div className="rounded-md border border-border bg-muted/40 p-3 space-y-1.5" data-testid="quote-order-total">
+                {typeof item.order.subtotal === 'number' &&
+                  typeof item.order.taxAmount === 'number' &&
+                  typeof item.order.deliveryCost === 'number' && (
+                  <div className="space-y-1 text-xs border-b border-border/60 pb-1.5">
+                    <div className="flex justify-between items-center">
+                      <span className="text-muted-foreground">Order Subtotal</span>
+                      <span className="font-mono text-foreground" data-testid="quote-order-subtotal">{formatINR(item.order.subtotal, false)}</span>
+                    </div>
+                    <div className="flex justify-between items-center">
+                      <span className="text-muted-foreground">Order GST</span>
+                      <span className="font-mono text-foreground" data-testid="quote-order-tax">{formatINR(item.order.taxAmount, false)}</span>
+                    </div>
+                    <div className="flex justify-between items-center">
+                      <span className="text-muted-foreground">Order Delivery</span>
+                      <span className="font-mono text-foreground" data-testid="quote-order-delivery">{formatINR(item.order.deliveryCost, false)}</span>
+                    </div>
+                  </div>
+                )}
                 <div className="flex justify-between items-center">
                   <span className="text-sm font-medium text-foreground">Order {item.order.orderNumber} total now</span>
                   <span className="font-mono font-semibold text-foreground">{formatINR(item.order.totalAmount, false)}</span>

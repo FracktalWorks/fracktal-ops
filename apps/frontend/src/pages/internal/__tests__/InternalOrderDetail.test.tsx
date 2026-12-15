@@ -243,6 +243,85 @@ describe('InternalOrderDetail — Issue #338', () => {
     renderPage();
     expect(screen.getByTestId('awaiting-payment-note')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Record payment' })).toBeInTheDocument();
+    // Card: the gateway confirms it, so there is no "send unpaid" (#479).
+    expect(screen.queryByTestId('send-unpaid-open')).not.toBeInTheDocument();
+  });
+
+  const unpaidBankTransfer = {
+    ...mockOrder, status: 'placed', paymentMethod: 'bank_transfer', reviewStage: null, sentToProductionAt: null,
+    totalAmount: 1770,
+    productionBlockedReason:
+      'Order FW-1 is paid by bank transfer and no payment is recorded yet: record the payment, or send it to production with a reason.',
+    productionOverrideAllowed: true,
+  };
+
+  it('an unpaid bank transfer at Placed waits for payment, with Record payment and Send unpaid (#479)', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: unpaidBankTransfer, isLoading: false, error: null,
+    } as any);
+    renderPage();
+    expect(screen.getByTestId('awaiting-payment-note')).toHaveTextContent('send it unpaid with a reason');
+    expect(screen.getByRole('button', { name: 'Record payment' })).toBeInTheDocument();
+    expect(screen.getByTestId('send-unpaid-open')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^send to production$/i })).not.toBeInTheDocument();
+  });
+
+  it('sends an unpaid bank transfer with the reason typed (#479)', async () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: unpaidBankTransfer, isLoading: false, error: null,
+    } as any);
+    renderPage();
+    fireEvent.click(screen.getByTestId('send-unpaid-open'));
+    const submit = screen.getByTestId('send-unpaid-submit');
+    fireEvent.change(screen.getByTestId('send-unpaid-reason'), { target: { value: 'too short' } });
+    expect(submit).toBeDisabled(); // 10 characters, like the server
+    fireEvent.change(screen.getByTestId('send-unpaid-reason'), {
+      target: { value: '  Acme Ltd, net-30 terms agreed by Pavan ' },
+    });
+    fireEvent.click(submit);
+
+    await waitFor(() => expect(mockInvalidateOrder).toHaveBeenCalledWith('ord_123'));
+    expect(window.fetch).toHaveBeenCalledWith(
+      expect.stringContaining('/api/customers/orders/ord_123/send-to-production'),
+      expect.objectContaining({
+        method: 'POST', body: JSON.stringify({ overrideReason: 'Acme Ltd, net-30 terms agreed by Pavan' }),
+      }),
+    );
+  });
+
+  it('shows the server refusal in the Send unpaid dialog (#479)', async () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: unpaidBankTransfer, isLoading: false, error: null,
+    } as any);
+    window.fetch = vi.fn().mockResolvedValue({
+      ok: false, status: 400, json: async () => ({ detail: 'Order FW-1 was submitted for review: ...' }),
+    } as any);
+    renderPage();
+    fireEvent.click(screen.getByTestId('send-unpaid-open'));
+    fireEvent.change(screen.getByTestId('send-unpaid-reason'), { target: { value: 'Acme Ltd, net-30 agreed' } });
+    fireEvent.click(screen.getByTestId('send-unpaid-submit'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('submitted for review');
+    expect(mockInvalidateOrder).not.toHaveBeenCalled();
+  });
+
+  it('shows who sent an order before payment and why, until it is paid (#479)', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: {
+        ...mockOrder, status: 'in_production', paymentMethod: 'pay_later', sentToProductionAt: '2026-12-12T09:00:00Z',
+        paidAt: null, productionBlockedReason: null,
+        productionOverride: { reason: 'Acme Ltd, net-30 terms agreed by Pavan', by: 'Ravi', at: '2026-12-12T09:00:00Z' },
+      },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+    const note = screen.getByTestId('production-override');
+    expect(note).toHaveTextContent('Sent to production before payment');
+    expect(note).toHaveTextContent('Acme Ltd, net-30 terms agreed by Pavan');
+    expect(note).toHaveTextContent('Ravi');
+    // The money arrives after the order moved on: it can still be recorded.
+    fireEvent.click(screen.getByTestId('record-payment-after-override'));
+    expect(screen.getByTestId('payment-reference')).toBeInTheDocument();
   });
 
   it('offers no Send to Production for an order already past it', () => {
@@ -564,6 +643,106 @@ describe('InternalOrderDetail — Issue #338', () => {
     // The amounts are paise (#556): 100000 paise is Rs 1,000, not Rs 10.
     expect(banner).toHaveTextContent('Captured ₹1,000.00');
     expect(banner).toHaveTextContent('vs Expected ₹2,000.00');
+  });
+
+  const flag = (over: Record<string, unknown> = {}) => ({
+    id: 'log_1',
+    reason: 'late_capture_after_recall',
+    paymentId: 'pay_1',
+    gateway: 'razorpay',
+    amountPaise: 181000,
+    refundRequired: true,
+    instructions: 'Refund it in razorpay.',
+    resolvedAt: null,
+    resolvedBy: null,
+    resolutionNote: null,
+    ...over,
+  });
+
+  it('marks a reconciliation flag resolved with a note (#550)', async () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: { ...mockOrder, paymentReconciliation: [flag()] },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('resolve-reconciliation-log_1'));
+    const submit = screen.getByTestId('resolve-reconciliation-submit');
+    expect(submit).toBeDisabled(); // a note is required
+    fireEvent.change(screen.getByTestId('resolve-reconciliation-note'), {
+      target: { value: '  Refunded ₹1,810 in Razorpay, rfnd_9  ' },
+    });
+    fireEvent.click(submit);
+
+    await waitFor(() => expect(mockInvalidateOrder).toHaveBeenCalledWith('ord_123'));
+    expect(window.fetch).toHaveBeenCalledWith(
+      expect.stringContaining('/api/customers/orders/ord_123/payment-reconciliation/log_1/resolve'),
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ note: 'Refunded ₹1,810 in Razorpay, rfnd_9' }) }),
+    );
+  });
+
+  it('shows the server error and keeps the dialog open when resolving fails', async () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: { ...mockOrder, paymentReconciliation: [flag()] },
+      isLoading: false,
+      error: null,
+    } as any);
+    window.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => ({ detail: 'This payment issue is already marked resolved.' }),
+    } as any);
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('resolve-reconciliation-log_1'));
+    fireEvent.change(screen.getByTestId('resolve-reconciliation-note'), { target: { value: 'refunded' } });
+    fireEvent.click(screen.getByTestId('resolve-reconciliation-submit'));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('already marked resolved');
+    expect(mockInvalidateOrder).not.toHaveBeenCalled();
+  });
+
+  it('moves a resolved flag out of the red banner into the resolved list (#550)', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: {
+        ...mockOrder,
+        paymentReconciliation: [
+          flag({ id: 'log_open', paymentId: 'pay_open' }),
+          flag({
+            id: 'log_done', paymentId: 'pay_done', resolvedAt: '2026-12-12T09:30:00Z',
+            resolvedBy: 'Ravi', resolutionNote: 'Refunded in Razorpay, rfnd_9',
+          }),
+        ],
+      },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+
+    const banner = screen.getByTestId('payment-reconciliation');
+    expect(banner).toHaveTextContent('pay_open');
+    expect(banner).not.toHaveTextContent('pay_done');
+    expect(screen.queryByTestId('resolve-reconciliation-log_done')).not.toBeInTheDocument();
+
+    const resolved = screen.getByTestId('payment-reconciliation-resolved');
+    expect(resolved).toHaveTextContent('Refunded in Razorpay, rfnd_9');
+    expect(resolved).toHaveTextContent('Resolved by Ravi');
+  });
+
+  it('shows no red banner once every flag is resolved', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: {
+        ...mockOrder,
+        paymentReconciliation: [flag({ resolvedAt: '2026-12-12T09:30:00Z', resolvedBy: 'Ravi', resolutionNote: 'done' })],
+      },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+
+    expect(screen.queryByTestId('payment-reconciliation')).not.toBeInTheDocument();
+    expect(screen.getByTestId('payment-reconciliation-resolved')).toBeInTheDocument();
   });
 });
 

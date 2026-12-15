@@ -93,4 +93,25 @@ describe('InternalQuoteDetail totals', () => {
     renderWith({ ...baseItem, order: { id: 'ord_1', orderNumber: 'FW-2026-001', status: 'placed' } });
     expect(screen.queryByTestId('quote-order-total')).not.toBeInTheDocument();
   });
+
+  it('shows persisted order subtotal, GST, and delivery breakdown when present', () => {
+    renderWith({
+      ...baseItem,
+      shippingPrice: 0,
+      order: {
+        id: 'ord_1',
+        orderNumber: 'FW-2026-001',
+        status: 'placed',
+        subtotal: 2000,
+        taxAmount: 360,
+        deliveryCost: 40,
+        totalAmount: 2400,
+      },
+    });
+    expect(screen.getByTestId('quote-line-total')).toHaveTextContent('₹1,770.00');
+    expect(screen.getByTestId('quote-order-subtotal')).toHaveTextContent('₹2,000.00');
+    expect(screen.getByTestId('quote-order-tax')).toHaveTextContent('₹360.00');
+    expect(screen.getByTestId('quote-order-delivery')).toHaveTextContent('₹40.00');
+    expect(screen.getByTestId('quote-order-total')).toHaveTextContent('₹2,400.00');
+  });
 });

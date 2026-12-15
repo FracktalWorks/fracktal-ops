@@ -29,6 +29,9 @@ vi.mock('@/hooks/useInternalData', () => ({
   useOrdersQuery: () => ({ data: orders, isLoading: false, error: null }),
   useAwaitingCheckoutOrdersQuery: () => ({ data: [], isLoading: false, error: null }),
   useQuotesQuery: () => ({ data: quotes, isLoading: false, error: null }),
+  useFollowUpsQuery: () => ({
+    data: { items: [], thresholdBusinessDays: 3, needsFollowUp: 0, truncated: false }, isLoading: false, isError: false,
+  }),
 }));
 
 import InternalOrdersList from '../InternalOrdersList';
@@ -81,7 +84,8 @@ describe('submitted orders waiting for a quote', () => {
     const pending = screen.getByText('Order FW-SENT').closest('a')!;
     expect(pending).toHaveAttribute('href', '/dashboard/orders/o2');
     expect(within(pending).getByText('₹490.63')).toBeInTheDocument();
-    expect(screen.getByText('₹491')).toBeInTheDocument(); // pipeline value
+    // pipeline value: rupees, two decimals (#584); was rounded to '₹491'
+    expect(screen.getByTestId('dashboard-pipeline-value')).toHaveTextContent(/^₹490\.63$/);
     // Active Orders: only the order in production.
     expect(screen.getByText('FW-PROD').closest('a')).toHaveAttribute('href', '/dashboard/orders/o3');
     expect(screen.queryByText('FW-NEW')).not.toBeInTheDocument();

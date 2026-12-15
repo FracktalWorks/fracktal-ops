@@ -35,6 +35,7 @@ from app.services.workflow_service import validate_upload_invariants
 from typing import Any, Literal, Optional, cast
 from app.api.routes.auth import get_current_user_optional
 from app.api.core.errors import server_error
+from app.services.order_drafts import QUOTE_VALIDITY_DAYS
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -1198,7 +1199,7 @@ async def calculate_price_endpoint(
         "engineVersion": PRICING_ENGINE_VERSION,
         "dfmVerdict": dfm_verdict,
         "dfmScore": dfm_score,
-        "expiresAt": datetime.utcnow() + timedelta(days=30),
+        "expiresAt": datetime.utcnow() + timedelta(days=QUOTE_VALIDITY_DAYS),
         "status": "draft"
     }
     if dfm_result:

@@ -3,6 +3,8 @@ import { useAdminStore } from '@/store/adminStore';
 import { useInfillOptionsQuery, usePrecisionOptionsQuery, useInvalidateReferenceData } from '@/hooks/useReferenceData';
 import { Plus, Pencil, Trash2, Gauge, Target, X } from 'lucide-react';
 import type { InfillOption, PrecisionOption } from '@/types/customer';
+import { toast } from '@/hooks/use-toast';
+import { extractErrorMessage } from '@/lib/api';
 
 // ─────────────────────────────────────────────────────────────
 // Infill Modal
@@ -202,37 +204,69 @@ export default function InternalInfill() {
 
   // ── Infill handlers ────────────────────────────────────────
   const handleInfillSave = async (data: Omit<InfillOption, 'id'>) => {
-    if (infillModal.mode === 'add') {
-      await addInfillOption({ id: crypto.randomUUID(), ...data });
-    } else if (infillModal.item) {
-      await updateInfillOption(infillModal.item.id, data);
+    try {
+      if (infillModal.mode === 'add') {
+        await addInfillOption({ id: crypto.randomUUID(), ...data });
+      } else if (infillModal.item) {
+        await updateInfillOption(infillModal.item.id, data);
+      }
+      invalidateInfill();
+      setInfillModal({ open: false, mode: 'add', item: null });
+    } catch (err) {
+      toast({
+        title: infillModal.mode === 'add' ? 'Cannot add infill option' : 'Cannot update infill option',
+        description: extractErrorMessage(err, 'Failed to save infill option.'),
+        variant: 'destructive',
+      });
     }
-    invalidateInfill();
-    setInfillModal({ open: false, mode: 'add', item: null });
   };
 
   const handleInfillDelete = async (id: string) => {
     if (confirm('Delete this infill option?')) {
-      await deleteInfillOption(id);
-      invalidateInfill();
+      try {
+        await deleteInfillOption(id);
+        invalidateInfill();
+      } catch (err) {
+        toast({
+          title: 'Cannot delete infill option',
+          description: extractErrorMessage(err, 'Failed to delete infill option.'),
+          variant: 'destructive',
+        });
+      }
     }
   };
 
   // ── Precision handlers ─────────────────────────────────────
   const handlePrecisionSave = async (data: Omit<PrecisionOption, 'id'>) => {
-    if (precisionModal.mode === 'add') {
-      await addPrecisionOption({ id: crypto.randomUUID(), ...data });
-    } else if (precisionModal.item) {
-      await updatePrecisionOption(precisionModal.item.id, data);
+    try {
+      if (precisionModal.mode === 'add') {
+        await addPrecisionOption({ id: crypto.randomUUID(), ...data });
+      } else if (precisionModal.item) {
+        await updatePrecisionOption(precisionModal.item.id, data);
+      }
+      invalidatePrecision();
+      setPrecisionModal({ open: false, mode: 'add', item: null });
+    } catch (err) {
+      toast({
+        title: precisionModal.mode === 'add' ? 'Cannot add precision level' : 'Cannot update precision level',
+        description: extractErrorMessage(err, 'Failed to save precision level.'),
+        variant: 'destructive',
+      });
     }
-    invalidatePrecision();
-    setPrecisionModal({ open: false, mode: 'add', item: null });
   };
 
   const handlePrecisionDelete = async (id: string) => {
     if (confirm('Delete this precision level?')) {
-      await deletePrecisionOption(id);
-      invalidatePrecision();
+      try {
+        await deletePrecisionOption(id);
+        invalidatePrecision();
+      } catch (err) {
+        toast({
+          title: 'Cannot delete precision level',
+          description: extractErrorMessage(err, 'Failed to delete precision level.'),
+          variant: 'destructive',
+        });
+      }
     }
   };
 

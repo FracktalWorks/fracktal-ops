@@ -378,8 +378,10 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
             mock_db_order.update.assert_not_called()
 
     @patch("app.api.routes.customer.db.order")
-    async def test_a_bank_transfer_order_at_confirmed_still_moves_to_in_production(self, mock_db_order):
-        """Not blocked by the gate (owner decision 2026-09-09), so #545 leaves it alone."""
+    async def test_an_unpaid_bank_transfer_order_at_confirmed_cannot_move_to_in_production(self, mock_db_order):
+        """#479 (owner decision 2026-12-12) replaced 2026-09-09: an unpaid bank
+        transfer waits for its payment like any other order. The way past it
+        is Record payment, or Send to Production with a reason, never the menu."""
         existing = DummyOrder(id="ord_bt", status="confirmed", orderNumber="ORD-BT", customer=DummyCustomer(email=None, name=None))
         existing.paymentMethod = "bank_transfer"
         existing.reviewBeforePayment = False
@@ -389,12 +391,12 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
         existing.trackingNumber = None
         existing.deliveredAt = None
         mock_db_order.find_unique = AsyncMock(return_value=existing)
-        updated = DummyOrder(id="ord_bt", status="in_production", orderNumber="ORD-BT")
-        mock_db_order.update = AsyncMock(return_value=updated)
-        with status_change_tx(mock_db_order), \
-             patch("app.api.routes.customer.resolve_order_customer_identity", return_value={"email": None, "name": None}):
-            res = await update_order_status(order_id="ord_bt", body=OrderStatusUpdate(status="in_production"), current_user=_STAFF_USER)
-        self.assertEqual(res["message"], "Order status updated to 'in_production'")
+        mock_db_order.update = AsyncMock()
+        with self.assertRaises(HTTPException) as e:
+            await update_order_status(order_id="ord_bt", body=OrderStatusUpdate(status="in_production"), current_user=_STAFF_USER)
+        self.assertEqual(e.exception.status_code, 409)
+        self.assertIn("no payment is recorded", e.exception.detail)
+        mock_db_order.update.assert_not_called()
 
     @patch("app.api.routes.customer.db.order")
     async def test_a_paid_review_order_in_placed_or_quote_approved_can_move_forward_545(self, mock_db_order):
@@ -480,18 +482,30 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
     @patch("app.api.routes.customer.db.order")
     @patch("app.services.email.send_email_async")
     @patch("app.services.email_identity.support_identity")
-    async def test_unpaid_bank_transfer_order_preserves_existing_transition_behavior(
+    async def test_bank_transfer_order_moves_to_confirmed_only_once_paid(
         self, mock_support_identity, mock_send_email, mock_db_order
     ):
+        """#479 (2026-12-12): unpaid, the move is refused; with a recorded
+        payment (paidAt), it goes as before."""
+        from datetime import datetime, timezone
         mock_support_identity.return_value = ("support@example.com", "Support", "support@example.com")
         customer = DummyCustomer(email="test@example.com", name="Test User")
         existing = DummyOrder(id="ord_bt", status="placed", orderNumber="ORD-BT", customer=customer)
         existing.paymentMethod = "bank_transfer"
         existing.reviewBeforePayment = False
+        existing.paidAt = None
+        existing.sentToProductionAt = None
         updated = DummyOrder(id="ord_bt", status="confirmed", orderNumber="ORD-BT", customer=customer)
         mock_db_order.find_unique = AsyncMock(return_value=existing)
         mock_db_order.update = AsyncMock(return_value=updated)
 
+        with self.assertRaises(HTTPException) as e:
+            await update_order_status(order_id="ord_bt", body=OrderStatusUpdate(status="confirmed"), current_user=_STAFF_USER)
+        self.assertEqual(e.exception.status_code, 409)
+        self.assertIn("no payment is recorded", e.exception.detail)
+        mock_db_order.update.assert_not_called()
+
+        existing.paidAt = datetime(2026, 12, 11, tzinfo=timezone.utc)
         with status_change_tx(mock_db_order):
             res = await update_order_status(order_id="ord_bt", body=OrderStatusUpdate(status="confirmed"), current_user=_STAFF_USER)
         self.assertEqual(res["message"], "Order status updated to 'confirmed'")

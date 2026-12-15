@@ -1046,6 +1046,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/customers/orders/{order_id}/payment-reconciliation/{flag_id}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resolve Payment Reconciliation Flag
+         * @description Staff mark a payment reconciliation flag resolved (#550), after
+         *     refunding or reconciling the money in the gateway dashboard. Records who,
+         *     when and the note; moves no money (refunds stay in the dashboard, owner
+         *     decision 2026-12-12). Returns the order's flags as the order page shows them.
+         */
+        post: operations["resolve_payment_reconciliation_flag_api_customers_orders__order_id__payment_reconciliation__flag_id__resolve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/customers/orders/{order_id}/send-to-production": {
         parameters: {
             query?: never;
@@ -1643,6 +1666,23 @@ export interface paths {
         head?: never;
         /** Update App Setting */
         patch: operations["update_app_setting_api_internal_app_settings__key__patch"];
+        trace?: never;
+    };
+    "/api/internal/follow-ups/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Follow Ups */
+        get: operations["list_follow_ups_api_internal_follow_ups__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/dfm/analyze": {
@@ -2897,6 +2937,50 @@ export interface components {
             /** Items */
             items?: components["schemas"]["ProjectItemCreate"][] | null;
         };
+        /** QuoteAcceptAddress */
+        QuoteAcceptAddress: {
+            /**
+             * Line1
+             * @default
+             */
+            line1: string;
+            /** Line2 */
+            line2?: string | null;
+            /**
+             * City
+             * @default
+             */
+            city: string;
+            /**
+             * State
+             * @default
+             */
+            state: string;
+            /**
+             * Postalcode
+             * @default
+             */
+            postalCode: string;
+            /**
+             * Country
+             * @default India
+             */
+            country: string;
+        };
+        /**
+         * QuoteAcceptDelivery
+         * @description How the customer gets the parts of a quote that has no order yet (#566).
+         */
+        QuoteAcceptDelivery: {
+            /**
+             * Method
+             * @enum {string}
+             */
+            method: "pickup" | "courier";
+            address?: components["schemas"]["QuoteAcceptAddress"] | null;
+            /** Expecteddeliverycostpaise */
+            expectedDeliveryCostPaise?: number | null;
+        };
         /** QuoteLineItemCreate */
         QuoteLineItemCreate: {
             /** Id */
@@ -3009,6 +3093,7 @@ export interface components {
         QuoteLineItemStatusUpdate: {
             /** Status */
             status: string;
+            delivery?: components["schemas"]["QuoteAcceptDelivery"] | null;
             /** Overridereason */
             overrideReason?: string | null;
             /** Reasoncode */
@@ -3138,6 +3223,11 @@ export interface components {
             /** Message */
             message: string;
         };
+        /** ResolveReconciliation */
+        ResolveReconciliation: {
+            /** Note */
+            note: string;
+        };
         /** ResumeLinkRequest */
         ResumeLinkRequest: {
             /**
@@ -3209,6 +3299,11 @@ export interface components {
             storedFilename: string;
             /** Appliedrotation */
             appliedRotation: number[];
+        };
+        /** SendToProduction */
+        SendToProduction: {
+            /** Overridereason */
+            overrideReason?: string | null;
         };
         /** ShippingEstimateRequest */
         ShippingEstimateRequest: {
@@ -4932,6 +5027,42 @@ export interface operations {
             };
         };
     };
+    resolve_payment_reconciliation_flag_api_customers_orders__order_id__payment_reconciliation__flag_id__resolve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                order_id: string;
+                flag_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolveReconciliation"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     send_order_to_production_api_customers_orders__order_id__send_to_production_post: {
         parameters: {
             query?: never;
@@ -4941,7 +5072,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SendToProduction"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -6201,6 +6336,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_follow_ups_api_internal_follow_ups__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };

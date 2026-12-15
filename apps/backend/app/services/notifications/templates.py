@@ -290,11 +290,12 @@ def render_notification(
     elif event_type == EVENT_QUOTE_SENT:
         quote_target = payload.get("quoteGroupId") or payload.get("quoteId", "")
         total = payload.get("total", 0.0)
+        price_text = payload.get("priceText") or f"Rs.{total:.2f}"
         action_url = f"{base_url}/quote/{quote_target}"
 
         body = (
             f"Hi {name},\n\n"
-            f"A new quote is ready for you: Rs.{total:.2f}.\n\n"
+            f"A new quote is ready for you: {price_text}.\n\n"
             f"View and review your quote here: {action_url}\n\n"
             "— Fracktal Works"
         )

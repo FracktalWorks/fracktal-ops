@@ -32,6 +32,7 @@ class AwaitingCheckoutFilterTests(unittest.IsolatedAsyncioTestCase):
         db = MagicMock()
         db.order.find_many = AsyncMock(return_value=[])
         db.order.count = AsyncMock(return_value=0)
+        db.activitylog.find_many = AsyncMock(return_value=[])  # closed drafts (#574)
         with patch("app.api.routes.customer.db", db):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
                 r = await c.get(f"/api/customers/orders/all{query}")
