@@ -29,6 +29,9 @@ vi.mock('@/hooks/useInternalData', () => ({
   useOrdersQuery: () => ({ data: orders, isLoading: false, error: null }),
   useAwaitingCheckoutOrdersQuery: () => ({ data: [], isLoading: false, error: null }),
   useQuotesQuery: () => ({ data: quotes, isLoading: false, error: null }),
+  useFollowUpsQuery: () => ({
+    data: { items: [], thresholdBusinessDays: 3, needsFollowUp: 0, truncated: false }, isLoading: false, isError: false,
+  }),
 }));
 
 import InternalOrdersList from '../InternalOrdersList';
