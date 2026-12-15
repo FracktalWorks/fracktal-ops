@@ -3,6 +3,7 @@ dispatcher.py — Durable notification event claim, resolution, delivery, retrie
 Issue #307: Durable Notification Workflow
 """
 
+import dataclasses
 import inspect
 import json
 import logging
@@ -226,6 +227,13 @@ def _match_notification_recipient(
     for rec in recipients:
         if rec.email and rec.email.strip().lower() == target_email:
             return rec
+    # The customer's email may have changed since the first send (#543 item
+    # 3). The delivery still goes to its stored destination; render it for
+    # the one customer the event resolves to now, under the address it was
+    # sent to. Never a staff recipient, and no guessing between customers.
+    customers = [rec for rec in recipients if not rec.is_internal]
+    if len(customers) == 1:
+        return dataclasses.replace(customers[0], email=getattr(notif, "recipientEmail", None))
     return None
 
 
@@ -571,14 +579,19 @@ async def process_pending_deliveries(batch_size: int = 20, worker_id: Optional[s
         if not d.notification:
             continue
 
-        # Claim delivery
+        # Claim the row only as it was loaded (#543 item 1). An overlapping
+        # run may have attempted and rescheduled it since: its attemptCount
+        # moved on and its next try is in the future. Claiming it anyway sent
+        # it again at once, ignoring the backoff, and wrote attemptCount from
+        # this run's stale copy.
         claimed = await db.notificationdelivery.update_many(
             where={
                 "id": d.id,
                 "status": STATUS_PENDING,
-                "OR": [
-                    {"lockedAt": None},
-                    {"lockedAt": {"lt": stale_cutoff}},
+                "attemptCount": d.attemptCount,
+                "AND": [
+                    {"OR": [{"lockedAt": None}, {"lockedAt": {"lt": stale_cutoff}}]},
+                    {"OR": [{"nextAttemptAt": None}, {"nextAttemptAt": {"lte": now}}]},
                 ],
             },
             data={"lockedAt": now, "lockedBy": worker_id or "retry-worker"},
