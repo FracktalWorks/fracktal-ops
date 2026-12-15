@@ -120,8 +120,10 @@ interface AdminActions {
 
   // Processes
   addProcess: (process: Omit<ProcessOption, 'id'>) => Promise<ProcessOption | null>;
-  updateProcess: (id: string, updates: Partial<ProcessOption>) => void;
-  deleteProcess: (id: string) => void;
+  // Both reject on a failed request (and leave local state untouched), so
+  // callers must handle the error (#583).
+  updateProcess: (id: string, updates: Partial<ProcessOption>) => Promise<void>;
+  deleteProcess: (id: string) => Promise<void>;
 
 
   // Machine Materials
@@ -452,26 +454,28 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             multiplier: updates.baseMultiplier,
             isActive: updates.isActive,
           });
+          set((state) => ({
+            processes: state.processes.map((p) =>
+              p.id === id ? { ...p, ...updates } : p
+            ),
+          }));
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.processes });
         } catch (err) {
           console.error("Failed to update process in backend:", err);
+          throw err;
         }
-        set((state) => ({
-          processes: state.processes.map((p) =>
-            p.id === id ? { ...p, ...updates } : p
-          ),
-        }));
-        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.processes });
       },
       deleteProcess: async (id) => {
         try {
           await adminApi.delete(`/internal/processes/${id}`);
+          set((state) => ({
+            processes: state.processes.filter((p) => p.id !== id),
+          }));
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.processes });
         } catch (err) {
           console.error("Failed to delete process in backend:", err);
+          throw err;
         }
-        set((state) => ({
-          processes: state.processes.filter((p) => p.id !== id),
-        }));
-        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.processes });
       },
 
       // Machine Materials
