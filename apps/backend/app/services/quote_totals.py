@@ -114,10 +114,8 @@ def compute_quote_group_snapshot(
     discounted_subtotal_paise = max(gross_subtotal_paise - discount_amount_paise, 0)
     tax_amount_paise = round(discounted_subtotal_paise * gst_rate)
 
-    # Custom category "shipping" is an Additional Service charge already included
-    # in custom_subtotal_paise; never double-count order/line shipping on top.
-    has_custom_shipping = any(c.get("category") == "shipping" for c in normalized_custom)
-    shipping_paise = 0 if has_custom_shipping else (to_paise(max(float(applicable_shipping or 0.0), 0.0)) or 0)
+    # Delivery is always server-owned, untaxed, and non-discountable.
+    shipping_paise = to_paise(max(float(applicable_shipping or 0.0), 0.0)) or 0
 
     total_amount_paise = discounted_subtotal_paise + tax_amount_paise + shipping_paise
     clean_reason = discount_reason.strip() if isinstance(discount_reason, str) and discount_reason.strip() else None

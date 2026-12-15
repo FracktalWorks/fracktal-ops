@@ -267,20 +267,20 @@ class TestQuoteTotalsUnit(unittest.TestCase):
         self.assertEqual(snap["shippingPrice"], 40.0)
         self.assertEqual(snap["totalAmount"], 1257.94)
 
-    def test_custom_shipping_line_avoids_double_counting(self):
+    def test_delivery_remains_server_owned_and_untaxed_with_shipping_custom_line(self):
         snap = compute_quote_group_snapshot(
             [{"calculatedPrice": 500.0, "quantity": 1}],
             custom_line_items=[
-                {"description": "Delivery", "category": "shipping", "quantity": 1, "unitPrice": 40.0, "totalPrice": 40.0}
+                {"description": "Special Crating", "category": "shipping", "quantity": 1, "unitPrice": 40.0, "totalPrice": 40.0}
             ],
             discount_percent=0.0,
             applicable_shipping=40.0,
         )
         self.assertEqual(snap["customServicesSubtotal"], 40.0)
-        self.assertEqual(snap["shippingPrice"], 0.0)
+        self.assertEqual(snap["shippingPrice"], 40.0)
         self.assertEqual(snap["discountedSubtotal"], 540.0)
         self.assertEqual(snap["taxAmount"], 97.2)
-        self.assertEqual(snap["totalAmount"], 637.2)
+        self.assertEqual(snap["totalAmount"], 677.2)
 
     def test_validation_rejects_bad_custom_line_inputs(self):
         with self.assertRaises(ValidationError):
@@ -375,7 +375,6 @@ class TestQuoteCustomLinesAndDiscountsAPI(unittest.IsolatedAsyncioTestCase):
                         ],
                         "customLineItems": [
                             {"description": "Vapor Smoothing", "category": "finishing", "quantity": 1, "unitPrice": 200.0, "totalPrice": 200.0},
-                            {"description": "Delivery", "category": "shipping", "quantity": 1, "unitPrice": 40.0, "totalPrice": 40.0},
                         ],
                         "discountPercent": 10.0,
                         "discountReason": "Loyalty",
@@ -384,8 +383,8 @@ class TestQuoteCustomLinesAndDiscountsAPI(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(create_res.status_code, 201, create_res.text)
                 created_body = create_res.json()
                 group_id = created_body["items"][0]["quoteGroupId"]
-                # Parts = 1000, Custom = 240 -> Gross = 1240 -> Discount 10% = 124 -> Discounted = 1116 -> GST 18% = 200.88 -> Total = 1316.88
-                self.assertEqual(created_body["quoteGroup"]["totalAmount"], 1316.88)
+                # Parts = 1000, Custom = 200 -> Gross = 1200 -> Discount 10% = 120 -> Discounted = 1080 -> GST 18% = 194.40 -> Server Delivery = 40.0 -> Total = 1314.40
+                self.assertEqual(created_body["quoteGroup"]["totalAmount"], 1314.4)
 
                 # Attach relations for send/get lookups on fake rows
                 for r in self.fake_db.quote_rows:
@@ -400,7 +399,7 @@ class TestQuoteCustomLinesAndDiscountsAPI(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(send_res.status_code, 200, send_res.text)
                 self.assertTrue(send_res.json()["emailSent"])
                 sent_email_body = email_mock.call_args.kwargs["body"]
-                self.assertIn("Rs.1316.88", sent_email_body)
+                self.assertIn("Rs.1314.40", sent_email_body)
 
                 # 4. Customer GET /api/quotes/groups/{group_id} sees breakdown without leaking staff-only configJson
                 get_res = await client.get(
@@ -410,13 +409,13 @@ class TestQuoteCustomLinesAndDiscountsAPI(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(get_res.status_code, 200, get_res.text)
                 grp = get_res.json()
                 self.assertEqual(grp["partsSubtotal"], 1000.0)
-                self.assertEqual(grp["customServicesSubtotal"], 240.0)
+                self.assertEqual(grp["customServicesSubtotal"], 200.0)
                 self.assertEqual(grp["discountPercent"], 10.0)
                 self.assertEqual(grp["discountReason"], "Loyalty")
-                self.assertEqual(grp["discountAmount"], 124.0)
-                self.assertEqual(grp["taxAmount"], 200.88)
-                self.assertEqual(grp["shippingPrice"], 0.0)
-                self.assertEqual(grp["totalAmount"], 1316.88)
+                self.assertEqual(grp["discountAmount"], 120.0)
+                self.assertEqual(grp["taxAmount"], 194.4)
+                self.assertEqual(grp["shippingPrice"], 40.0)
+                self.assertEqual(grp["totalAmount"], 1314.4)
                 self.assertNotIn("configJson", grp["items"][0])
 
                 # 5. Customer accepts quote -> order totals match accepted quote
@@ -427,11 +426,11 @@ class TestQuoteCustomLinesAndDiscountsAPI(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(accept_res.status_code, 200, accept_res.text)
                 self.assertEqual(self.order.status, "quote_approved")
-                self.assertEqual(self.order.subtotal, 1116.0)
-                self.assertEqual(self.order.taxAmount, 200.88)
-                self.assertEqual(self.order.deliveryCost, 0.0)
-                self.assertEqual(self.order.totalAmount, 1316.88)
-                self.assertEqual(self.order.totalAmountPaise, 131688)
+                self.assertEqual(self.order.subtotal, 1080.0)
+                self.assertEqual(self.order.taxAmount, 194.4)
+                self.assertEqual(self.order.deliveryCost, 40.0)
+                self.assertEqual(self.order.totalAmount, 1314.4)
+                self.assertEqual(self.order.totalAmountPaise, 131440)
 
     async def test_legacy_quote_group_without_snapshot_still_loads(self):
         legacy_group_id = str(uuid.uuid4())
@@ -767,6 +766,7 @@ class TestOrderAdjustmentsMatchTheOrderTotals(unittest.IsolatedAsyncioTestCase):
     the rows have to come from that one too."""
 
     async def test_sync_writes_the_discount_row_from_the_revalidated_snapshot(self):
+        from main import app
         from app.api.routes import quotes as quotes_mod
 
         # Saved when the part cost 1000: a 10% discount of 100.
@@ -832,6 +832,109 @@ class TestOrderAdjustmentsMatchTheOrderTotals(unittest.IsolatedAsyncioTestCase):
         discounts = [r for r in rows if r["type"] == "discount"]
         self.assertEqual([d["amount"] for d in discounts], [-200.0])
         self.assertEqual(2000.0 + sum(r["amount"] for r in rows), result["subtotal"])
+
+    async def test_standalone_quote_with_snapshot_preserves_courier_and_pickup_totals(self):
+        """#559 + #566: standalone quote with custom lines + discount exposes both
+        courier and pickup totals in email, GET, and accept-to-order."""
+        from main import app
+        from app.api.routes import quotes as quotes_mod
+
+        cust_id = str(uuid.uuid4())
+        cust_user_id = str(uuid.uuid4())
+        staff_id = str(uuid.uuid4())
+        customer = SimpleNamespace(id=cust_id, name="Asha", email="asha@acme.test", company="Acme")
+        users = {
+            staff_id: SimpleNamespace(
+                id=staff_id, email="staff@fracktal.test", role="internal", name="Staff",
+                phone=None, company=None, passwordHash="$2b$12$test-hash", createdAt=datetime.utcnow(),
+            ),
+            cust_user_id: SimpleNamespace(
+                id=cust_user_id, email="asha@acme.test", role="customer", name="Asha",
+                phone=None, company="Acme", createdAt=datetime.utcnow(),
+            ),
+        }
+        fake_db = _FakeDb(users, {}, {cust_id: customer})
+        staff_token = create_access_token(data={"sub": staff_id, "role": "internal"})
+        cust_token = create_access_token(data={"sub": cust_user_id, "role": "customer", "email": "asha@acme.test"})
+
+        with patch.object(quotes_mod, "db", fake_db), \
+             patch("app.api.routes.auth.db", fake_db), \
+             patch("app.services.email.send_email_async", AsyncMock(return_value=True)) as email_mock, \
+             patch("app.services.email_identity.support_identity", AsyncMock(return_value=("s@f.test", "Fracktal", None))):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                create_res = await client.post(
+                    "/api/quotes/",
+                    headers={"Authorization": f"Bearer {staff_token}"},
+                    json={
+                        "items": [
+                            {
+                                "customerId": cust_id,
+                                "calculatedPrice": 500.0,
+                                "quantity": 2,
+                                "filamentGrams": 50.0,
+                                "configJson": {"priceSource": "manual", "fileName": "part.stl"},
+                            }
+                        ],
+                        "customLineItems": [
+                            {"description": "Vapor Smoothing", "category": "finishing", "quantity": 1, "unitPrice": 200.0, "totalPrice": 200.0},
+                        ],
+                        "discountPercent": 10.0,
+                    },
+                )
+                self.assertEqual(create_res.status_code, 201, create_res.text)
+                group_id = create_res.json()["items"][0]["quoteGroupId"]
+                for r in fake_db.quote_rows:
+                    r.customer = customer
+
+                send_res = await client.post(
+                    f"/api/quotes/groups/{group_id}/send",
+                    headers={"Authorization": f"Bearer {staff_token}"},
+                )
+                self.assertEqual(send_res.status_code, 200, send_res.text)
+                body = email_mock.call_args.kwargs["body"]
+                self.assertIn("Rs.1314.40 delivered, including Rs.40.00 shipping, or Rs.1274.40 if you collect it from us", body)
+
+                get_res = await client.get(
+                    f"/api/quotes/groups/{group_id}",
+                    headers={"Authorization": f"Bearer {cust_token}"},
+                )
+                self.assertEqual(get_res.status_code, 200, get_res.text)
+                grp = get_res.json()
+                self.assertTrue(grp["shippingIfDelivered"])
+                self.assertEqual(grp["shippingPrice"], 40.0)
+                self.assertEqual(grp["pickupTotal"], 1274.4)
+                self.assertEqual(grp["totalAmount"], 1314.4)
+
+                with patch("app.services.orders.create_order_from_quote_lines", AsyncMock(return_value={"orderId": "o-1"})) as create_order_mock:
+                    accept_courier = await client.patch(
+                        f"/api/quotes/groups/{group_id}/status",
+                        headers={"Authorization": f"Bearer {cust_token}"},
+                        json={
+                            "status": "accepted",
+                            "delivery": {
+                                "method": "courier",
+                                "address": {
+                                    "line1": "12 MG Road",
+                                    "city": "Bengaluru",
+                                    "state": "KA",
+                                    "postalCode": "560001",
+                                },
+                            },
+                        },
+                    )
+                    self.assertEqual(accept_courier.status_code, 200, accept_courier.text)
+                    self.assertEqual(create_order_mock.await_args.kwargs["delivery_cost"], 40.0)
+                    self.assertEqual(create_order_mock.await_args.kwargs["delivery_method"], "standard")
+                    self.assertIsNotNone(create_order_mock.await_args.kwargs["quote_group_snapshot"])
+
+                    accept_pickup = await client.patch(
+                        f"/api/quotes/groups/{group_id}/status",
+                        headers={"Authorization": f"Bearer {cust_token}"},
+                        json={"status": "accepted", "delivery": {"method": "pickup"}},
+                    )
+                    self.assertEqual(accept_pickup.status_code, 200, accept_pickup.text)
+                    self.assertEqual(create_order_mock.await_args.kwargs["delivery_cost"], 0.0)
+                    self.assertEqual(create_order_mock.await_args.kwargs["delivery_method"], "pickup")
 
 
 if __name__ == "__main__":
