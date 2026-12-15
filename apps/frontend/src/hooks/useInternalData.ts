@@ -134,10 +134,21 @@ export function useOrderDetailQuery(id: string | undefined): UseQueryResult<any>
 // needing to know about the other.
 export function useInvalidateInternalData() {
   const queryClient = useQueryClient();
+  // The dashboard's follow-up list is built from orders and quotes (#597), so
+  // any change to either refreshes it too (#603): a recorded payment or a
+  // sent quote must leave "Waiting on customer" at once, not after 30 s.
+  const invalidateFollowUps = () => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.followUps });
   return {
-    invalidateQuotes: () => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.quotes }),
+    invalidateQuotes: () => Promise.all([
+      queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.quotes }),
+      invalidateFollowUps(),
+    ]),
     invalidateQuote: (id: string) => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.quote(id) }),
-    invalidateOrders: () => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.orders }),
+    invalidateOrders: () => Promise.all([
+      queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.orders }),
+      invalidateFollowUps(),
+    ]),
     invalidateOrder: (id: string) => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.order(id) }),
+    invalidateFollowUps,
   };
 }
