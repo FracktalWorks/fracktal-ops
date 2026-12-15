@@ -547,11 +547,15 @@ class TestQuoteCustomLinesAndDiscountsAPI(unittest.IsolatedAsyncioTestCase):
                     headers={"Authorization": f"Bearer {self.cust_token}"},
                 )
                 self.assertEqual(group_res.status_code, 200, group_res.text)
-                self.assertEqual(group_res.json()["total"], 1062.0)
-                self.assertEqual(group_res.json()["totalAmount"], 1062.0)
+                self.assertEqual(group_res.json()["total"], 1102.0)
+                self.assertEqual(group_res.json()["totalAmount"], 1102.0)
+                self.assertTrue(group_res.json()["shippingIfDelivered"])
+                self.assertEqual(group_res.json()["pickupTotal"], 1062.0)
 
         email_mock.assert_awaited_once()
         body = email_mock.await_args.kwargs["body"]
+        self.assertIn("Rs.1102.00 delivered", body)
+        self.assertIn("Rs.1062.00 if you collect it", body)
         self.assertIn("Rs.1062.00", body)
         self.assertNotIn("Rs.1180.00", body)
 

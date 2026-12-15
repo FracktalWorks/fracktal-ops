@@ -7,6 +7,7 @@ import { PageHeader } from '@/components/shared/PageHeader';
 import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 import type { MachineMaterial } from '@/types/internal';
 import { extractErrorMessage } from '@/lib/api';
+import { toast } from '@/hooks/use-toast';
 
 export default function InternalMachineMaterials() {
   // Reads migrated to useReferenceData.ts's useMachineMaterialsQuery —
@@ -75,8 +76,16 @@ export default function InternalMachineMaterials() {
 
   const handleDelete = async (id: string) => {
     if (confirm("Are you sure you want to delete this override?")) {
-      await deleteMachineMaterial(id);
-      invalidateMachineMaterials();
+      try {
+        await deleteMachineMaterial(id);
+        invalidateMachineMaterials();
+      } catch (err) {
+        toast({
+          title: 'Cannot delete override',
+          description: extractErrorMessage(err, 'Failed to delete machine-material override.'),
+          variant: 'destructive',
+        });
+      }
     }
   };
 

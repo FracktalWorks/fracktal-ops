@@ -35,6 +35,7 @@ from app.api.routes.auth import get_current_user_optional, require_role, get_cur
 from app.services.money import to_paise, rupees_of, DEFAULT_GST_RATE, compute_shipping_price, calculate_order_delivery_cost
 from app.services.workflow_service import allowed_next_order_statuses
 from app.services.production_gate import (
+    can_override_unpaid,
     expire_stale_pending_payments,
     has_pending_payment,
     has_succeeded_payment,
@@ -48,7 +49,10 @@ from datetime import datetime, timezone
 from prisma import Json
 from prisma.enums import OrderStatus, QuoteStatus
 from prisma.errors import UniqueViolationError
-from app.services.order_drafts import has_parts, prices_expired_at
+from app.services.order_drafts import (
+    has_parts, prices_expired_at, draft_expired_at, close_draft, close_expired_drafts,
+    closed_draft_ids, DraftNotOpen, REASON_DISCARDED, DRAFT_CLOSED_ACTION,
+)
 from app.services.review_stage import review_stage, is_unprintable
 from app.services.dfm_findings import summarize as summarize_dfm
 from app.services.file_names import resolve_file_names
@@ -230,6 +234,16 @@ async def _resolve_checkout_shipping(
     return compute_shipping_price(total_weight_grams)
 
 
+def _not_a_draft(order: typing.Any) -> HTTPException:
+    """Checkout of an order that is no longer a draft (#574)."""
+    if str(getattr(order, "status", "")) == "cancelled":
+        detail = (f"Order {order.orderNumber} was closed before checkout. "
+                  "Open your project and confirm the parts again.")
+    else:
+        detail = f"Order {order.orderNumber} has already been placed. Open My Orders to see it."
+    return HTTPException(status.HTTP_409_CONFLICT, detail)
+
+
 @router.post("/checkout/shipping-estimate")
 async def estimate_checkout_shipping(
     body: ShippingEstimateRequest,
@@ -374,6 +388,15 @@ async def confirm_order(
 # ──────────────────────────────────────────────────────────────────────────────
 
 
+async def _submits_for_review(body: "CheckoutRequest", existing_order: typing.Any) -> bool:
+    """Does this checkout submit the order for engineer review (no payment
+    now)? A draft keeps the mode it was made in; a new order follows the
+    current setting (services/checkout_mode.py)."""
+    if body.orderId:
+        return getattr(existing_order, "reviewBeforePayment", False) is True
+    return await review_before_payment()
+
+
 @router.post("/checkout", status_code=status.HTTP_201_CREATED)
 async def place_order(
     body: CheckoutRequest,
@@ -402,6 +425,12 @@ async def place_order(
                 # Anyone but staff must own the order (#571).
                 if current_user.get("role") not in ("admin", "internal") and existing_order.userId != current_user.get("id"):
                     raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to checkout this order.")
+            # Only a draft is checked out. Nothing checked status before: a
+            # placed, paid or closed order could be checked out again, and a
+            # closed draft (#574) has no quote lines left, so its price expiry
+            # would no longer stop it. Checked again under the lock below.
+            if str(getattr(existing_order, "status", "")) != "model_confirmed":
+                raise _not_a_draft(existing_order)
 
         # Real, weight-based delivery cost (money.py's compute_shipping_price)
         # from the items actually in this order, the same figure
@@ -419,12 +448,32 @@ async def place_order(
                 detail=f"Shipping charge changed to ₹{delivery_cost:.2f}. Please review the updated total and try again.",
             )
 
+        is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
+        # Read once: the Pay Later check below and the payment mapping in
+        # step 3 must agree even if an admin flips the setting mid-request.
+        submit_for_review = await _submits_for_review(body, existing_order)
+
+        # Pay Later is credit, and credit is a staff decision per order (#479,
+        # owner decision 2026-12-14): staff send such an order to production
+        # with a logged reason. Checkout no longer offers it (the payment
+        # picker was removed), so only a direct API call could ask for it.
+        # Refused here, before anything is written (#571). A review
+        # submission is stored as pay_later by the server itself, below.
+        if (
+            str(body.payment.method).strip().lower() == "pay_later"
+            and not is_staff
+            and not submit_for_review
+        ):
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "Pay Later isn't available at checkout. Choose bank transfer, or contact us about credit terms.",
+            )
+
         # ── 2. Safe Customer & Snapshot Handling (Issue #448) ─────────────────
         normalized_email = normalize_customer_email(body.customer.email)
 
         # Authenticated checkout protection: a logged-in customer may not submit
         # a different email address to alter or claim another customer's profile.
-        is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
         if current_user and not is_staff:
             caller_email = normalize_customer_email(current_user.get("email") or "")
             if caller_email and normalized_email != caller_email:
@@ -505,7 +554,7 @@ async def place_order(
         from app.services.payments import is_gateway_method
         # A review order is submitted, not paid: staff quote it, the customer
         # accepts and pays that quote (services/checkout_mode.py).
-        submit_for_review = (getattr(existing_order, "reviewBeforePayment", False) is True) if body.orderId else await review_before_payment()
+        # submit_for_review was read once, before the Pay Later check.
         if submit_for_review:
             payment_method_enum = "pay_later"
 
@@ -619,11 +668,19 @@ async def place_order(
                     detail=str(val_err),
                 )
 
-            order = await db.order.update(
-                where={"id": body.orderId},
-                data=update_data,
-                include={"customer": True, "items": True}
-            )
+            # Under the row lock, the same lock closing a draft takes (#574):
+            # a draft closed after it was read above is never revived.
+            from app.services.payments.service import _lock_order
+            async with db.tx() as tx:
+                await _lock_order(tx, body.orderId)
+                locked = await tx.order.find_unique(where={"id": body.orderId})
+                if locked is None or str(getattr(locked, "status", "")) != "model_confirmed":
+                    raise _not_a_draft(existing_order)
+                order = await tx.order.update(
+                    where={"id": body.orderId},
+                    data=update_data,
+                    include={"customer": True, "items": True}
+                )
         else:
             # Legacy flow: create a new order directly from the cart's
             # quote lines. Previously had its own inline copy of exactly
@@ -1213,6 +1270,13 @@ async def list_orders(
                 return {"orders": [], "total": 0}
             where["id"] = {"in": id_list}
 
+        # A closed draft (#574) was never an order: it stays out of the lists.
+        # Staff still find it under the Cancelled filter (owner, 2026-12-14).
+        if status_filter in (None, "", "cancelled") and not (is_staff and status_filter == "cancelled"):
+            hidden = await closed_draft_ids(db)
+            if hidden:
+                where["AND"] = [*where.get("AND", []), {"id": {"not_in": hidden}}]
+
         orders = await db.order.find_many(
             where=where if where else None,
             order={"createdAt": "desc"},
@@ -1231,6 +1295,19 @@ async def list_orders(
                 lines = await db.quotelineitem.find_many(where={"orderId": {"in": [o.id for o in orders]}})
                 for line in lines:
                     expiry_by_order.setdefault(line.orderId, []).append(line)
+                # A draft whose prices expired closes now (#574), so nobody is
+                # shown a total we no longer stand behind. The retention job
+                # closes the ones nobody opens. If closing fails, the draft
+                # stays listed with its "prices expired" label.
+                expired_ids = [o.id for o in orders if draft_expired_at(o, expiry_by_order.get(o.id, []))]
+                if expired_ids:
+                    try:
+                        closed = set(await close_expired_drafts(order_ids=expired_ids, client=db))
+                    except Exception as close_err:
+                        logger.error(f"Closing expired drafts failed: {close_err}")
+                        closed = set()
+                    orders = [o for o in orders if o.id not in closed]
+                    total = max(total - len(closed), 0)
         # Submitted orders: needs a quote / quote sent / quote rejected, so
         # staff and customers see the hand-off without email (review_stage.py).
         lines_by_order: dict = {}
@@ -1441,6 +1518,10 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
         )
         o_dict["paymentRecord"] = await _latest_payment_record(order.id)
         if is_staff:
+            # Staff may send it before payment, with a reason (#479), and the
+            # page shows who did and why once they have.
+            o_dict["productionOverrideAllowed"] = blocked_reason is not None and can_override_unpaid(order)
+            o_dict["productionOverride"] = await _unpaid_production_override(order.id) if order.sentToProductionAt else None
             from app.services.payments.service import get_payment_reconciliation
             try:
                 o_dict["paymentReconciliation"] = await get_payment_reconciliation(order.id, client=db)
@@ -1557,6 +1638,61 @@ async def get_order_invoice(
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# POST /api/customers/orders/{order_id}/discard  — drop an unplaced draft (#574)
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.post("/orders/{order_id}/discard")
+async def discard_draft_order(order_id: str, current_user: Optional[dict] = Depends(get_current_user_optional)):
+    """The customer drops a draft they never checked out ("Awaiting checkout").
+
+    Same ownership rule as removing a part (CRIT-10): a guest draft by its
+    UUID, one linked to an account only by that user or staff. Only a draft
+    (model_confirmed) can be discarded; anything checked out is a 409. It is
+    cancelled with the reason logged, its parts are freed to order again,
+    and no email is sent (owner decision, 2026-12-12).
+    """
+    try:
+        uuid.UUID(order_id)
+    except ValueError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Order not found.")
+    order = await db.order.find_unique(where={"id": order_id})
+    if not order:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Order not found.")
+    is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
+    if order.userId and not is_staff and (not current_user or current_user.get("id") != order.userId):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to modify this order.")
+    discarded = {"orderId": order_id, "orderNumber": order.orderNumber, "status": "cancelled"}
+
+    async def closed_already() -> bool:
+        # Already closed (it expired, or another tab discarded it): the
+        # customer's wish is met, so this is not an error.
+        current = await db.order.find_unique(where={"id": order_id})
+        if current is None or str(current.status) != "cancelled":
+            return False
+        return await db.activitylog.find_first(
+            where={"orderId": order_id, "action": DRAFT_CLOSED_ACTION}
+        ) is not None
+
+    not_a_draft = HTTPException(
+        status.HTTP_409_CONFLICT,
+        f"Order {order.orderNumber} has already been checked out, so it can't be discarded.",
+    )
+    if str(order.status) != "model_confirmed":
+        if await closed_already():
+            return discarded
+        raise not_a_draft
+    try:
+        await close_draft(order_id, reason=REASON_DISCARDED, actor_id=(current_user or {}).get("id"), client=db)
+    except DraftNotOpen:
+        if await closed_already():
+            return discarded
+        raise not_a_draft
+    except Exception:
+        raise server_error(500, "Failed to discard the order")
+    return discarded
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # DELETE /api/customers/orders/{order_id}/items/{item_id}  — remove item from order
 # ──────────────────────────────────────────────────────────────────────────────
 
@@ -1611,13 +1747,12 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
         # Never leave an empty order behind (#402: four empty Rs 0 orders
         # in production). The last part can't be removed. Counted under the
         # order row lock, so two removals at once can't both pass the check.
-        # An unplaced draft stays in the customer's list as "Awaiting
-        # checkout"; nothing deletes old drafts yet (#402, #213).
+        # A whole draft is dropped with Discard instead (#574).
         from app.services.payments.service import _lock_order
         last_part = HTTPException(
             status.HTTP_409_CONFLICT,
             "This is the only part in the order, so it can't be removed. "
-            "To drop the order, leave checkout without placing it.",
+            "To drop the whole order, discard it from My Orders.",
         )
         if len(order.items or []) <= 1:
             raise last_part
@@ -2901,10 +3036,19 @@ def _check_manual_payment(order: typing.Any, body: "ManualPayment") -> typing.Tu
     from app.services.money import paise_of, to_paise
     if is_paid(order):
         raise HTTPException(status.HTTP_409_CONFLICT, f"Order {order.orderNumber} is already paid.")
+    current_status = str(getattr(order.status, "value", order.status))
+    if current_status in ("cancelled", "refunded"):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"An order in '{order.status}' can't be marked paid.")
     # An unpaid order already at Confirmed (#545: it got there before #535 was
     # fixed) records its payment and stays at Confirmed, which comes after
-    # Paid. Without this, nothing could unblock it.
-    keep_status = str(getattr(order.status, "value", order.status)) == "confirmed"
+    # Paid. Without this, nothing could unblock it. Likewise an order already
+    # sent to production before payment, with a reason (#479): its money
+    # arrives while it is in production or later, and it keeps that status.
+    # Not pending_payment: an order sent from there before #479 stayed at
+    # pending_payment, and moving it on to paid is what unsticks it.
+    keep_status = current_status == "confirmed" or (
+        getattr(order, "sentToProductionAt", None) is not None and current_status != "pending_payment"
+    )
     if not keep_status:
         try:
             validate_order_transition(order.status, OrderStatus.paid)
@@ -2995,7 +3139,50 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
     except UniqueViolationError:
         raise HTTPException(status.HTTP_409_CONFLICT, _duplicate_reference_message(body.method, reference, None))
     logger.info(f"Order {order.orderNumber}: {body.method} payment {reference} recorded by {current_user.get('email')}")
-    return {"orderId": order.id, "status": "confirmed" if keep_status else "paid", "paymentId": payment.id}
+    kept = str(getattr(current.status, "value", current.status))
+    return {"orderId": order.id, "status": kept if keep_status else "paid", "paymentId": payment.id}
+
+
+class ResolveReconciliation(BaseModel):
+    note: str = Field(..., min_length=3, max_length=500)
+
+
+@router.post(
+    "/orders/{order_id}/payment-reconciliation/{flag_id}/resolve",
+    dependencies=[Depends(require_role(["admin", "internal"]))],
+)
+async def resolve_payment_reconciliation_flag(
+    order_id: str, flag_id: str, body: ResolveReconciliation, current_user: dict = Depends(get_current_user),
+):
+    """Staff mark a payment reconciliation flag resolved (#550), after
+    refunding or reconciling the money in the gateway dashboard. Records who,
+    when and the note; moves no money (refunds stay in the dashboard, owner
+    decision 2026-12-12). Returns the order's flags as the order page shows them."""
+    import uuid
+    from app.services.payments.service import (
+        ReconciliationAlreadyResolved, ReconciliationFlagNotFound,
+        get_payment_reconciliation, resolve_payment_reconciliation,
+    )
+    note = body.note.strip()
+    if len(note) < 3:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Add a note saying how it was resolved (at least 3 characters).")
+    try:
+        uuid.UUID(order_id)
+        uuid.UUID(flag_id)
+    except ValueError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Payment reconciliation flag not found.")
+    try:
+        await resolve_payment_reconciliation(
+            order_id, flag_id, note=note,
+            actor_id=current_user.get("id"),
+            actor_name=current_user.get("name") or current_user.get("email"),
+        )
+    except ReconciliationFlagNotFound:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Payment reconciliation flag not found.")
+    except ReconciliationAlreadyResolved:
+        raise HTTPException(status.HTTP_409_CONFLICT, "This payment issue is already marked resolved.")
+    logger.info(f"Order {order_id}: payment reconciliation flag {flag_id} resolved by {current_user.get('email')}")
+    return {"orderId": order_id, "paymentReconciliation": await get_payment_reconciliation(order_id, client=db)}
 
 
 async def _latest_payment_record(order_id: str) -> typing.Optional[dict]:
@@ -3017,8 +3204,41 @@ async def _latest_payment_record(order_id: str) -> typing.Optional[dict]:
     }
 
 
+async def _unpaid_production_override(order_id: str) -> typing.Optional[dict]:
+    """Who sent this order to production before payment, and why (#479)."""
+    try:
+        log = await db.activitylog.find_first(
+            where={"orderId": order_id, "action": "sent_to_production"}, order={"createdAt": "desc"},
+        )
+    except Exception as e:
+        logger.warning(f"Could not load the production handoff for order {order_id}: {e}")
+        return None
+    details = getattr(log, "details", None) if log else None
+    if not isinstance(details, dict) or not details.get("unpaidOverrideReason"):
+        return None
+    return {
+        "reason": details.get("unpaidOverrideReason"), "by": details.get("by"),
+        "at": log.createdAt.isoformat() if getattr(log, "createdAt", None) else None,
+    }
+
+
+class SendToProduction(BaseModel):
+    # Only for an unpaid bank transfer / Pay Later order that skipped review
+    # (production_gate.can_override_unpaid): why it goes before the money is
+    # in, e.g. "Acme Ltd, net-30 terms agreed by Pavan". Logged (#479).
+    overrideReason: typing.Optional[str] = Field(None, max_length=500)
+
+
+# Long enough to say who agreed it and why, not just "ok".
+_MIN_OVERRIDE_REASON = 10
+
+
 @router.post("/orders/{order_id}/send-to-production", dependencies=[Depends(require_role(["admin", "internal"]))])
-async def send_order_to_production(order_id: str, current_user: dict = Depends(get_current_user)):
+async def send_order_to_production(
+    order_id: str,
+    body: typing.Optional[SendToProduction] = None,
+    current_user: dict = Depends(get_current_user),
+):
     from datetime import datetime
 
     order = await db.order.find_unique(where={"id": order_id}, include={"items": True, "customer": True})
@@ -3038,17 +3258,24 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
             f"Order {order.orderNumber} is {order.status.replace('_', ' ')}: it can't be sent to production.",
         )
 
-    # Hard gate, per Pavan 2026-09-09: a card/UPI order must have a confirmed
-    # payment (paidAt, set by the Razorpay/Pine Labs webhook, never by
-    # this route) before production can be handed the job -- no manual
-    # override. bank_transfer/pay_later stay on the pre-existing flagged-
-    # note behavior below: those methods have no automated payment status
-    # at all, so gating them the same way would make the button permanently
-    # unusable for a manual-confirmation order.
     # The same rule the order page shows (services/production_gate.py).
+    # Card/UPI (Pavan 2026-09-09) and review orders: paid first, no override.
+    # Bank transfer / Pay Later that skipped review (#479, 2026-12-12): paid
+    # first (a recorded payment), or staff send it anyway with a reason,
+    # which is logged with who sent it.
+    override_reason: typing.Optional[str] = None
     blocked = production_block_reason(order)
     if blocked:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, blocked)
+        reason = ((body.overrideReason if body else None) or "").strip()
+        if not reason or not can_override_unpaid(order):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, blocked)
+        if len(reason) < _MIN_OVERRIDE_REASON:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                f"Say why it goes before payment (at least {_MIN_OVERRIDE_REASON} characters), "
+                "e.g. who agreed credit terms.",
+            )
+        override_reason = reason
 
     update_data: typing.Dict[str, typing.Any] = {"sentToProductionAt": datetime.utcnow()}
     # "paid" included alongside "placed"/"confirmed" -- a card/UPI order's
@@ -3060,7 +3287,10 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
     # #169), since OrderPage.tsx's own stepper already (correctly) treats
     # "paid" as equivalent to "placed" for display, but the backend never
     # advanced it past that point.
-    if order.status in ("model_confirmed", "placed", "quote_approved", "confirmed", "paid"):
+    # pending_payment: only an offline order sent with a reason gets here
+    # unpaid (#479; an unpaid card/UPI order is refused above). Left at
+    # pending_payment it could only be cancelled from the status menu.
+    if order.status in ("model_confirmed", "placed", "quote_approved", "confirmed", "paid", "pending_payment"):
         update_data["status"] = "in_production"
     sender = current_user.get("name") or current_user.get("email") or current_user.get("id")
     async with db.tx() as tx:
@@ -3069,17 +3299,26 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
             where={"id": order_id, "sentToProductionAt": None}, data=typing.cast(typing.Any, update_data),
         )
         if sent:
+            details: typing.Dict[str, typing.Any] = {"by": sender, "fromStatus": str(order.status)}
+            if override_reason:
+                details["unpaidOverrideReason"] = override_reason
             await tx.activitylog.create(data=typing.cast(typing.Any, {
                 "action": "sent_to_production",
                 "orderId": order.id,
                 "userId": current_user.get("id"),
-                "details": Json({"by": sender, "fromStatus": str(order.status)}),
+                "details": Json(details),
             }))
     if not sent:
         raise HTTPException(status.HTTP_409_CONFLICT, f"Order {order.orderNumber} was already sent to production.")
-    logger.info(f"Order {order.orderNumber} sent to production by {current_user.get('email')}")
+    if override_reason:
+        logger.warning(
+            f"Order {order.orderNumber} sent to production UNPAID ({order.paymentMethod}) by "
+            f"{current_user.get('email')}: {override_reason}"
+        )
+    else:
+        logger.info(f"Order {order.orderNumber} sent to production by {current_user.get('email')}")
 
-    emailed = await _email_production_handoff(order, current_user)
+    emailed = await _email_production_handoff(order, current_user, override_reason=override_reason)
     return {
         "message": f"Order {order.orderNumber} is in production.",
         "emailed": emailed,
@@ -3091,7 +3330,9 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
 _NOT_SENDABLE = ("in_production", "quality_check", "ready", "shipped", "delivered", "cancelled", "refunded")
 
 
-async def _email_production_handoff(order: typing.Any, current_user: dict) -> bool:
+async def _email_production_handoff(
+    order: typing.Any, current_user: dict, *, override_reason: typing.Optional[str] = None,
+) -> bool:
     """The optional email copy of a handoff: True only if it really went out.
     Never raises: the order is already in production by now."""
     from app.api.routes.app_settings import get_app_setting
@@ -3112,15 +3353,16 @@ async def _email_production_handoff(order: typing.Any, current_user: dict) -> bo
     # Payment status text + invoice attachment -- previously this email
     # carried neither: just part specs, no proof of payment and nothing
     # attached, so Fracktory had no way to confirm a job was actually paid
-    # for from the handoff email alone. Gateway methods are now hard-gated
-    # above; this line is purely informational for bank_transfer/pay_later,
-    # which have no automated status to gate on.
+    # for from the handoff email alone. An unpaid order reaches here only
+    # when staff sent it anyway with a reason (#479), which the email repeats.
     # Paid or not comes from paidAt: the status has moved on by now (#449 H2).
     paid = is_paid(order)
     paid_on = f" on {order.paidAt:%d %b %Y}" if getattr(order, "paidAt", None) else ""
     payment_status_line = f"Payment status: {'PAID' + paid_on if paid else 'NOT PAID'}"
-    if not paid and order.paymentMethod in ("bank_transfer", "pay_later"):
-        payment_status_line += f" (manual {order.paymentMethod.replace('_', ' ')} — confirm payment separately before assuming this is settled)"
+    if not paid and override_reason:
+        sender = current_user.get("name") or current_user.get("email") or "staff"
+        method = str(getattr(order.paymentMethod, "value", order.paymentMethod) or "").replace("_", " ")
+        payment_status_line += f" ({method}). Sent before payment by {sender}: {override_reason}"
 
     identity = resolve_order_customer_identity(order)
     cust_name = identity["name"] or "N/A"

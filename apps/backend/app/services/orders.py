@@ -336,6 +336,8 @@ async def create_order_from_quote_lines(
     customer_notes: typing.Optional[typing.Dict[str, str]] = None,
     customer_snapshot: typing.Optional[dict] = None,
     quote_group_snapshot: typing.Optional[dict] = None,
+    price_as_quoted: bool = False,
+    delivery_address: typing.Optional[dict] = None,
 ) -> dict:
     """
     Validates each QuoteLineItem (not expired, not already consumed by an
@@ -367,6 +369,14 @@ async def create_order_from_quote_lines(
     (which only carries pickup/bank_transfer defaults) would silently
     drop the customer's actual selections — checkout always wants its own
     fresh order instead.
+
+    price_as_quoted / delivery_address — accepting a quote that has no order
+    (#566). price_as_quoted charges each line unit price x quantity, what the
+    quote page showed, instead of the engine snapshot's total.
+    delivery_address holds the Order delivery* snapshot fields for the
+    customer's choice and wins over their saved address. That caller also
+    passes reuse_confirmed_order_for_project=False, so the order is charged
+    exactly what the quote page showed and never changes another order.
     """
     if not quote_ids and not review_items:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No quote line items provided.")
@@ -497,7 +507,13 @@ async def create_order_from_quote_lines(
         # to prevent rounding drift from multiplying an already-rounded unit price.
         # This snapshot is only used if valid; if the quote was manually edited by staff,
         # engineSnapshotJson is cleared and we fallback to calculatedPrice.
-        if quote.engineSnapshotJson and isinstance(quote.engineSnapshotJson, dict):
+        # An accepted staff quote charges what its page showed instead (#566):
+        # unit price x quantity, the rule _quote_totals and the order re-pricing
+        # (_sync_order_pricing_from_quotes) use. The snapshot total can differ by
+        # rounding, or more if staff changed the quantity.
+        if price_as_quoted:
+            line_total = round((quote.calculatedPrice or 0.0) * quantity, 2)
+        elif quote.engineSnapshotJson and isinstance(quote.engineSnapshotJson, dict):
             if "total_price" in quote.engineSnapshotJson:
                 line_total = float(quote.engineSnapshotJson["total_price"])
             elif "result" in quote.engineSnapshotJson and isinstance(quote.engineSnapshotJson["result"], dict) and "total_price" in quote.engineSnapshotJson["result"]:
@@ -535,6 +551,8 @@ async def create_order_from_quote_lines(
         delivery_cost = revalidated["shippingPrice"]
         total_amount = revalidated["totalAmount"]
     else:
+        if price_as_quoted:
+            subtotal = round(subtotal, 2)  # as _quote_totals rounds it
         tax_amount = round(subtotal * DEFAULT_GST_RATE, 2)
         total_amount = round(subtotal + tax_amount + delivery_cost, 2)
 
@@ -666,6 +684,9 @@ async def create_order_from_quote_lines(
             order_data.update(customer_snapshot)
         elif resolved_customer:
             order_data.update(build_order_customer_snapshot(customer_input=resolved_customer))
+        if delivery_address:
+            # The address the customer gave when accepting a quote (#566).
+            order_data.update(delivery_address)
 
         order = await db.order.create(data=order_data)
     if not order:

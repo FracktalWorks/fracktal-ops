@@ -12,6 +12,8 @@ import { toast } from '@/hooks/use-toast';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { ReviewStageBadge } from '@/components/internal/ReviewStageBadge';
 import { RecordPaymentDialog } from '@/components/internal/RecordPaymentDialog';
+import { SendUnpaidDialog } from '@/components/internal/SendUnpaidDialog';
+import { ResolveReconciliationDialog } from '@/components/internal/ResolveReconciliationDialog';
 import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
 import { ModelViewer } from '@/components/quote/ModelViewer';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
@@ -97,6 +99,19 @@ interface PaymentReconciliationItem {
   refundRequired?: boolean;
   instructions: string;
   createdAt?: string | null;
+  /** Set once staff mark it resolved (#550); null while it still needs action. */
+  resolvedAt?: string | null;
+  resolvedBy?: string | null;
+  resolutionNote?: string | null;
+}
+
+function reconciliationSummary(item: PaymentReconciliationItem): string {
+  return [
+    item.reason.replace(/_/g, ' '),
+    item.gateway ? ` (${item.gateway})` : '',
+    typeof item.amountPaise === 'number' ? ` — Captured ${formatINR(item.amountPaise)}` : '',
+    typeof item.expectedOrderTotalPaise === 'number' ? ` vs Expected ${formatINR(item.expectedOrderTotalPaise)}` : '',
+  ].join('');
 }
 
 interface Order {
@@ -108,6 +123,10 @@ interface Order {
   reviewBeforePayment?: boolean;
   /** Why it can't go to production yet (services/production_gate.py), or null. */
   productionBlockedReason?: string | null;
+  /** Unpaid bank transfer / Pay Later that skipped review: staff may send it anyway with a reason (#479). */
+  productionOverrideAllowed?: boolean;
+  /** Set when it was sent before payment: who and why (#479). */
+  productionOverride?: { reason: string; by: string | null; at: string | null } | null;
   /** When a payment succeeded (gateway or recorded by hand); stays set as the status moves on. */
   paidAt?: string | null;
   /** The last payment staff recorded by hand. */
@@ -236,6 +255,20 @@ export default function InternalOrderDetail() {
   };
 
   const [isRecordPaymentOpen, setIsRecordPaymentOpen] = useState(false);
+  const [resolvingFlag, setResolvingFlag] = useState<PaymentReconciliationItem | null>(null);
+  const handleResolveReconciliation = async (note: string) => {
+    if (!resolvingFlag?.id) return;
+    const res = await fetch(
+      `${BACKEND}/api/customers/orders/${id}/payment-reconciliation/${resolvingFlag.id}/resolve`,
+      { method: 'POST', headers: getAuthHeaders(), body: JSON.stringify({ note }) },
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `HTTP ${res.status}`);
+    setResolvingFlag(null);
+    toast({ title: 'Marked resolved', description: 'The payment issue is recorded as resolved on this order.' });
+    refetchOrder();
+  };
+
   const handleRecordPayment = async (payment: { method: string; reference: string; amount: number }) => {
     const res = await fetch(`${BACKEND}/api/customers/orders/${id}/payments/manual`, {
       method: 'POST',
@@ -319,6 +352,22 @@ export default function InternalOrderDetail() {
     }
   };
 
+  // An unpaid bank transfer / Pay Later order, sent anyway with a reason (#479).
+  // The dialog is the confirmation; the server checks the order may be overridden.
+  const [isSendUnpaidOpen, setIsSendUnpaidOpen] = useState(false);
+  const handleSendUnpaid = async (overrideReason: string) => {
+    if (!id) return;
+    const res = await fetch(`${BACKEND}/api/customers/orders/${id}/send-to-production`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ overrideReason }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `HTTP ${res.status}`);
+    setIsSendUnpaidOpen(false);
+    refetchOrder();
+  };
+
   const handleApprove = () => {
     // POST /api/quotes/ is a plain, unconditional create with no
     // idempotency check — nothing stops staff from building a second full
@@ -343,6 +392,9 @@ export default function InternalOrderDetail() {
   const existingStaffQuotes = order?.quoteLineItems?.filter((q) => q.statusActorId).length || 0;
   const unprintableItems = (order?.items ?? []).filter(isItemUnprintable);
   const printableItems = (order?.items ?? []).filter((item) => !isItemUnprintable(item));
+  // Resolved flags leave the red banner but stay listed, with who and why (#550).
+  const openReconciliation = (order?.paymentReconciliation ?? []).filter((r) => !r.resolvedAt);
+  const resolvedReconciliation = (order?.paymentReconciliation ?? []).filter((r) => r.resolvedAt);
   // Printable items that still need an engineering review / price quote.
   const unpricedItems = printableItems.filter((item) => !item.quoteLine && !(item.totalPrice > 0));
   const hasPrintableParts = printableItems.length > 0;
@@ -563,9 +615,11 @@ export default function InternalOrderDetail() {
     : order.status;
   // Money that arrived outside the gateway is recorded, not ticked as "Paid".
   // Confirmed too: an unpaid order that reached it can only be unblocked
-  // this way (#545); the server keeps it at Confirmed.
+  // this way (#545); the server keeps it at Confirmed. Placed: a bank
+  // transfer / Pay Later order waits there for its payment (#479). A review
+  // order at Placed shows the quote loop note above instead.
   const canRecordPayment = !!order.productionBlockedReason
-    && ['quote_approved', 'pending_payment', 'confirmed'].includes(order.status);
+    && ['placed', 'quote_approved', 'pending_payment', 'confirmed'].includes(order.status);
   const currentStatusIndex = Math.max(0, ORDER_STATUSES.indexOf(trackerStatus));
   const isPaymentPending = order.status === 'pending_payment';
   const isTerminalException = order.status === 'cancelled' || order.status === 'refunded';
@@ -660,11 +714,24 @@ export default function InternalOrderDetail() {
             // button here, then refuse it with a browser alert.
             <div className="flex items-center gap-3">
               <p data-testid="awaiting-payment-note" className="max-w-xs text-right text-xs text-muted-foreground">
-                Waiting for payment of {formatINR(order.totalAmount, false)}. Send to Production opens once it's confirmed.
+                Waiting for payment of {formatINR(order.totalAmount, false)}.{' '}
+                {order.productionOverrideAllowed
+                  ? 'Record it when it arrives, or send it unpaid with a reason.'
+                  : "Send to Production opens once it's confirmed."}
               </p>
               {canRecordPayment && (
                 <button onClick={() => setIsRecordPaymentOpen(true)} className="btn-secondary text-sm">
                   Record payment
+                </button>
+              )}
+              {order.productionOverrideAllowed && (
+                <button
+                  onClick={() => setIsSendUnpaidOpen(true)}
+                  className="btn-secondary text-sm"
+                  data-testid="send-unpaid-open"
+                  title="Send it before payment, with a reason that is saved on the order"
+                >
+                  Send unpaid…
                 </button>
               )}
             </div>
@@ -726,7 +793,52 @@ export default function InternalOrderDetail() {
         onClose={() => setIsRecordPaymentOpen(false)}
       />
 
-      {order.paymentReconciliation && order.paymentReconciliation.length > 0 && (
+      <SendUnpaidDialog
+        open={isSendUnpaidOpen}
+        orderNumber={order.orderNumber}
+        paymentMethod={order.paymentMethod}
+        total={formatINR(order.totalAmount, false)}
+        onSubmit={handleSendUnpaid}
+        onClose={() => setIsSendUnpaidOpen(false)}
+      />
+
+      {order.productionOverride && !order.paidAt && (
+        <div
+          data-testid="production-override"
+          className="rounded-lg border border-warning/40 bg-warning/10 p-4 text-sm space-y-1"
+        >
+          <div className="flex items-center gap-2 font-semibold text-foreground">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
+            <span>Sent to production before payment</span>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            “{order.productionOverride.reason}”
+            {order.productionOverride.by ? ` — ${order.productionOverride.by}` : ''}
+            {order.productionOverride.at ? `, ${new Date(order.productionOverride.at).toLocaleString()}` : ''}
+          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-muted-foreground">Record the payment once it arrives.</p>
+            {!['cancelled', 'refunded'].includes(order.status) && (
+              <button
+                onClick={() => setIsRecordPaymentOpen(true)}
+                className="btn-secondary text-xs px-2 py-1"
+                data-testid="record-payment-after-override"
+              >
+                Record payment
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <ResolveReconciliationDialog
+        open={resolvingFlag !== null}
+        summary={resolvingFlag ? reconciliationSummary(resolvingFlag) : ''}
+        onSubmit={handleResolveReconciliation}
+        onClose={() => setResolvingFlag(null)}
+      />
+
+      {openReconciliation.length > 0 && (
         <div
           data-testid="payment-reconciliation"
           className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive space-y-2"
@@ -736,17 +848,20 @@ export default function InternalOrderDetail() {
             <span>Payment Reconciliation / Manual Refund Required</span>
           </div>
           <ul className="space-y-2 pl-6 list-disc">
-            {order.paymentReconciliation.map((item, idx) => (
+            {openReconciliation.map((item, idx) => (
               <li key={item.id || item.paymentId || idx} className="space-y-0.5">
-                <div className="font-medium">
-                  {item.reason.replace(/_/g, ' ')}
-                  {item.gateway ? ` (${item.gateway})` : ''}
-                  {typeof item.amountPaise === 'number'
-                    ? ` — Captured ${formatINR(item.amountPaise)}`
-                    : ''}
-                  {typeof item.expectedOrderTotalPaise === 'number'
-                    ? ` vs Expected ${formatINR(item.expectedOrderTotalPaise)}`
-                    : ''}
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="font-medium">{reconciliationSummary(item)}</div>
+                  {item.id && (
+                    <button
+                      type="button"
+                      onClick={() => setResolvingFlag(item)}
+                      className="btn-secondary text-xs px-2 py-1 text-foreground"
+                      data-testid={`resolve-reconciliation-${item.id}`}
+                    >
+                      Mark resolved
+                    </button>
+                  )}
                 </div>
                 <p className="text-xs text-destructive/90">{item.instructions}</p>
                 {(item.paymentId || item.intentId || item.gatewayPaymentId) && (
@@ -760,6 +875,30 @@ export default function InternalOrderDetail() {
                       .join(' · ')}
                   </p>
                 )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {resolvedReconciliation.length > 0 && (
+        <div
+          data-testid="payment-reconciliation-resolved"
+          className="rounded-lg border border-border bg-muted/40 p-4 text-sm space-y-2"
+        >
+          <div className="flex items-center gap-2 font-semibold text-foreground">
+            <CheckCircle className="h-4 w-4 shrink-0 text-success" />
+            <span>Resolved payment issues</span>
+          </div>
+          <ul className="space-y-2 pl-6 list-disc text-muted-foreground">
+            {resolvedReconciliation.map((item, idx) => (
+              <li key={item.id || item.paymentId || idx} className="space-y-0.5">
+                <div className="font-medium text-foreground">{reconciliationSummary(item)}</div>
+                <p className="text-xs">“{item.resolutionNote}”</p>
+                <p className="text-xs">
+                  Resolved{item.resolvedBy ? ` by ${item.resolvedBy}` : ''}
+                  {item.resolvedAt ? ` · ${new Date(item.resolvedAt).toLocaleString()}` : ''}
+                </p>
               </li>
             ))}
           </ul>
