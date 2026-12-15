@@ -12,6 +12,7 @@ import { toast } from '@/hooks/use-toast';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { ReviewStageBadge } from '@/components/internal/ReviewStageBadge';
 import { RecordPaymentDialog } from '@/components/internal/RecordPaymentDialog';
+import { SendUnpaidDialog } from '@/components/internal/SendUnpaidDialog';
 import { ResolveReconciliationDialog } from '@/components/internal/ResolveReconciliationDialog';
 import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
 import { ModelViewer } from '@/components/quote/ModelViewer';
@@ -122,6 +123,10 @@ interface Order {
   reviewBeforePayment?: boolean;
   /** Why it can't go to production yet (services/production_gate.py), or null. */
   productionBlockedReason?: string | null;
+  /** Unpaid bank transfer / Pay Later that skipped review: staff may send it anyway with a reason (#479). */
+  productionOverrideAllowed?: boolean;
+  /** Set when it was sent before payment: who and why (#479). */
+  productionOverride?: { reason: string; by: string | null; at: string | null } | null;
   /** When a payment succeeded (gateway or recorded by hand); stays set as the status moves on. */
   paidAt?: string | null;
   /** The last payment staff recorded by hand. */
@@ -345,6 +350,22 @@ export default function InternalOrderDetail() {
     } finally {
       setSending(false);
     }
+  };
+
+  // An unpaid bank transfer / Pay Later order, sent anyway with a reason (#479).
+  // The dialog is the confirmation; the server checks the order may be overridden.
+  const [isSendUnpaidOpen, setIsSendUnpaidOpen] = useState(false);
+  const handleSendUnpaid = async (overrideReason: string) => {
+    if (!id) return;
+    const res = await fetch(`${BACKEND}/api/customers/orders/${id}/send-to-production`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ overrideReason }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `HTTP ${res.status}`);
+    setIsSendUnpaidOpen(false);
+    refetchOrder();
   };
 
   const handleApprove = () => {
@@ -594,9 +615,11 @@ export default function InternalOrderDetail() {
     : order.status;
   // Money that arrived outside the gateway is recorded, not ticked as "Paid".
   // Confirmed too: an unpaid order that reached it can only be unblocked
-  // this way (#545); the server keeps it at Confirmed.
+  // this way (#545); the server keeps it at Confirmed. Placed: a bank
+  // transfer / Pay Later order waits there for its payment (#479). A review
+  // order at Placed shows the quote loop note above instead.
   const canRecordPayment = !!order.productionBlockedReason
-    && ['quote_approved', 'pending_payment', 'confirmed'].includes(order.status);
+    && ['placed', 'quote_approved', 'pending_payment', 'confirmed'].includes(order.status);
   const currentStatusIndex = Math.max(0, ORDER_STATUSES.indexOf(trackerStatus));
   const isPaymentPending = order.status === 'pending_payment';
   const isTerminalException = order.status === 'cancelled' || order.status === 'refunded';
@@ -691,11 +714,24 @@ export default function InternalOrderDetail() {
             // button here, then refuse it with a browser alert.
             <div className="flex items-center gap-3">
               <p data-testid="awaiting-payment-note" className="max-w-xs text-right text-xs text-muted-foreground">
-                Waiting for payment of {formatINR(order.totalAmount, false)}. Send to Production opens once it's confirmed.
+                Waiting for payment of {formatINR(order.totalAmount, false)}.{' '}
+                {order.productionOverrideAllowed
+                  ? 'Record it when it arrives, or send it unpaid with a reason.'
+                  : "Send to Production opens once it's confirmed."}
               </p>
               {canRecordPayment && (
                 <button onClick={() => setIsRecordPaymentOpen(true)} className="btn-secondary text-sm">
                   Record payment
+                </button>
+              )}
+              {order.productionOverrideAllowed && (
+                <button
+                  onClick={() => setIsSendUnpaidOpen(true)}
+                  className="btn-secondary text-sm"
+                  data-testid="send-unpaid-open"
+                  title="Send it before payment, with a reason that is saved on the order"
+                >
+                  Send unpaid…
                 </button>
               )}
             </div>
@@ -756,6 +792,44 @@ export default function InternalOrderDetail() {
         onSubmit={handleRecordPayment}
         onClose={() => setIsRecordPaymentOpen(false)}
       />
+
+      <SendUnpaidDialog
+        open={isSendUnpaidOpen}
+        orderNumber={order.orderNumber}
+        paymentMethod={order.paymentMethod}
+        total={formatINR(order.totalAmount, false)}
+        onSubmit={handleSendUnpaid}
+        onClose={() => setIsSendUnpaidOpen(false)}
+      />
+
+      {order.productionOverride && !order.paidAt && (
+        <div
+          data-testid="production-override"
+          className="rounded-lg border border-warning/40 bg-warning/10 p-4 text-sm space-y-1"
+        >
+          <div className="flex items-center gap-2 font-semibold text-foreground">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
+            <span>Sent to production before payment</span>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            “{order.productionOverride.reason}”
+            {order.productionOverride.by ? ` — ${order.productionOverride.by}` : ''}
+            {order.productionOverride.at ? `, ${new Date(order.productionOverride.at).toLocaleString()}` : ''}
+          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-muted-foreground">Record the payment once it arrives.</p>
+            {!['cancelled', 'refunded'].includes(order.status) && (
+              <button
+                onClick={() => setIsRecordPaymentOpen(true)}
+                className="btn-secondary text-xs px-2 py-1"
+                data-testid="record-payment-after-override"
+              >
+                Record payment
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       <ResolveReconciliationDialog
         open={resolvingFlag !== null}

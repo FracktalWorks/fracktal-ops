@@ -1046,6 +1046,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/customers/orders/{order_id}/payment-reconciliation/{flag_id}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resolve Payment Reconciliation Flag
+         * @description Staff mark a payment reconciliation flag resolved (#550), after
+         *     refunding or reconciling the money in the gateway dashboard. Records who,
+         *     when and the note; moves no money (refunds stay in the dashboard, owner
+         *     decision 2026-12-12). Returns the order's flags as the order page shows them.
+         */
+        post: operations["resolve_payment_reconciliation_flag_api_customers_orders__order_id__payment_reconciliation__flag_id__resolve_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/customers/orders/{order_id}/send-to-production": {
         parameters: {
             query?: never;
@@ -3200,6 +3223,11 @@ export interface components {
             /** Message */
             message: string;
         };
+        /** ResolveReconciliation */
+        ResolveReconciliation: {
+            /** Note */
+            note: string;
+        };
         /** ResumeLinkRequest */
         ResumeLinkRequest: {
             /**
@@ -3271,6 +3299,11 @@ export interface components {
             storedFilename: string;
             /** Appliedrotation */
             appliedRotation: number[];
+        };
+        /** SendToProduction */
+        SendToProduction: {
+            /** Overridereason */
+            overrideReason?: string | null;
         };
         /** ShippingEstimateRequest */
         ShippingEstimateRequest: {
@@ -4994,6 +5027,42 @@ export interface operations {
             };
         };
     };
+    resolve_payment_reconciliation_flag_api_customers_orders__order_id__payment_reconciliation__flag_id__resolve_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                order_id: string;
+                flag_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolveReconciliation"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     send_order_to_production_api_customers_orders__order_id__send_to_production_post: {
         parameters: {
             query?: never;
@@ -5003,7 +5072,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SendToProduction"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

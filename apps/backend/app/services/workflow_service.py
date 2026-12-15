@@ -109,8 +109,10 @@ def resolve_quote_decline_order_status(current: OrderStatus, review_before_payme
     raise ValueError(f"Cannot decline quote for order in '{current.value}' status")
 
 
-# An order production_gate.production_block_reason() blocks (an unpaid
-# review-before-payment or card/UPI order) can't be moved toward the factory
+# An order production_gate.production_block_reason() blocks (any unpaid
+# order: review, card/UPI, and since #479 bank transfer / Pay Later; those
+# last two can go only through Send to Production with a reason, never
+# from this menu) can't be moved toward the factory
 # from the status menu either, from any state before it (#390, #535, #545).
 # That includes Confirmed: orders reached it unpaid before #535 was fixed, and
 # In Production from there could then never be sent. A paid order is not

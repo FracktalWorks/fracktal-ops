@@ -6,9 +6,10 @@ browser alert when the server refused it (found 2026-10-23, FW-1A16767E387).
 
 - A review-before-payment order goes only once it is paid.
 - A card/UPI order goes only once the gateway has confirmed the payment.
-- bank_transfer / pay_later orders that skipped review are not blocked (an
-  owner decision, 2026-09-09); the handoff email flags them unpaid. Staff can
-  record their payment with POST .../payments/manual.
+- A bank_transfer / pay_later order that skipped review goes once staff
+  record its payment (POST .../payments/manual), or when staff send it
+  anyway with a written reason, which is logged (#479, owner decision
+  2026-12-12; until then these were not blocked, per 2026-09-09).
 
 "Paid" means `orders.paidAt`, written with the succeeded Payment row (the
 gateway webhook and a recorded payment both write one), not the order's
@@ -94,6 +95,32 @@ async def expire_stale_pending_payments(order_id: str, client: typing.Any = None
     )
 
 
+# Paid outside the gateway, so nothing confirms the money automatically:
+# staff record it (POST .../payments/manual) or send with a reason (#479).
+OFFLINE_PAYMENT_METHODS = ("bank_transfer", "pay_later")
+
+
+def _payment_method(order: typing.Any) -> typing.Optional[str]:
+    method = getattr(order, "paymentMethod", None)
+    method = getattr(method, "value", method)
+    return str(method) if method is not None else None
+
+
+def can_override_unpaid(order: typing.Any) -> bool:
+    """Staff may send this unpaid order to production anyway, with a written
+    reason (#479, owner decision 2026-12-12): a bank transfer or Pay Later
+    order that skipped review, e.g. a trusted account on credit terms.
+
+    Never an unpaid card/UPI order (the gateway confirms those; Pavan
+    2026-09-09: no override) and never an order submitted for review (it
+    goes once the customer accepted and paid the quote)."""
+    return (
+        not is_paid(order)
+        and getattr(order, "reviewBeforePayment", False) is not True
+        and _payment_method(order) in OFFLINE_PAYMENT_METHODS
+    )
+
+
 def production_block_reason(order: typing.Any) -> typing.Optional[str]:
     """Why this order can't go to production yet, or None if it can."""
     # A later status alone proves nothing: staff can move an unpaid card
@@ -105,9 +132,17 @@ def production_block_reason(order: typing.Any) -> typing.Optional[str]:
             f"Order {order.orderNumber} was submitted for review: it goes to production once "
             "the customer has accepted the quote and the payment is confirmed."
         )
-    if is_gateway_method(getattr(order, "paymentMethod", None)):
+    method = _payment_method(order)
+    if is_gateway_method(method):
         return (
-            f"Order {order.orderNumber} is paid by {order.paymentMethod}: it goes to production "
+            f"Order {order.orderNumber} is paid by {method}: it goes to production "
             "once the payment is confirmed."
+        )
+    if method in OFFLINE_PAYMENT_METHODS:
+        # Until 2026-12-12 these went through unpaid, with only a note in the
+        # handoff email (#479).
+        return (
+            f"Order {order.orderNumber} is paid by {method.replace('_', ' ')} and no payment is recorded yet: "
+            "record the payment, or send it to production with a reason."
         )
     return None
