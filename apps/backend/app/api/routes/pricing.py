@@ -861,6 +861,10 @@ async def calculate_price_endpoint(
             logger.exception(f"Slicer service error for {uploaded_file.originalName}: {e!r}")
             raise HTTPException(status_code, error_msg)
 
+    # The material key DFM is run with; also recorded in the stored report's
+    # provenance, so the two can never disagree.
+    dfm_material_key = (match.slicerMaterialKey or match.name) if match else None
+
     async def _run_dfm() -> "tuple[Optional[dict], Optional[str], Optional[str]]":
         try:
             result = await analyze_with_dfm_engine(
@@ -872,7 +876,7 @@ async def calculate_price_endpoint(
                 # #270: score against the chosen material's DFM thresholds
                 # (docs/contracts/dfm.md: materialKey must be sent). None for
                 # an unmatched material -> process defaults, never PLA's.
-                material_key=((match.slicerMaterialKey or match.name) if match else None),
+                material_key=dfm_material_key,
                 rotation_x_deg=request.config.rotationXDeg,
                 rotation_y_deg=request.config.rotationYDeg,
                 rotation_z_deg=request.config.rotationZDeg,
@@ -1207,7 +1211,7 @@ async def calculate_price_endpoint(
     # Stored with the report so a score can be explained after the engine,
     # an admin DfmRule or a material's thresholds change.
     dfm_provenance = build_dfm_provenance(
-        material_key=((match.slicerMaterialKey or match.name) if match else None),
+        material_key=dfm_material_key,
         process_family=process_family,
         rotation_deg=(request.config.rotationXDeg, request.config.rotationYDeg, request.config.rotationZDeg),
         overhang_threshold=overhang_threshold,

@@ -51,6 +51,8 @@ class ProvenanceTests(unittest.TestCase):
     def test_the_engine_version_is_taken_when_the_engine_reports_one(self):
         self.assertIsNone(_prov(dfm_result={"printability_score": 0.9})["dfmEngineVersion"])
         self.assertEqual(_prov(dfm_result={"engine_version": "dfm@8308b557"})["dfmEngineVersion"], "dfm@8308b557")
+        # A generic "version" key is not taken as the engine's build.
+        self.assertIsNone(_prov(dfm_result={"version": "1.0.0"})["dfmEngineVersion"])
 
     def test_the_engines_report_is_not_changed(self):
         report = {"printability_score": 0.9, "manifold": {"is_watertight": True}}
@@ -103,6 +105,49 @@ class ProjectItemDfmTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((stored["dfmScore"], stored["dfmVerdict"]), (41, "warn"))
         self.assertEqual(stored["dfmCheckedAt"], quote.createdAt)
         self.assertEqual(stored["unitPrice"], 120.0)
+
+    async def test_an_unknown_quote_line_keeps_the_browsers_values(self):
+        stored, _ = await self._create({"fileName": "x.stl", "quoteLineId": "00000000-0000-0000-0000-0000000000ff",
+                                        "dfmScore": 77, "dfmVerdict": "warn"})
+        self.assertEqual((stored["dfmScore"], stored["dfmVerdict"]), (77, "warn"))
+
+    async def test_editing_a_project_also_takes_the_servers_dfm(self):
+        """PATCH /api/projects/{id} replaces the items the same way POST creates them."""
+        from app.api.routes.auth import get_current_user_optional as optional_user
+        app.dependency_overrides[optional_user] = lambda: {"id": "s1", "role": "internal", "email": "s@x.in"}
+        checked = datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
+        quote = SimpleNamespace(id="00000000-0000-0000-0000-0000000000a1", dfmScore=41, dfmVerdict="warn",
+                                calculatedPrice=120.0, createdAt=checked)
+        created = {}
+
+        class _Tx:
+            async def __aenter__(self):
+                tx = MagicMock()
+                tx.projectitem.delete_many = AsyncMock()
+
+                async def update(where, data, include=None):
+                    created["items"] = data["items"]["create"]
+                    return SimpleNamespace(id="p1", items=[])
+                tx.project.update = AsyncMock(side_effect=update)
+                return tx
+
+            async def __aexit__(self, *a):
+                return False
+
+        db = MagicMock()
+        db.project.find_unique = AsyncMock(return_value=SimpleNamespace(id="p1", userId=None, status="draft", items=[]))
+        db.quotelineitem.find_unique = AsyncMock(side_effect=lambda where: quote if where["id"] == quote.id else None)
+        db.tx = MagicMock(return_value=_Tx())
+        with patch("app.api.routes.projects.db", db), \
+             patch("app.api.routes.projects.placed_quote_line_ids", AsyncMock(return_value=set())):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+                r = await c.patch("/api/projects/00000000-0000-0000-0000-000000000001", json={"items": [{
+                    "fileName": "bracket.stl", "quoteLineId": quote.id,
+                    "dfmScore": 99, "dfmVerdict": "pass", "dfmCheckedAt": "2030-01-01T00:00:00Z",
+                }]})
+        self.assertEqual(r.status_code, 200, r.text)
+        item = created["items"][0]
+        self.assertEqual((item["dfmScore"], item["dfmVerdict"], item["dfmCheckedAt"]), (41, "warn", checked))
 
     async def test_an_unpriced_item_keeps_the_browsers_upload_time_values(self):
         stored, _ = await self._create({"fileName": "draft.stl", "dfmScore": 77, "dfmVerdict": "warn"})

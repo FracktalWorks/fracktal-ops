@@ -38,11 +38,12 @@ def build_dfm_provenance(
 ) -> dict:
     engine_version = None
     if isinstance(dfm_result, dict):
-        engine_version = dfm_result.get("engine_version") or dfm_result.get("version")
+        engine_version = dfm_result.get("engine_version")
     return {
         "analyzedAt": (now or datetime.now(timezone.utc)).isoformat(),
         # The backend build that called the engine (Cloud Run revision or
-        # Sentry release). DFM-Engine does not report its own build yet.
+        # Sentry release). DFM-Engine does not report its own build yet; when
+        # it adds `engine_version` to its result, it is picked up here.
         "backendRelease": release,
         "dfmEngineVersion": engine_version,
         "inputs": {
