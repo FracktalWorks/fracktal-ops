@@ -134,14 +134,15 @@ async def create_process_parameter(body: ProcessParameterCreate, current_user: d
     data = body.model_dump(exclude_none=False)
     data["processFamily"] = family
     try:
-        created = await db.processparameter.create(data=data) # type: ignore
+        async with db.tx() as tx:
+            created = await tx.processparameter.create(data=data) # type: ignore
+            await write_audit(current_user.get("id"), "create", [
+                {"scope": "ProcessParameter", "key": f"{family}.{body.key}", "oldValue": None, "newValue": body.value},
+            ], client=tx)
     except UniqueViolationError:
         raise _conflict_on_duplicate(
             f"A parameter for {family}/{body.key} with this process scope already exists — edit it instead of creating a duplicate.")
     engine_config.invalidate()
-    await write_audit(current_user.get("id"), "create", [
-        {"scope": "ProcessParameter", "key": f"{family}.{body.key}", "oldValue": None, "newValue": body.value},
-    ])
     return {"parameter": created}
 
 
@@ -151,11 +152,12 @@ async def update_process_parameter(param_id: str, body: ValueUpdate, current_use
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Parameter not found")
     check_range(body.value, row.minValue, row.maxValue, f"{row.processFamily}.{row.key}")
-    updated = await db.processparameter.update(where={"id": param_id}, data={"value": body.value})
+    async with db.tx() as tx:
+        updated = await tx.processparameter.update(where={"id": param_id}, data={"value": body.value})
+        await write_audit(current_user.get("id"), "update", [
+            {"scope": "ProcessParameter", "key": f"{row.processFamily}.{row.key}", "oldValue": row.value, "newValue": body.value},
+        ], client=tx)
     engine_config.invalidate()
-    await write_audit(current_user.get("id"), "update", [
-        {"scope": "ProcessParameter", "key": f"{row.processFamily}.{row.key}", "oldValue": row.value, "newValue": body.value},
-    ])
     return {"parameter": updated}
 
 
@@ -211,17 +213,18 @@ async def create_dfm_rule(body: DfmRuleCreate, current_user: dict = Depends(requ
     data = body.model_dump(exclude_none=False)
     data["processFamily"] = family
     try:
-        created = await db.dfmrule.create(
-            data=data, # type: ignore
-            include={"material": True},
-        )
+        async with db.tx() as tx:
+            created = await tx.dfmrule.create(
+                data=data, # type: ignore
+                include={"material": True},
+            )
+            await write_audit(current_user.get("id"), "create", [
+                {"scope": "DfmRule", "key": f"{family}.{body.check}", "oldValue": None, "newValue": {"action": body.action, "threshold": body.threshold}},
+            ], client=tx)
     except UniqueViolationError:
         raise _conflict_on_duplicate(
             f"A rule for {family}/{body.check} with this process and material scope already exists — edit it instead of creating a duplicate.")
     engine_config.invalidate()
-    await write_audit(current_user.get("id"), "create", [
-        {"scope": "DfmRule", "key": f"{family}.{body.check}", "oldValue": None, "newValue": {"action": body.action, "threshold": body.threshold}},
-    ])
     return {"rule": created}
 
 
@@ -248,15 +251,16 @@ async def update_dfm_rule(rule_id: str, body: DfmRuleUpdate, current_user: dict 
                 raise HTTPException(status.HTTP_404_NOT_FOUND, f"Unknown material '{data['materialId']}'")
         await _assert_no_duplicate_rule(row.processFamily, row.processId, row.check, data["materialId"], exclude_id=rule_id)
     try:
-        updated = await db.dfmrule.update(where={"id": rule_id}, data=cast(Any, data), include={"material": True})
+        async with db.tx() as tx:
+            updated = await tx.dfmrule.update(where={"id": rule_id}, data=cast(Any, data), include={"material": True})
+            await write_audit(current_user.get("id"), "update", [
+                {"scope": "DfmRule", "key": f"{row.processFamily}.{row.check}.{field}", "oldValue": getattr(row, field, None), "newValue": new_value}
+                for field, new_value in data.items()
+            ], client=tx)
     except UniqueViolationError:
         raise _conflict_on_duplicate(
             f"A rule for {row.processFamily}/{row.check} with this material already exists — edit that one instead.")
     engine_config.invalidate()
-    await write_audit(current_user.get("id"), "update", [
-        {"scope": "DfmRule", "key": f"{row.processFamily}.{row.check}.{field}", "oldValue": getattr(row, field, None), "newValue": new_value}
-        for field, new_value in data.items()
-    ])
     return {"rule": updated}
 
 
@@ -282,11 +286,12 @@ async def create_charge(body: ChargeCreate, current_user: dict = Depends(require
     family = await resolve_process_family(body.processId, body.processFamily)
     data = body.model_dump(exclude_none=False)
     data["processFamily"] = family
-    created = await db.postprocessingcharge.create(data=cast(Any, data))
+    async with db.tx() as tx:
+        created = await tx.postprocessingcharge.create(data=cast(Any, data))
+        await write_audit(current_user.get("id"), "create", [
+            {"scope": "PostProcessingCharge", "key": body.name, "oldValue": None, "newValue": body.amount},
+        ], client=tx)
     engine_config.invalidate()
-    await write_audit(current_user.get("id"), "create", [
-        {"scope": "PostProcessingCharge", "key": body.name, "oldValue": None, "newValue": body.amount},
-    ])
     return {"charge": created}
 
 
@@ -302,10 +307,11 @@ async def update_charge(charge_id: str, body: ChargeUpdate, current_user: dict =
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "amount must be >= 0")
     if not data:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No fields to update")
-    updated = await db.postprocessingcharge.update(where={"id": charge_id}, data=cast(Any, data))
+    async with db.tx() as tx:
+        updated = await tx.postprocessingcharge.update(where={"id": charge_id}, data=cast(Any, data))
+        await write_audit(current_user.get("id"), "update", [
+            {"scope": "PostProcessingCharge", "key": f"{row.name}.{field}", "oldValue": getattr(row, field, None), "newValue": new_value}
+            for field, new_value in data.items()
+        ], client=tx)
     engine_config.invalidate()
-    await write_audit(current_user.get("id"), "update", [
-        {"scope": "PostProcessingCharge", "key": f"{row.name}.{field}", "oldValue": getattr(row, field, None), "newValue": new_value}
-        for field, new_value in data.items()
-    ])
     return {"charge": updated}
