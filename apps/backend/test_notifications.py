@@ -2086,5 +2086,162 @@ class TestPR466ReviewBlockers(unittest.IsolatedAsyncioTestCase):
                 await resolve_channels_for_recipient(rec, EVENT_ORDER_CREATED)
 
 
+
+class _FakeDeliveryTable:
+    """notificationdelivery with a where-evaluator for the fields the retry
+    worker's claim filters on, so a claim against a row that changed since it
+    was loaded behaves like the database would."""
+
+    def __init__(self, rows):
+        self.rows = {r.id: r for r in rows}
+        self.loaded = [MagicMock(**vars(r)) for r in rows]  # what find_many returned, frozen
+        self.updates = []
+
+    @staticmethod
+    def _matches(row, where):
+        for key, cond in where.items():
+            if key == "AND":
+                if not all(_FakeDeliveryTable._matches(row, c) for c in cond):
+                    return False
+            elif key == "OR":
+                if not any(_FakeDeliveryTable._matches(row, c) for c in cond):
+                    return False
+            elif isinstance(cond, dict):
+                val = getattr(row, key)
+                for op, ref in cond.items():
+                    if val is None:
+                        return False
+                    if op == "lt" and not val < ref:
+                        return False
+                    if op == "lte" and not val <= ref:
+                        return False
+                    if op == "gte" and not val >= ref:
+                        return False
+            elif getattr(row, key) != cond:
+                return False
+        return True
+
+    async def find_many(self, **kwargs):
+        return self.loaded
+
+    async def update_many(self, where=None, data=None):
+        row = self.rows.get(where.get("id"))
+        if row is None or not self._matches(row, where):
+            return 0
+        for k, v in data.items():
+            setattr(row, k, v)
+        return 1
+
+    async def update(self, where=None, data=None):
+        self.updates.append((where["id"], data))
+        for k, v in data.items():
+            setattr(self.rows[where["id"]], k, v)
+
+
+class TestDeliveryRetryReviewItems543(unittest.IsolatedAsyncioTestCase):
+    """#543 re-review items 1 and 3 (2026-12-03)."""
+
+    def _notif(self, *, user_id, email):
+        event = MagicMock(id="evt-543", eventType=EVENT_QUOTE_SENT, entityType="quote",
+                          entityId="q-543", payloadJson={"quoteId": "q-543"})
+        return MagicMock(id="notif-543", eventId="evt-543", event=event, eventType=EVENT_QUOTE_SENT,
+                         recipientUserId=user_id, recipientEmail=email)
+
+    async def test_claim_refuses_a_row_another_run_rescheduled_after_it_was_loaded(self):
+        """Item 1: two overlapping process-pending runs load the same due row.
+        Run A attempts it, fails, and reschedules it (attemptCount 2, next try
+        in the future, unlocked) before run B claims. Run B's claim must not
+        take it: it would send again at once, ignoring the backoff, and write
+        attemptCount 2 again from its stale copy."""
+        from types import SimpleNamespace
+        from datetime import timedelta
+
+        notif = self._notif(user_id=None, email="cust@example.com")
+        row = SimpleNamespace(id="del-543", notificationId=notif.id, channel=CHANNEL_EMAIL,
+                              destination="cust@example.com", status=STATUS_PENDING, attemptCount=1,
+                              nextAttemptAt=None, lockedAt=None, lockedBy=None, sentAt=None,
+                              notification=notif)
+        table = _FakeDeliveryTable([row])
+        # Run A's outcome, after run B's find_many already returned the row.
+        row.attemptCount = 2
+        row.nextAttemptAt = datetime.now(timezone.utc) + timedelta(minutes=5)
+        row.lastError = "smtp timeout"
+
+        rec = ResolvedRecipient(email="cust@example.com", user_id=None, name="Cust", role="customer", is_internal=False)
+        with patch("app.services.notifications.dispatcher.db") as mock_db, \
+             patch("app.services.notifications.dispatcher.resolve_recipients", new_callable=AsyncMock, return_value=[rec]), \
+             patch("app.services.notifications.channels.send_email_async", new_callable=AsyncMock, return_value=True) as mock_send:
+            mock_db.notificationdelivery = table
+            res = await process_pending_deliveries(batch_size=10, worker_id="run-b")
+
+        self.assertEqual(res["attempted"], 0)
+        mock_send.assert_not_awaited()
+        self.assertEqual(row.attemptCount, 2)
+        self.assertEqual(row.status, STATUS_PENDING)
+        self.assertIsNone(row.lockedAt)
+
+    async def test_claim_still_takes_a_due_row_and_a_stale_locked_one(self):
+        """The tighter claim must not stop ordinary retries: a due row, and a
+        row a crashed worker left locked past the 5-minute cutoff."""
+        from types import SimpleNamespace
+        from datetime import timedelta
+
+        notif = self._notif(user_id=None, email="cust@example.com")
+        now = datetime.now(timezone.utc)
+        due = SimpleNamespace(id="del-due", notificationId=notif.id, channel=CHANNEL_EMAIL,
+                              destination="cust@example.com", status=STATUS_PENDING, attemptCount=1,
+                              nextAttemptAt=now - timedelta(seconds=1), lockedAt=None, lockedBy=None,
+                              sentAt=None, notification=notif)
+        stale = SimpleNamespace(id="del-stale", notificationId=notif.id, channel=CHANNEL_EMAIL,
+                                destination="cust@example.com", status=STATUS_PENDING, attemptCount=2,
+                                nextAttemptAt=None, lockedAt=now - timedelta(minutes=10), lockedBy="crashed",
+                                sentAt=None, notification=notif)
+        table = _FakeDeliveryTable([due, stale])
+        rec = ResolvedRecipient(email="cust@example.com", user_id=None, name="Cust", role="customer", is_internal=False)
+        with patch("app.services.notifications.dispatcher.db") as mock_db, \
+             patch("app.services.notifications.dispatcher.resolve_recipients", new_callable=AsyncMock, return_value=[rec]), \
+             patch("app.services.notifications.channels.send_email_async", new_callable=AsyncMock, return_value=True):
+            mock_db.notificationdelivery = table
+            res = await process_pending_deliveries(batch_size=10, worker_id="run-c")
+
+        self.assertEqual(res["attempted"], 2)
+        self.assertEqual(res["results"], {"del-due": STATUS_SENT, "del-stale": STATUS_SENT})
+
+    async def test_retry_of_an_email_only_quote_notification_survives_a_changed_customer_email(self):
+        """Item 3: the quote went to old@example.com; the customer's email has
+        since changed to new@example.com. The retry must go to the delivery's
+        stored destination, not fail to match and dead-letter."""
+        notif = self._notif(user_id=None, email="old@example.com")
+        delivery = MagicMock(id="del-543", notificationId=notif.id, channel=CHANNEL_EMAIL,
+                             destination="old@example.com", attemptCount=1, notification=notif)
+        now_rec = ResolvedRecipient(email="new@example.com", user_id=None, name="Asha", role="customer", is_internal=False)
+
+        with patch("app.services.notifications.dispatcher.db") as mock_db, \
+             patch("app.services.notifications.dispatcher.resolve_recipients", new_callable=AsyncMock, return_value=[now_rec]), \
+             patch("app.services.notifications.channels.send_email_async", new_callable=AsyncMock, return_value=True) as mock_send:
+            mock_db.notificationdelivery.find_many = AsyncMock(return_value=[delivery])
+            mock_db.notificationdelivery.update_many = AsyncMock(return_value=1)
+            mock_db.notificationdelivery.update = AsyncMock()
+            res = await process_pending_deliveries(batch_size=10, worker_id="w-543")
+
+        self.assertEqual(res["results"]["del-543"], STATUS_SENT)
+        self.assertEqual(mock_send.call_args.kwargs["to"], "old@example.com")
+        self.assertIn("Asha", mock_send.call_args.kwargs["body"])
+
+    async def test_changed_email_fallback_never_picks_a_staff_recipient_or_guesses_between_customers(self):
+        from app.services.notifications.dispatcher import _match_notification_recipient
+
+        notif = self._notif(user_id=None, email="old@example.com")
+        staff = ResolvedRecipient(email="ops@fracktal.in", user_id="staff-1", name="Ops", role="internal", is_internal=True)
+        a = ResolvedRecipient(email="a@example.com", user_id=None, name="A", role="customer", is_internal=False)
+        b = ResolvedRecipient(email="b@example.com", user_id=None, name="B", role="customer", is_internal=False)
+        self.assertIsNone(_match_notification_recipient(notif, [staff]))
+        self.assertIsNone(_match_notification_recipient(notif, [staff, a, b]))
+        matched = _match_notification_recipient(notif, [staff, a])
+        self.assertEqual((matched.name, matched.email, matched.is_internal), ("A", "old@example.com", False))
+        # A notification addressed to an account still needs that account.
+        self.assertIsNone(_match_notification_recipient(self._notif(user_id="u-1", email="old@example.com"), [a]))
+
+
 if __name__ == "__main__":
     unittest.main()
