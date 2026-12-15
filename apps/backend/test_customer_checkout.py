@@ -524,6 +524,95 @@ class TestCheckoutPayLaterGate(unittest.IsolatedAsyncioTestCase):
         mock_get_config.assert_not_awaited()
 
 
+class TestCheckoutRefusesPayLater(unittest.IsolatedAsyncioTestCase):
+    """#479, owner decision 2026-12-14: Pay Later is credit, a staff decision
+    per order. Checkout has no payment picker, so only a direct API call can
+    ask for it: refused for guests and customers, before anything is written."""
+
+    async def _post(self, user=None, *, review=False, method="pay_later"):
+        from app.api.routes.auth import get_current_user_optional
+        app.dependency_overrides[get_current_user_optional] = lambda: user
+        self.addCleanup(app.dependency_overrides.pop, get_current_user_optional, None)
+        fake_order = MagicMock(id="order-1", orderNumber="FW-TEST", projectId=None)
+        with patch("app.api.routes.customer.db") as mock_db, \
+             patch("app.api.routes.customer.review_before_payment", AsyncMock(return_value=review)), \
+             patch("app.services.config.get_config", new_callable=AsyncMock, return_value={"settings": {}}), \
+             patch("app.services.orders.create_order_from_quote_lines", new_callable=AsyncMock) as mock_create:
+            mock_db.customer.find_first = AsyncMock(return_value=None)
+            mock_db.customer.find_unique = AsyncMock(return_value=None)
+            mock_db.customer.create = AsyncMock(return_value=_customer_mock())
+            mock_db.customer.update = AsyncMock(return_value=_customer_mock())
+            mock_db.project.update = AsyncMock()
+            mock_db.user.find_unique = AsyncMock(return_value=None)
+            mock_create.return_value = {
+                "order": fake_order, "orderId": "order-1", "orderNumber": "FW-TEST",
+                "subtotal": 100.0, "taxAmount": 18.0, "totalAmount": 118.0,
+            }
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+                res = await client.post("/api/customers/checkout", json=_checkout_body(payment_method=method))
+        return res, mock_db, mock_create
+
+    async def test_a_guest_or_customer_cannot_choose_pay_later(self):
+        for user in (None, {"id": "u1", "role": "customer", "email": "jane@example.com"}):
+            res, mock_db, mock_create = await self._post(user)
+            self.assertEqual(res.status_code, 400, res.text)
+            self.assertIn("Pay Later isn't available at checkout", res.json()["detail"])
+            # Nothing written (#571).
+            mock_db.customer.create.assert_not_called()
+            mock_db.customer.update.assert_not_called()
+            mock_create.assert_not_awaited()
+
+    async def test_bank_transfer_still_goes_through(self):
+        res, _, mock_create = await self._post({"id": "u1", "role": "customer", "email": "jane@example.com"},
+                                               method="bank_transfer")
+        self.assertEqual(res.status_code, 201, res.text)
+        self.assertEqual(mock_create.await_args.kwargs["payment_method"], "bank_transfer")
+
+    async def test_staff_may_still_place_a_pay_later_order(self):
+        res, _, mock_create = await self._post({"id": "s1", "role": "internal", "email": "staff@fracktal.in"})
+        self.assertEqual(res.status_code, 201, res.text)
+        self.assertEqual(mock_create.await_args.kwargs["payment_method"], "pay_later")
+
+    async def test_a_review_submission_is_not_refused_by_this_rule(self):
+        # The server itself stores review submissions as pay_later.
+        res, _, mock_create = await self._post({"id": "u1", "role": "customer", "email": "jane@example.com"}, review=True)
+        self.assertEqual(res.status_code, 201, res.text)
+        self.assertEqual(mock_create.await_args.kwargs["payment_method"], "pay_later")
+
+    async def _post_draft(self, review_draft):
+        """Checkout of an existing draft: it keeps the mode it was made in."""
+        from types import SimpleNamespace
+        item = SimpleNamespace(quantity=1, quoteLine=SimpleNamespace(filamentGrams=100.0, expiresAt=None))
+        existing = SimpleNamespace(id="order-1", userId=None, subtotal=100.0, items=[item],
+                                   reviewBeforePayment=review_draft, projectId=None)
+        with patch("app.api.routes.customer.db") as mock_db, \
+             patch("app.api.routes.customer.review_before_payment", AsyncMock(return_value=not review_draft)), \
+             patch("app.services.config.get_config", new_callable=AsyncMock, return_value={"settings": {}}):
+            mock_db.order.find_unique = AsyncMock(return_value=existing)
+            mock_db.customer.find_first = AsyncMock(return_value=None)
+            mock_db.customer.find_unique = AsyncMock(return_value=None)
+            mock_db.customer.create = AsyncMock(return_value=_customer_mock())
+            mock_db.order.update = AsyncMock(return_value=MagicMock(id="order-1", orderNumber="FW-TEST", projectId=None))
+            body = _checkout_body(payment_method="pay_later")
+            body.update({"orderId": "order-1", "cart": []})
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+                res = await client.post("/api/customers/checkout", json=body)
+        return res, mock_db
+
+    async def test_a_non_review_draft_is_refused_whatever_the_current_setting(self):
+        res, mock_db = await self._post_draft(review_draft=False)  # current setting: review
+        self.assertEqual(res.status_code, 400, res.text)
+        self.assertIn("Pay Later isn't available", res.json()["detail"])
+        mock_db.customer.create.assert_not_called()
+        mock_db.order.update.assert_not_called()
+
+    async def test_a_review_draft_still_submits_after_instant_payment_is_on(self):
+        res, mock_db = await self._post_draft(review_draft=True)  # current setting: instant
+        self.assertNotIn("Pay Later isn't available", res.text)
+        self.assertEqual(res.status_code, 201, res.text)
+        mock_db.order.update.assert_awaited()
+
+
 class TestCustomerConfirmOrderAndCheckoutDfmGate(unittest.IsolatedAsyncioTestCase):
     """
     Route-level tests for POST /api/customers/confirm-order and POST /api/customers/checkout
