@@ -52,6 +52,7 @@ class OrdersList(unittest.IsolatedAsyncioTestCase):
         db = MagicMock()
         db.order.find_many = AsyncMock(return_value=[o("a", True, "placed"), o("b", True, "placed"), o("c", False, "placed")])
         db.order.count = AsyncMock(return_value=3)
+        db.activitylog.find_many = AsyncMock(return_value=[])  # closed drafts (#574)
         db.quotelineitem.find_many = AsyncMock(return_value=[SimpleNamespace(orderId="b", sentAt=SENT, status="sent")])
         with patch("app.api.routes.customer.db", db), \
              patch("app.api.routes.customer.order_display_name", return_value="Bracket"):
