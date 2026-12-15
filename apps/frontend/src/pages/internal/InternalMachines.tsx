@@ -8,6 +8,8 @@ import { PageHeader } from '@/components/shared/PageHeader';
 import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 import { PROCESS_FAMILIES, processFamilyLabel } from '@/config/processFamilies';
 import type { MachineOption } from '@/types/internal';
+import { toast } from '@/hooks/use-toast';
+import { extractErrorMessage } from '@/lib/api';
 
 // The real, vendored apps/slicer-service/resources/profiles/*/Definition/
 // printer ids (confirmed against the actual files on disk, not recalled
@@ -124,22 +126,38 @@ export default function InternalMachines() {
       maxNozzleTempC: maxNozzleTempC ? parseFloat(maxNozzleTempC) : undefined,
     };
 
-    if (modalMode === 'add') {
-      await addMachine({
-        id: crypto.randomUUID(),
-        ...machineData,
+    try {
+      if (modalMode === 'add') {
+        await addMachine({
+          id: crypto.randomUUID(),
+          ...machineData,
+        });
+      } else if (selectedMachine) {
+        await updateMachine(selectedMachine.id, machineData);
+      }
+      invalidateMachines();
+      setIsModalOpen(false);
+    } catch (err) {
+      toast({
+        title: modalMode === 'add' ? 'Cannot add machine' : 'Cannot update machine',
+        description: extractErrorMessage(err, 'Failed to save machine.'),
+        variant: 'destructive',
       });
-    } else if (selectedMachine) {
-      await updateMachine(selectedMachine.id, machineData);
     }
-    invalidateMachines();
-    setIsModalOpen(false);
   };
 
   const handleDelete = async (id: string) => {
     if (confirm("Are you sure you want to delete this machine?")) {
-      await deleteMachine(id);
-      invalidateMachines();
+      try {
+        await deleteMachine(id);
+        invalidateMachines();
+      } catch (err) {
+        toast({
+          title: 'Cannot delete machine',
+          description: extractErrorMessage(err, 'An unexpected error occurred while deleting the machine.'),
+          variant: 'destructive',
+        });
+      }
     }
   };
 
