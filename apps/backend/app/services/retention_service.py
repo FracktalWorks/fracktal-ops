@@ -140,8 +140,18 @@ class RetentionService:
             "saved_project_eligible": 0,
             "storage_deleted": 0,
             "db_deleted": 0,
-            "errors": 0
+            "errors": 0,
+            "drafts_closed": 0,
         }
+
+        # Drafts whose prices expired close first (#574): an open draft keeps
+        # its files forever, a cancelled one lets them age out in this run.
+        # A dry run only counts them. A failure here never stops file cleanup.
+        try:
+            from app.services.order_drafts import close_expired_drafts
+            stats["drafts_closed"] = len(await close_expired_drafts(now=now, dry_run=dry_run))
+        except Exception as e:
+            logger.error(f"Closing expired drafts failed: {e}")
 
         total_processed = 0
         # Every row looked at in this run, so a page never repeats -- also in a

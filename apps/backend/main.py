@@ -71,6 +71,7 @@ from app.api.routes import engine_parameter_sets
 from app.api.routes import engine_ops
 from app.api.routes import machine_materials
 from app.api.routes import app_settings
+from app.api.routes import follow_ups
 from app.api.routes import dfm
 from app.api.routes import slicer
 from app.api.routes import payments
@@ -157,6 +158,7 @@ app.include_router(engine_parameter_sets.router, prefix="/api/internal/engine", 
 app.include_router(engine_ops.router,            prefix="/api/internal/engine",    tags=["engine-ops"])
 app.include_router(machine_materials.router,     prefix="/api/internal/machine-materials", tags=["machine-materials"])
 app.include_router(app_settings.router,     prefix="/api/internal/app-settings", tags=["app-settings"])
+app.include_router(follow_ups.router,       prefix="/api/internal/follow-ups", tags=["follow-ups"])
 app.include_router(dfm.router,              prefix="/api/dfm",             tags=["dfm"])
 app.include_router(slicer.router,         prefix="/api/slicer",          tags=["slicer"])
 # Contract §4 item 4 retry-and-reconcile for provisional (fallback) quotes;

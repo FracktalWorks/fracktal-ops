@@ -48,7 +48,10 @@ from datetime import datetime, timezone
 from prisma import Json
 from prisma.enums import OrderStatus, QuoteStatus
 from prisma.errors import UniqueViolationError
-from app.services.order_drafts import has_parts, prices_expired_at
+from app.services.order_drafts import (
+    has_parts, prices_expired_at, draft_expired_at, close_draft, close_expired_drafts,
+    closed_draft_ids, DraftNotOpen, REASON_DISCARDED, DRAFT_CLOSED_ACTION,
+)
 from app.services.review_stage import review_stage, is_unprintable
 from app.services.dfm_findings import summarize as summarize_dfm
 from app.services.file_names import resolve_file_names
@@ -230,6 +233,16 @@ async def _resolve_checkout_shipping(
     return compute_shipping_price(total_weight_grams)
 
 
+def _not_a_draft(order: typing.Any) -> HTTPException:
+    """Checkout of an order that is no longer a draft (#574)."""
+    if str(getattr(order, "status", "")) == "cancelled":
+        detail = (f"Order {order.orderNumber} was closed before checkout. "
+                  "Open your project and confirm the parts again.")
+    else:
+        detail = f"Order {order.orderNumber} has already been placed. Open My Orders to see it."
+    return HTTPException(status.HTTP_409_CONFLICT, detail)
+
+
 @router.post("/checkout/shipping-estimate")
 async def estimate_checkout_shipping(
     body: ShippingEstimateRequest,
@@ -374,6 +387,15 @@ async def confirm_order(
 # ──────────────────────────────────────────────────────────────────────────────
 
 
+async def _submits_for_review(body: "CheckoutRequest", existing_order: typing.Any) -> bool:
+    """Does this checkout submit the order for engineer review (no payment
+    now)? A draft keeps the mode it was made in; a new order follows the
+    current setting (services/checkout_mode.py)."""
+    if body.orderId:
+        return getattr(existing_order, "reviewBeforePayment", False) is True
+    return await review_before_payment()
+
+
 @router.post("/checkout", status_code=status.HTTP_201_CREATED)
 async def place_order(
     body: CheckoutRequest,
@@ -402,6 +424,12 @@ async def place_order(
                 # Anyone but staff must own the order (#571).
                 if current_user.get("role") not in ("admin", "internal") and existing_order.userId != current_user.get("id"):
                     raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to checkout this order.")
+            # Only a draft is checked out. Nothing checked status before: a
+            # placed, paid or closed order could be checked out again, and a
+            # closed draft (#574) has no quote lines left, so its price expiry
+            # would no longer stop it. Checked again under the lock below.
+            if str(getattr(existing_order, "status", "")) != "model_confirmed":
+                raise _not_a_draft(existing_order)
 
         # Real, weight-based delivery cost (money.py's compute_shipping_price)
         # from the items actually in this order, the same figure
@@ -419,12 +447,32 @@ async def place_order(
                 detail=f"Shipping charge changed to ₹{delivery_cost:.2f}. Please review the updated total and try again.",
             )
 
+        is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
+        # Read once: the Pay Later check below and the payment mapping in
+        # step 3 must agree even if an admin flips the setting mid-request.
+        submit_for_review = await _submits_for_review(body, existing_order)
+
+        # Pay Later is credit, and credit is a staff decision per order (#479,
+        # owner decision 2026-12-14): staff send such an order to production
+        # with a logged reason. Checkout no longer offers it (the payment
+        # picker was removed), so only a direct API call could ask for it.
+        # Refused here, before anything is written (#571). A review
+        # submission is stored as pay_later by the server itself, below.
+        if (
+            str(body.payment.method).strip().lower() == "pay_later"
+            and not is_staff
+            and not submit_for_review
+        ):
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "Pay Later isn't available at checkout. Choose bank transfer, or contact us about credit terms.",
+            )
+
         # ── 2. Safe Customer & Snapshot Handling (Issue #448) ─────────────────
         normalized_email = normalize_customer_email(body.customer.email)
 
         # Authenticated checkout protection: a logged-in customer may not submit
         # a different email address to alter or claim another customer's profile.
-        is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
         if current_user and not is_staff:
             caller_email = normalize_customer_email(current_user.get("email") or "")
             if caller_email and normalized_email != caller_email:
@@ -505,7 +553,7 @@ async def place_order(
         from app.services.payments import is_gateway_method
         # A review order is submitted, not paid: staff quote it, the customer
         # accepts and pays that quote (services/checkout_mode.py).
-        submit_for_review = (getattr(existing_order, "reviewBeforePayment", False) is True) if body.orderId else await review_before_payment()
+        # submit_for_review was read once, before the Pay Later check.
         if submit_for_review:
             payment_method_enum = "pay_later"
 
@@ -619,11 +667,19 @@ async def place_order(
                     detail=str(val_err),
                 )
 
-            order = await db.order.update(
-                where={"id": body.orderId},
-                data=update_data,
-                include={"customer": True, "items": True}
-            )
+            # Under the row lock, the same lock closing a draft takes (#574):
+            # a draft closed after it was read above is never revived.
+            from app.services.payments.service import _lock_order
+            async with db.tx() as tx:
+                await _lock_order(tx, body.orderId)
+                locked = await tx.order.find_unique(where={"id": body.orderId})
+                if locked is None or str(getattr(locked, "status", "")) != "model_confirmed":
+                    raise _not_a_draft(existing_order)
+                order = await tx.order.update(
+                    where={"id": body.orderId},
+                    data=update_data,
+                    include={"customer": True, "items": True}
+                )
         else:
             # Legacy flow: create a new order directly from the cart's
             # quote lines. Previously had its own inline copy of exactly
@@ -1198,6 +1254,13 @@ async def list_orders(
                 return {"orders": [], "total": 0}
             where["id"] = {"in": id_list}
 
+        # A closed draft (#574) was never an order: it stays out of the lists.
+        # Staff still find it under the Cancelled filter (owner, 2026-12-14).
+        if status_filter in (None, "", "cancelled") and not (is_staff and status_filter == "cancelled"):
+            hidden = await closed_draft_ids(db)
+            if hidden:
+                where["AND"] = [*where.get("AND", []), {"id": {"not_in": hidden}}]
+
         orders = await db.order.find_many(
             where=where if where else None,
             order={"createdAt": "desc"},
@@ -1216,6 +1279,19 @@ async def list_orders(
                 lines = await db.quotelineitem.find_many(where={"orderId": {"in": [o.id for o in orders]}})
                 for line in lines:
                     expiry_by_order.setdefault(line.orderId, []).append(line)
+                # A draft whose prices expired closes now (#574), so nobody is
+                # shown a total we no longer stand behind. The retention job
+                # closes the ones nobody opens. If closing fails, the draft
+                # stays listed with its "prices expired" label.
+                expired_ids = [o.id for o in orders if draft_expired_at(o, expiry_by_order.get(o.id, []))]
+                if expired_ids:
+                    try:
+                        closed = set(await close_expired_drafts(order_ids=expired_ids, client=db))
+                    except Exception as close_err:
+                        logger.error(f"Closing expired drafts failed: {close_err}")
+                        closed = set()
+                    orders = [o for o in orders if o.id not in closed]
+                    total = max(total - len(closed), 0)
         # Submitted orders: needs a quote / quote sent / quote rejected, so
         # staff and customers see the hand-off without email (review_stage.py).
         lines_by_order: dict = {}
@@ -1529,6 +1605,61 @@ async def get_order_invoice(
 
 
 # ──────────────────────────────────────────────────────────────────────────────
+# POST /api/customers/orders/{order_id}/discard  — drop an unplaced draft (#574)
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.post("/orders/{order_id}/discard")
+async def discard_draft_order(order_id: str, current_user: Optional[dict] = Depends(get_current_user_optional)):
+    """The customer drops a draft they never checked out ("Awaiting checkout").
+
+    Same ownership rule as removing a part (CRIT-10): a guest draft by its
+    UUID, one linked to an account only by that user or staff. Only a draft
+    (model_confirmed) can be discarded; anything checked out is a 409. It is
+    cancelled with the reason logged, its parts are freed to order again,
+    and no email is sent (owner decision, 2026-12-12).
+    """
+    try:
+        uuid.UUID(order_id)
+    except ValueError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Order not found.")
+    order = await db.order.find_unique(where={"id": order_id})
+    if not order:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Order not found.")
+    is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
+    if order.userId and not is_staff and (not current_user or current_user.get("id") != order.userId):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to modify this order.")
+    discarded = {"orderId": order_id, "orderNumber": order.orderNumber, "status": "cancelled"}
+
+    async def closed_already() -> bool:
+        # Already closed (it expired, or another tab discarded it): the
+        # customer's wish is met, so this is not an error.
+        current = await db.order.find_unique(where={"id": order_id})
+        if current is None or str(current.status) != "cancelled":
+            return False
+        return await db.activitylog.find_first(
+            where={"orderId": order_id, "action": DRAFT_CLOSED_ACTION}
+        ) is not None
+
+    not_a_draft = HTTPException(
+        status.HTTP_409_CONFLICT,
+        f"Order {order.orderNumber} has already been checked out, so it can't be discarded.",
+    )
+    if str(order.status) != "model_confirmed":
+        if await closed_already():
+            return discarded
+        raise not_a_draft
+    try:
+        await close_draft(order_id, reason=REASON_DISCARDED, actor_id=(current_user or {}).get("id"), client=db)
+    except DraftNotOpen:
+        if await closed_already():
+            return discarded
+        raise not_a_draft
+    except Exception:
+        raise server_error(500, "Failed to discard the order")
+    return discarded
+
+
+# ──────────────────────────────────────────────────────────────────────────────
 # DELETE /api/customers/orders/{order_id}/items/{item_id}  — remove item from order
 # ──────────────────────────────────────────────────────────────────────────────
 
@@ -1583,13 +1714,12 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
         # Never leave an empty order behind (#402: four empty Rs 0 orders
         # in production). The last part can't be removed. Counted under the
         # order row lock, so two removals at once can't both pass the check.
-        # An unplaced draft stays in the customer's list as "Awaiting
-        # checkout"; nothing deletes old drafts yet (#402, #213).
+        # A whole draft is dropped with Discard instead (#574).
         from app.services.payments.service import _lock_order
         last_part = HTTPException(
             status.HTTP_409_CONFLICT,
             "This is the only part in the order, so it can't be removed. "
-            "To drop the order, leave checkout without placing it.",
+            "To drop the whole order, discard it from My Orders.",
         )
         if len(order.items or []) <= 1:
             raise last_part
@@ -2966,6 +3096,48 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
         raise HTTPException(status.HTTP_409_CONFLICT, _duplicate_reference_message(body.method, reference, None))
     logger.info(f"Order {order.orderNumber}: {body.method} payment {reference} recorded by {current_user.get('email')}")
     return {"orderId": order.id, "status": "confirmed" if keep_status else "paid", "paymentId": payment.id}
+
+
+class ResolveReconciliation(BaseModel):
+    note: str = Field(..., min_length=3, max_length=500)
+
+
+@router.post(
+    "/orders/{order_id}/payment-reconciliation/{flag_id}/resolve",
+    dependencies=[Depends(require_role(["admin", "internal"]))],
+)
+async def resolve_payment_reconciliation_flag(
+    order_id: str, flag_id: str, body: ResolveReconciliation, current_user: dict = Depends(get_current_user),
+):
+    """Staff mark a payment reconciliation flag resolved (#550), after
+    refunding or reconciling the money in the gateway dashboard. Records who,
+    when and the note; moves no money (refunds stay in the dashboard, owner
+    decision 2026-12-12). Returns the order's flags as the order page shows them."""
+    import uuid
+    from app.services.payments.service import (
+        ReconciliationAlreadyResolved, ReconciliationFlagNotFound,
+        get_payment_reconciliation, resolve_payment_reconciliation,
+    )
+    note = body.note.strip()
+    if len(note) < 3:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Add a note saying how it was resolved (at least 3 characters).")
+    try:
+        uuid.UUID(order_id)
+        uuid.UUID(flag_id)
+    except ValueError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Payment reconciliation flag not found.")
+    try:
+        await resolve_payment_reconciliation(
+            order_id, flag_id, note=note,
+            actor_id=current_user.get("id"),
+            actor_name=current_user.get("name") or current_user.get("email"),
+        )
+    except ReconciliationFlagNotFound:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Payment reconciliation flag not found.")
+    except ReconciliationAlreadyResolved:
+        raise HTTPException(status.HTTP_409_CONFLICT, "This payment issue is already marked resolved.")
+    logger.info(f"Order {order_id}: payment reconciliation flag {flag_id} resolved by {current_user.get('email')}")
+    return {"orderId": order_id, "paymentReconciliation": await get_payment_reconciliation(order_id, client=db)}
 
 
 async def _latest_payment_record(order_id: str) -> typing.Optional[dict]:

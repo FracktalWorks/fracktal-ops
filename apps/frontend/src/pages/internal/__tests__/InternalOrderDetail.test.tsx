@@ -565,6 +565,106 @@ describe('InternalOrderDetail — Issue #338', () => {
     expect(banner).toHaveTextContent('Captured ₹1,000.00');
     expect(banner).toHaveTextContent('vs Expected ₹2,000.00');
   });
+
+  const flag = (over: Record<string, unknown> = {}) => ({
+    id: 'log_1',
+    reason: 'late_capture_after_recall',
+    paymentId: 'pay_1',
+    gateway: 'razorpay',
+    amountPaise: 181000,
+    refundRequired: true,
+    instructions: 'Refund it in razorpay.',
+    resolvedAt: null,
+    resolvedBy: null,
+    resolutionNote: null,
+    ...over,
+  });
+
+  it('marks a reconciliation flag resolved with a note (#550)', async () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: { ...mockOrder, paymentReconciliation: [flag()] },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('resolve-reconciliation-log_1'));
+    const submit = screen.getByTestId('resolve-reconciliation-submit');
+    expect(submit).toBeDisabled(); // a note is required
+    fireEvent.change(screen.getByTestId('resolve-reconciliation-note'), {
+      target: { value: '  Refunded ₹1,810 in Razorpay, rfnd_9  ' },
+    });
+    fireEvent.click(submit);
+
+    await waitFor(() => expect(mockInvalidateOrder).toHaveBeenCalledWith('ord_123'));
+    expect(window.fetch).toHaveBeenCalledWith(
+      expect.stringContaining('/api/customers/orders/ord_123/payment-reconciliation/log_1/resolve'),
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ note: 'Refunded ₹1,810 in Razorpay, rfnd_9' }) }),
+    );
+  });
+
+  it('shows the server error and keeps the dialog open when resolving fails', async () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: { ...mockOrder, paymentReconciliation: [flag()] },
+      isLoading: false,
+      error: null,
+    } as any);
+    window.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => ({ detail: 'This payment issue is already marked resolved.' }),
+    } as any);
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('resolve-reconciliation-log_1'));
+    fireEvent.change(screen.getByTestId('resolve-reconciliation-note'), { target: { value: 'refunded' } });
+    fireEvent.click(screen.getByTestId('resolve-reconciliation-submit'));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('already marked resolved');
+    expect(mockInvalidateOrder).not.toHaveBeenCalled();
+  });
+
+  it('moves a resolved flag out of the red banner into the resolved list (#550)', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: {
+        ...mockOrder,
+        paymentReconciliation: [
+          flag({ id: 'log_open', paymentId: 'pay_open' }),
+          flag({
+            id: 'log_done', paymentId: 'pay_done', resolvedAt: '2026-12-12T09:30:00Z',
+            resolvedBy: 'Ravi', resolutionNote: 'Refunded in Razorpay, rfnd_9',
+          }),
+        ],
+      },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+
+    const banner = screen.getByTestId('payment-reconciliation');
+    expect(banner).toHaveTextContent('pay_open');
+    expect(banner).not.toHaveTextContent('pay_done');
+    expect(screen.queryByTestId('resolve-reconciliation-log_done')).not.toBeInTheDocument();
+
+    const resolved = screen.getByTestId('payment-reconciliation-resolved');
+    expect(resolved).toHaveTextContent('Refunded in Razorpay, rfnd_9');
+    expect(resolved).toHaveTextContent('Resolved by Ravi');
+  });
+
+  it('shows no red banner once every flag is resolved', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: {
+        ...mockOrder,
+        paymentReconciliation: [flag({ resolvedAt: '2026-12-12T09:30:00Z', resolvedBy: 'Ravi', resolutionNote: 'done' })],
+      },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+
+    expect(screen.queryByTestId('payment-reconciliation')).not.toBeInTheDocument();
+    expect(screen.getByTestId('payment-reconciliation-resolved')).toBeInTheDocument();
+  });
 });
 
 describe('InternalOrderDetail — quotes cache invalidation (#538)', () => {

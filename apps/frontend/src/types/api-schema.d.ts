@@ -1645,6 +1645,23 @@ export interface paths {
         patch: operations["update_app_setting_api_internal_app_settings__key__patch"];
         trace?: never;
     };
+    "/api/internal/follow-ups/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Follow Ups */
+        get: operations["list_follow_ups_api_internal_follow_ups__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/dfm/analyze": {
         parameters: {
             query?: never;
@@ -2897,6 +2914,50 @@ export interface components {
             /** Items */
             items?: components["schemas"]["ProjectItemCreate"][] | null;
         };
+        /** QuoteAcceptAddress */
+        QuoteAcceptAddress: {
+            /**
+             * Line1
+             * @default
+             */
+            line1: string;
+            /** Line2 */
+            line2?: string | null;
+            /**
+             * City
+             * @default
+             */
+            city: string;
+            /**
+             * State
+             * @default
+             */
+            state: string;
+            /**
+             * Postalcode
+             * @default
+             */
+            postalCode: string;
+            /**
+             * Country
+             * @default India
+             */
+            country: string;
+        };
+        /**
+         * QuoteAcceptDelivery
+         * @description How the customer gets the parts of a quote that has no order yet (#566).
+         */
+        QuoteAcceptDelivery: {
+            /**
+             * Method
+             * @enum {string}
+             */
+            method: "pickup" | "courier";
+            address?: components["schemas"]["QuoteAcceptAddress"] | null;
+            /** Expecteddeliverycostpaise */
+            expectedDeliveryCostPaise?: number | null;
+        };
         /** QuoteLineItemCreate */
         QuoteLineItemCreate: {
             /** Id */
@@ -3009,6 +3070,7 @@ export interface components {
         QuoteLineItemStatusUpdate: {
             /** Status */
             status: string;
+            delivery?: components["schemas"]["QuoteAcceptDelivery"] | null;
             /** Overridereason */
             overrideReason?: string | null;
             /** Reasoncode */
@@ -6201,6 +6263,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_follow_ups_api_internal_follow_ups__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };
