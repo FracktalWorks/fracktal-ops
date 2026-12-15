@@ -108,19 +108,35 @@ async def execute_single_delivery(
     payload: Dict[str, Any],
     event_type: str,
     recipient: ResolvedRecipient,
+    event_id: Optional[str] = None,
 ) -> str:
     """
     Executes a single delivery attempt across its specified channel.
     Updates the delivery status with success, failure, retry scheduling, or dead_letter.
+
+    DB write failures before or after the channel send are contained at the
+    per-delivery boundary so remaining deliveries in a batch still proceed.
+    Note: for external transports without provider-side idempotency (e.g. SMTP),
+    if the provider accepts a message and the subsequent DB confirmation fails,
+    retrying after stale-lock expiry carries an unavoidable at-least-once
+    duplicate risk.
     """
     channel = delivery.channel
     now = datetime.now(timezone.utc)
+    evt_id = event_id or getattr(getattr(delivery, "notification", None), "eventId", None)
 
-    # Mark as processing
-    await db.notificationdelivery.update(
-        where={"id": delivery.id},
-        data={"status": STATUS_PROCESSING, "lockedAt": now},
-    )
+    # Mark as processing; if this fails, do not send or report success.
+    try:
+        await db.notificationdelivery.update(
+            where={"id": delivery.id},
+            data={"status": STATUS_PROCESSING, "lockedAt": now},
+        )
+    except Exception as db_err:
+        logger.exception(
+            f"Failed to mark delivery {delivery.id} (event={evt_id}, operation=mark_processing) "
+            f"as processing; skipping send: {db_err}"
+        )
+        return STATUS_FAILED
 
     try:
         status_result: str = STATUS_FAILED
@@ -151,22 +167,6 @@ async def execute_single_delivery(
             status_result = STATUS_SKIPPED
             error_or_reason = f"Unsupported channel: {channel}"
 
-        # Persist success / skip / logged_only
-        update_data: Dict[str, Any] = {
-            "status": status_result,
-            "lastError": error_or_reason,
-            "lockedAt": None,
-            "lockedBy": None,
-        }
-        if status_result == STATUS_SENT and not getattr(delivery, "sentAt", None):
-            update_data["sentAt"] = now
-        elif status_result == STATUS_DELIVERED:
-            update_data["deliveredAt"] = now
-
-        await db.notificationdelivery.update(where={"id": delivery.id}, data=update_data)
-        logger.info(f"Delivery {delivery.id} ({channel} to {delivery.destination}) -> {status_result}")
-        return status_result
-
     except Exception as exc:
         err_str = str(exc)
         logger.warning(f"Delivery {delivery.id} failed on {channel}: {err_str}")
@@ -179,18 +179,51 @@ async def execute_single_delivery(
         if final_status == STATUS_DEAD_LETTER:
             logger.error(f"Delivery {delivery.id} ({channel} to {delivery.destination}) DEAD LETTERED: {err_str}")
 
-        await db.notificationdelivery.update(
-            where={"id": delivery.id},
-            data={
-                "status": final_status,
-                "attemptCount": current_attempts,
-                "nextAttemptAt": next_attempt,
-                "lastError": err_str,
-                "lockedAt": None,
-                "lockedBy": None,
-            },
-        )
+        try:
+            await db.notificationdelivery.update(
+                where={"id": delivery.id},
+                data={
+                    "status": final_status,
+                    "attemptCount": current_attempts,
+                    "nextAttemptAt": next_attempt,
+                    "lastError": err_str,
+                    "lockedAt": None,
+                    "lockedBy": None,
+                },
+            )
+        except Exception as db_err:
+            logger.exception(
+                f"Failed to persist failure state for delivery {delivery.id} "
+                f"(event={evt_id}, operation=persist_failure_state, intended_status={final_status}): {db_err}"
+            )
+            return STATUS_FAILED
         return final_status
+
+    # Persist success / skip / logged_only outside the send try-block so a DB
+    # confirmation failure is not misclassified as a channel send failure.
+    update_data: Dict[str, Any] = {
+        "status": status_result,
+        "lastError": error_or_reason,
+        "lockedAt": None,
+        "lockedBy": None,
+    }
+    if status_result == STATUS_SENT and not getattr(delivery, "sentAt", None):
+        update_data["sentAt"] = now
+    elif status_result == STATUS_DELIVERED:
+        update_data["deliveredAt"] = now
+
+    try:
+        await db.notificationdelivery.update(where={"id": delivery.id}, data=update_data)
+    except Exception as db_err:
+        logger.exception(
+            f"Delivery {delivery.id} (event={evt_id}, operation=persist_delivery_result, "
+            f"intended_status={status_result}) succeeded on {channel} but DB confirmation failed; "
+            f"status remains unconfirmed (at-least-once duplicate risk on stale-lock retry): {db_err}"
+        )
+        return STATUS_FAILED
+
+    logger.info(f"Delivery {delivery.id} ({channel} to {delivery.destination}) -> {status_result}")
+    return status_result
 
 
 def _decode_event_payload(event: Any) -> Dict[str, Any]:
@@ -238,18 +271,26 @@ def _match_notification_recipient(
 
 
 async def _dead_letter_unrecoverable_delivery(delivery: Any, reason: str) -> str:
+    evt_id = getattr(getattr(delivery, "notification", None), "eventId", None)
     logger.error(f"Delivery {delivery.id} ({delivery.channel} to {delivery.destination}) DEAD LETTERED: {reason}")
-    await db.notificationdelivery.update(
-        where={"id": delivery.id},
-        data={
-            "status": STATUS_DEAD_LETTER,
-            "attemptCount": delivery.attemptCount + 1,
-            "nextAttemptAt": None,
-            "lastError": reason,
-            "lockedAt": None,
-            "lockedBy": None,
-        },
-    )
+    try:
+        await db.notificationdelivery.update(
+            where={"id": delivery.id},
+            data={
+                "status": STATUS_DEAD_LETTER,
+                "attemptCount": delivery.attemptCount + 1,
+                "nextAttemptAt": None,
+                "lastError": reason,
+                "lockedAt": None,
+                "lockedBy": None,
+            },
+        )
+    except Exception as db_err:
+        logger.exception(
+            f"Failed to persist dead-letter state for delivery {delivery.id} "
+            f"(event={evt_id}, operation=dead_letter_delivery): {db_err}"
+        )
+        return STATUS_FAILED
     return STATUS_DEAD_LETTER
 
 
@@ -260,6 +301,7 @@ async def _retry_later_or_dead_letter(delivery: Any, reason: str) -> str:
     Without this the delivery either dead-lettered at once or, when the error
     escaped, stayed locked as pending with attemptCount unchanged and was
     claimed again every 5 minutes forever."""
+    evt_id = getattr(getattr(delivery, "notification", None), "eventId", None)
     attempts = delivery.attemptCount + 1
     next_attempt = calculate_next_attempt_at(attempts, from_time=datetime.now(timezone.utc))
     if next_attempt is None:
@@ -268,17 +310,24 @@ async def _retry_later_or_dead_letter(delivery: Any, reason: str) -> str:
         f"Delivery {delivery.id} ({delivery.channel} to {delivery.destination}) retry not prepared "
         f"(attempt {attempts}/{MAX_DELIVERY_ATTEMPTS}), next at {next_attempt.isoformat()}: {reason}"
     )
-    await db.notificationdelivery.update(
-        where={"id": delivery.id},
-        data={
-            "status": STATUS_PENDING,
-            "attemptCount": attempts,
-            "nextAttemptAt": next_attempt,
-            "lastError": reason,
-            "lockedAt": None,
-            "lockedBy": None,
-        },
-    )
+    try:
+        await db.notificationdelivery.update(
+            where={"id": delivery.id},
+            data={
+                "status": STATUS_PENDING,
+                "attemptCount": attempts,
+                "nextAttemptAt": next_attempt,
+                "lastError": reason,
+                "lockedAt": None,
+                "lockedBy": None,
+            },
+        )
+    except Exception as db_err:
+        logger.exception(
+            f"Failed to persist retry schedule for delivery {delivery.id} "
+            f"(event={evt_id}, operation=schedule_retry): {db_err}"
+        )
+        return STATUS_FAILED
     return STATUS_PENDING
 
 
@@ -551,21 +600,33 @@ async def process_pending_deliveries(batch_size: int = 20, worker_id: Optional[s
     now = datetime.now(timezone.utc)
     stale_cutoff = now - timedelta(minutes=5)
 
+    claimable_state: Dict[str, Any] = {
+        "OR": [
+            {
+                "status": STATUS_PENDING,
+                "OR": [
+                    {"lockedAt": None},
+                    {"lockedAt": {"lt": stale_cutoff}},
+                ],
+            },
+            {
+                "status": STATUS_PROCESSING,
+                "lockedAt": {"lt": stale_cutoff},
+            },
+        ]
+    }
+
     deliveries = await db.notificationdelivery.find_many(
         where={
-            "status": STATUS_PENDING,
             "attemptCount": {"lt": MAX_DELIVERY_ATTEMPTS},
-            "OR": [
-                {"nextAttemptAt": None},
-                {"nextAttemptAt": {"lte": now}},
-            ],
             "AND": [
+                claimable_state,
                 {
                     "OR": [
-                        {"lockedAt": None},
-                        {"lockedAt": {"lt": stale_cutoff}},
+                        {"nextAttemptAt": None},
+                        {"nextAttemptAt": {"lte": now}},
                     ]
-                }
+                },
             ],
         },
         include={"notification": {"include": {"event": True}}},
@@ -579,30 +640,49 @@ async def process_pending_deliveries(batch_size: int = 20, worker_id: Optional[s
         if not d.notification:
             continue
 
+        notif = d.notification
+        evt_id = getattr(notif, "eventId", None)
+
         # Claim the row only as it was loaded (#543 item 1). An overlapping
         # run may have attempted and rescheduled it since: its attemptCount
         # moved on and its next try is in the future. Claiming it anyway sent
         # it again at once, ignoring the backoff, and wrote attemptCount from
-        # this run's stale copy.
-        claimed = await db.notificationdelivery.update_many(
-            where={
-                "id": d.id,
-                "status": STATUS_PENDING,
-                "attemptCount": d.attemptCount,
-                "AND": [
-                    {"OR": [{"lockedAt": None}, {"lockedAt": {"lt": stale_cutoff}}]},
-                    {"OR": [{"nextAttemptAt": None}, {"nextAttemptAt": {"lte": now}}]},
-                ],
-            },
-            data={"lockedAt": now, "lockedBy": worker_id or "retry-worker"},
-        )
+        # this run's stale copy. Also recovers stale-locked 'processing' rows
+        # left behind by a crash or a failed DB write on the failure path.
+        try:
+            claimed = await db.notificationdelivery.update_many(
+                where={
+                    "id": d.id,
+                    "attemptCount": d.attemptCount,
+                    "AND": [
+                        claimable_state,
+                        {"OR": [{"nextAttemptAt": None}, {"nextAttemptAt": {"lte": now}}]},
+                    ],
+                },
+                data={"status": STATUS_PENDING, "lockedAt": now, "lockedBy": worker_id or "retry-worker"},
+            )
+        except Exception as db_err:
+            logger.exception(
+                f"Failed to claim delivery {d.id} (event={evt_id}, operation=claim_delivery): {db_err}"
+            )
+            continue
         if claimed == 0:
             continue
 
-        notif = d.notification
         event = getattr(notif, "event", None)
-        if event is None and getattr(notif, "eventId", None):
-            event = await db.notificationevent.find_unique(where={"id": notif.eventId})
+        if event is None and evt_id:
+            try:
+                event = await db.notificationevent.find_unique(where={"id": evt_id})
+            except Exception as db_err:
+                logger.exception(
+                    f"Failed to load source event for delivery {d.id} (event={evt_id}, operation=load_event): {db_err}"
+                )
+                res = await _retry_later_or_dead_letter(
+                    d, f"Could not load source NotificationEvent for notification '{notif.id}' retry: {db_err}"
+                )
+                results[d.id] = res
+                attempted += 1
+                continue
 
         if event is None:
             res = await _dead_letter_unrecoverable_delivery(

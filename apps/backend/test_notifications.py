@@ -47,6 +47,7 @@ from app.services.notifications.constants import (
     MAX_EVENT_ATTEMPTS,
     STATUS_DEAD_LETTER,
     STATUS_DELIVERED,
+    STATUS_FAILED,
     STATUS_LOGGED_ONLY,
     STATUS_PENDING,
     STATUS_SENT,
@@ -2241,6 +2242,236 @@ class TestDeliveryRetryReviewItems543(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((matched.name, matched.email, matched.is_internal), ("A", "old@example.com", False))
         # A notification addressed to an account still needs that account.
         self.assertIsNone(_match_notification_recipient(self._notif(user_id="u-1", email="old@example.com"), [a]))
+
+
+class TestDeliveryFailurePathDbIsolation543(unittest.IsolatedAsyncioTestCase):
+    """#543 item 2: DB write failures on delivery failure/pre-send/post-send paths
+    must be contained per delivery without aborting the batch, fabricating
+    success/dead-letter states, or leaving rows unrecoverable."""
+
+    def _make_delivery(self, did, *, event_id="evt-543-2", attempt_count=1, with_event=True):
+        from types import SimpleNamespace
+
+        event = (
+            SimpleNamespace(
+                id=event_id,
+                eventType=EVENT_QUOTE_SENT,
+                entityType="quote",
+                entityId="q-543-2",
+                payloadJson={"quoteId": "q-543-2", "total": 100.0},
+            )
+            if with_event
+            else None
+        )
+        notif = SimpleNamespace(
+            id=f"notif-{did}",
+            eventId=event_id if with_event else None,
+            event=event,
+            eventType=EVENT_QUOTE_SENT,
+            recipientUserId=None,
+            recipientEmail=f"{did}@example.com",
+        )
+        return SimpleNamespace(
+            id=did,
+            notificationId=notif.id,
+            channel=CHANNEL_EMAIL,
+            destination=f"{did}@example.com",
+            status=STATUS_PENDING,
+            attemptCount=attempt_count,
+            nextAttemptAt=None,
+            lockedAt=None,
+            lockedBy=None,
+            sentAt=None,
+            lastError=None,
+            notification=notif,
+        )
+
+    async def test_pre_send_processing_db_error_skips_send_and_batch_continues(self):
+        from prisma.errors import PrismaError
+
+        d_fail = self._make_delivery("del-pre-fail")
+        d_ok = self._make_delivery("del-ok")
+        rec_fail = ResolvedRecipient(email="del-pre-fail@example.com", user_id=None, name="A", role="customer", is_internal=False)
+        rec_ok = ResolvedRecipient(email="del-ok@example.com", user_id=None, name="B", role="customer", is_internal=False)
+
+        async def update_side_effect(*, where, data):
+            if where["id"] == "del-pre-fail" and data.get("status") == "processing":
+                raise PrismaError("db write failed on processing")
+            return MagicMock()
+
+        from app.services.notifications import dispatcher as dispatcher_mod
+
+        with patch("app.services.notifications.dispatcher.db") as mock_db, \
+             patch("app.services.notifications.dispatcher.resolve_recipients", new_callable=AsyncMock, return_value=[rec_fail, rec_ok]), \
+             patch("app.services.notifications.channels.send_email_async", new_callable=AsyncMock, return_value=True) as mock_send, \
+             patch.object(dispatcher_mod.logger, "exception", wraps=dispatcher_mod.logger.exception) as log_exc:
+            mock_db.notificationdelivery.find_many = AsyncMock(return_value=[d_fail, d_ok])
+            mock_db.notificationdelivery.update_many = AsyncMock(return_value=1)
+            mock_db.notificationdelivery.update = AsyncMock(side_effect=update_side_effect)
+
+            res = await process_pending_deliveries(batch_size=10, worker_id="w-pre")
+
+        self.assertEqual(res["attempted"], 2)
+        self.assertEqual(res["results"]["del-pre-fail"], STATUS_FAILED)
+        self.assertEqual(res["results"]["del-ok"], STATUS_SENT)
+        # Only del-ok was sent; del-pre-fail was never sent when mark_processing failed.
+        mock_send.assert_awaited_once()
+        self.assertEqual(mock_send.call_args.kwargs["to"], "del-ok@example.com")
+        self.assertTrue(any("del-pre-fail" in str(c.args[0]) and "mark_processing" in str(c.args[0]) for c in log_exc.call_args_list))
+
+    async def test_failure_state_db_error_continues_batch_and_recovers_after_stale_lock_cutoff(self):
+        from datetime import timedelta
+        from prisma.errors import PrismaError
+        from types import SimpleNamespace
+
+        d_fail = self._make_delivery("del-fail-db", attempt_count=1)
+        d_ok = self._make_delivery("del-ok-2", attempt_count=0)
+        rec_fail = ResolvedRecipient(email="del-fail-db@example.com", user_id=None, name="A", role="customer", is_internal=False)
+        rec_ok = ResolvedRecipient(email="del-ok-2@example.com", user_id=None, name="B", role="customer", is_internal=False)
+
+        class _QueryAwareFakeTable(_FakeDeliveryTable):
+            def __init__(self, rows):
+                super().__init__(rows)
+                self.fail_failure_persist = False
+
+            async def find_many(self, where=None, **kwargs):
+                matched = [r for r in self.rows.values() if _FakeDeliveryTable._matches(r, where or {})]
+                return [SimpleNamespace(**vars(r)) for r in matched]
+
+            async def update(self, where=None, data=None):
+                if (
+                    self.fail_failure_persist
+                    and where["id"] == "del-fail-db"
+                    and data.get("status") in (STATUS_PENDING, STATUS_DEAD_LETTER)
+                ):
+                    raise PrismaError("db lost writing failure state")
+                await super().update(where=where, data=data)
+
+        table = _QueryAwareFakeTable([d_fail, d_ok])
+        table.fail_failure_persist = True
+
+        async def send_side_effect(*, to, **kwargs):
+            if to == "del-fail-db@example.com":
+                raise ConnectionError("smtp down")
+            return True
+
+        from app.services.notifications import dispatcher as dispatcher_mod
+
+        with patch("app.services.notifications.dispatcher.db") as mock_db, \
+             patch("app.services.notifications.dispatcher.resolve_recipients", new_callable=AsyncMock, return_value=[rec_fail, rec_ok]), \
+             patch("app.services.notifications.channels.send_email_async", new_callable=AsyncMock, side_effect=send_side_effect), \
+             patch.object(dispatcher_mod.logger, "exception", wraps=dispatcher_mod.logger.exception) as log_exc:
+            mock_db.notificationdelivery = table
+            res1 = await process_pending_deliveries(batch_size=10, worker_id="w-1")
+
+        self.assertEqual(res1["attempted"], 2)
+        self.assertEqual(res1["results"]["del-fail-db"], STATUS_FAILED)
+        self.assertEqual(res1["results"]["del-ok-2"], STATUS_SENT)
+        self.assertEqual(d_fail.status, "processing")
+        self.assertIsNotNone(d_fail.lockedAt)
+        self.assertEqual(d_fail.attemptCount, 1)
+        self.assertTrue(any("del-fail-db" in str(c.args[0]) and "persist_failure_state" in str(c.args[0]) for c in log_exc.call_args_list))
+
+        # Before the 5-minute stale-lock cutoff, another worker must NOT claim or tight-loop retry it.
+        with patch("app.services.notifications.dispatcher.db") as mock_db, \
+             patch("app.services.notifications.dispatcher.resolve_recipients", new_callable=AsyncMock, return_value=[rec_fail, rec_ok]), \
+             patch("app.services.notifications.channels.send_email_async", new_callable=AsyncMock, return_value=True) as mock_send_early:
+            mock_db.notificationdelivery = table
+            res_early = await process_pending_deliveries(batch_size=10, worker_id="w-early")
+        self.assertEqual(res_early["attempted"], 0)
+        mock_send_early.assert_not_awaited()
+
+        # Once DB recovers and the 5-minute stale-lock window passes, the row is recovered and sent.
+        table.fail_failure_persist = False
+        d_fail.lockedAt = datetime.now(timezone.utc) - timedelta(minutes=6)
+        with patch("app.services.notifications.dispatcher.db") as mock_db, \
+             patch("app.services.notifications.dispatcher.resolve_recipients", new_callable=AsyncMock, return_value=[rec_fail, rec_ok]), \
+             patch("app.services.notifications.channels.send_email_async", new_callable=AsyncMock, return_value=True):
+            mock_db.notificationdelivery = table
+            res2 = await process_pending_deliveries(batch_size=10, worker_id="w-recover")
+
+        self.assertEqual(res2["attempted"], 1)
+        self.assertEqual(res2["results"]["del-fail-db"], STATUS_SENT)
+        self.assertEqual(d_fail.status, STATUS_SENT)
+        self.assertIsNone(d_fail.lockedAt)
+        self.assertIsNotNone(d_fail.sentAt)
+
+    async def test_retry_later_and_dead_letter_db_errors_do_not_abort_batch(self):
+        from prisma.errors import PrismaError
+
+        d_retry_db = self._make_delivery("del-retry-db", attempt_count=1, with_event=True)
+        d_dl_db = self._make_delivery("del-dl-db", attempt_count=1, with_event=False)
+        d_ok = self._make_delivery("del-after-helpers", attempt_count=0, with_event=True)
+        rec_ok = ResolvedRecipient(email="del-after-helpers@example.com", user_id=None, name="C", role="customer", is_internal=False)
+
+        async def resolve_side_effect(event_type, entity_type, entity_id, payload):
+            # First call (del-retry-db) fails lookup -> enters _retry_later_or_dead_letter.
+            # Second call (del-after-helpers) succeeds (del-dl-db skips lookup due to missing event).
+            if not getattr(resolve_side_effect, "called", False):
+                resolve_side_effect.called = True
+                raise PrismaError("lookup failed")
+            return [rec_ok]
+
+        async def update_side_effect(*, where, data):
+            if where["id"] in ("del-retry-db", "del-dl-db"):
+                raise PrismaError("db write failed in helper")
+            return MagicMock()
+
+        from app.services.notifications import dispatcher as dispatcher_mod
+
+        with patch("app.services.notifications.dispatcher.db") as mock_db, \
+             patch("app.services.notifications.dispatcher.resolve_recipients", new_callable=AsyncMock, side_effect=resolve_side_effect), \
+             patch("app.services.notifications.channels.send_email_async", new_callable=AsyncMock, return_value=True), \
+             patch.object(dispatcher_mod.logger, "exception", wraps=dispatcher_mod.logger.exception) as log_exc:
+            mock_db.notificationdelivery.find_many = AsyncMock(return_value=[d_retry_db, d_dl_db, d_ok])
+            mock_db.notificationdelivery.update_many = AsyncMock(return_value=1)
+            mock_db.notificationdelivery.update = AsyncMock(side_effect=update_side_effect)
+
+            res = await process_pending_deliveries(batch_size=10, worker_id="w-helpers")
+
+        self.assertEqual(res["attempted"], 3)
+        self.assertEqual(res["results"]["del-retry-db"], STATUS_FAILED)
+        self.assertEqual(res["results"]["del-dl-db"], STATUS_FAILED)
+        self.assertEqual(res["results"]["del-after-helpers"], STATUS_SENT)
+        self.assertTrue(any("schedule_retry" in str(c.args[0]) and "del-retry-db" in str(c.args[0]) for c in log_exc.call_args_list))
+        self.assertTrue(any("dead_letter_delivery" in str(c.args[0]) and "del-dl-db" in str(c.args[0]) for c in log_exc.call_args_list))
+
+    async def test_post_send_db_confirmation_error_does_not_overwrite_as_send_failure(self):
+        from prisma.errors import PrismaError
+
+        d_confirm_fail = self._make_delivery("del-confirm-fail")
+        d_ok = self._make_delivery("del-ok-after-confirm")
+        rec1 = ResolvedRecipient(email="del-confirm-fail@example.com", user_id=None, name="A", role="customer", is_internal=False)
+        rec2 = ResolvedRecipient(email="del-ok-after-confirm@example.com", user_id=None, name="B", role="customer", is_internal=False)
+
+        async def update_side_effect(*, where, data):
+            if where["id"] == "del-confirm-fail" and data.get("status") == STATUS_SENT:
+                raise PrismaError("db lost after smtp accept")
+            return MagicMock()
+
+        from app.services.notifications import dispatcher as dispatcher_mod
+
+        with patch("app.services.notifications.dispatcher.db") as mock_db, \
+             patch("app.services.notifications.dispatcher.resolve_recipients", new_callable=AsyncMock, return_value=[rec1, rec2]), \
+             patch("app.services.notifications.channels.send_email_async", new_callable=AsyncMock, return_value=True), \
+             patch.object(dispatcher_mod.logger, "exception", wraps=dispatcher_mod.logger.exception) as log_exc:
+            mock_db.notificationdelivery.find_many = AsyncMock(return_value=[d_confirm_fail, d_ok])
+            mock_db.notificationdelivery.update_many = AsyncMock(return_value=1)
+            mock_db.notificationdelivery.update = AsyncMock(side_effect=update_side_effect)
+
+            res = await process_pending_deliveries(batch_size=10, worker_id="w-confirm")
+
+        self.assertEqual(res["attempted"], 2)
+        self.assertEqual(res["results"]["del-confirm-fail"], STATUS_FAILED)
+        self.assertEqual(res["results"]["del-ok-after-confirm"], STATUS_SENT)
+        # Must NOT have attempted a second failure-path update with attemptCount incremented.
+        fail_updates = [
+            c.kwargs["data"]
+            for c in mock_db.notificationdelivery.update.call_args_list
+            if c.kwargs["where"]["id"] == "del-confirm-fail"
+        ]
+        self.assertEqual([d["status"] for d in fail_updates], ["processing", STATUS_SENT])
+        self.assertTrue(any("persist_delivery_result" in str(c.args[0]) and "at-least-once" in str(c.args[0]) for c in log_exc.call_args_list))
 
 
 if __name__ == "__main__":
