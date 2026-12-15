@@ -790,6 +790,49 @@ class SingleItemSendCompletenessTests(_Base):
                 send_email.assert_not_awaited()
 
 
+class PersistedOrderBreakdownTests(_Base):
+    async def test_get_quote_line_item_exposes_persisted_order_breakdown_without_recalculating(self):
+        from app.api.routes.quotes import _serialize_line_item
+
+        order_obj = SimpleNamespace(
+            id="ord-1",
+            orderNumber="FW-564",
+            status="placed",
+            subtotal=2000.0,
+            taxAmount=360.0,
+            deliveryCost=40.0,
+            totalAmount=2400.0,
+        )
+        class _Row(SimpleNamespace):
+            def __iter__(self):
+                return iter(vars(self).items())
+
+        ql = _Row(
+            id="ql-1",
+            status="sent",
+            orderId="ord-1",
+            order=order_obj,
+            calculatedPrice=500.0,
+            quantity=1,
+            configJson={},
+        )
+        serialized = _serialize_line_item(ql)
+        self.assertIsNotNone(serialized)
+        self.assertNotIn("orderSummary", serialized)
+        self.assertEqual(
+            serialized["order"],
+            {
+                "id": "ord-1",
+                "orderNumber": "FW-564",
+                "status": "placed",
+                "subtotal": 2000.0,
+                "taxAmount": 360.0,
+                "deliveryCost": 40.0,
+                "totalAmount": 2400.0,
+            },
+        )
+
+
 class OrderQuoteMutationGateTests(_Base):
     """#581: POST /api/quotes/ and PATCH /api/quotes/{item_id} must reject
     paid, in-production, or cancelled orders before mutating any quote rows."""

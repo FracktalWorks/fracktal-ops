@@ -2059,8 +2059,11 @@ def _serialize_line_item(item, for_customer: bool = False) -> typing.Optional[ty
             "orderNumber": item.order.orderNumber,
             "status": item.order.status,
             # What the customer pays for the whole order: every part, GST
-            # and its delivery cost (#564). Their own order, so customers
+            # and its delivery cost (#564, #567). Their own order, so customers
             # may see it too.
+            "subtotal": getattr(item.order, "subtotal", None),
+            "taxAmount": getattr(item.order, "taxAmount", None),
+            "deliveryCost": getattr(item.order, "deliveryCost", None),
             "totalAmount": getattr(item.order, "totalAmount", None),
         }
     if getattr(item, "project", None):
