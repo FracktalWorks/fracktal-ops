@@ -9,7 +9,11 @@ different kind of thing than editing a setting. Still mounted at
 /api/internal/engine (main.py) — no URL moved.
 """
 
-from fastapi import APIRouter, HTTPException, status, Depends
+import uuid
+from datetime import datetime
+from typing import Optional
+
+from fastapi import APIRouter, HTTPException, status, Depends, Query
 from pydantic import BaseModel
 from app.api.core.db import db
 from app.api.routes.auth import require_role
@@ -32,13 +36,32 @@ _AUDIT_USER_FIELDS = ("id", "name", "email", "role")
 _ADMIN_ONLY_SCOPES = {"AppSetting"}
 
 
-def _audit_row(row, *, is_admin: bool):
+# Every scope write_audit records (#611). The Change history page offers
+# these as its "Area" filter; anything else is a typo, not an empty result.
+AUDIT_SCOPES = {
+    "Material", "Machine", "MachineMaterial", "Process", "Precision", "Infill",
+    "EngineSetting", "ProcessParameter", "DfmRule", "PostProcessingCharge",
+    "ParameterSet", "AppSetting",
+}
+
+# The scope filter looks inside each row's `changes` JSON array, which
+# prisma-client-py can't filter on (its Json filter is equals/not only), so
+# rows are read in pages and filtered here. Config edits are rare, so a
+# bounded scan is cheap; when it hits the cap the caller gets nextCursor
+# and can keep looking.
+_SCAN_BATCH = 200
+_SCAN_CAP = 2000
+
+
+def _audit_row(row, *, is_admin: bool, scope: Optional[str] = None):
     changes = row.changes if isinstance(row.changes, list) else []
     if not is_admin:
         changes = [c for c in changes
                    if not (isinstance(c, dict) and c.get("scope") in _ADMIN_ONLY_SCOPES)]
-        if not changes:
-            return None
+    if scope is not None:
+        changes = [c for c in changes if isinstance(c, dict) and c.get("scope") == scope]
+    if not changes:
+        return None
     user = row.user
     return {
         "id": row.id,
@@ -53,16 +76,78 @@ def _audit_row(row, *, is_admin: bool):
 
 
 @router.get("/audit")
-async def list_audit_log(limit: int = 100,
-                         current_user: dict = Depends(require_role(["internal", "admin"]))):
-    rows = await db.engineconfigaudit.find_many(
-        order={"createdAt": "desc"},
-        take=min(limit, 500),
-        include={"user": True},
-    )
+async def list_audit_log(
+    limit: int = Query(100, ge=1, le=500),
+    scope: Optional[str] = None,
+    from_: Optional[datetime] = Query(None, alias="from"),
+    to: Optional[datetime] = None,
+    before: Optional[str] = None,
+    current_user: dict = Depends(require_role(["internal", "admin"])),
+):
+    """Config change history, newest first.
+
+    - `scope`: only changes to one area (e.g. Material, DfmRule).
+    - `from` / `to`: createdAt >= from and < to.
+    - `before`: the `nextCursor` of the previous page.
+    Returns `nextCursor: null` once there is nothing older to show.
+    """
     is_admin = current_user.get("role") == "admin"
-    shaped = (_audit_row(r, is_admin=is_admin) for r in rows)
-    return {"audit": [r for r in shaped if r is not None]}
+    if scope is not None and scope not in AUDIT_SCOPES:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            f"scope must be one of {sorted(AUDIT_SCOPES)}")
+    if scope in _ADMIN_ONLY_SCOPES and not is_admin:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only admins can see this history.")
+    if from_ is not None and to is not None and from_ >= to:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "'from' must be before 'to'")
+    if before is not None:
+        try:
+            uuid.UUID(before)
+        except ValueError:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Invalid 'before' cursor")
+
+    created: dict = {}
+    if from_ is not None:
+        created["gte"] = from_
+    if to is not None:
+        created["lt"] = to
+    where = {"createdAt": created} if created else {}
+
+    out: list = []
+    scanned = 0
+    cursor = before
+    last_id: Optional[str] = None
+    next_cursor: Optional[str] = None
+    while True:
+        if scanned >= _SCAN_CAP:
+            next_cursor = last_id
+            break
+        take = min(_SCAN_BATCH, _SCAN_CAP - scanned)
+        query: dict = {
+            "where": where,
+            "order": [{"createdAt": "desc"}, {"id": "desc"}],
+            "take": take,
+            "include": {"user": True},
+        }
+        if cursor is not None:
+            query.update(cursor={"id": cursor}, skip=1)
+        batch = await db.engineconfigaudit.find_many(**query)
+        filled = False
+        for r in batch:
+            scanned += 1
+            last_id = r.id
+            shaped = _audit_row(r, is_admin=is_admin, scope=scope)
+            if shaped is not None:
+                out.append(shaped)
+                if len(out) >= limit:
+                    filled = True
+                    break
+        if filled:
+            next_cursor = last_id
+            break
+        if len(batch) < take:
+            break  # nothing older left
+        cursor = last_id
+    return {"audit": out, "nextCursor": next_cursor}
 
 
 # ── Back-Test (Task D2) ──────────────────────────────────────────────────────

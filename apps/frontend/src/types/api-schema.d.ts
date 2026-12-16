@@ -866,6 +866,32 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/customers/orders/{order_id}/discard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Discard Draft Order
+         * @description The customer drops a draft they never checked out ("Awaiting checkout").
+         *
+         *     Same ownership rule as removing a part (CRIT-10): a guest draft by its
+         *     UUID, one linked to an account only by that user or staff. Only a draft
+         *     (model_confirmed) can be discarded; anything checked out is a 409. It is
+         *     cancelled with the reason logged, its parts are freed to order again,
+         *     and no email is sent (owner decision, 2026-12-12).
+         */
+        post: operations["discard_draft_order_api_customers_orders__order_id__discard_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/customers/orders/{order_id}/items/{item_id}": {
         parameters: {
             query?: never;
@@ -1551,7 +1577,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Audit Log */
+        /**
+         * List Audit Log
+         * @description Config change history, newest first.
+         *
+         *     - `scope`: only changes to one area (e.g. Material, DfmRule).
+         *     - `from` / `to`: createdAt >= from and < to.
+         *     - `before`: the `nextCursor` of the previous page.
+         *     Returns `nextCursor: null` once there is nothing older to show.
+         */
         get: operations["list_audit_log_api_internal_engine_audit_get"];
         put?: never;
         post?: never;
@@ -4757,6 +4791,37 @@ export interface operations {
             };
         };
     };
+    discard_draft_order_api_customers_orders__order_id__discard_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                order_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     remove_item_from_order_api_customers_orders__order_id__items__item_id__delete: {
         parameters: {
             query?: never;
@@ -6088,6 +6153,10 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
+                scope?: string | null;
+                from?: string | null;
+                to?: string | null;
+                before?: string | null;
             };
             header?: never;
             path?: never;
