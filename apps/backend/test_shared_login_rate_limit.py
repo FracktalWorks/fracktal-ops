@@ -74,6 +74,7 @@ class SharedLimit(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         _new_instance()
         auth._last_attempt_cleanup = 0.0
+        auth._last_fallback_alert = 0.0
         self.addCleanup(_new_instance)
 
     async def test_five_tries_then_429_even_when_each_lands_on_a_new_instance(self):
@@ -129,6 +130,44 @@ class SharedLimit(unittest.IsolatedAsyncioTestCase):
         for _ in range(5):
             self.assertEqual((await _login(db)).status_code, 401)
         self.assertEqual((await _login(db)).status_code, 429)
+
+    async def test_refused_attempts_write_nothing_and_the_lock_lifts_a_minute_later(self):
+        attempts = FakeAttempts()
+        db = _db(attempts)
+        for _ in range(5):
+            await _login(db)
+        for _ in range(10):  # someone keeps clicking Log in
+            self.assertEqual((await _login(db)).status_code, 429)
+        self.assertEqual(len(attempts.rows), 5)
+        for row in attempts.rows:
+            row["createdAt"] -= timedelta(seconds=auth._LOGIN_WINDOW_SECONDS + 1)
+        self.assertEqual((await _login(db)).status_code, 401)
+
+    async def test_a_failed_cleanup_keeps_the_shared_count(self):
+        attempts = FakeAttempts()
+
+        async def broken_delete(**_):
+            raise RuntimeError("delete timed out")
+
+        attempts.delete_many = broken_delete
+        db = _db(attempts)
+        for _ in range(5):
+            _new_instance()
+            auth._last_attempt_cleanup = 0.0  # cleanup runs (and fails) every time
+            self.assertEqual((await _login(db)).status_code, 401)
+        _new_instance()
+        auth._last_attempt_cleanup = 0.0  # and fails on the attempt over the limit too
+        self.assertEqual((await _login(db)).status_code, 429)
+        self.assertEqual(len(auth._login_attempts), 0, "fell back to the per-instance limit")
+
+    async def test_a_broken_table_raises_one_error_alert_per_ten_minutes(self):
+        db = MagicMock()
+        db.user.find_unique = AsyncMock(return_value=None)
+        db.loginattempt.count = AsyncMock(side_effect=RuntimeError("relation login_attempts does not exist"))
+        with patch.object(auth, "logger") as log:
+            for _ in range(3):
+                await _login(db)
+        self.assertEqual(log.error.call_count, 1)
 
     async def test_registration_is_limited_across_instances_too(self):
         attempts = FakeAttempts()

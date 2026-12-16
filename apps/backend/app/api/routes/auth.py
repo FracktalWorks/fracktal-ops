@@ -15,7 +15,7 @@ from typing import Literal, Optional, List
 from app.api.core.db import db
 
 router = APIRouter()
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("uvicorn")
 
 
 # ──────────────────────────────────────────────
@@ -24,13 +24,10 @@ logger = logging.getLogger(__name__)
 # A brute-forced staff/admin account directly controls pricing config
 # (engine_config.py's admin-only routes) -- /login, /internal/login, and
 # /admin/login had no rate limiting or lockout at all, a real security
-# gap, not a cosmetic one. In-memory, per-(IP, email) sliding window --
-# same design apps/dfm/rate_limit.py already uses in this org (deliberately
-# not Redis-backed: this backend is single-instance today, same as that
-# service; if it ever runs multiple replicas the limit becomes per-replica
-# rather than global, worth revisiting then, not before). Scoped to a
-# plain function called from each login route rather than a blanket
-# middleware, since nothing else here needs it yet.
+# gap, not a cosmetic one. Per-(IP, email) sliding window. The shared,
+# database-backed limit below (enforce_login_rate_limit, #527) is what login
+# and register use; this in-memory one is its fallback when the
+# login_attempts table can't be used, and counts per instance only.
 _LOGIN_WINDOW_SECONDS = 60
 _LOGIN_MAX_ATTEMPTS = 5
 _login_attempts: dict = defaultdict(deque)
@@ -85,14 +82,20 @@ def _check_login_rate_limit(request: Request, email: str) -> None:
 
 
 # Shared limit (#527 step 5). The in-memory limit above counts per Cloud Run
-# instance, so a scale-out or a restart reset it. Every attempt is now a
-# login_attempts row, and the count is read back from there, so all
-# instances share one budget per (IP, email). The attempt is recorded before
-# counting, so concurrent attempts on different instances see each other.
-# If the table can't be used, the in-memory limit still applies.
+# instance, so a scale-out or a restart reset it. Each allowed attempt is a
+# login_attempts row, counted across every instance. A request already over
+# the limit is refused without writing (so a flood costs one COUNT, and the
+# lock lifts a minute after the attempts that caused it). An allowed attempt
+# is written and counted again, so attempts arriving together on different
+# instances see each other. If the table can't be used, the in-memory limit
+# applies and an error is logged (at most every 10 minutes per instance).
 _LOGIN_ATTEMPT_RETENTION = timedelta(hours=1)
 _LOGIN_ATTEMPT_CLEANUP_SECONDS = 600
+_LOGIN_FALLBACK_ALERT_SECONDS = 600
 _last_attempt_cleanup = 0.0
+_last_fallback_alert = 0.0
+
+_TOO_MANY_LOGINS = "Too many login attempts for this account. Try again in a minute."
 
 
 def _attempt_key(client_ip: str, email: str) -> str:
@@ -102,35 +105,51 @@ def _attempt_key(client_ip: str, email: str) -> str:
 
 
 async def _delete_old_login_attempts(now: datetime) -> None:
+    """Best effort, at most every 10 minutes per instance; never fails a login."""
     global _last_attempt_cleanup
     tick = time.monotonic()
     if tick - _last_attempt_cleanup < _LOGIN_ATTEMPT_CLEANUP_SECONDS:
         return
     _last_attempt_cleanup = tick
-    await db.loginattempt.delete_many(where={"createdAt": {"lt": now - _LOGIN_ATTEMPT_RETENTION}})
+    try:
+        await db.loginattempt.delete_many(where={"createdAt": {"lt": now - _LOGIN_ATTEMPT_RETENTION}})
+    except Exception:
+        logger.warning("Could not delete old login attempts.", exc_info=True)
+
+
+def _log_shared_limit_unavailable() -> None:
+    global _last_fallback_alert
+    tick = time.monotonic()
+    if tick - _last_fallback_alert >= _LOGIN_FALLBACK_ALERT_SECONDS:
+        _last_fallback_alert = tick
+        logger.error(
+            "Shared login rate limit unavailable (login_attempts); each instance is counting on its own.",
+            exc_info=True,
+        )
+    else:
+        logger.debug("Shared login rate limit still unavailable.", exc_info=True)
 
 
 async def enforce_login_rate_limit(request: Request, email: str) -> None:
-    """429 once (client IP, email) has made more than _LOGIN_MAX_ATTEMPTS
-    attempts in _LOGIN_WINDOW_SECONDS, counted across every instance."""
+    """429 once (client IP, email) has made _LOGIN_MAX_ATTEMPTS attempts in
+    _LOGIN_WINDOW_SECONDS, counted across every instance."""
     client_ip = request.client.host if request.client else "unknown"
     key = _attempt_key(client_ip, email)
     now = datetime.now(timezone.utc)
+    window = {"key": key, "createdAt": {"gte": now - timedelta(seconds=_LOGIN_WINDOW_SECONDS)}}
     try:
-        await db.loginattempt.create(data={"key": key, "createdAt": now})
-        recent = await db.loginattempt.count(
-            where={"key": key, "createdAt": {"gte": now - timedelta(seconds=_LOGIN_WINDOW_SECONDS)}}
-        )
-        await _delete_old_login_attempts(now)
+        if await db.loginattempt.count(where=window) >= _LOGIN_MAX_ATTEMPTS:
+            over_limit = True
+        else:
+            await db.loginattempt.create(data={"key": key, "createdAt": now})
+            over_limit = await db.loginattempt.count(where=window) > _LOGIN_MAX_ATTEMPTS
     except Exception:
-        logger.warning("Shared login rate limit unavailable; using this instance's limit.", exc_info=True)
+        _log_shared_limit_unavailable()
         _check_login_rate_limit(request, email)
         return
-    if recent > _LOGIN_MAX_ATTEMPTS:
-        raise HTTPException(
-            status.HTTP_429_TOO_MANY_REQUESTS,
-            "Too many login attempts for this account. Try again in a minute.",
-        )
+    await _delete_old_login_attempts(now)
+    if over_limit:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _TOO_MANY_LOGINS)
 
 # ──────────────────────────────────────────────
 # JWT Config
