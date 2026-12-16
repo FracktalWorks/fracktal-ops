@@ -1,9 +1,11 @@
 from fastapi import APIRouter, HTTPException, status, Depends, Request
 from pydantic import BaseModel, EmailStr
 import bcrypt
+import hashlib
+import hmac
 import time
 from collections import defaultdict, deque
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from threading import Lock
 import jwt
 import logging
@@ -13,6 +15,7 @@ from typing import Literal, Optional, List
 from app.api.core.db import db
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 # ──────────────────────────────────────────────
@@ -79,6 +82,55 @@ def _check_login_rate_limit(request: Request, email: str) -> None:
                 f"Too many login attempts for this account. Try again in a minute.",
             )
         hits.append(now)
+
+
+# Shared limit (#527 step 5). The in-memory limit above counts per Cloud Run
+# instance, so a scale-out or a restart reset it. Every attempt is now a
+# login_attempts row, and the count is read back from there, so all
+# instances share one budget per (IP, email). The attempt is recorded before
+# counting, so concurrent attempts on different instances see each other.
+# If the table can't be used, the in-memory limit still applies.
+_LOGIN_ATTEMPT_RETENTION = timedelta(hours=1)
+_LOGIN_ATTEMPT_CLEANUP_SECONDS = 600
+_last_attempt_cleanup = 0.0
+
+
+def _attempt_key(client_ip: str, email: str) -> str:
+    """HMAC of IP + email: the table never holds a raw email or IP."""
+    raw = f"{client_ip}:{(email or '').strip().lower()}"
+    return hmac.new(SECRET_KEY.encode("utf-8"), raw.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+async def _delete_old_login_attempts(now: datetime) -> None:
+    global _last_attempt_cleanup
+    tick = time.monotonic()
+    if tick - _last_attempt_cleanup < _LOGIN_ATTEMPT_CLEANUP_SECONDS:
+        return
+    _last_attempt_cleanup = tick
+    await db.loginattempt.delete_many(where={"createdAt": {"lt": now - _LOGIN_ATTEMPT_RETENTION}})
+
+
+async def enforce_login_rate_limit(request: Request, email: str) -> None:
+    """429 once (client IP, email) has made more than _LOGIN_MAX_ATTEMPTS
+    attempts in _LOGIN_WINDOW_SECONDS, counted across every instance."""
+    client_ip = request.client.host if request.client else "unknown"
+    key = _attempt_key(client_ip, email)
+    now = datetime.now(timezone.utc)
+    try:
+        await db.loginattempt.create(data={"key": key, "createdAt": now})
+        recent = await db.loginattempt.count(
+            where={"key": key, "createdAt": {"gte": now - timedelta(seconds=_LOGIN_WINDOW_SECONDS)}}
+        )
+        await _delete_old_login_attempts(now)
+    except Exception:
+        logger.warning("Shared login rate limit unavailable; using this instance's limit.", exc_info=True)
+        _check_login_rate_limit(request, email)
+        return
+    if recent > _LOGIN_MAX_ATTEMPTS:
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            "Too many login attempts for this account. Try again in a minute.",
+        )
 
 # ──────────────────────────────────────────────
 # JWT Config
@@ -430,7 +482,7 @@ class CurrentUserOut(BaseModel):
 async def register(body: RegisterRequest, request: Request):
     # Per IP, like login: registration had no limit, so a script could create
     # accounts without end (2026-10-26 audit).
-    _check_login_rate_limit(request, "<register>")
+    await enforce_login_rate_limit(request, "<register>")
     if body.password != body.confirm_password:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -472,7 +524,7 @@ async def register(body: RegisterRequest, request: Request):
 
 @router.post("/login", status_code=status.HTTP_200_OK, response_model=LoginResponse)
 async def login(body: LoginRequest, request: Request):
-    _check_login_rate_limit(request, str(body.email))
+    await enforce_login_rate_limit(request, str(body.email))
     user = await db.user.find_unique(where={"email": str(body.email)})
     
     if not user or not user.passwordHash:
