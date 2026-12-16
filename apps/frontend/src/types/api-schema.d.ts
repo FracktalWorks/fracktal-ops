@@ -2919,6 +2919,22 @@ export interface components {
             /** Newpassword */
             newPassword: string;
         };
+        /**
+         * PasswordChangeOut
+         * @description A password change ends every older session (#527), including the one
+         *     that made it, so the caller gets a new token to carry on with.
+         */
+        PasswordChangeOut: {
+            /** Message */
+            message: string;
+            /** Access Token */
+            access_token: string;
+            /**
+             * Token Type
+             * @default bearer
+             */
+            token_type: string;
+        };
         /** PaymentInfo */
         PaymentInfo: {
             /**
@@ -6073,7 +6089,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MessageOut"];
+                    "application/json": components["schemas"]["PasswordChangeOut"];
                 };
             };
             /** @description Validation Error */

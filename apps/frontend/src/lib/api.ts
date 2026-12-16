@@ -189,8 +189,8 @@ export const getAccount = async (): Promise<Account> => (await apiClient.get<Acc
 export const updateProfile = async (data: ApiSchemas['ProfileUpdate']): Promise<Account> =>
   (await apiClient.patch<Account>('/account', data)).data;
 
-export const changePassword = async (currentPassword: string, newPassword: string): Promise<ApiSchemas['MessageOut']> =>
-  (await apiClient.post<ApiSchemas['MessageOut']>('/account/password', { currentPassword, newPassword })).data;
+export const changePassword = async (currentPassword: string, newPassword: string): Promise<ApiSchemas['PasswordChangeOut']> =>
+  (await apiClient.post<ApiSchemas['PasswordChangeOut']>('/account/password', { currentPassword, newPassword })).data;
 
 export const resendVerificationEmail = async (): Promise<ApiSchemas['MessageOut']> =>
   (await apiClient.post<ApiSchemas['MessageOut']>('/account/verify-email/send')).data;

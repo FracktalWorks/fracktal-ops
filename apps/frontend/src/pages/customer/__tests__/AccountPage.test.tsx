@@ -100,4 +100,19 @@ describe('AccountPage', () => {
     await waitFor(() => expect(useCustomerAuthStore.getState().user?.name).toBe('Jane Rao'));
     expect(useCustomerAuthStore.getState().isAuthenticated).toBe(true);
   });
+
+  it('a password change keeps the customer logged in on the new token', async () => {
+    // The change ends every older session, this one too (#527); the reply
+    // carries the token to carry on with.
+    useCustomerAuthStore.setState({ token: 'old-token' });
+    api.changePassword.mockResolvedValue({ message: 'Password changed.', access_token: 'new-token', token_type: 'bearer' });
+    renderPage();
+    fireEvent.change(await screen.findByLabelText('Current password'), { target: { value: 'old-password' } });
+    fireEvent.change(screen.getByLabelText('New password'), { target: { value: 'a-new-password' } });
+    fireEvent.click(screen.getByRole('button', { name: /change password/i }));
+    await waitFor(() => expect(useCustomerAuthStore.getState().token).toBe('new-token'));
+    expect(api.changePassword).toHaveBeenCalledWith('old-password', 'a-new-password');
+    expect(useCustomerAuthStore.getState().isAuthenticated).toBe(true);
+    expect(useCustomerAuthStore.getState().user?.id).toBe('u1');
+  });
 });

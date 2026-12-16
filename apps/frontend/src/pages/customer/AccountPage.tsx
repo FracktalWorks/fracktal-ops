@@ -238,6 +238,7 @@ function PasswordSection() {
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [saving, setSaving] = useState(false);
+  const setToken = useCustomerAuthStore((s) => s.setToken);
   const tooShort = next.length > 0 && next.length < PASSWORD_MIN_LENGTH;
 
   const save = async (e: React.FormEvent) => {
@@ -245,7 +246,10 @@ function PasswordSection() {
     if (!current || next.length < PASSWORD_MIN_LENGTH) return;
     setSaving(true);
     try {
-      await changePassword(current, next);
+      // The change ends every older session, this one included: keep going
+      // on the new token the backend sends back.
+      const { access_token } = await changePassword(current, next);
+      setToken(access_token);
       setCurrent('');
       setNext('');
       toast({ title: 'Password changed' });

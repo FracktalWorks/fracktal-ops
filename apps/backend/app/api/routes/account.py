@@ -19,6 +19,7 @@ from app.api.routes.auth import (
     PASSWORD_MIN_LENGTH,
     get_current_user,
     get_password_hash,
+    issue_access_token,
     verify_password,
 )
 
@@ -91,6 +92,14 @@ class MessageOut(BaseModel):
     message: str
 
 
+class PasswordChangeOut(BaseModel):
+    """A password change ends every older session (#527), including the one
+    that made it, so the caller gets a new token to carry on with."""
+    message: str
+    access_token: str
+    token_type: str = "bearer"
+
+
 # ── Helpers ────────────────────────────────────────────────────────────────
 
 def _address_out(a) -> dict:
@@ -157,15 +166,19 @@ async def update_profile(body: ProfileUpdate, current_user: dict = Depends(get_c
     return await _account_out(current_user["id"])
 
 
-@router.post("/password", response_model=MessageOut)
+@router.post("/password", response_model=PasswordChangeOut)
 async def change_password(body: PasswordChange, current_user: dict = Depends(get_current_user)):
     user = await db.user.find_unique(where={"id": current_user["id"]})
     if not user or not user.passwordHash or not verify_password(body.currentPassword, user.passwordHash):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Your current password isn't right.")
     if len(body.newPassword) < PASSWORD_MIN_LENGTH:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Use at least {PASSWORD_MIN_LENGTH} characters for your new password.")
-    await db.user.update(where={"id": user.id}, data={"passwordHash": get_password_hash(body.newPassword)})
-    return {"message": "Password changed."}
+    user = await db.user.update(where={"id": user.id}, data={"passwordHash": get_password_hash(body.newPassword)})
+    return {
+        "message": "Password changed.",
+        "access_token": issue_access_token(user.id, user.role, user.passwordHash),
+        "token_type": "bearer",
+    }
 
 
 @router.post("/verify-email/send", response_model=MessageOut)

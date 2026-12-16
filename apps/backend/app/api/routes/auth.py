@@ -695,11 +695,10 @@ async def reset_password(body: ResetPasswordRequest, request: Request):
         data["emailVerifiedAt"] = datetime.now(timezone.utc)
     user = await db.user.update(where={"id": user.id}, data=data)
 
-    # Same lifetime as a login (#527): a staff member resetting here gets a
-    # staff-length session, not a customer's week.
-    access_token = create_access_token(
-        data={"sub": user.id, "role": user.role}, expires_delta=access_token_lifetime(user.role)
-    )
+    # Same token as a login (#527): a staff member resetting here gets a
+    # staff-length session, and it carries the new password's fingerprint, so
+    # it outlives the reset while every older session ends.
+    access_token = issue_access_token(user.id, user.role, user.passwordHash)
     return {
         "access_token": access_token,
         "token_type": "bearer",

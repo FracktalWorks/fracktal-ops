@@ -112,6 +112,22 @@ class ForgotAndResetPassword(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(data["passwordHash"], account.passwordHash)
         self.assertIsNotNone(data["emailVerifiedAt"])
 
+    async def test_the_token_after_a_reset_carries_the_new_password(self):
+        # #527: a reset ends every older session. The token it hands back must
+        # carry the new password's fingerprint, or it would end too.
+        from app.api.routes.auth import password_fingerprint
+        account = user()
+        token = password_reset_tokens.issue(account)
+        db = MagicMock()
+        db.user.find_unique = AsyncMock(return_value=account)
+        db.user.update = AsyncMock(side_effect=lambda where, data: user(passwordHash=data["passwordHash"]))
+        with patch("app.api.routes.auth.db", db), patch("app.api.routes.auth._check_login_rate_limit"):
+            res = await call("POST", "/api/auth/reset-password", json={"token": token, "password": "a-new-password"})
+        self.assertEqual(res.status_code, 200, res.text)
+        new_hash = db.user.update.await_args.kwargs["data"]["passwordHash"]
+        claims = jwt.decode(res.json()["access_token"], SECRET_KEY, algorithms=[ALGORITHM])
+        self.assertEqual(claims["pwv"], password_fingerprint(new_hash))
+
     async def test_the_session_after_a_reset_lasts_as_long_as_a_login_for_that_role(self):
         # #527: staff sessions are short. A reset must not hand a staff
         # member a customer-length token.
@@ -239,13 +255,30 @@ class Profile(unittest.IsolatedAsyncioTestCase):
     async def test_changing_the_password_needs_the_current_one(self):
         db = fake_db()
         db.user.find_unique = AsyncMock(return_value=user())
-        db.user.update = AsyncMock()
+        db.user.update = AsyncMock(side_effect=lambda where, data: user(**data))
         with patch("app.api.routes.account.db", db):
             wrong = await call("POST", "/api/account/password", json={"currentPassword": "nope", "newPassword": "a-new-password"})
             right = await call("POST", "/api/account/password", json={"currentPassword": "old-password", "newPassword": "a-new-password"})
         self.assertEqual(wrong.status_code, 400)
         self.assertEqual(right.status_code, 200, right.text)
         db.user.update.assert_awaited_once()
+
+    async def test_a_password_change_hands_back_a_token_for_the_new_password(self):
+        # The change ends every older session, the one making it too (#527):
+        # the reply carries a token fingerprinted with the new password.
+        from app.api.routes.auth import password_fingerprint
+        db = fake_db()
+        db.user.find_unique = AsyncMock(return_value=user())
+        db.user.update = AsyncMock(side_effect=lambda where, data: user(**data))
+        with patch("app.api.routes.account.db", db):
+            res = await call("POST", "/api/account/password", json={"currentPassword": "old-password", "newPassword": "a-new-password"})
+        self.assertEqual(res.status_code, 200, res.text)
+        new_hash = db.user.update.await_args.kwargs["data"]["passwordHash"]
+        claims = jwt.decode(res.json()["access_token"], SECRET_KEY, algorithms=[ALGORITHM])
+        self.assertEqual(claims["sub"], "user-1")
+        self.assertEqual(claims["role"], "customer")
+        self.assertEqual(claims["pwv"], password_fingerprint(new_hash))
+        self.assertNotEqual(claims["pwv"], password_fingerprint(user().passwordHash))
 
 
 class EmailCase(unittest.IsolatedAsyncioTestCase):
