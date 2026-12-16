@@ -62,19 +62,20 @@ async def get_processes():
 async def create_process(body: ProcessCreate, current_user: dict = Depends(require_role(["internal", "admin"]))):
     """Create a new process record."""
     try:
-        process = await db.process.create(
-            data={
-                "name": body.name,
-                "description": body.description,
-                "family": body.family,
-                "multiplier": body.multiplier,
-                "isActive": body.isActive,
-            }
-        )
+        async with db.tx() as tx:
+            process = await tx.process.create(
+                data={
+                    "name": body.name,
+                    "description": body.description,
+                    "family": body.family,
+                    "multiplier": body.multiplier,
+                    "isActive": body.isActive,
+                }
+            )
+            await write_audit(current_user.get("id"), "create", [
+                {"scope": "Process", "key": process.name, "oldValue": None, "newValue": body.model_dump()}
+            ], client=tx)
         reference_cache.invalidate("processes")
-        await write_audit(current_user.get("id"), "create", [
-            {"scope": "Process", "key": process.name, "oldValue": None, "newValue": body.model_dump()}
-        ])
         return {"message": "Process created successfully", "process": process}
     except Exception as e:
         if "Unique constraint" in str(e):
@@ -123,15 +124,16 @@ async def update_process(process_id: str, body: ProcessUpdate, current_user: dic
             )
 
         import typing
-        process = await db.process.update(
-            where={"id": process_id},
-            data=typing.cast(typing.Any, update_data),
-        )
+        async with db.tx() as tx:
+            process = await tx.process.update(
+                where={"id": process_id},
+                data=typing.cast(typing.Any, update_data),
+            )
+            await write_audit(current_user.get("id"), "update", [
+                {"scope": "Process", "key": f"{existing.name}.{field}", "oldValue": getattr(existing, field, None), "newValue": new_value}
+                for field, new_value in update_data.items()
+            ], client=tx)
         reference_cache.invalidate("processes")
-        await write_audit(current_user.get("id"), "update", [
-            {"scope": "Process", "key": f"{existing.name}.{field}", "oldValue": getattr(existing, field, None), "newValue": new_value}
-            for field, new_value in update_data.items()
-        ])
         return {"message": "Process updated successfully", "process": process}
     except HTTPException:
         raise
@@ -159,11 +161,12 @@ async def delete_process(process_id: str, current_user: dict = Depends(require_r
                 detail=f"Process with id '{process_id}' not found.",
             )
 
-        await db.process.delete(where={"id": process_id})
+        async with db.tx() as tx:
+            await tx.process.delete(where={"id": process_id})
+            await write_audit(current_user.get("id"), "delete", [
+                {"scope": "Process", "key": existing.name, "oldValue": {"multiplier": existing.multiplier}, "newValue": None}
+            ], client=tx)
         reference_cache.invalidate("processes")
-        await write_audit(current_user.get("id"), "delete", [
-            {"scope": "Process", "key": existing.name, "oldValue": {"multiplier": existing.multiplier}, "newValue": None}
-        ])
         return {"message": f"Process '{existing.name}' deleted successfully."}
     except HTTPException:
         raise
