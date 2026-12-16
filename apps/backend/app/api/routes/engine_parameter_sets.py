@@ -67,12 +67,13 @@ async def create_parameter_set(body: ParameterSetCreate, current_user: dict = De
             status.HTTP_409_CONFLICT,
             f"A parameter set '{body.label}' already exists for process '{process.name}' — edit it instead.",
         )
-    created = await db.parameterset.create(data=cast(Any, body.model_dump()), include={"process": True})
+    async with db.tx() as tx:
+        created = await tx.parameterset.create(data=cast(Any, body.model_dump()), include={"process": True})
+        await write_audit(current_user.get("id"), "create", [
+            {"scope": "ParameterSet", "key": f"{process.name}.{body.label}", "oldValue": None, "newValue": {"layerHeightMm": body.layerHeightMm, "multiplier": body.multiplier}},
+        ], client=tx)
     engine_config.invalidate()
     reference_cache.invalidate("parameter_sets")
-    await write_audit(current_user.get("id"), "create", [
-        {"scope": "ParameterSet", "key": f"{process.name}.{body.label}", "oldValue": None, "newValue": {"layerHeightMm": body.layerHeightMm, "multiplier": body.multiplier}},
-    ])
     return {"parameterSet": created.model_dump()}
 
 
@@ -90,16 +91,17 @@ async def update_parameter_set(param_set_id: str, body: ParameterSetUpdate, curr
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "layerHeightMm must be > 0")
     if "multiplier" in data:
         require_finite(data["multiplier"], "multiplier")
-    updated = await db.parameterset.update(where={"id": param_set_id}, data=cast(Any, data), include={"process": True})
-    if not updated:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Parameter set not found during update")
+    async with db.tx() as tx:
+        updated = await tx.parameterset.update(where={"id": param_set_id}, data=cast(Any, data), include={"process": True})
+        if not updated:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Parameter set not found during update")
+        process_name = row.process.name if row.process else row.processId
+        await write_audit(current_user.get("id"), "update", [
+            {"scope": "ParameterSet", "key": f"{process_name}.{row.label}.{field}", "oldValue": getattr(row, field, None), "newValue": new_value}
+            for field, new_value in data.items()
+        ], client=tx)
     engine_config.invalidate()
     reference_cache.invalidate("parameter_sets")
-    process_name = row.process.name if row.process else row.processId
-    await write_audit(current_user.get("id"), "update", [
-        {"scope": "ParameterSet", "key": f"{process_name}.{row.label}.{field}", "oldValue": getattr(row, field, None), "newValue": new_value}
-        for field, new_value in data.items()
-    ])
     return {"parameterSet": updated.model_dump()}
 
 
@@ -108,11 +110,12 @@ async def delete_parameter_set(param_set_id: str, current_user: dict = Depends(r
     row = await db.parameterset.find_unique(where={"id": param_set_id}, include={"process": True})
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Parameter set not found")
-    await db.parameterset.delete(where={"id": param_set_id})
+    async with db.tx() as tx:
+        await tx.parameterset.delete(where={"id": param_set_id})
+        process_name = row.process.name if row.process else row.processId
+        await write_audit(current_user.get("id"), "delete", [
+            {"scope": "ParameterSet", "key": f"{process_name}.{row.label}", "oldValue": {"layerHeightMm": row.layerHeightMm, "multiplier": row.multiplier}, "newValue": None},
+        ], client=tx)
     engine_config.invalidate()
     reference_cache.invalidate("parameter_sets")
-    process_name = row.process.name if row.process else row.processId
-    await write_audit(current_user.get("id"), "delete", [
-        {"scope": "ParameterSet", "key": f"{process_name}.{row.label}", "oldValue": {"layerHeightMm": row.layerHeightMm, "multiplier": row.multiplier}, "newValue": None},
-    ])
     return None

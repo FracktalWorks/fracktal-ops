@@ -3,15 +3,15 @@ import { toast } from '@/hooks/use-toast';
 import { isAxiosError } from 'axios';
 import { useAdminStore } from '@/store/adminStore';
 import { useMaterialsQuery, useInvalidateReferenceData } from '@/hooks/useReferenceData';
-import { Plus, Pencil, Trash2, Database, Layers, FlaskConical } from 'lucide-react';
+import { Plus, Pencil, Trash2, Database } from 'lucide-react';
 import type { MaterialOption } from '@/types/customer';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { PageHeader } from '@/components/shared/PageHeader';
 import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 import { PROCESS_FAMILIES, processFamilyLabel } from '@/config/processFamilies';
 import { tidyColors } from '@/lib/materialColors';
+import { extractErrorMessage } from '@/lib/api';
 
-type Tab = 'fracktal' | 'generic';
 
 // ─────────────────────────────────────────────────────────────
 // Shared Add/Edit Modal
@@ -279,26 +279,18 @@ function MaterialsTable({ materials, onEdit, onDelete, emptyLabel }: MaterialsTa
 // Main Page
 // ─────────────────────────────────────────────────────────────
 export default function InternalMaterials() {
-  // "Fracktal Materials" tab is real, DB-backed reference data — migrated
-  // to useReferenceData.ts's react-query hook (was adminStore.ts's own
-  // fetch). "Generic Materials" has no backend route at all (adminStore.ts's
-  // comment confirms: "manually entered, local store") so it stays on
-  // adminStore.ts entirely — useReferenceData.ts has no equivalent for it.
+  // Materials are DB-backed reference data (useReferenceData.ts). A local-only
+  // "Generic Materials" tab used to sit beside them: it saved to this browser
+  // alone and never reached pricing, so it was removed (#602).
   const { data: materials = [] } = useMaterialsQuery();
   const { invalidateMaterials } = useInvalidateReferenceData();
   const {
     addMaterial,
     updateMaterial,
     deleteMaterial,
-    genericMaterials,
-    addGenericMaterial,
-    updateGenericMaterial,
-    deleteGenericMaterial,
   } = useAdminStore();
 
-  const [activeTab, setActiveTab] = useState<Tab>('fracktal');
-
-  // Modal state — shared by both tabs
+  // Modal state
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalMode, setModalMode] = useState<'add' | 'edit'>('add');
   const [selectedMaterial, setSelectedMaterial] = useState<MaterialOption | null>(null);
@@ -317,13 +309,24 @@ export default function InternalMaterials() {
   };
 
   const handleFracktalSave = async (data: Omit<MaterialOption, 'id'>) => {
-    if (modalMode === 'add') {
-      await addMaterial({ id: crypto.randomUUID(), ...data });
-    } else if (selectedMaterial) {
-      await updateMaterial(selectedMaterial.id, data);
+    try {
+      if (modalMode === 'add') {
+        await addMaterial({ id: crypto.randomUUID(), ...data });
+      } else if (selectedMaterial) {
+        await updateMaterial(selectedMaterial.id, data);
+      }
+      invalidateMaterials();
+      setIsModalOpen(false);
+    } catch (err) {
+      toast({
+        title: modalMode === 'add' ? 'Cannot add material' : 'Cannot update material',
+        // A 422 from Pydantic (e.g. a fractional pricePerGram, which the
+        // backend types as int) has an array `detail`; rendering it raw
+        // crashes the toast, so flatten it to text.
+        description: extractErrorMessage(err, 'An unexpected error occurred while saving the material.'),
+        variant: 'destructive',
+      });
     }
-    invalidateMaterials();
-    setIsModalOpen(false);
   };
 
   const handleFracktalDelete = async (id: string) => {
@@ -349,39 +352,6 @@ export default function InternalMaterials() {
     }
   };
 
-  // ── Generic handlers ───────────────────────────────────────
-  const handleGenericAdd = () => {
-    setSelectedMaterial(null);
-    setModalMode('add');
-    setIsModalOpen(true);
-  };
-
-  const handleGenericEdit = (material: MaterialOption) => {
-    setSelectedMaterial(material);
-    setModalMode('edit');
-    setIsModalOpen(true);
-  };
-
-  const handleGenericSave = (data: Omit<MaterialOption, 'id'>) => {
-    if (modalMode === 'add') {
-      addGenericMaterial({ id: crypto.randomUUID(), ...data });
-    } else if (selectedMaterial) {
-      updateGenericMaterial(selectedMaterial.id, data);
-    }
-    setIsModalOpen(false);
-  };
-
-  const handleGenericDelete = (id: string) => {
-    if (confirm('Are you sure you want to delete this material?')) {
-      deleteGenericMaterial(id);
-    }
-  };
-
-  // ── Derived values ─────────────────────────────────────────
-  const isFracktal = activeTab === 'fracktal';
-  const onAdd = isFracktal ? handleFracktalAdd : handleGenericAdd;
-  const onSave = isFracktal ? handleFracktalSave : handleGenericSave;
-
   return (
     <div className="space-y-6">
       <PageHeader
@@ -389,79 +359,26 @@ export default function InternalMaterials() {
         title="Materials"
         subtitle="Configure materials and their pricing parameters"
         actions={
-          <button onClick={onAdd} className="btn-primary">
+          <button onClick={handleFracktalAdd} className="btn-primary">
             <Plus className="h-4 w-4" />
             Add Material
           </button>
         }
       />
 
-      {/* ── Tab Switcher ── */}
-      <div className="flex gap-1 rounded-lg border border-border bg-muted/30 p-1 w-fit">
-        <button
-          onClick={() => setActiveTab('fracktal')}
-          className={`flex items-center gap-2 rounded-md px-4 py-2 text-sm font-medium transition-all ${
-            activeTab === 'fracktal'
-              ? 'bg-primary text-primary-foreground'
-              : 'text-muted-foreground hover:text-foreground hover:bg-muted/50'
-          }`}
-        >
-          <Layers className="h-4 w-4" />
-          Fracktal Materials
-          <span
-            className={`ml-1 rounded-full px-1.5 py-0.5 text-xs font-bold ${
-              activeTab === 'fracktal' ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-muted text-muted-foreground'
-            }`}
-          >
-            {materials.length}
-          </span>
-        </button>
-        <button
-          onClick={() => setActiveTab('generic')}
-          className={`flex items-center gap-2 rounded-md px-4 py-2 text-sm font-medium transition-all ${
-            activeTab === 'generic'
-              ? 'bg-primary text-primary-foreground'
-              : 'text-muted-foreground hover:text-foreground hover:bg-muted/50'
-          }`}
-        >
-          <FlaskConical className="h-4 w-4" />
-          Generic Materials
-          <span
-            className={`ml-1 rounded-full px-1.5 py-0.5 text-xs font-bold ${
-              activeTab === 'generic' ? 'bg-primary-foreground/20 text-primary-foreground' : 'bg-muted text-muted-foreground'
-            }`}
-          >
-            {genericMaterials.length}
-          </span>
-        </button>
-      </div>
-
-      {/* ── Fracktal Materials Table ── */}
-      {activeTab === 'fracktal' && (
-        <MaterialsTable
-          materials={materials}
-          onEdit={handleFracktalEdit}
-          onDelete={handleFracktalDelete}
-          emptyLabel="Click Add Material to get started."
-        />
-      )}
-
-      {/* ── Generic Materials Table ── */}
-      {activeTab === 'generic' && (
-        <MaterialsTable
-          materials={genericMaterials}
-          onEdit={handleGenericEdit}
-          onDelete={handleGenericDelete}
-          emptyLabel="Click Add Material to add a generic material."
-        />
-      )}
+      <MaterialsTable
+        materials={materials}
+        onEdit={handleFracktalEdit}
+        onDelete={handleFracktalDelete}
+        emptyLabel="Click Add Material to get started."
+      />
 
       {/* ── Modal ── */}
       {isModalOpen && (
         <MaterialModal
           mode={modalMode}
           initial={modalMode === 'edit' ? selectedMaterial : null}
-          onSave={onSave}
+          onSave={handleFracktalSave}
           onClose={() => setIsModalOpen(false)}
         />
       )}

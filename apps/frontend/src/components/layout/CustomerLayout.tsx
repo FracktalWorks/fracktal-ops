@@ -42,6 +42,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
+import { DRAFTS_CHANGED_EVENT } from '@/components/customer/DiscardDraftButton';
 
 
 export function CustomerLayout() {
@@ -104,6 +105,13 @@ export function CustomerLayout() {
   useEffect(() => {
     fetchQuotesCount();
   }, [location.pathname]);
+
+  // A discarded draft leaves the count without a page change (#574).
+  useEffect(() => {
+    const refresh = () => fetchQuotesCount();
+    window.addEventListener(DRAFTS_CHANGED_EVENT, refresh);
+    return () => window.removeEventListener(DRAFTS_CHANGED_EVENT, refresh);
+  }, []);
 
   const toggleProjectExpand = (projectId: string, e: React.MouseEvent) => {
     e.stopPropagation();

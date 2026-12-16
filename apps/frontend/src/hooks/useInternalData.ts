@@ -14,8 +14,9 @@
 // react-query v5's default refetchOnWindowFocus (true) provides the
 // "refresh" half of the strategy for free — tabbing back to a stale page
 // re-syncs automatically.
-import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { getAuthHeaders } from '@/lib/api';
+import { auditQueryString, type AuditPage, type ChangeHistoryFilters } from '@/lib/changeHistory';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 const STALE_TIME = 30 * 1000; // 30 seconds
@@ -32,6 +33,8 @@ export const INTERNAL_QUERY_KEYS = {
   orders: ['internal', 'orders'] as const,
   awaitingCheckoutOrders: ['internal', 'orders', 'awaiting-checkout'] as const,
   order: (id: string) => ['internal', 'order', id] as const,
+  followUps: ['internal', 'follow-ups'] as const,
+  changeHistory: ['internal', 'change-history'] as const,
 };
 
 // ── Quotes ───────────────────────────────────────────────────────────────
@@ -81,6 +84,42 @@ export function useAwaitingCheckoutOrdersQuery(enabled = true): UseQueryResult<a
   });
 }
 
+// ── Follow-ups (#592) ─────────────────────────────────────────────────────
+// Everything waiting on the customer: a quote we sent, or an accepted order
+// not yet paid. needsFollowUp after N business days (server setting, 3).
+export interface FollowUp {
+  kind: 'quote_sent' | 'standalone_quote' | 'accepted_unpaid';
+  orderId?: string;
+  orderNumber?: string;
+  orderStatus?: string;
+  quoteId?: string;
+  parts?: number;
+  href: string;
+  customer: { name?: string | null; company?: string | null; email?: string | null; phone?: string | null } | null;
+  total: number | null;
+  waitingSince: string | null;
+  businessDaysWaiting: number;
+  needsFollowUp: boolean;
+  quoteExpiresAt: string | null;
+  quoteExpired: boolean;
+}
+
+export interface FollowUps {
+  items: FollowUp[];
+  thresholdBusinessDays: number;
+  needsFollowUp: number;
+  /** A query hit the server's row cap: the oldest entries may be missing. */
+  truncated: boolean;
+}
+
+export function useFollowUpsQuery(): UseQueryResult<FollowUps> {
+  return useQuery({
+    queryKey: INTERNAL_QUERY_KEYS.followUps,
+    queryFn: () => fetchJson('/api/internal/follow-ups/'),
+    staleTime: STALE_TIME,
+  });
+}
+
 export function useOrderDetailQuery(id: string | undefined): UseQueryResult<any> {
   return useQuery({
     queryKey: INTERNAL_QUERY_KEYS.order(id || ''),
@@ -97,10 +136,35 @@ export function useOrderDetailQuery(id: string | undefined): UseQueryResult<any>
 // needing to know about the other.
 export function useInvalidateInternalData() {
   const queryClient = useQueryClient();
+  // The dashboard's follow-up list is built from orders and quotes (#597), so
+  // any change to either refreshes it too (#603): a recorded payment or a
+  // sent quote must leave "Waiting on customer" at once, not after 30 s.
+  const invalidateFollowUps = () => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.followUps });
   return {
-    invalidateQuotes: () => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.quotes }),
+    invalidateQuotes: () => Promise.all([
+      queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.quotes }),
+      invalidateFollowUps(),
+    ]),
     invalidateQuote: (id: string) => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.quote(id) }),
-    invalidateOrders: () => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.orders }),
+    invalidateOrders: () => Promise.all([
+      queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.orders }),
+      invalidateFollowUps(),
+    ]),
     invalidateOrder: (id: string) => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.order(id) }),
+    invalidateFollowUps,
   };
+}
+
+// ── Change history (#611) ────────────────────────────────────────────────
+// Server-paged: each page is up to 50 changes; nextCursor fetches older ones.
+export function useChangeHistoryQuery(filters: ChangeHistoryFilters, enabled = true) {
+  return useInfiniteQuery({
+    enabled,
+    queryKey: [...INTERNAL_QUERY_KEYS.changeHistory, filters],
+    queryFn: ({ pageParam }): Promise<AuditPage> =>
+      fetchJson(`/api/internal/engine/audit?${auditQueryString(filters, pageParam)}`),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last: AuditPage) => last.nextCursor ?? undefined,
+    staleTime: STALE_TIME,
+  });
 }

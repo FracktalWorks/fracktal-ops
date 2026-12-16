@@ -6,6 +6,7 @@ import { PageHeader } from '@/components/shared/PageHeader';
 import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 import { ReviewStageBadge, NEEDS_QUOTE } from '@/components/internal/ReviewStageBadge';
 import { groupQuoteLines, needsStaffQuote, quoteLineName, REVIEW_STAGES, type QuoteLine, type QuoteRow } from '@/lib/quoteRows';
+import { formatINR } from '@/lib/money';
 
 const STATUS_BADGE: Record<string, string> = {
   draft: 'bg-amber-500/10 text-amber-700 dark:text-amber-500',
@@ -102,7 +103,7 @@ export default function InternalQuotesList() {
                       {quoteLineName(l)}
                     </Link>
                     <span className="text-muted-foreground">
-                      {' '}· {l.material?.name || '—'} ×{l.quantity} · ₹{((l.calculatedPrice || 0) * (l.quantity || 1)).toLocaleString()}
+                      {' '}· {l.material?.name || '—'} ×{l.quantity} · {formatINR(((l.calculatedPrice || 0) * (l.quantity || 1)), false)}
                     </span>{' '}
                     <StatusBadge status={l.status} />
                   </li>
@@ -122,7 +123,7 @@ export default function InternalQuotesList() {
       key: 'total',
       header: 'Total',
       align: 'right',
-      render: (r) => <span className="font-mono font-semibold text-foreground">₹{r.total.toLocaleString()}</span>,
+      render: (r) => <span className="font-mono font-semibold text-foreground">{formatINR(r.total, false)}</span>,
     },
     {
       key: 'updated',

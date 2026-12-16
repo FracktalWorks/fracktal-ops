@@ -38,6 +38,7 @@ import {
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
+import { DiscardDraftButton } from '@/components/customer/DiscardDraftButton';
 
 // Must match apps/backend/app/services/quote_rejection.py REJECTION_REASONS.
 const REJECTION_REASONS: Array<{ code: string; label: string }> = [
@@ -381,6 +382,13 @@ export default function OrderPage() {
             <Link to="/orders" className="btn-secondary">
               Back to My Orders
             </Link>
+            {/* Drop it instead of leaving it here (#574). */}
+            <DiscardDraftButton
+              orderId={order.id}
+              orderNumber={order.orderNumber}
+              onDiscarded={() => navigate('/orders')}
+              className="py-2"
+            />
           </div>
         </div>
       </div>

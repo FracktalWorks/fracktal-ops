@@ -47,6 +47,15 @@ class Checkout(unittest.IsolatedAsyncioTestCase):
         from app.api.routes.customer import get_ordering_user
         app.dependency_overrides[get_ordering_user] = lambda: {"id": "u1", "role": "customer", "email": "jane@example.com"}
         self.addCleanup(app.dependency_overrides.pop, get_ordering_user, None)
+        db.query_raw = AsyncMock()
+
+        class _Tx:  # checkout updates the draft under its row lock (#574)
+            async def __aenter__(self):
+                return db
+
+            async def __aexit__(self, *a):
+                return False
+        db.tx = MagicMock(return_value=_Tx())
         with patch("app.api.routes.customer.db", db), \
              patch("app.api.routes.customer.review_before_payment", AsyncMock(return_value=review)):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
@@ -55,6 +64,7 @@ class Checkout(unittest.IsolatedAsyncioTestCase):
     def _order(self, expires, review=False, items=True):
         line = SimpleNamespace(expiresAt=expires, filamentGrams=10.0)
         return SimpleNamespace(id="o1", userId=None, subtotal=100.0, projectId=None, reviewBeforePayment=review,
+                               status="model_confirmed", orderNumber="FW-1",
                                items=[SimpleNamespace(quantity=1, quoteLine=line)] if items else [])
 
     async def test_expired_prices_are_refused(self):
