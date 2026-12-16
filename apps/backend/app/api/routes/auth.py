@@ -92,8 +92,8 @@ def _check_login_rate_limit(request: Request, email: str) -> None:
 _LOGIN_ATTEMPT_RETENTION = timedelta(hours=1)
 _LOGIN_ATTEMPT_CLEANUP_SECONDS = 600
 _LOGIN_FALLBACK_ALERT_SECONDS = 600
-_last_attempt_cleanup = 0.0
-_last_fallback_alert = 0.0
+_last_attempt_cleanup: float | None = None
+_last_fallback_alert: float | None = None
 
 _TOO_MANY_LOGINS = "Too many login attempts for this account. Try again in a minute."
 
@@ -108,7 +108,11 @@ async def _delete_old_login_attempts(now: datetime) -> None:
     """Best effort, at most every 10 minutes per instance; never fails a login."""
     global _last_attempt_cleanup
     tick = time.monotonic()
-    if tick - _last_attempt_cleanup < _LOGIN_ATTEMPT_CLEANUP_SECONDS:
+    if (
+        _last_attempt_cleanup is not None
+        and _last_attempt_cleanup > 0
+        and tick - _last_attempt_cleanup < _LOGIN_ATTEMPT_CLEANUP_SECONDS
+    ):
         return
     _last_attempt_cleanup = tick
     try:
@@ -120,7 +124,11 @@ async def _delete_old_login_attempts(now: datetime) -> None:
 def _log_shared_limit_unavailable() -> None:
     global _last_fallback_alert
     tick = time.monotonic()
-    if tick - _last_fallback_alert >= _LOGIN_FALLBACK_ALERT_SECONDS:
+    if (
+        _last_fallback_alert is None
+        or _last_fallback_alert <= 0
+        or tick - _last_fallback_alert >= _LOGIN_FALLBACK_ALERT_SECONDS
+    ):
         _last_fallback_alert = tick
         logger.error(
             "Shared login rate limit unavailable (login_attempts); each instance is counting on its own.",

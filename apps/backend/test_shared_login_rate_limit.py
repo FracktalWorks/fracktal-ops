@@ -73,8 +73,8 @@ async def _login(db, email="target@example.com", ip="203.0.113.7"):
 class SharedLimit(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         _new_instance()
-        auth._last_attempt_cleanup = 0.0
-        auth._last_fallback_alert = 0.0
+        auth._last_attempt_cleanup = None
+        auth._last_fallback_alert = None
         self.addCleanup(_new_instance)
 
     async def test_five_tries_then_429_even_when_each_lands_on_a_new_instance(self):
@@ -153,10 +153,10 @@ class SharedLimit(unittest.IsolatedAsyncioTestCase):
         db = _db(attempts)
         for _ in range(5):
             _new_instance()
-            auth._last_attempt_cleanup = 0.0  # cleanup runs (and fails) every time
+            auth._last_attempt_cleanup = None  # cleanup runs (and fails) every time
             self.assertEqual((await _login(db)).status_code, 401)
         _new_instance()
-        auth._last_attempt_cleanup = 0.0  # and fails on the attempt over the limit too
+        auth._last_attempt_cleanup = None  # and fails on the attempt over the limit too
         self.assertEqual((await _login(db)).status_code, 429)
         self.assertEqual(len(auth._login_attempts), 0, "fell back to the per-instance limit")
 
