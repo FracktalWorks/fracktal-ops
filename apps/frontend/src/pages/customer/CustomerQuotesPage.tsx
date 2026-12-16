@@ -13,7 +13,7 @@ const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 // see GET /api/customers/quotes.
 interface QuoteLineItem {
   id: string;
-  status: 'sent' | 'accepted' | 'rejected';
+  status: 'draft' | 'sent' | 'viewed' | 'accepted' | 'rejected' | 'expired' | 'cancelled' | string;
   quantity: number;
   color?: string;
   calculatedPrice: number;
@@ -30,9 +30,12 @@ interface QuoteLineItem {
 
 const STATUS_CONFIG = {
   sent: { label: 'Pending Review', color: 'bg-amber-500/10 text-amber-700 dark:text-amber-500', icon: Clock },
+  viewed: { label: 'Pending Review', color: 'bg-amber-500/10 text-amber-700 dark:text-amber-500', icon: Clock },
   accepted: { label: 'Approved', color: 'bg-success/10 text-success', icon: CheckCircle },
   rejected: { label: 'Rejected', color: 'bg-destructive/10 text-destructive', icon: XCircle },
   expired: { label: 'Expired', color: 'bg-muted text-muted-foreground', icon: Clock },
+  cancelled: { label: 'Cancelled', color: 'bg-muted text-muted-foreground', icon: XCircle },
+  draft: { label: 'Draft', color: 'bg-muted text-muted-foreground', icon: Clock },
 } as const;
 
 export default function CustomerQuotesPage() {
@@ -58,10 +61,21 @@ export default function CustomerQuotesPage() {
 
   useEffect(() => { fetchQuotes(); }, []);
 
-  const pendingCount = quotes.filter((q) => q.status === 'sent').length;
+  const pendingCount = quotes.filter((q) => {
+    const isExpired = q.expiresAt ? new Date(q.expiresAt) < new Date() : false;
+    return (q.status === 'sent' || q.status === 'viewed') && !isExpired;
+  }).length;
   const totalValue = quotes.reduce((sum, q) => {
     const isExpired = q.expiresAt ? new Date(q.expiresAt) < new Date() : false;
-    if (q.status === 'rejected' || (q.status === 'sent' && isExpired)) return sum;
+    if (
+      q.status === 'rejected' ||
+      q.status === 'cancelled' ||
+      q.status === 'draft' ||
+      q.status === 'expired' ||
+      ((q.status === 'sent' || q.status === 'viewed') && isExpired)
+    ) {
+      return sum;
+    }
     return sum + q.calculatedPrice * q.quantity + q.taxAmount + q.shippingPrice;
   }, 0);
 
@@ -224,8 +238,12 @@ export default function CustomerQuotesPage() {
             <div className="space-y-3">
               {quotes.map((quote, index) => {
                 const isExpired = quote.expiresAt ? new Date(quote.expiresAt) < new Date() : false;
-                const status = isExpired && quote.status === 'sent' ? 'expired' : quote.status;
-                const statusInfo = STATUS_CONFIG[status];
+                const status = isExpired && (quote.status === 'sent' || quote.status === 'viewed') ? 'expired' : quote.status;
+                const statusInfo = STATUS_CONFIG[status as keyof typeof STATUS_CONFIG] ?? {
+                  label: status || 'Unknown',
+                  color: 'bg-muted text-muted-foreground',
+                  icon: Clock,
+                };
                 const StatusIcon = statusInfo.icon;
                 const total = quote.calculatedPrice * quote.quantity + quote.taxAmount + quote.shippingPrice;
                 // folderPath's last segment is a content hash; only show the resolved name.
@@ -278,7 +296,7 @@ export default function CustomerQuotesPage() {
                             onClick={() => navigate(`/quote/${quote.id}`)}
                             className="btn-primary mt-3 text-sm inline-flex"
                           >
-                            {status === 'sent' ? 'Review Quote' : status === 'accepted' ? 'View / Pay' : 'View Quote'}
+                            {status === 'sent' || status === 'viewed' ? 'Review Quote' : status === 'accepted' ? 'View / Pay' : 'View Quote'}
                             <ArrowRight className="h-3.5 w-3.5" />
                           </button>
                         </div>
