@@ -284,20 +284,6 @@ async def get_current_user(request: Request) -> dict:
             detail="User not found",
         )
 
-    # A token issued before the password last changed is no longer valid
-    # (#527): changing or resetting a password signs out every other session.
-    # Tokens without `pwv` predate this check (or come from tests); they still
-    # expire on their own (staff 12 h, customers 7 days).
-    pwv = payload.get("pwv")
-    if pwv is not None and not hmac.compare_digest(
-        str(pwv), password_fingerprint(getattr(user, "passwordHash", None))
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Your password was changed. Log in again.",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
     # A staff account whose password was cleared is locked out (#497's
     # lock-out, #527 step 2): its sessions end now, not when the token
     # expires. Login already refuses a user with no password, and every
@@ -306,6 +292,23 @@ async def get_current_user(request: Request) -> dict:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="This account is disabled.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    # A token issued before the password last changed is no longer valid
+    # (#527): changing or resetting a password ends every session issued
+    # before it, including the one that made the change unless that request
+    # hands back a fresh token. Tokens without `pwv` predate this check (or
+    # come from tests); they still expire on their own (staff 12 h, customers
+    # 7 days). App code issues tokens only through issue_access_token, so it
+    # never mints one without `pwv` (test_password_change_ends_sessions).
+    pwv = payload.get("pwv")
+    if pwv is not None and not hmac.compare_digest(
+        str(pwv), password_fingerprint(getattr(user, "passwordHash", None))
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Your password was changed. Log in again.",
             headers={"WWW-Authenticate": "Bearer"},
         )
 

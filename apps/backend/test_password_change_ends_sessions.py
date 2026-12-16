@@ -12,7 +12,9 @@ These go through the real routes (POST /login, GET /me); only the database is
 mocked.
 """
 
+import ast
 import os
+import pathlib
 import unittest
 from datetime import datetime
 from types import SimpleNamespace
@@ -102,6 +104,33 @@ class PasswordChangeEndsSessions(unittest.IsolatedAsyncioTestCase):
                                           expires_delta=auth.access_token_lifetime("customer"))
         r = await _call("GET", "/api/auth/me", db=_db(_user("customer", NEW_HASH)), token=legacy)
         self.assertEqual(r.status_code, 200, r.text)
+
+
+class OnlyFingerprintedTokens(unittest.TestCase):
+    """App code must issue login tokens through issue_access_token, so none
+    lacks `pwv`. A direct create_access_token call (say, a new reset or SSO
+    route) would hand out a session that survives a password change."""
+
+    def test_create_access_token_is_only_called_by_issue_access_token(self):
+        app_dir = pathlib.Path(__file__).parent / "app"
+        offenders = []
+        for path in sorted(app_dir.rglob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for fn in ast.walk(tree):
+                if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or fn.name == "issue_access_token":
+                    continue
+                for node in ast.walk(fn):
+                    if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", None)) == "create_access_token":
+                        offenders.append(f"{path.relative_to(app_dir.parent)}:{node.lineno} in {fn.name}")
+        self.assertEqual(offenders, [], "use issue_access_token(user_id, role, password_hash)")
+
+
+class DisabledStaff(unittest.IsolatedAsyncioTestCase):
+    async def test_a_disabled_staff_account_is_told_it_is_disabled(self):
+        token = await _login(_user("internal"))
+        r = await _call("GET", "/api/auth/me", db=_db(_user("internal", password_hash=None)), token=token)
+        self.assertEqual(r.status_code, 401)
+        self.assertEqual(r.json()["detail"], "This account is disabled.")
 
 
 class Fingerprint(unittest.TestCase):
