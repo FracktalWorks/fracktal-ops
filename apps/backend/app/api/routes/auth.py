@@ -1,6 +1,8 @@
 from fastapi import APIRouter, HTTPException, status, Depends, Request
 from pydantic import BaseModel, EmailStr
 import bcrypt
+import hashlib
+import hmac
 import time
 from collections import defaultdict, deque
 from datetime import datetime, timedelta
@@ -132,6 +134,29 @@ def get_password_hash(password: str) -> str:
     salt = bcrypt.gensalt()
     return bcrypt.hashpw(password.encode('utf-8'), salt).decode('utf-8')
 
+def password_fingerprint(password_hash: Optional[str]) -> str:
+    """A short keyed fingerprint of the account's current password hash (#527).
+
+    Every token we issue carries it as `pwv`. When the password changes (or
+    is reset), the fingerprint changes and get_current_user rejects every
+    older token on its next request, so a leaked session ends with the
+    password. HMAC with the server secret, so the claim (readable by whoever
+    holds the token) says nothing about the password or its hash.
+    """
+    digest = hmac.new(SECRET_KEY.encode("utf-8"), (password_hash or "").encode("utf-8"), hashlib.sha256)
+    return digest.hexdigest()[:16]
+
+
+def issue_access_token(user_id: str, role: str, password_hash: Optional[str]) -> str:
+    """The token for a signed-in user: id, role, password fingerprint, and the
+    session length for that role. Use this, not create_access_token, wherever
+    a real login happens."""
+    return create_access_token(
+        data={"sub": user_id, "role": role, "pwv": password_fingerprint(password_hash)},
+        expires_delta=access_token_lifetime(role),
+    )
+
+
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     to_encode = data.copy()
     now = datetime.utcnow()
@@ -178,9 +203,7 @@ async def create_user_account(
             "role": role,
         }
     )
-    access_token = create_access_token(
-        data={"sub": new_user.id, "role": role}, expires_delta=access_token_lifetime(role)
-    )
+    access_token = issue_access_token(new_user.id, role, hashed_password)
     return new_user, access_token
 
 
@@ -259,6 +282,20 @@ async def get_current_user(request: Request) -> dict:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="User not found",
+        )
+
+    # A token issued before the password last changed is no longer valid
+    # (#527): changing or resetting a password signs out every other session.
+    # Tokens without `pwv` predate this check (or come from tests); they still
+    # expire on their own (staff 12 h, customers 7 days).
+    pwv = payload.get("pwv")
+    if pwv is not None and not hmac.compare_digest(
+        str(pwv), password_fingerprint(getattr(user, "passwordHash", None))
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Your password was changed. Log in again.",
+            headers={"WWW-Authenticate": "Bearer"},
         )
 
     # A staff account whose password was cleared is locked out (#497's
@@ -489,9 +526,7 @@ async def login(body: LoginRequest, request: Request):
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    access_token = create_access_token(
-        data={"sub": user.id, "role": user.role}, expires_delta=access_token_lifetime(user.role)
-    )
+    access_token = issue_access_token(user.id, user.role, user.passwordHash)
 
     return {
         "access_token": access_token,
