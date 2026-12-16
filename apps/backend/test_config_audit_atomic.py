@@ -68,7 +68,7 @@ class EveryAuditIsInsideTheChangesTransaction(unittest.TestCase):
                     if has_audit and clears:
                         problems.append(f"{path.name}:{clears[0].lineno}: cache cleared inside the tx; "
                                         "clear it after the block so a rolled-back change is never served")
-        self.assertGreaterEqual(seen, 28, "expected every config write route to audit")
+        self.assertGreaterEqual(seen, 29, "expected every config write route to audit")
         self.assertEqual(problems, [], "\n".join(problems))
 
     def test_client_is_required(self):
@@ -103,8 +103,8 @@ def _dbs(audit_error=None):
     return db, tx, log
 
 
-async def _send(method, path, body):
-    app.dependency_overrides[get_current_user] = lambda: {"id": "staff-1", "role": "internal"}
+async def _send(method, path, body, role="internal"):
+    app.dependency_overrides[get_current_user] = lambda: {"id": "staff-1", "role": role}
     try:
         transport = ASGITransport(app=app, raise_app_exceptions=False)
         async with AsyncClient(transport=transport, base_url="http://t") as c:
@@ -195,6 +195,59 @@ class DfmRuleUpdate(unittest.IsolatedAsyncioTestCase):
         tx.dfmrule.update.assert_awaited_once()
         self.assertEqual(log, ["rolled back"])
         cfg.invalidate.assert_not_called()
+
+
+class AppSettingUpdate(unittest.IsolatedAsyncioTestCase):
+    """App settings (handoff email, sender identity, checkout mode, retention)
+    were changed with no record at all before #611."""
+
+    def _row(self, value):
+        return MagicMock(key="production_handoff_email", value=value)
+
+    def _dbs(self, audit_error=None):
+        db, tx, log = _dbs(audit_error)
+        for client in (db, tx):
+            client.appsetting.find_unique = AsyncMock(return_value=self._row("ops@old.example"))
+            client.appsetting.update = AsyncMock(return_value={"key": "production_handoff_email",
+                                                               "value": "ops@new.example"})
+        return db, tx, log
+
+    async def test_change_is_recorded_with_actor_and_old_new(self):
+        db, tx, log = self._dbs()
+        with patch("app.api.routes.app_settings.db", db), patch("app.api.routes.engine_shared.db", db):
+            r = await _send("PATCH", "/api/internal/app-settings/production_handoff_email",
+                            {"value": "ops@new.example"}, role="admin")
+
+        self.assertEqual(r.status_code, 200, r.text)
+        db.appsetting.update.assert_not_called()
+        tx.appsetting.update.assert_awaited_once()
+        data = tx.engineconfigaudit.create.await_args.kwargs["data"]
+        self.assertEqual(data["userId"], "staff-1")
+        self.assertEqual(data["action"], "update")
+        change = data["changes"].data[0]
+        self.assertEqual(change, {"scope": "AppSetting", "key": "production_handoff_email",
+                                  "oldValue": "ops@old.example", "newValue": "ops@new.example"})
+        self.assertEqual(log, ["committed"])
+
+    async def test_audit_failure_rolls_back_the_change(self):
+        db, tx, log = self._dbs(audit_error=RuntimeError("audit insert failed"))
+        with patch("app.api.routes.app_settings.db", db), patch("app.api.routes.engine_shared.db", db):
+            r = await _send("PATCH", "/api/internal/app-settings/production_handoff_email",
+                            {"value": "ops@new.example"}, role="admin")
+
+        self.assertGreaterEqual(r.status_code, 500)
+        db.appsetting.update.assert_not_called()
+        self.assertEqual(log, ["rolled back"])
+
+    async def test_internal_staff_still_cannot_change_app_settings(self):
+        db, tx, log = self._dbs()
+        with patch("app.api.routes.app_settings.db", db), patch("app.api.routes.engine_shared.db", db):
+            r = await _send("PATCH", "/api/internal/app-settings/production_handoff_email",
+                            {"value": "ops@new.example"}, role="internal")
+
+        self.assertEqual(r.status_code, 403)
+        tx.appsetting.update.assert_not_called()
+        db.appsetting.update.assert_not_called()
 
 
 if __name__ == "__main__":
