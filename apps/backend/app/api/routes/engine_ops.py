@@ -22,14 +22,47 @@ router = APIRouter(dependencies=[Depends(require_role(["internal", "admin"]))])
 
 # ── Audit trail (read) ────────────────────────────────────────────────────────
 
+# Who made a change, as staff should see it. The audit row's linked User
+# record also carries passwordHash; dumping it whole sent every editor's
+# password hash to any internal account that called this route.
+_AUDIT_USER_FIELDS = ("id", "name", "email", "role")
+
+# App settings (handoff email, sender identity, checkout mode, retention)
+# are admin-only to read and change, so their history is too.
+_ADMIN_ONLY_SCOPES = {"AppSetting"}
+
+
+def _audit_row(row, *, is_admin: bool):
+    changes = row.changes if isinstance(row.changes, list) else []
+    if not is_admin:
+        changes = [c for c in changes
+                   if not (isinstance(c, dict) and c.get("scope") in _ADMIN_ONLY_SCOPES)]
+        if not changes:
+            return None
+    user = row.user
+    return {
+        "id": row.id,
+        "userId": row.userId,
+        "action": row.action,
+        "reason": row.reason,
+        "changes": changes,
+        "idempotencyKey": row.idempotencyKey,
+        "createdAt": row.createdAt,
+        "user": {f: getattr(user, f, None) for f in _AUDIT_USER_FIELDS} if user else None,
+    }
+
+
 @router.get("/audit")
-async def list_audit_log(limit: int = 100):
+async def list_audit_log(limit: int = 100,
+                         current_user: dict = Depends(require_role(["internal", "admin"]))):
     rows = await db.engineconfigaudit.find_many(
         order={"createdAt": "desc"},
         take=min(limit, 500),
         include={"user": True},
     )
-    return {"audit": [r.model_dump() for r in rows]}
+    is_admin = current_user.get("role") == "admin"
+    shaped = (_audit_row(r, is_admin=is_admin) for r in rows)
+    return {"audit": [r for r in shaped if r is not None]}
 
 
 # ── Back-Test (Task D2) ──────────────────────────────────────────────────────
