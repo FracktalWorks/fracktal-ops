@@ -8,6 +8,7 @@ const query = {
   data: undefined as unknown,
   isLoading: false,
   isError: false,
+  isFetchNextPageError: false,
   refetch: vi.fn(),
   fetchNextPage: vi.fn(),
   hasNextPage: false,
@@ -25,6 +26,7 @@ vi.mock('@/hooks/useInternalData', () => ({
 vi.mock('@/hooks/useReferenceData', () => ({
   useMachinesQuery: () => ({ data: [{ id: 'm1', name: 'Julia Pro' }] }),
   useMaterialsQuery: () => ({ data: [{ id: 'mat1', name: 'PLA' }] }),
+  useProcessesQuery: () => ({ data: [{ id: '3f2a9c1e-0000-4000-8000-000000000001', name: 'FDM' }, { id: '3f2a9c1e-0000-4000-8000-000000000002', name: 'SLA' }] }),
 }));
 vi.mock('@/hooks/usePermissions', () => ({
   usePermissions: () => ({ isAdmin: role === 'admin', role }),
@@ -44,7 +46,7 @@ function renderPage() {
 beforeEach(() => {
   role = 'internal';
   lastFilters.length = 0;
-  Object.assign(query, { data: undefined, isLoading: false, isError: false, hasNextPage: false, isFetchingNextPage: false });
+  Object.assign(query, { data: undefined, isLoading: false, isError: false, isFetchNextPageError: false, hasNextPage: false, isFetchingNextPage: false });
   query.refetch.mockReset();
   query.fetchNextPage.mockReset();
 });
@@ -125,6 +127,39 @@ describe('Change history page (#611)', () => {
     renderPage();
     expect(screen.queryByTestId('change-history-empty')).toBeNull();
     expect(screen.getByText(/Load more to keep looking/)).toBeTruthy();
+  });
+
+  it("names a machine's process instead of showing its id", () => {
+    const FDM = '3f2a9c1e-0000-4000-8000-000000000001';
+    const SLA = '3f2a9c1e-0000-4000-8000-000000000002';
+    query.data = page([
+      { id: 'a1', action: 'create', createdAt: '2026-12-16T05:12:00Z', user: editor,
+        changes: [{ scope: 'Machine', key: 'Julia Pro', oldValue: null, newValue: { name: 'Julia Pro', processId: FDM } }] },
+      { id: 'a2', action: 'update', createdAt: '2026-12-16T05:00:00Z', user: editor,
+        changes: [{ scope: 'Machine', key: 'Julia Pro.processId', oldValue: FDM, newValue: SLA }] },
+    ]);
+    renderPage();
+    const rows = screen.getAllByTestId('change-row');
+    expect(within(rows[0]).getByText('Name: Julia Pro · Process: FDM')).toBeTruthy();
+    expect(within(rows[1]).getByText('Process')).toBeTruthy();
+    expect(within(rows[1]).getByText('FDM')).toBeTruthy();
+    expect(within(rows[1]).getByText('SLA')).toBeTruthy();
+    expect(document.body.textContent).not.toContain('3f2a9c1e');
+  });
+
+  it('keeps loaded changes when older ones fail to load', () => {
+    query.data = page([
+      { id: 'a1', action: 'update', createdAt: '2026-12-16T05:12:00Z', user: editor,
+        changes: [{ scope: 'Material', key: 'PLA.pricePerGram', oldValue: 5, newValue: 7 }] },
+    ], 'cursor-1');
+    Object.assign(query, { isError: true, isFetchNextPageError: true, hasNextPage: true });
+    renderPage();
+    expect(screen.getAllByTestId('change-row')).toHaveLength(1);
+    expect(screen.queryByTestId('change-history-error')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(query.fetchNextPage).toHaveBeenCalledTimes(1);
+    expect(query.refetch).not.toHaveBeenCalled();
   });
 
   it('shows an error with Retry', () => {

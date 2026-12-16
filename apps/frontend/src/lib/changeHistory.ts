@@ -80,6 +80,9 @@ const FIELD_LABELS: Record<string, string> = {
   density: 'Density (g/cm³)',
   isActive: 'Active',
   isAvailable: 'Available',
+  processId: 'Process',
+  machineId: 'Machine',
+  materialId: 'Material',
 };
 
 export function fieldLabel(field: string): string {
@@ -104,6 +107,8 @@ export interface ChangeLabel {
   item: string;
   /** The field that changed, on an update of a record with several fields. */
   field: string | null;
+  /** That field's stored name, for formatting its values (ids → names). */
+  rawField: string | null;
 }
 
 /**
@@ -112,44 +117,49 @@ export interface ChangeLabel {
  * to names for keys that store ids (machine rates).
  */
 export function describeChange(change: AuditChange, action: string, names: Record<string, string> = {}): ChangeLabel {
-  if (SETTING_KEYS.has(change.scope)) return { item: humanize(change.key), field: null };
+  if (SETTING_KEYS.has(change.scope)) return { item: humanize(change.key), field: null, rawField: null };
 
   const parts = change.key.split('.');
   const identity = IDENTITY_PARTS[change.scope] ?? 1;
-  let field: string | null = null;
+  let rawField: string | null = null;
   if (action === 'update' && parts.length > identity) {
-    field = fieldLabel(parts.pop() as string);
+    rawField = parts.pop() as string;
   }
+  const field = rawField ? fieldLabel(rawField) : null;
 
   if (change.scope === 'MachineMaterial') {
     const ids = parts.length === 2 ? parts : [parts.join('.')];
-    return { item: ids.map((id) => names[id] ?? 'Unknown').join(' · '), field };
+    return { item: ids.map((id) => names[id] ?? 'Unknown').join(' · '), field, rawField };
   }
   if (change.scope === 'ProcessParameter' && parts.length >= 2) {
     // "FDM.SUPPORT_COST_FACTOR": the family, then the parameter itself.
     const [family, ...rest] = parts;
-    return { item: `${family} · ${humanize(rest.join('.'))}`, field };
+    return { item: `${family} · ${humanize(rest.join('.'))}`, field, rawField };
   }
   if (identity === 2 && parts.length >= 2) {
     const [first, ...rest] = parts;
-    return { item: `${first} · ${change.scope === 'DfmRule' ? humanize(rest.join('.')) : rest.join('.')}`, field };
+    return { item: `${first} · ${change.scope === 'DfmRule' ? humanize(rest.join('.')) : rest.join('.')}`, field, rawField };
   }
-  return { item: parts.join('.'), field };
+  return { item: parts.join('.'), field, rawField };
 }
 
-/** A recorded value as staff should read it. Never shows raw JSON keys. */
-export function formatValue(value: unknown): string {
+/**
+ * A recorded value as staff should read it. Never shows raw JSON keys or ids:
+ * a value stored under an `…Id` field is shown by its name from `names`.
+ */
+export function formatValue(value: unknown, names: Record<string, string> = {}, field?: string | null): string {
   if (value === null || value === undefined || value === '') return '—';
+  if (field && /Id$/.test(field) && typeof value === 'string') return names[value] ?? 'Unknown';
   if (typeof value === 'boolean') return value ? 'Yes' : 'No';
   if (typeof value === 'number') {
     return Number.isFinite(value) ? value.toLocaleString('en-IN', { maximumFractionDigits: 4 }) : String(value);
   }
-  if (Array.isArray(value)) return value.length ? value.map(formatValue).join(', ') : '—';
+  if (Array.isArray(value)) return value.length ? value.map((v) => formatValue(v, names)).join(', ') : '—';
   if (typeof value === 'object') {
     const shown = Object.entries(value as Record<string, unknown>).filter(
       ([, v]) => v !== null && v !== undefined && v !== '',
     );
-    return shown.length ? shown.map(([k, v]) => `${humanize(k)}: ${formatValue(v)}`).join(' · ') : '—';
+    return shown.length ? shown.map(([k, v]) => `${fieldLabel(k)}: ${formatValue(v, names, k)}`).join(' · ') : '—';
   }
   return String(value);
 }

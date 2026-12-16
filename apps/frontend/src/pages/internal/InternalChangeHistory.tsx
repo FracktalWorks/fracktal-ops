@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { History, Loader2, ArrowRight } from 'lucide-react';
 import { PageHeader } from '@/components/shared/PageHeader';
 import { useChangeHistoryQuery } from '@/hooks/useInternalData';
-import { useMachinesQuery, useMaterialsQuery } from '@/hooks/useReferenceData';
+import { useMachinesQuery, useMaterialsQuery, useProcessesQuery } from '@/hooks/useReferenceData';
 import { usePermissions } from '@/hooks/usePermissions';
 import {
   AREAS,
@@ -37,18 +37,20 @@ export default function InternalChangeHistory() {
   const { isAdmin } = usePermissions();
   const [filters, setFilters] = useState<ChangeHistoryFilters>({});
   const badRange = Boolean(filters.fromDay && filters.toDay && filters.fromDay > filters.toDay);
-  const { data, isLoading, isError, refetch, fetchNextPage, hasNextPage, isFetchingNextPage } =
+  const { data, isLoading, isError, isFetchNextPageError, refetch, fetchNextPage, hasNextPage, isFetchingNextPage } =
     useChangeHistoryQuery(filters, !badRange);
   const { data: machines = [] } = useMachinesQuery();
   const { data: materials = [] } = useMaterialsQuery();
+  const { data: processes = [] } = useProcessesQuery();
 
-  // Machine rates are recorded by machine and material id.
+  // Machine rates (and a machine's process) are recorded by id.
   const names = useMemo(() => {
     const out: Record<string, string> = {};
-    for (const m of machines as { id: string; name: string }[]) out[m.id] = m.name;
-    for (const m of materials as { id: string; name: string }[]) out[m.id] = m.name;
+    for (const list of [machines, materials, processes] as { id: string; name: string }[][]) {
+      for (const r of list) out[r.id] = r.name;
+    }
     return out;
-  }, [machines, materials]);
+  }, [machines, materials, processes]);
 
   const rows: Row[] = useMemo(
     () =>
@@ -124,7 +126,7 @@ export default function InternalChangeHistory() {
         <p className="card-industrial p-4 text-sm text-foreground" role="alert">
           The From date is after the To date. Pick a From date on or before the To date.
         </p>
-      ) : isError ? (
+      ) : isError && !isFetchNextPageError ? (
         <div className="card-industrial p-4 flex items-center justify-between gap-4" role="alert" data-testid="change-history-error">
           <p className="text-sm text-foreground">Couldn't load the change history.</p>
           <button type="button" className="btn-secondary px-3 py-1.5 text-sm" onClick={() => refetch()}>
@@ -146,7 +148,7 @@ export default function InternalChangeHistory() {
               </thead>
               <tbody className="divide-y divide-border">
                 {rows.map(({ key, entry, change }) => {
-                  const { item, field } = describeChange(change, entry.action, names);
+                  const { item, field, rawField } = describeChange(change, entry.action, names);
                   return (
                     <tr key={key} data-testid="change-row" className="align-top">
                       <td className="px-4 py-3 whitespace-nowrap tabular-nums text-muted-foreground">
@@ -169,9 +171,9 @@ export default function InternalChangeHistory() {
                         {field && <div className="text-xs text-muted-foreground mt-0.5">{field}</div>}
                       </td>
                       <td className="px-4 py-3 font-mono text-xs">
-                        <span className="text-muted-foreground">{formatValue(change.oldValue)}</span>
+                        <span className="text-muted-foreground">{formatValue(change.oldValue, names, rawField)}</span>
                         <ArrowRight className="inline h-3 w-3 mx-1.5 text-muted-foreground" aria-label="changed to" />
-                        <span className="text-foreground">{formatValue(change.newValue)}</span>
+                        <span className="text-foreground">{formatValue(change.newValue, names, rawField)}</span>
                       </td>
                     </tr>
                   );
@@ -195,7 +197,15 @@ export default function InternalChangeHistory() {
               No matches among the most recent changes searched. Load more to keep looking.
             </p>
           )}
-          {hasNextPage && (
+          {isFetchNextPageError && (
+            <div className="p-3 border-t border-border flex items-center justify-center gap-3" role="alert" data-testid="change-history-more-error">
+              <p className="text-sm text-foreground">Couldn't load older changes.</p>
+              <button type="button" className="btn-secondary px-3 py-1.5 text-sm" onClick={() => fetchNextPage()}>
+                Try again
+              </button>
+            </div>
+          )}
+          {hasNextPage && !isFetchNextPageError && (
             <div className="p-3 border-t border-border flex justify-center">
               <button
                 type="button"

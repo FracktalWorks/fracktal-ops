@@ -10,7 +10,7 @@ different kind of thing than editing a setting. Still mounted at
 """
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, status, Depends, Query
@@ -92,6 +92,12 @@ async def list_audit_log(
     Returns `nextCursor: null` once there is nothing older to show.
     """
     is_admin = current_user.get("role") == "admin"
+    # A time without a zone is UTC (as Prisma reads it), so a naive and an
+    # aware bound still compare instead of raising.
+    if from_ is not None and from_.tzinfo is None:
+        from_ = from_.replace(tzinfo=timezone.utc)
+    if to is not None and to.tzinfo is None:
+        to = to.replace(tzinfo=timezone.utc)
     if scope is not None and scope not in AUDIT_SCOPES:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             f"scope must be one of {sorted(AUDIT_SCOPES)}")

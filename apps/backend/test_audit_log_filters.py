@@ -118,6 +118,12 @@ class DateRange(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(days, ["2026-12-03", "2026-12-02"])
         self.assertEqual(set(table.calls[0]["where"]["createdAt"]), {"gte", "lt"})
 
+    async def test_time_without_zone_is_read_as_utc(self):
+        rows = [_row(n, "Material", minutes=n * 60 * 24) for n in range(0, 5)]
+        r = await _get(FakeAuditTable(rows), **{"from": "2026-12-02T00:00:00", "to": "2026-12-04T00:00:00Z"})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual([a["createdAt"][:10] for a in r.json()["audit"]], ["2026-12-03", "2026-12-02"])
+
     async def test_from_after_to_is_rejected(self):
         r = await _get(FakeAuditTable([]), **{"from": "2026-12-04T00:00:00Z", "to": "2026-12-02T00:00:00Z"})
         self.assertEqual(r.status_code, 422)
