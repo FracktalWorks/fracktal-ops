@@ -53,10 +53,10 @@ export default function InternalDashboard() {
   // either list page no longer re-fetches the identical 200-row list.
   const { data: quotesData, isLoading: quotesLoading } = useQuotesQuery();
   const { data: ordersData, isLoading: ordersLoading } = useOrdersQuery();
-  const { data: needsQuoteOrdersData, isLoading: needsQuoteLoading } = useNeedsQuoteOrdersQuery();
+  const { data: needsQuoteOrdersData } = useNeedsQuoteOrdersQuery();
   const quoteLines = (quotesData || []) as QuoteLine[];
   const orders = (ordersData || []) as Order[];
-  const loading = quotesLoading || ordersLoading || needsQuoteLoading;
+  const loading = quotesLoading || ordersLoading;
 
   // Requests, the same rows as All Quotes (lib/quoteRows.ts).
   const requests = useMemo(() => groupQuoteLines(quoteLines), [quoteLines]);
