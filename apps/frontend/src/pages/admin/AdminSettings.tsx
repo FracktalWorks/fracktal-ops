@@ -1,183 +1,83 @@
-import { useAdminStore } from '@/store/adminStore';
-import { Settings, Save, Building2, Mail, Percent, FileText } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Settings, Percent, Info, ArrowRight } from 'lucide-react';
 import { EmailIdentitySettings } from '@/components/admin/EmailIdentitySettings';
+import { GST_RATE } from '@/lib/money';
+
+/**
+ * Staff Settings (#585). This page used to show editable company, tax,
+ * margin, upload and quote-validity fields with a Save button, plus "Reset"
+ * and "Clear Data" buttons. None of them did anything: the fields lived only
+ * in this browser's local storage, nothing in the app read them, and the
+ * buttons had no handler. An edit looked saved and changed no price. They are
+ * gone; this page now says where each value really lives. The email identity
+ * section below is real (server AppSetting) and stays editable.
+ */
+const SETTINGS: Array<{ name: string; where: string; link?: { to: string; label: string } }> = [
+  {
+    name: 'Default margin',
+    where: 'Set in the Pricing Engine, with per-material overrides.',
+    link: { to: '/dashboard/engine', label: 'Open Pricing Engine' },
+  },
+  {
+    name: 'GST rate',
+    where: `${Math.round(GST_RATE * 100)}% on every quote and order. Set in code: a tax change needs the accountant's sign-off and changes every price at once.`,
+  },
+  {
+    name: 'Quote validity',
+    where: 'How long a quoted price holds before the customer must re-price. Set in the backend; drafts close automatically when it runs out.',
+  },
+  {
+    name: 'Upload limits',
+    where: 'Maximum file size and files per upload. Set in the backend and kept in step with the slicer and DFM services.',
+  },
+  {
+    name: 'Company name and address on invoices',
+    where: 'Fixed in the invoice and email templates. The sender address for customer emails is set below.',
+  },
+];
 
 export default function AdminSettings() {
-  const { settings, updateSettings } = useAdminStore();
-
   return (
     <div className="space-y-6 max-w-4xl">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10">
-            <Settings className="h-5 w-5 text-primary" />
-          </div>
-          <div>
-            <h1 className="text-3xl font-bold text-foreground">Settings</h1>
-            <p className="text-muted-foreground">
-              Configure system-wide settings
-            </p>
-          </div>
+      <div className="flex items-center gap-3">
+        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10">
+          <Settings className="h-5 w-5 text-primary" />
         </div>
-        <button className="btn-primary">
-          <Save className="h-4 w-4" />
-          Save Changes
-        </button>
-      </div>
-
-      {/* Company Settings */}
-      <div className="card-industrial p-5 space-y-4">
-        <h2 className="font-semibold text-foreground flex items-center gap-2">
-          <Building2 className="h-4 w-4 text-primary" />
-          Company Information
-        </h2>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div>
-            <label className="text-sm font-medium text-foreground">Company Name</label>
-            <input
-              type="text"
-              value={settings.companyName}
-              onChange={(e) => updateSettings({ companyName: e.target.value })}
-              className="input-field mt-1.5"
-            />
-          </div>
-          <div>
-            <label className="text-sm font-medium text-foreground">Company Email</label>
-            <input
-              type="email"
-              value={settings.companyEmail}
-              onChange={(e) => updateSettings({ companyEmail: e.target.value })}
-              className="input-field mt-1.5"
-            />
-          </div>
+        <div>
+          <h1 className="text-3xl font-bold text-foreground">Settings</h1>
+          <p className="text-muted-foreground">Where each system-wide setting lives</p>
         </div>
       </div>
 
-      {/* Pricing Defaults */}
-      <div className="card-industrial p-5 space-y-4">
-        <h2 className="font-semibold text-foreground flex items-center gap-2">
+      <section className="card-industrial p-5 space-y-4" aria-labelledby="settings-where-heading" data-testid="settings-where">
+        <h2 id="settings-where-heading" className="font-semibold text-foreground flex items-center gap-2">
           <Percent className="h-4 w-4 text-primary" />
-          Pricing Defaults
+          Pricing, limits and company details
         </h2>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div>
-            <label className="text-sm font-medium text-foreground">Default Tax Rate (%)</label>
-            <input
-              type="number"
-              value={settings.defaultTaxRate}
-              onChange={(e) =>
-                updateSettings({ defaultTaxRate: parseFloat(e.target.value) || 0 })
-              }
-              className="input-field mt-1.5"
-              min={0}
-              max={100}
-            />
-          </div>
-          <div>
-            <label className="text-sm font-medium text-foreground">Default Margin (%)</label>
-            <input
-              type="number"
-              value={settings.defaultMargin}
-              onChange={(e) =>
-                updateSettings({ defaultMargin: parseFloat(e.target.value) || 0 })
-              }
-              className="input-field mt-1.5"
-              min={0}
-              max={100}
-            />
-          </div>
-        </div>
-      </div>
+        <p className="text-sm text-muted-foreground flex gap-2">
+          <Info className="h-4 w-4 shrink-0 mt-0.5" aria-hidden />
+          These aren't edited on this page. Each one shows where it's actually set.
+        </p>
+        <dl className="divide-y divide-border">
+          {SETTINGS.map((s) => (
+            <div key={s.name} className="py-3 grid gap-1 sm:grid-cols-[14rem_1fr] sm:gap-4">
+              <dt className="text-sm font-medium text-foreground">{s.name}</dt>
+              <dd className="text-sm text-muted-foreground">
+                {s.where}
+                {s.link && (
+                  <Link to={s.link.to} className="ml-2 inline-flex items-center gap-1 text-primary hover:underline">
+                    {s.link.label}
+                    <ArrowRight className="h-3 w-3" aria-hidden />
+                  </Link>
+                )}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </section>
 
-      {/* Upload Limits */}
-      <div className="card-industrial p-5 space-y-4">
-        <h2 className="font-semibold text-foreground flex items-center gap-2">
-          <FileText className="h-4 w-4 text-primary" />
-          Upload Limits
-        </h2>
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div>
-            <label className="text-sm font-medium text-foreground">Max File Size (MB)</label>
-            <input
-              type="number"
-              value={settings.maxFileSize / 1024 / 1024}
-              onChange={(e) =>
-                updateSettings({
-                  maxFileSize: (parseFloat(e.target.value) || 40) * 1024 * 1024,
-                })
-              }
-              className="input-field mt-1.5"
-              min={1}
-              max={100}
-            />
-          </div>
-          <div>
-            <label className="text-sm font-medium text-foreground">Max Files Per Upload</label>
-            <input
-              type="number"
-              value={settings.maxFilesPerUpload}
-              onChange={(e) =>
-                updateSettings({ maxFilesPerUpload: parseInt(e.target.value) || 50 })
-              }
-              className="input-field mt-1.5"
-              min={1}
-              max={100}
-            />
-          </div>
-          <div>
-            <label className="text-sm font-medium text-foreground">
-              Quote Validity (Days)
-            </label>
-            <input
-              type="number"
-              value={settings.quoteValidityDays}
-              onChange={(e) =>
-                updateSettings({ quoteValidityDays: parseInt(e.target.value) || 30 })
-              }
-              className="input-field mt-1.5"
-              min={1}
-              max={90}
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* Email Identities — the only section on this page backed by a real
-          API (app_settings.py's AppSetting table). Everything else here
-          (Company Info, Pricing Defaults, Upload Limits, Danger Zone) is
-          local Zustand state with no backend wiring at all — a pre-
-          existing gap, out of scope for this change. */}
+      {/* Real setting: saved on the server (app_settings.py's AppSetting table). */}
       <EmailIdentitySettings />
-
-      {/* Danger Zone */}
-      <div className="card-industrial p-5 border-destructive/50">
-        <h2 className="font-semibold text-destructive mb-4">Danger Zone</h2>
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="font-medium text-foreground">Reset All Settings</p>
-              <p className="text-sm text-muted-foreground">
-                Reset all settings to their default values
-              </p>
-            </div>
-            <button className="btn-secondary text-destructive border-destructive/50 hover:bg-destructive/10">
-              Reset
-            </button>
-          </div>
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="font-medium text-foreground">Clear All Data</p>
-              <p className="text-sm text-muted-foreground">
-                Delete all quotes, orders, and customer data
-              </p>
-            </div>
-            <button className="btn-secondary text-destructive border-destructive/50 hover:bg-destructive/10">
-              Clear Data
-            </button>
-          </div>
-        </div>
-      </div>
     </div>
   );
 }

@@ -20,6 +20,7 @@ from app.services.workflow_service import (
     validate_payment_invariants,
 )
 from prisma.enums import QuoteStatus, ProcessFamily
+from tx_stub import same_client_tx
 
 
 class TestWorkflowServiceInvariants(unittest.TestCase):
@@ -236,6 +237,7 @@ class TestPatchNullabilitySemantics(unittest.IsolatedAsyncioTestCase):
         with patch("app.api.routes.materials.db") as mock_db, \
              patch("app.api.routes.materials.reference_cache") as mock_cache, \
              patch("app.api.routes.materials.write_audit", new_callable=AsyncMock):
+            mock_db.tx = same_client_tx(mock_db)
             mock_db.material.find_unique = AsyncMock(return_value=fake_mat)
             mock_db.material.update = AsyncMock(return_value=fake_mat)
 
@@ -282,6 +284,7 @@ class TestPatchNullabilitySemantics(unittest.IsolatedAsyncioTestCase):
         with patch("app.api.routes.machines.db") as mock_db, \
              patch("app.api.routes.machines.reference_cache") as mock_cache, \
              patch("app.api.routes.machines.write_audit", new_callable=AsyncMock):
+            mock_db.tx = same_client_tx(mock_db)
             mock_db.machine.find_unique = AsyncMock(return_value=fake_mac)
             mock_db.machine.update = AsyncMock(return_value=fake_mac)
 
@@ -310,6 +313,7 @@ class TestPatchNullabilitySemantics(unittest.IsolatedAsyncioTestCase):
         with patch("app.api.routes.processes.db") as mock_db, \
              patch("app.api.routes.processes.reference_cache") as mock_cache, \
              patch("app.api.routes.processes.write_audit", new_callable=AsyncMock):
+            mock_db.tx = same_client_tx(mock_db)
             mock_db.process.find_unique = AsyncMock(return_value=fake_proc)
             mock_db.process.update = AsyncMock(return_value=fake_proc)
 
@@ -340,6 +344,7 @@ class TestPatchNullabilitySemantics(unittest.IsolatedAsyncioTestCase):
         with patch("app.api.routes.precision.db") as mock_db, \
              patch("app.api.routes.precision.reference_cache") as mock_cache, \
              patch("app.api.routes.precision.write_audit", new_callable=AsyncMock):
+            mock_db.tx = same_client_tx(mock_db)
             mock_db.precisionoption.find_unique = AsyncMock(return_value=fake_prec)
             mock_db.precisionoption.update = AsyncMock(return_value=fake_prec)
 
@@ -363,6 +368,7 @@ class TestPatchNullabilitySemantics(unittest.IsolatedAsyncioTestCase):
         with patch("app.api.routes.infill.db") as mock_db, \
              patch("app.api.routes.infill.reference_cache") as mock_cache, \
              patch("app.api.routes.infill.write_audit", new_callable=AsyncMock):
+            mock_db.tx = same_client_tx(mock_db)
             mock_db.infilloption.find_unique = AsyncMock(return_value=fake_inf)
             mock_db.infilloption.update = AsyncMock(return_value=fake_inf)
 

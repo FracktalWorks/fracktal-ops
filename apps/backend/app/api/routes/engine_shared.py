@@ -26,11 +26,17 @@ from app.api.core.db import db
 # person can change pricing": EngineSetting.updatedAt existed but recorded no
 # actor or before/after value. The EngineConfigAudit table itself has existed
 # since 2026-08-11 but nothing wrote to it until this was added.
-async def write_audit(user_id: Optional[str], action: str, changes: list[dict]):
+#
+# `client` is required and must be the db.tx() that made the change (#611).
+# Writing the audit row after the change, outside a transaction, meant a
+# failed audit insert left the change live with no record, and the caller
+# got a 500 for a save that had worked. Inside one tx, both land or neither
+# does. Callers clear their caches only after the tx block exits.
+async def write_audit(user_id: Optional[str], action: str, changes: list[dict], *, client: Any):
     if not changes:
         return
     from prisma import Json
-    await db.engineconfigaudit.create(data=cast(Any, {
+    await client.engineconfigaudit.create(data=cast(Any, {
         "userId": user_id,
         "action": action,
         "changes": Json(changes),

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { formatINR } from '@/lib/money';
 
 const METHODS = [
   { value: 'bank_transfer', label: 'Bank transfer (NEFT/RTGS/IMPS)' },
@@ -70,7 +71,7 @@ export function RecordPaymentDialog({
             <span className="text-xs font-medium text-foreground">Amount received (₹)</span>
             <input type="number" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)}
               className="input-field mt-1 w-full font-mono" data-testid="payment-amount" />
-            <span className="text-[11px] text-muted-foreground">Must be the order total, ₹{total.toLocaleString()}.</span>
+            <span className="text-[11px] text-muted-foreground">Must be the order total, {formatINR(total, false)}.</span>
           </label>
           {error && <p className="text-xs text-destructive" role="alert">{error}</p>}
         </div>

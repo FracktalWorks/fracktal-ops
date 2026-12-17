@@ -13,11 +13,13 @@ from httpx import ASGITransport, AsyncClient  # noqa: E402
 
 from main import app  # noqa: E402
 from app.api.routes.auth import get_current_user  # noqa: E402
+from tx_stub import same_client_tx  # noqa: E402
 
 
 class MaterialNames(unittest.IsolatedAsyncioTestCase):
     async def _send(self, method, path, body):
         db = MagicMock()
+        db.tx = same_client_tx(db)
         saved = MagicMock(colors=[])
         saved.name = "saved"
         db.material.create = AsyncMock(return_value=saved)
