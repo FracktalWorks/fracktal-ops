@@ -256,9 +256,11 @@ async def backtest_price(body: BacktestRequest):
     } if machine else {}
     # The same Material × machine rate a new quote would use.
     if machine and material:
-        pair_rate = material_rate_on_machine(
-            await reference_cache.get_active_machine_materials(), machine.id, material.id
-        )
+        try:
+            pair_rows = await reference_cache.get_active_machine_materials()
+        except Exception:
+            raise server_error(500, "Failed to backtest price")
+        pair_rate = material_rate_on_machine(pair_rows, machine.id, material.id)
         if pair_rate is not None:
             resolved_machine["costPerHour"] = pair_rate
             resolved_machine["materialRateOverride"] = True

@@ -48,7 +48,9 @@ function MaterialModal({ mode, initial, onSave, onClose }: MaterialModalProps) {
       marginPercent: marginPercent ? parseFloat(marginPercent) : undefined,
       pricePerArea: pricePerArea ? parseFloat(pricePerArea) : undefined,
       startupCostBase: startupCostBase ? parseFloat(startupCostBase) : undefined,
-      machineCostPerHour: machineCostPerHour ? parseFloat(machineCostPerHour) : undefined,
+      // Cleared while editing → null, which the PATCH stores; undefined is
+      // dropped from the request and the old rate stayed.
+      machineCostPerHour: machineCostPerHour ? parseFloat(machineCostPerHour) : mode === 'edit' ? null : undefined,
     });
   };
 
