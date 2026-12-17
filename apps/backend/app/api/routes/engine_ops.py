@@ -18,6 +18,8 @@ from pydantic import BaseModel
 from app.api.core.db import db
 from app.api.routes.auth import require_role
 from app.services import config as engine_config
+from app.services import reference_cache
+from app.services.machine_selection import material_rate_on_machine
 from app.services.pricing_engine import calculate_price
 from app.api.core.errors import server_error
 
@@ -252,6 +254,14 @@ async def backtest_price(body: BacktestRequest):
         "name":        machine.name,
         "costPerHour": machine.costPerHour,
     } if machine else {}
+    # The same Material × machine rate a new quote would use.
+    if machine and material:
+        pair_rate = material_rate_on_machine(
+            await reference_cache.get_active_machine_materials(), machine.id, material.id
+        )
+        if pair_rate is not None:
+            resolved_machine["costPerHour"] = pair_rate
+            resolved_machine["materialRateOverride"] = True
 
     resolved_config = await engine_config.get_config()
 
