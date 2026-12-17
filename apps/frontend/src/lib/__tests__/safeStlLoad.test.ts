@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { loadStlSafely } from '../safeStlLoad';
+import { loadStlSafely, StlFetchError } from '../safeStlLoad';
 
 function makeCorruptedBinaryStl(triangleCount: number, actualByteLength: number): ArrayBuffer {
   const buf = new ArrayBuffer(actualByteLength);
@@ -93,7 +93,8 @@ describe('loadStlSafely', () => {
 
     expect(onLoad).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledTimes(1);
-    expect((onError.mock.calls[0][0] as Error).message).toMatch(/404/);
+    expect(onError.mock.calls[0][0]).toBeInstanceOf(StlFetchError);
+    expect(onError.mock.calls[0][0]).toMatchObject({ status: 404 });
   });
 
   it('rejects a binary STL exceeding MAX_MODEL_TRIANGLES before invoking loader', async () => {

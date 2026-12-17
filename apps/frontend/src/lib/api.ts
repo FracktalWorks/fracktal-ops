@@ -677,6 +677,7 @@ export async function downloadOrderInvoice(orderId: string, fallbackOrderNumber?
     response = await axios.get(`${BACKEND}/api/customers/orders/${orderId}/invoice`, {
       headers: getAuthHeaders(),
       responseType: 'blob',
+      timeout: DEFAULT_API_TIMEOUT_MS,
     });
   } catch (err: any) {
     if (err?.response?.data instanceof Blob) {

@@ -61,6 +61,7 @@ describe('downloadOrderInvoice helper', () => {
       expect.objectContaining({
         responseType: 'blob',
         headers: expect.any(Object),
+        timeout: 200000,
       }),
     );
     expect(createObjectURLSpy).toHaveBeenCalledWith(expect.any(Blob));

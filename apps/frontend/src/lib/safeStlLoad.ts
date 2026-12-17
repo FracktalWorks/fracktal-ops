@@ -8,6 +8,13 @@ import { preflightStlBuffer } from './stlPreflight';
  */
 export const MAX_MODEL_TRIANGLES = 3_000_000;
 
+export class StlFetchError extends Error {
+  constructor(readonly status: number) {
+    super(`Failed to fetch model (HTTP ${status})`);
+    this.name = 'StlFetchError';
+  }
+}
+
 // Global cache for STL ArrayBuffers to prevent duplicate fetches when 
 // ModelThumbnail and ModelViewer both request the same file simultaneously.
 const bufferPromiseCache = new Map<string, Promise<ArrayBuffer>>();
@@ -18,7 +25,7 @@ export function fetchStlBuffer(url: string): Promise<ArrayBuffer> {
   if (!bufferPromise) {
     bufferPromise = fetch(url).then(async (res) => {
       if (!res.ok) {
-        throw new Error(`Failed to fetch model (HTTP ${res.status})`);
+        throw new StlFetchError(res.status);
       }
       return res.arrayBuffer();
     }).finally(() => {

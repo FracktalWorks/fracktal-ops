@@ -3,7 +3,7 @@ import { Box, RotateCcw } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import * as THREE from 'three';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
-import { fetchStlBuffer, loadStlSafely } from '@/lib/safeStlLoad';
+import { fetchStlBuffer, loadStlSafely, StlFetchError } from '@/lib/safeStlLoad';
 import { frameThumbnail } from './thumbnailFraming';
 
 interface ModelThumbnailProps {
@@ -230,9 +230,12 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
           }
         },
         (err) => {
-          console.error('Error loading STL for thumbnail:', err);
+          const isMissingModel = err instanceof StlFetchError && err.status === 404;
+          if (!isMissingModel) {
+            console.error('Error loading STL for thumbnail:', err);
+          }
           if (mountedRef.current) {
-            setHasError(true);
+            if (!isMissingModel) setHasError(true);
             setIsLoading(false);
           }
         },

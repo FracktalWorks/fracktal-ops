@@ -34,6 +34,26 @@ beforeEach(() => {
 });
 
 describe('part thumbnails (2026-10-26)', () => {
+  it('uses the fallback thumbnail without logging when the model URL is missing', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let resolveFetch: (response: { ok: false; status: number }) => void = () => {};
+    const fetchSpy = vi.fn(() => new Promise<{ ok: false; status: number }>((resolve) => {
+      resolveFetch = resolve;
+    }));
+    vi.stubGlobal('fetch', fetchSpy);
+    const { container } = render(<ModelThumbnail modelUrl="https://x/api/files/quote/missing.stl" />);
+
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledOnce());
+    resolveFetch({ ok: false, status: 404 });
+    await waitFor(() => expect(container.querySelector('.animate-spin')).toBeNull());
+    expect(screen.queryByAltText('Model preview')).not.toBeInTheDocument();
+    expect(container.querySelector('svg')).toBeInTheDocument();
+    expect(consoleError).not.toHaveBeenCalled();
+
+    consoleError.mockRestore();
+    vi.unstubAllGlobals();
+  });
+
   it('starts every download at once, not one after another', async () => {
     const fetchSpy = vi.fn(() => new Promise(() => {})); // downloads that never finish
     vi.stubGlobal('fetch', fetchSpy);
