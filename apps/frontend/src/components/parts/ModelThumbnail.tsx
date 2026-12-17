@@ -121,6 +121,7 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
     }
 
     if (terminalFailedUrls.has(cleanUrl)) {
+      setThumbnailUrl(null);
       setHasError(true);
       setIsLoading(false);
       return;
@@ -249,12 +250,16 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
           }
         },
         (err) => {
-          if (isTerminalStlError(err)) {
+          const isTerminal = isTerminalStlError(err);
+          if (isTerminal) {
             rememberTerminalFailure(cleanUrl);
           } else if (!(err instanceof StlLoadError && err.kind === 'forbidden')) {
             console.warn('Transient STL thumbnail load failure:', err);
           }
           if (mountedRef.current) {
+            if (isTerminal) {
+              setThumbnailUrl(null);
+            }
             setHasError(true);
             setIsLoading(false);
           }

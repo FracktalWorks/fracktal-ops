@@ -105,4 +105,32 @@ describe('part thumbnails (2026-10-26)', () => {
     warnSpy.mockRestore();
     vi.unstubAllGlobals();
   });
+
+  it('clears previous thumbnail when switching to a terminal 404 URL (both fresh and remembered) (#625)', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fetchSpy = vi.fn()
+      .mockResolvedValueOnce({ ok: true, arrayBuffer: async () => stl() })
+      .mockResolvedValueOnce({ ok: false, status: 404 })
+      .mockResolvedValueOnce({ ok: true, arrayBuffer: async () => stl() });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const { rerender } = render(<ModelThumbnail modelUrl="https://x/api/files/quote/good-swap-1.stl" />);
+    await waitFor(() => expect(screen.getByAltText('Model preview')).toBeInTheDocument());
+
+    // Switching to a 404 URL clears the previous model's preview
+    rerender(<ModelThumbnail modelUrl="https://x/api/files/quote/terminal-swap-404.stl" />);
+    await waitFor(() => expect(screen.queryByAltText('Model preview')).not.toBeInTheDocument());
+    expect(document.querySelector('.animate-spin')).toBeNull();
+
+    // Switching back to a valid URL then to the remembered 404 URL also clears the preview without refetching
+    rerender(<ModelThumbnail modelUrl="https://x/api/files/quote/good-swap-2.stl" />);
+    await waitFor(() => expect(screen.getByAltText('Model preview')).toBeInTheDocument());
+    rerender(<ModelThumbnail modelUrl="https://x/api/files/quote/terminal-swap-404.stl" />);
+    await waitFor(() => expect(screen.queryByAltText('Model preview')).not.toBeInTheDocument());
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    errorSpy.mockRestore();
+    vi.unstubAllGlobals();
+  });
 });
