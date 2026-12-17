@@ -118,6 +118,26 @@ def _fits_any_orientation(part_dims: list[float], bed_dims: list[float]) -> bool
     return False
 
 
+def material_rate_on_machine(machine_materials, machine_id: Optional[str], material_id: Optional[str]) -> Optional[float]:
+    """The Material × machine rate staff set for this pair (₹/hour), or None.
+
+    The most specific hourly rate there is, so it wins over the material's
+    own "Machine cost (₹/hr)" and the machine's cost per hour (see
+    pricing_engine.calculate_price for the whole order).
+    """
+    if not machine_id or not material_id:
+        return None
+    for mm in machine_materials or []:
+        if (
+            mm.machineId == machine_id
+            and mm.materialId == material_id
+            and getattr(mm, "isActive", True)
+            and getattr(mm, "costPerHourOverride", None) is not None
+        ):
+            return float(mm.costPerHourOverride)
+    return None
+
+
 def _is_temp_compatible(material_print_temp: Optional[float], machine_max_temp: Optional[float]) -> bool:
     if material_print_temp is None:
         # Unknown material temperature — don't gate on what we don't know.
@@ -137,6 +157,7 @@ async def select_machine(
     rotation_z_deg: float = 0.0,
     machines: Optional[list] = None,
     machine_materials: Optional[list] = None,
+    material_cost_per_hour: Optional[float] = None,
 ) -> Optional[dict]:
     """
     Returns the cheapest available, fitting, temperature-compatible
@@ -146,10 +167,12 @@ async def select_machine(
     the caller decides how to surface "nothing fits", matching DFM's own
     build-volume check design).
 
-    When material_id is provided and active MachineMaterial overrides exist
-    for that material, the effective costPerHourOverride is used for candidate
-    cost ranking and returned in the result. When costs are tied, smallest
-    build volume is used as the deterministic tie-breaker.
+    Machines are ranked by the hourly rate the quote will actually pay, in
+    pricing_engine's order: a Material × machine rate for this material,
+    else the material's own rate (material_cost_per_hour), else the
+    machine's costPerHour. The returned costPerHour is the pair rate or the
+    machine's own; pricing applies the material's rate itself. When costs
+    are tied, smallest build volume is the deterministic tie-breaker.
     """
     # machines / machine_materials: the caller's already-cached rows
     # (pricing passes reference_cache's, so a quote costs no extra queries);
@@ -190,12 +213,19 @@ async def select_machine(
     def effective_cost(m) -> float:
         return overrides.get(m.id, m.costPerHour)
 
+    def rate_paid(m) -> float:
+        if m.id in overrides:
+            return overrides[m.id]
+        if material_cost_per_hour is not None:
+            return float(material_cost_per_hour)
+        return m.costPerHour
+
     # Cost optimization with build-volume tie-breaker:
     # 1. Primary sort key: effective hourly cost (incorporating material-specific override if present)
     # 2. Secondary sort key: build volume (smallest first, preventing allocating oversized machines needlessly)
     best = min(
         candidates,
-        key=lambda m: (effective_cost(m), m.buildVolumeX * m.buildVolumeY * m.buildVolumeZ),
+        key=lambda m: (rate_paid(m), m.buildVolumeX * m.buildVolumeY * m.buildVolumeZ),
     )
     return {
         "id": best.id,

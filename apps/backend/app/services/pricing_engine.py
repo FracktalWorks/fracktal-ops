@@ -186,11 +186,17 @@ def calculate_price(payload: dict) -> dict:
     density            = _get(material, "density",            _setting("default_density", 1.24))
 
     # ── Machine hourly rate: the machine owns its economics ────────────────
-    # Precedence: explicit per-material override (admin exception, e.g. a
-    # material that requires a hardened-nozzle machine) → the selected
-    # machine's costPerHour (the normal case — each Julia variant has its
-    # own rate) → global default.
-    if material.get("machineCostPerHour") is not None:
+    # Most specific wins:
+    #   1. Material × machine rate for this pair (resolvedMachine carries it,
+    #      flagged materialRateOverride)
+    #   2. the material's own "Machine cost (₹/hr)", on any machine
+    #   3. the machine's costPerHour (the normal case)
+    #   4. global default
+    # Until 2026-12-17 the material's own rate came first, so a pair rate
+    # set for that material was silently ignored.
+    if machine.get("materialRateOverride") and machine.get("costPerHour") is not None:
+        machine_cost_per_h = float(machine["costPerHour"])
+    elif material.get("machineCostPerHour") is not None:
         machine_cost_per_h = float(material["machineCostPerHour"])
     elif machine.get("costPerHour") is not None:
         machine_cost_per_h = float(machine["costPerHour"])
