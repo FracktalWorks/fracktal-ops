@@ -29,6 +29,7 @@ interface QuoteItem {
     status?: string;
     customerEmail?: string | null;
   } | null;
+  groupRecipientEmail?: string | null;
   fileName?: string | null;
   configJson?: { pricedBy?: { name?: string | null } | null } | null;
   pricedByHand?: boolean;
@@ -75,11 +76,11 @@ export default function InternalQuoteDetail() {
   const [sending, setSending] = useState(false);
   const { invalidateQuote, invalidateQuotes, invalidateOrder, invalidateOrders } = useInvalidateInternalData();
 
-  const customerEmail = item?.customer?.email?.trim() || null;
   const recipientEmail =
-    customerEmail ||
+    item?.customer?.email?.trim() ||
     item?.order?.contactEmail?.trim() ||
     item?.project?.customerEmail?.trim() ||
+    item?.groupRecipientEmail?.trim() ||
     null;
   const hasCustomerEmail = Boolean(recipientEmail);
 
@@ -214,9 +215,9 @@ export default function InternalQuoteDetail() {
                 <p className="text-xs text-muted-foreground uppercase font-medium mb-1 flex items-center gap-1">
                   <Mail className="h-3 w-3" /> Email
                 </p>
-                {customerEmail ? (
-                  <a href={`mailto:${customerEmail}`} className="text-primary hover:underline">
-                    {customerEmail}
+                {recipientEmail ? (
+                  <a href={`mailto:${recipientEmail}`} className="text-primary hover:underline">
+                    {recipientEmail}
                   </a>
                 ) : (
                   <p className="text-foreground">-</p>

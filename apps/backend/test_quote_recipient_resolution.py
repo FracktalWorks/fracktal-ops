@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from app.api.routes.quotes import (
     _normalize_email,
+    _resolve_group_recipient,
     _resolve_quote_recipient,
     _serialize_line_item,
     send_quote_line_item,
@@ -50,6 +51,22 @@ class TestQuoteRecipientResolution(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             _resolve_quote_recipient(blank_customer, blank_order, blank_project),
             (None, "there", None),
+        )
+
+    def test_resolve_group_recipient_skips_whitespace_items(self):
+        line_blank = SimpleNamespace(
+            customer=SimpleNamespace(email="   ", name="Blank", company=None),
+            order=None,
+            project=SimpleNamespace(customerEmail=" ", customerName=None),
+        )
+        line_with_email = SimpleNamespace(
+            customer=SimpleNamespace(email="  sibling@example.com ", name="Sibling", company="Fracktal"),
+            order=None,
+            project=None,
+        )
+        self.assertEqual(
+            _resolve_group_recipient([line_blank, line_with_email]),
+            ("sibling@example.com", "Sibling", "Fracktal"),
         )
 
     def test_serialize_line_item_exposes_normalized_fallback_emails(self):

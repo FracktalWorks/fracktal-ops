@@ -202,7 +202,7 @@ describe('InternalQuoteDetail Send to Customer (#539)', () => {
     expect(mockSendQuote).not.toHaveBeenCalled();
   });
 
-  it('keeps Send enabled when linked order contactEmail or project customerEmail fallback exists', async () => {
+  it('displays fallback email and keeps Send enabled for linked order contactEmail, project customerEmail, or groupRecipientEmail', async () => {
     mockQuoteData = {
       id: 'q-6',
       quoteGroupId: 'grp-6',
@@ -224,7 +224,10 @@ describe('InternalQuoteDetail Send to Customer (#539)', () => {
     mockSendQuote.mockResolvedValue({ id: 'q-6', status: 'sent', emailSent: true });
 
     const { unmount } = renderPage();
-    expect(document.querySelector('a[href^="mailto:"]')).toBeNull();
+    expect(screen.getByRole('link', { name: 'order-contact@example.com' })).toHaveAttribute(
+      'href',
+      'mailto:order-contact@example.com',
+    );
     const orderBtn = screen.getByRole('button', { name: /send order quote to customer/i });
     expect(orderBtn).toBeEnabled();
     fireEvent.click(orderBtn);
@@ -251,12 +254,47 @@ describe('InternalQuoteDetail Send to Customer (#539)', () => {
     };
     mockSendQuote.mockResolvedValue({ id: 'q-7', status: 'sent', emailSent: true });
 
-    renderPage();
-    expect(document.querySelector('a[href^="mailto:"]')).toBeNull();
+    const { unmount: unmountProj } = renderPage();
+    expect(screen.getByRole('link', { name: 'project@example.com' })).toHaveAttribute(
+      'href',
+      'mailto:project@example.com',
+    );
     const projBtn = screen.getByRole('button', { name: /^send to customer$/i });
     expect(projBtn).toBeEnabled();
     fireEvent.click(projBtn);
     await waitFor(() => expect(mockSendQuote).toHaveBeenCalledWith('q-7'));
+    unmountProj();
+
+    mockQuoteData = {
+      id: 'q-7b',
+      quoteGroupId: 'grp-7b',
+      status: 'draft',
+      createdAt: '2026-12-01T00:00:00Z',
+      statusUpdatedAt: null,
+      calculatedPrice: 100,
+      taxAmount: 18,
+      shippingPrice: 0,
+      quantity: 1,
+      supportType: 'tree',
+      customer: null,
+      order: null,
+      project: null,
+      groupRecipientEmail: 'group@example.com',
+      material: null,
+      process: null,
+      machine: null,
+    };
+    mockSendQuote.mockResolvedValue({ id: 'q-7b', status: 'sent', emailSent: true });
+
+    renderPage();
+    expect(screen.getByRole('link', { name: 'group@example.com' })).toHaveAttribute(
+      'href',
+      'mailto:group@example.com',
+    );
+    const groupBtn = screen.getByRole('button', { name: /^send to customer$/i });
+    expect(groupBtn).toBeEnabled();
+    fireEvent.click(groupBtn);
+    await waitFor(() => expect(mockSendQuote).toHaveBeenCalledWith('q-7b'));
   });
 
   it('warns when API responds with emailSent: false', async () => {

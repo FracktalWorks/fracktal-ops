@@ -1069,6 +1069,15 @@ async def get_quote_line_item(item_id: str, current_user: dict = Depends(get_cur
         elif not d.get("process"):
             d["process"] = {"name": "FDM"}
 
+        if not is_customer and not _resolve_quote_recipient(item.customer, item.order, item.project)[0] and getattr(item, "quoteGroupId", None):
+            siblings = await db.quotelineitem.find_many(
+                where={"quoteGroupId": item.quoteGroupId},
+                include={"customer": True, "order": True, "project": True},
+            )
+            group_email, _, _ = _resolve_group_recipient(siblings)
+            if group_email:
+                d["groupRecipientEmail"] = group_email
+
         return d
     except HTTPException:
         raise
@@ -1647,18 +1656,8 @@ async def send_quote_group(
                 logger.warning(f"Failed to sync order {order_id} on quote group send: {sync_err}")
 
         # Send one email for the entire group
-        linked_customer = next(
-            (u.customer for u in updated_items if getattr(u, "customer", None) and getattr(u.customer, "email", None)),
-            None,
-        )
+        recipient_email, recipient_name, recipient_company = _resolve_group_recipient(updated_items)
         linked_order = next((u.order for u in updated_items if getattr(u, "order", None)), None) or linked_order
-        linked_project = next(
-            (u.project for u in updated_items if getattr(u, "project", None) and getattr(u.project, "customerEmail", None)),
-            None,
-        )
-        recipient_email, recipient_name, recipient_company = _resolve_quote_recipient(
-            linked_customer, linked_order, linked_project
-        )
             
         email_sent = False
         if recipient_email:
@@ -2036,6 +2035,28 @@ def _resolve_quote_recipient(
             None,
         )
     return (None, "there", None)
+
+
+def _resolve_group_recipient(items: typing.Iterable[Any]) -> tuple[Optional[str], str, Optional[str]]:
+    """Resolve group recipient across all lines in customer -> order contact -> project order."""
+    items_list = list(items)
+    linked_customer = next(
+        (u.customer for u in items_list if getattr(u, "customer", None) and _normalize_email(getattr(u.customer, "email", None))),
+        None,
+    )
+    linked_order = next(
+        (
+            u.order
+            for u in items_list
+            if getattr(u, "order", None) and _normalize_email(resolve_order_customer_identity(u.order).get("email"))
+        ),
+        None,
+    )
+    linked_project = next(
+        (u.project for u in items_list if getattr(u, "project", None) and _normalize_email(getattr(u.project, "customerEmail", None))),
+        None,
+    )
+    return _resolve_quote_recipient(linked_customer, linked_order, linked_project)
 
 
 def _serialize_line_item(item, for_customer: bool = False) -> typing.Optional[typing.Dict[str, typing.Any]]:
