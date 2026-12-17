@@ -95,6 +95,23 @@ describe('InternalOrderDetail — Issue #338', () => {
     );
   };
 
+  it('uses the billing company consistently when it differs from the customer company', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: {
+        ...mockOrder,
+        billingCompany: 'Billing Company',
+        customer: { ...mockOrder.customer, company: 'Customer Company' },
+      },
+      isLoading: false,
+      error: null,
+    } as any);
+
+    renderPage();
+
+    expect(screen.getAllByText('Billing Company')).toHaveLength(2);
+    expect(screen.queryByText('Customer Company')).not.toBeInTheDocument();
+  });
+
   it('does NOT render "Confirm Order" button or "Not yet reviewed" label when order is placed and unreviewed', () => {
     renderPage();
 

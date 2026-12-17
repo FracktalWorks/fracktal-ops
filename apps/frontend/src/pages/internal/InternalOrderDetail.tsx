@@ -971,11 +971,13 @@ export default function InternalOrderDetail() {
                     <p className="text-xs text-muted-foreground">Full Name</p>
                   </div>
                 </div>
-                {order.customer.company && (
+                {(order.billingCompany || order.customer.company) && (
                   <div className="flex items-start gap-3">
                     <Building2 className="h-4 w-4 text-muted-foreground mt-0.5" />
                     <div>
-                      <p className="text-sm font-medium text-foreground">{order.customer.company}</p>
+                      <p className="text-sm font-medium text-foreground">
+                        {order.billingCompany || order.customer.company}
+                      </p>
                       <p className="text-xs text-muted-foreground">Company</p>
                     </div>
                   </div>
