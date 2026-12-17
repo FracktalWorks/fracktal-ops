@@ -236,7 +236,24 @@ export default function InternalOrdersList() {
                 : `No ${STATUS_LABELS[statusFilter] || statusFilter} orders`
           }
           searchPlaceholder="Search orders..."
-          searchKeys={(o) => [o.orderNumber, o.billingName, o.customer?.name, o.billingCompany, o.customer?.company, o.contactEmail, o.customer?.email, o.status]}
+          searchKeys={(o) => [
+            o.orderNumber,
+            o.billingName,
+            o.customer?.name,
+            o.billingCompany,
+            o.customer?.company,
+            o.contactEmail,
+            o.customer?.email,
+            o.status,
+            ...(o.items || []).flatMap((item) => [
+              item.materialName,
+              item.jobItem?.material?.name,
+              item.processName,
+              item.jobItem?.processName,
+              item.color,
+              item.jobItem?.color,
+            ]),
+          ]}
         />
       )}
     </div>
