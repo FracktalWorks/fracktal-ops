@@ -1,13 +1,14 @@
 import { useMemo, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { Package, Filter, AlertCircle } from 'lucide-react';
-import { useAwaitingCheckoutOrdersQuery, useOrdersQuery } from '@/hooks/useInternalData';
+import { useAwaitingCheckoutOrdersQuery, useNeedsQuoteOrdersQuery, useOrdersQuery } from '@/hooks/useInternalData';
 import { PageHeader } from '@/components/shared/PageHeader';
 import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { StatCard } from '@/components/dashboard/StatCard';
 import type { OrderItem } from '@/types/internal';
 import { NEEDS_QUOTE } from '@/components/internal/ReviewStageBadge';
+import { filterNeedsQuoteOrders } from '@/lib/quoteRows';
 import { formatINR } from '@/lib/money';
 
 interface Order {
@@ -57,6 +58,7 @@ export default function InternalOrdersList() {
   // Shares its cache with InternalDashboard (same query key) — see
   // useInternalData.ts.
   const { data, isLoading: ordersLoading, error: ordersError } = useOrdersQuery();
+  const { data: needsQuoteOrdersData } = useNeedsQuoteOrdersQuery();
   const {
     data: awaitingData,
     isLoading: awaitingLoading,
@@ -67,7 +69,10 @@ export default function InternalOrdersList() {
   // rejected) is a quote, listed in All Quotes, until the customer accepts
   // it. Listing it here too showed one request in both places (#433).
   const orders = useMemo(() => allOrders.filter((o) => !o.reviewStage), [allOrders]);
-  const inQuoteLoop = allOrders.length - orders.length;
+  const inQuoteLoop = useMemo(
+    () => filterNeedsQuoteOrders(needsQuoteOrdersData ?? allOrders).length,
+    [needsQuoteOrdersData, allOrders]
+  );
   const awaitingOrders = useMemo(() => (awaitingData || []) as Order[], [awaitingData]);
   const [searchParams] = useSearchParams();
   const [statusFilter, setStatusFilter] = useState<string>(searchParams.get('filter') || 'all');

@@ -16,16 +16,24 @@ function setup() {
 }
 
 describe('cache refresh after staff changes (#603)', () => {
-  it('a change to orders also refreshes the Waiting on customer list', async () => {
+  it('a change to orders also refreshes the Waiting on customer list and needs-quote orders', async () => {
     const { result, keys } = setup();
     await result.current.invalidateOrders();
-    expect(keys()).toEqual([INTERNAL_QUERY_KEYS.orders, INTERNAL_QUERY_KEYS.followUps]);
+    expect(keys()).toEqual([
+      INTERNAL_QUERY_KEYS.orders,
+      INTERNAL_QUERY_KEYS.needsQuoteOrders,
+      INTERNAL_QUERY_KEYS.followUps,
+    ]);
   });
 
-  it('a change to quotes also refreshes the Waiting on customer list', async () => {
+  it('a change to quotes also refreshes the Waiting on customer list and needs-quote orders', async () => {
     const { result, keys } = setup();
     await result.current.invalidateQuotes();
-    expect(keys()).toEqual([INTERNAL_QUERY_KEYS.quotes, INTERNAL_QUERY_KEYS.followUps]);
+    expect(keys()).toEqual([
+      INTERNAL_QUERY_KEYS.quotes,
+      INTERNAL_QUERY_KEYS.needsQuoteOrders,
+      INTERNAL_QUERY_KEYS.followUps,
+    ]);
   });
 
   it('the follow-up list can be refreshed on its own', async () => {
