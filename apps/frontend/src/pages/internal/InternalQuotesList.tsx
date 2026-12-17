@@ -44,6 +44,10 @@ export default function InternalQuotesList() {
   // One row per order / project / staff quote, not one per model (lib/quoteRows.ts).
   const allRows = useMemo(() => groupQuoteLines(lines), [lines]);
   const rows = onlyNeedsQuote ? needsStaffQuote(allRows) : allRows;
+  const partsQuoted = useMemo(
+    () => rows.reduce((sum, r) => sum + r.lines.length, 0),
+    [rows]
+  );
   const error = queryError ? (queryError as Error).message || 'Failed to load quote items' : null;
 
   const toggle = (key: string) =>
@@ -195,7 +199,7 @@ export default function InternalQuotesList() {
           <p className="text-sm text-muted-foreground">Requests</p>
         </div>
         <div className="card-industrial p-4 flex flex-col justify-center">
-          <p className="text-2xl font-bold font-mono text-foreground">{lines.length}</p>
+          <p className="text-2xl font-bold font-mono text-foreground">{partsQuoted}</p>
           <p className="text-sm text-muted-foreground">Parts quoted</p>
         </div>
       </div>
