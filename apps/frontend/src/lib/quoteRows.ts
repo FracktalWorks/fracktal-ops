@@ -251,6 +251,7 @@ export function buildNeedsQuoteRows(
       total,
       updatedAt: order.placedAt || order.createdAt || new Date(0).toISOString(),
       status: canonicalStatus,
+      mixedStatus: false,
     };
   });
 }

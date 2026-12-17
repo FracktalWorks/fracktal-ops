@@ -10,7 +10,7 @@ const base = { deliveryMethod: 'pickup', paymentMethod: 'pay_later', subtotal: 0
 const orders = [
   { ...base, id: 'o1', orderNumber: 'FW-NEW', status: 'placed', reviewBeforePayment: true, reviewStage: 'needs_quote', totalAmount: 900 },
   { ...base, id: 'o2', orderNumber: 'FW-SENT', status: 'placed', reviewBeforePayment: true, reviewStage: 'quote_sent', totalAmount: 900 },
-  { ...base, id: 'o3', orderNumber: 'FW-PROD', status: 'in_production', reviewStage: null, totalAmount: 500 },
+  { ...base, id: 'o3', orderNumber: 'FW-PROD', status: 'in_production', reviewBeforePayment: false, reviewStage: null, totalAmount: 500 },
 ];
 const line = (id: string, over: object) => ({
   id, customer: { name: 'Asha' }, project: null, calculatedPrice: 100, quantity: 1, createdAt: '2026-10-16T05:00:00Z',
