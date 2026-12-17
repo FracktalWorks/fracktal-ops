@@ -1198,7 +1198,7 @@ export default function InternalQuoteBuilder() {
                     <option value="design">Design Fee</option>
                     <option value="assembly">Assembly</option>
                     <option value="finishing">Finishing</option>
-                    <option value="shipping">Shipping</option>
+                    <option value="shipping">Packing / freight extras</option>
                     <option value="rush">Rush Fee</option>
                     <option value="other">Other</option>
                   </select>
@@ -1222,7 +1222,9 @@ export default function InternalQuoteBuilder() {
               >
                 <div className="flex-1">
                   <p className="text-sm font-medium text-foreground">{item.description}</p>
-                  <p className="text-xs text-muted-foreground capitalize">{item.category}</p>
+                  <p className="text-xs text-muted-foreground capitalize">
+                    {item.category === 'shipping' ? 'Packing / freight extras' : item.category}
+                  </p>
                 </div>
                 <span className="text-xs text-muted-foreground">×{item.quantity}</span>
                 <span className="font-mono text-sm">{formatINR(item.totalPrice, false)}</span>
