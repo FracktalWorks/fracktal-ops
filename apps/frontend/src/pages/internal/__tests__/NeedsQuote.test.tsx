@@ -106,23 +106,23 @@ describe('submitted orders waiting for a quote', () => {
         </MemoryRouter>
       );
 
-      const requestsCard = screen.getByText('Requests').closest('div')!;
-      const partsCard = screen.getByText('Parts quoted').closest('div')!;
+      const requestsCount = screen.getByTestId('quotes-requests-count');
+      const partsCount = screen.getByTestId('quotes-parts-quoted');
 
       // Unfiltered: 3 requests (FW-NEW: 1 part, FW-SENT: 2 current parts + 1 superseded s0 excluded, FW-NEW-2: 2 parts) => 5 parts quoted (not 6 raw lines).
-      expect(requestsCard).toHaveTextContent('3');
-      expect(partsCard).toHaveTextContent('5');
+      expect(requestsCount).toHaveTextContent(/^3$/);
+      expect(partsCount).toHaveTextContent(/^5$/);
 
       // Enable "Needs a quote only" -> excludes FW-SENT's 2 parts, leaving 2 requests / 3 parts.
       const toggle = screen.getByTestId('filter-needs-quote');
       await user.click(toggle);
-      expect(requestsCard).toHaveTextContent('2');
-      expect(partsCard).toHaveTextContent('3');
+      expect(requestsCount).toHaveTextContent(/^2$/);
+      expect(partsCount).toHaveTextContent(/^3$/);
 
       // Clear filter -> restores unfiltered grouped-row parts total (5).
       await user.click(toggle);
-      expect(requestsCard).toHaveTextContent('3');
-      expect(partsCard).toHaveTextContent('5');
+      expect(requestsCount).toHaveTextContent(/^3$/);
+      expect(partsCount).toHaveTextContent(/^5$/);
     } finally {
       quotes.splice(quotes.length - extraLines.length, extraLines.length);
     }
