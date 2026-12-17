@@ -104,7 +104,11 @@ describe('OrderPage Invoice Download', () => {
     const btn = screen.getByTestId('download-invoice-btn');
     fireEvent.click(btn);
 
-    expect(downloadSpy).toHaveBeenCalledWith('order-123', 'FW-1001');
+    expect(downloadSpy).toHaveBeenCalledWith(
+      'order-123',
+      'FW-1001',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
   });
 
   it('shows loading state during download and prevents duplicate clicks', async () => {

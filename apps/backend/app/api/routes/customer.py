@@ -19,9 +19,11 @@ Additional CRUD:
 """
 
 import logging
+import time
 import uuid
 import typing
 import inspect
+from fastapi.concurrency import run_in_threadpool
 from app.services.checkout_mode import review_before_payment
 from app.services.file_links import StoredFileUrl
 from app.services.project_lifecycle import settle_project_after_order
@@ -1552,6 +1554,7 @@ async def get_order_invoice(
                 detail="Authentication required to download this order summary.",
             )
 
+        t_lookup = time.monotonic()
         order = await db.order.find_unique(
             where={"id": order_id},
             include={
@@ -1559,6 +1562,7 @@ async def get_order_invoice(
                 "items": True,
             },
         )
+        lookup_ms = (time.monotonic() - t_lookup) * 1000.0
         if not order:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -1582,15 +1586,22 @@ async def get_order_invoice(
 
         from app.services.invoice import generate_invoice_pdf, order_summary_filename
 
+        t_pdf = time.monotonic()
         try:
-            pdf_bytes = generate_invoice_pdf(order)
+            pdf_bytes = await run_in_threadpool(generate_invoice_pdf, order)
         except Exception as invoice_err:
             logger.error(f"Failed to generate order summary PDF for order {order_id}: {invoice_err}")
             raise server_error(500, "Failed to generate order summary PDF")
+        pdf_ms = (time.monotonic() - t_pdf) * 1000.0
 
         if not pdf_bytes or not isinstance(pdf_bytes, bytes):
             logger.error(f"Order summary generator returned invalid payload for order {order_id}")
             raise server_error(500, "Failed to generate order summary PDF")
+
+        logger.info(
+            f"Generated order summary PDF for order {order_id} "
+            f"(lookup={lookup_ms:.1f}ms, pdf={pdf_ms:.1f}ms, bytes={len(pdf_bytes)})"
+        )
 
         filename = order_summary_filename(order)
 

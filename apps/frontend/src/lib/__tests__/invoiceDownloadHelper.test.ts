@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import axios from 'axios';
-import { downloadOrderInvoice } from '../api';
+import { DEFAULT_API_TIMEOUT_MS, downloadOrderInvoice } from '../api';
 
 vi.mock('axios', () => {
   const client = {
@@ -61,6 +61,7 @@ describe('downloadOrderInvoice helper', () => {
       expect.objectContaining({
         responseType: 'blob',
         headers: expect.any(Object),
+        timeout: DEFAULT_API_TIMEOUT_MS,
       }),
     );
     expect(createObjectURLSpy).toHaveBeenCalledWith(expect.any(Blob));
@@ -133,5 +134,16 @@ describe('downloadOrderInvoice helper', () => {
         },
       },
     });
+  });
+
+  it('rejects with a clear timeout message on ECONNABORTED (#625)', async () => {
+    vi.mocked(axios.get).mockRejectedValueOnce({
+      code: 'ECONNABORTED',
+      message: 'timeout of 200000ms exceeded',
+    });
+
+    await expect(downloadOrderInvoice('order-timeout')).rejects.toThrow(
+      'Order summary download timed out. Please try again.',
+    );
   });
 });
