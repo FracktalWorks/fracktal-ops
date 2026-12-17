@@ -95,12 +95,29 @@ describe('InternalOrderDetail — Issue #338', () => {
     );
   };
 
-  it('uses the billing company consistently when it differs from the customer company', () => {
+  it('uses the order contact snapshot consistently across both cards when it differs from customer profile', () => {
     vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
       data: {
         ...mockOrder,
+        billingName: 'Order Contact Name',
         billingCompany: 'Billing Company',
-        customer: { ...mockOrder.customer, company: 'Customer Company' },
+        contactEmail: 'order-contact@example.com',
+        contactPhone: '+91 90000 00001',
+        deliveryLine1: '42 Order Street',
+        deliveryCity: 'Pune',
+        deliveryState: 'Maharashtra',
+        deliveryPincode: '411001',
+        customer: {
+          ...mockOrder.customer,
+          name: 'Profile Name',
+          company: 'Customer Company',
+          email: 'profile@example.com',
+          phone: '+91 99999 99999',
+          address: '10 Profile Road',
+          city: 'Delhi',
+          state: 'Delhi',
+          pincode: '110001',
+        },
       },
       isLoading: false,
       error: null,
@@ -108,8 +125,17 @@ describe('InternalOrderDetail — Issue #338', () => {
 
     renderPage();
 
+    expect(screen.getAllByText('Order Contact Name')).toHaveLength(2);
     expect(screen.getAllByText('Billing Company')).toHaveLength(2);
+    expect(screen.getAllByText('order-contact@example.com')).toHaveLength(2);
+    expect(screen.getAllByText('+91 90000 00001')).toHaveLength(2);
+    expect(screen.getByText('42 Order Street, Pune, Maharashtra, 411001')).toBeInTheDocument();
+
+    expect(screen.queryByText('Profile Name')).not.toBeInTheDocument();
     expect(screen.queryByText('Customer Company')).not.toBeInTheDocument();
+    expect(screen.queryByText('profile@example.com')).not.toBeInTheDocument();
+    expect(screen.queryByText('+91 99999 99999')).not.toBeInTheDocument();
+    expect(screen.queryByText(/10 Profile Road/)).not.toBeInTheDocument();
   });
 
   it('does NOT render "Confirm Order" button or "Not yet reviewed" label when order is placed and unreviewed', () => {
