@@ -12,15 +12,22 @@ import { formatINR } from "@/lib/money";
 interface QuoteItem {
   id: string;
   quoteGroupId?: string | null;
-  customer: { name: string; company?: string; email: string } | null;
+  customer: { name: string; company?: string; email?: string | null } | null;
   order: {
     id: string;
     orderNumber: string;
     status?: string;
+    contactEmail?: string | null;
     subtotal?: number | null;
     taxAmount?: number | null;
     deliveryCost?: number | null;
     totalAmount?: number | null;
+  } | null;
+  project?: {
+    id: string;
+    name: string;
+    status?: string;
+    customerEmail?: string | null;
   } | null;
   fileName?: string | null;
   configJson?: { pricedBy?: { name?: string | null } | null } | null;
@@ -68,8 +75,16 @@ export default function InternalQuoteDetail() {
   const [sending, setSending] = useState(false);
   const { invalidateQuote, invalidateQuotes, invalidateOrder, invalidateOrders } = useInvalidateInternalData();
 
+  const customerEmail = item?.customer?.email?.trim() || null;
+  const recipientEmail =
+    customerEmail ||
+    item?.order?.contactEmail?.trim() ||
+    item?.project?.customerEmail?.trim() ||
+    null;
+  const hasCustomerEmail = Boolean(recipientEmail);
+
   const handleSend = async () => {
-    if (!item?.id) return;
+    if (!item?.id || !hasCustomerEmail) return;
     try {
       setSending(true);
       const result = await sendQuote(item.id);
@@ -149,17 +164,30 @@ export default function InternalQuoteDetail() {
               </p>
             </div>
           </div>
-          <div>
+          <div className="flex flex-col items-end gap-1">
             {item.status === 'draft' && (
-              <button 
-                className="btn-primary flex items-center gap-2"
-                onClick={handleSend}
-                disabled={sending}
-                title={item.order ? "Sends the complete quote for this order to the customer" : undefined}
-              >
-                {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
-                {sending ? "Sending..." : item.order ? "Send Order Quote to Customer" : "Send to Customer"}
-              </button>
+              <>
+                <button 
+                  className="btn-primary flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                  onClick={handleSend}
+                  disabled={sending || !hasCustomerEmail}
+                  title={
+                    !hasCustomerEmail
+                      ? "Cannot send: this quote has no customer email"
+                      : item.order
+                        ? "Sends the complete quote for this order to the customer"
+                        : undefined
+                  }
+                >
+                  {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
+                  {sending ? "Sending..." : item.order ? "Send Order Quote to Customer" : "Send to Customer"}
+                </button>
+                {!hasCustomerEmail && (
+                  <p className="text-xs text-muted-foreground">
+                    Add a customer email before sending this quote.
+                  </p>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -186,9 +214,13 @@ export default function InternalQuoteDetail() {
                 <p className="text-xs text-muted-foreground uppercase font-medium mb-1 flex items-center gap-1">
                   <Mail className="h-3 w-3" /> Email
                 </p>
-                <a href={`mailto:${item.customer?.email}`} className="text-primary hover:underline">
-                  {item.customer?.email || '-' }
-                </a>
+                {customerEmail ? (
+                  <a href={`mailto:${customerEmail}`} className="text-primary hover:underline">
+                    {customerEmail}
+                  </a>
+                ) : (
+                  <p className="text-foreground">-</p>
+                )}
               </div>
               <div>
                 <p className="text-xs text-muted-foreground uppercase font-medium mb-1 flex items-center gap-1">
