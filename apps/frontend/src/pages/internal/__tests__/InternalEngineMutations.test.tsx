@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import InternalEngine from '../InternalEngine';
+import InternalEngine, { ValueCell } from '../InternalEngine';
 
 const { toastMock, getMock, patchMock } = vi.hoisted(() => ({
   toastMock: vi.fn(),
@@ -143,5 +143,48 @@ describe('InternalEngine inline rule/charge error handling (#583)', () => {
     fireEvent.change(actionSelect, { target: { value: 'block' } });
     await waitFor(() => expect(actionSelect.value).toBe('block'));
     expect(toastMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('InternalEngine ValueCell numeric normalization (#621)', () => {
+  it('strips Float32 noise without truncating meaningful precision and avoids false dirty saves on blur/Enter', async () => {
+    const onSaveA = vi.fn().mockResolvedValue(undefined);
+    const onSaveB = vi.fn().mockResolvedValue(undefined);
+    const onSaveC = vi.fn().mockResolvedValue(undefined);
+    const onSaveD = vi.fn().mockResolvedValue(undefined);
+
+    const { rerender } = render(
+      <div>
+        <ValueCell value={1.2400000095367432} onSave={onSaveA} />
+        <ValueCell value={0.6000000238418579} onSave={onSaveB} />
+        <ValueCell value={0.4000000059604645} onSave={onSaveC} />
+        <ValueCell value={1.23456789} onSave={onSaveD} />
+      </div>
+    );
+
+    const inputs = screen.getAllByRole('spinbutton') as HTMLInputElement[];
+    expect(inputs.map((el) => el.value)).toEqual(['1.24', '0.6', '0.4', '1.23456789']);
+
+    // Blur and Enter on unchanged normalized value must not trigger onSave
+    fireEvent.focus(inputs[0]);
+    fireEvent.keyDown(inputs[0], { key: 'Enter' });
+    fireEvent.blur(inputs[0]);
+    expect(onSaveA).not.toHaveBeenCalled();
+
+    // Editing a normalized value commits the new number
+    fireEvent.change(inputs[0], { target: { value: '1.35' } });
+    fireEvent.blur(inputs[0]);
+    await waitFor(() => expect(onSaveA).toHaveBeenCalledWith(1.35));
+
+    // Backend value change updates the draft using the normalized display value
+    rerender(
+      <div>
+        <ValueCell value={0.6000000238418579} onSave={onSaveA} />
+        <ValueCell value={0.6000000238418579} onSave={onSaveB} />
+        <ValueCell value={0.4000000059604645} onSave={onSaveC} />
+        <ValueCell value={1.23456789} onSave={onSaveD} />
+      </div>
+    );
+    expect((screen.getAllByRole('spinbutton')[0] as HTMLInputElement).value).toBe('0.6');
   });
 });
