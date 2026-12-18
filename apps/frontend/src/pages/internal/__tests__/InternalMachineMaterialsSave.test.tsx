@@ -19,7 +19,7 @@ import InternalMachineMaterials from '../InternalMachineMaterials';
 
 async function openAndSave(value: string) {
   render(<InternalMachineMaterials />);
-  fireEvent.click(screen.getByRole('button', { name: /add override/i }));
+  fireEvent.click(screen.getByRole('button', { name: /add rate/i }));
   fireEvent.change(await screen.findByPlaceholderText(/leave blank for none/i), { target: { value } });
   fireEvent.click(screen.getByRole('button', { name: /save override/i }));
 }
@@ -38,7 +38,7 @@ describe('machine-material override save (#606)', () => {
 
   it('the cost input does not go below zero', async () => {
     render(<InternalMachineMaterials />);
-    fireEvent.click(screen.getByRole('button', { name: /add override/i }));
+    fireEvent.click(screen.getByRole('button', { name: /add rate/i }));
     expect(await screen.findByPlaceholderText(/leave blank for none/i)).toHaveAttribute('min', '0');
   });
 

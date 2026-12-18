@@ -670,15 +670,24 @@ export const updateAppSettingApi = async (key: string, value: string): Promise<{
 /**
  * Request and trigger download of an order summary PDF as a browser blob download.
  */
-export async function downloadOrderInvoice(orderId: string, fallbackOrderNumber?: string): Promise<void> {
+export async function downloadOrderInvoice(
+  orderId: string,
+  fallbackOrderNumber?: string,
+  options?: { signal?: AbortSignal },
+): Promise<void> {
   const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
   let response;
   try {
     response = await axios.get(`${BACKEND}/api/customers/orders/${orderId}/invoice`, {
       headers: getAuthHeaders(),
       responseType: 'blob',
+      timeout: DEFAULT_API_TIMEOUT_MS,
+      signal: options?.signal,
     });
   } catch (err: any) {
+    if (err?.code === 'ECONNABORTED' || (typeof err?.message === 'string' && err.message.toLowerCase().includes('timeout'))) {
+      throw new Error('Order summary download timed out. Please try again.');
+    }
     if (err?.response?.data instanceof Blob) {
       try {
         const text = await err.response.data.text();

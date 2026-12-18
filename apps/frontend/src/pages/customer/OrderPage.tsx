@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getCleanModelUrl, withDownloadName } from '@/lib/blobRegistry';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { openRazorpayCheckout, pollForOrderPaid, processPaymentRetry } from '@/lib/razorpay';
@@ -100,20 +100,39 @@ export default function OrderPage() {
   const [error, setError] = useState<string | null>(null);
   const [isRetrying, setIsRetrying] = useState(false);
   const [isDownloadingInvoice, setIsDownloadingInvoice] = useState(false);
+  const invoiceAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      invoiceAbortRef.current?.abort();
+    };
+  }, []);
 
   const handleDownloadInvoice = async () => {
     if (!order || isDownloadingInvoice) return;
+    const controller = new AbortController();
+    invoiceAbortRef.current = controller;
     try {
       setIsDownloadingInvoice(true);
-      await downloadOrderInvoice(order.id, order.orderNumber);
+      await downloadOrderInvoice(order.id, order.orderNumber, { signal: controller.signal });
     } catch (err: any) {
+      if (err?.code === 'ERR_CANCELED' || err?.name === 'AbortError' || err?.name === 'CanceledError') {
+        return;
+      }
       toast({
         title: 'Download failed',
         description: extractErrorMessage(err, 'Failed to download order summary. Please try again.'),
         variant: 'destructive',
       });
     } finally {
-      setIsDownloadingInvoice(false);
+      if (invoiceAbortRef.current === controller) {
+        invoiceAbortRef.current = null;
+      }
+      if (mountedRef.current) {
+        setIsDownloadingInvoice(false);
+      }
     }
   };
 

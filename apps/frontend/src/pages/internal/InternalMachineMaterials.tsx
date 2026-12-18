@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useAdminStore } from '@/store/adminStore';
 import { useMachinesQuery, useMaterialsQuery, useMachineMaterialsQuery, useInvalidateReferenceData } from '@/hooks/useReferenceData';
-import { Plus, Pencil, Trash2, Settings } from 'lucide-react';
+import { Plus, Pencil, Trash2, IndianRupee } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { PageHeader } from '@/components/shared/PageHeader';
 import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
@@ -148,23 +148,23 @@ export default function InternalMachineMaterials() {
   return (
     <div className="space-y-6 max-w-[1200px] mx-auto animate-in">
       <PageHeader
-        icon={Settings}
-        title="Machine rates"
-        subtitle="Configure specific cost per hour overrides when a material is run on a specific machine."
+        icon={IndianRupee}
+        title="Material × machine rates"
+        subtitle="Charge a different hourly rate when one material runs on one machine. It replaces both the machine's cost per hour and the material's own machine cost, for that pair only."
         actions={
           <button onClick={openAddModal} className="btn-primary">
             <Plus className="h-4 w-4" />
-            Add Override
+            Add rate
           </button>
         }
       />
 
-      <DataTable data={machineMaterials} columns={columns} emptyMessage="No machine-material overrides configured." getRowKey={(row) => row.id} />
+      <DataTable data={machineMaterials} columns={columns} emptyMessage="No rates yet. Quotes use the material's own machine cost if it has one, otherwise the machine's cost per hour." getRowKey={(row) => row.id} />
 
       <Dialog open={isModalOpen} onOpenChange={setIsModalOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{modalMode === 'add' ? 'Add Machine-Material Override' : 'Edit Override'}</DialogTitle>
+            <DialogTitle>{modalMode === 'add' ? 'Add a material × machine rate' : 'Edit material × machine rate'}</DialogTitle>
           </DialogHeader>
 
           <div className="grid gap-4 py-4">

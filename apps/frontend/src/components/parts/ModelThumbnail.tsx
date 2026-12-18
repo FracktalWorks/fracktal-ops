@@ -3,7 +3,7 @@ import { Box, RotateCcw } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import * as THREE from 'three';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
-import { fetchStlBuffer, loadStlSafely } from '@/lib/safeStlLoad';
+import { fetchStlBuffer, isTerminalStlError, loadStlSafely, StlLoadError } from '@/lib/safeStlLoad';
 import { frameThumbnail } from './thumbnailFraming';
 
 interface ModelThumbnailProps {
@@ -15,6 +15,18 @@ interface ModelThumbnailProps {
 
 // Cache for rendered thumbnails to avoid re-rendering
 const thumbnailCache = new Map<string, string>();
+// Bounded set of URLs that permanently failed (404 / invalid STL) so we don't
+// repeatedly refetch missing files on remounts without leaking memory.
+const MAX_TERMINAL_FAILED_URLS = 500;
+const terminalFailedUrls = new Set<string>();
+
+function rememberTerminalFailure(url: string) {
+  if (terminalFailedUrls.size >= MAX_TERMINAL_FAILED_URLS) {
+    const oldest = terminalFailedUrls.values().next().value;
+    if (oldest !== undefined) terminalFailedUrls.delete(oldest);
+  }
+  terminalFailedUrls.add(url);
+}
 
 // Render queue to process one at a time and avoid WebGL context issues.
 // Previously declared but never actually used -- every thumbnail's
@@ -104,6 +116,14 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
     if (!cleanUrl) {
       setThumbnailUrl(null);
       setHasError(modelUrl ? true : false);
+      setIsLoading(false);
+      return;
+    }
+
+    if (terminalFailedUrls.has(cleanUrl)) {
+      setThumbnailUrl(null);
+      setHasError(true);
+      setIsLoading(false);
       return;
     }
 
@@ -230,8 +250,16 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
           }
         },
         (err) => {
-          console.error('Error loading STL for thumbnail:', err);
+          const isTerminal = isTerminalStlError(err);
+          if (isTerminal) {
+            rememberTerminalFailure(cleanUrl);
+          } else if (!(err instanceof StlLoadError && err.kind === 'forbidden')) {
+            console.warn('Transient STL thumbnail load failure:', err);
+          }
           if (mountedRef.current) {
+            if (isTerminal) {
+              setThumbnailUrl(null);
+            }
             setHasError(true);
             setIsLoading(false);
           }
@@ -270,13 +298,13 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
           re-triggers a load for what's visually the same model; keeping the
           last rendered image up during that reload avoids flashing back to
           a spinner for a model that already rendered fine a moment ago. */}
-      {thumbnailUrl && !hasError ? (
+      {thumbnailUrl ? (
         <img
           src={thumbnailUrl}
           alt="Model preview"
           className="absolute inset-0 w-full h-full object-contain group-hover:scale-110 group-hover:rotate-2 transition-transform duration-500"
         />
-      ) : isLoading ? (
+      ) : isLoading && !hasError ? (
         <div className="w-6 h-6 border-2 border-gray-500 border-t-transparent rounded-full animate-spin" />
       ) : (
         <Box className="h-12 w-12 text-purple-500 group-hover:text-primary/70 transition-colors" />

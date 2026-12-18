@@ -52,3 +52,39 @@ export function formatINR(
 
   return showSymbol ? `₹${formatted}` : formatted;
 }
+
+/**
+ * Normalize a numeric value for `<input type="number">` fields, stripping
+ * Float32/Float64 binary representation artifacts (e.g. `1.2400000095367432` -> `"1.24"`,
+ * `0.6000000238418579` -> `"0.6"`) while preserving meaningful higher precision
+ * such as `1.23456789`.
+ */
+export function normalizeNumericInput(
+  value: number | null | undefined,
+  options?: { decimals?: number; fallback?: string }
+): string {
+  const fallback = options?.fallback ?? '';
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return fallback;
+  }
+  const safeValue = Object.is(value, -0) ? 0 : value;
+  if (options?.decimals !== undefined) {
+    const rounded = Number(safeValue.toFixed(options.decimals));
+    return (Object.is(rounded, -0) ? 0 : rounded).toFixed(options.decimals);
+  }
+  if (safeValue === 0) {
+    return '0';
+  }
+  const f64Clean = Number(safeValue.toPrecision(12));
+  const f32Candidate = Number(safeValue.toPrecision(7));
+  const cleaned = Math.fround(f32Candidate) === safeValue ? f32Candidate : f64Clean;
+  return String(Object.is(cleaned, -0) ? 0 : cleaned);
+}
+
+/**
+ * Format a rupee amount for currency `<input type="number">` fields to exactly
+ * two decimal places (e.g. `327.8800048828125` -> `"327.88"`).
+ */
+export function formatCurrencyInput(amount: number | null | undefined): string {
+  return normalizeNumericInput(amount, { decimals: 2, fallback: '0.00' });
+}
