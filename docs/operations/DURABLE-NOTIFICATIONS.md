@@ -140,6 +140,10 @@ Normal deliveries run **immediately post-commit** inside the originating request
 - `GET /internal/notifications/dead-letters`
   - Returns a list of exhausted deliveries in `dead_letter` status and exhausted events (`failedEvents` with `processedAt != NULL`, `lastError != NULL`, and `attemptCount >= 4`) with error messages and attempt counts.
 
+- `POST /internal/notifications/requeue-misconfigured`
+  - Restricted to `admin` users or `INTERNAL_SERVICE_TOKEN` (`X-Internal-Service-Token` / Bearer).
+  - Safely requeues bounded batches (`batch_size`, default 50, max 200) of `dead_letter` `email` deliveries whose `lastError` matches an `EmailDeliveryUnavailable` provider configuration error (filtered in the DB query so non-matching rows cannot stall pagination; `sentAt` cleared, `status` reset to `pending`, `attemptCount` reset to `0`, `nextAttemptAt` set to now), while leaving intentional `EMAIL_PROVIDER=log` and unrelated failures untouched. Supports optional `max_age_days` (`createdAt` cutoff, 1–365) and `dry_run=true` preview mode. Idempotent across repeated calls.
+
 ### Scheduled Retry Worker (Google Cloud Scheduler)
 
 Use **Google Cloud Scheduler** (within GCP's 3-job free tier) to invoke `POST /internal/notifications/process-pending` every 5 minutes (`*/5 * * * *`), matching the 5-minute stale-lock threshold and `1m / 5m / 30m` retry backoff schedule.

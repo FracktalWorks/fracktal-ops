@@ -423,25 +423,30 @@ async def send_resume_link(project_id: str, body: ResumeLinkRequest, request: Re
         frontend_url = os.environ.get("FRONTEND_URL", "http://localhost:5173")
         resume_url = f"{frontend_url}/resume?token={token}"
 
-        from app.services.email import send_email_async
+        from app.services.email import EmailDeliveryUnavailable, send_email_async
         from app.services.email_identity import support_identity
 
         _from_addr, _from_name, _reply_to = await support_identity()
-        await send_email_async(
-            to=requested,
-            subject="Resume your Fracktal Works Session",
-            body=(
-                "Hi there,\n\n"
-                "You requested a link to resume your Fracktal Works quote/session.\n\n"
-                "Click the link below to resume your session on any device:\n"
-                f"{resume_url}\n\n"
-                "This link works once and expires in 7 days.\n\n"
-                "— Fracktal Works"
-            ),
-            from_address=_from_addr,
-            from_name=_from_name,
-            reply_to=_reply_to,
-        )
+        try:
+            await send_email_async(
+                to=requested,
+                subject="Resume your Fracktal Works Session",
+                body=(
+                    "Hi there,\n\n"
+                    "You requested a link to resume your Fracktal Works quote/session.\n\n"
+                    "Click the link below to resume your session on any device:\n"
+                    f"{resume_url}\n\n"
+                    "This link works once and expires in 7 days.\n\n"
+                    "— Fracktal Works"
+                ),
+                from_address=_from_addr,
+                from_name=_from_name,
+                reply_to=_reply_to,
+            )
+        except EmailDeliveryUnavailable as mail_err:
+            # Keep the uniform 200 response even if Cloud Run has no email
+            # provider configured yet, so owner vs. non-owner emails don't diverge.
+            logger.warning(f"Resume link email skipped for project {project_id}: {mail_err}")
         return _RESUME_LINK_SENT
     except HTTPException:
         raise

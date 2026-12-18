@@ -207,6 +207,14 @@ def get_email_provider() -> EmailProvider:
     if forced == "":
         if smtp_host:
             return _build_smtp_provider()
+        if os.environ.get("K_SERVICE", "").strip():
+            logger.error(
+                "EMAIL_PROVIDER is unset and SMTP_HOST is missing in Cloud Run (K_SERVICE set); "
+                "refusing to silently fall back to LogOnlyProvider."
+            )
+            raise EmailDeliveryUnavailable(
+                "EMAIL_PROVIDER is unset and SMTP_HOST is missing in Cloud Run environment."
+            )
         if api_key:
             logger.warning(
                 "BREVO_API_KEY is set without EMAIL_PROVIDER=brevo and SMTP_HOST is unset; "
