@@ -208,8 +208,8 @@ export default function InternalOrdersList() {
 
       <div className="grid gap-4 sm:grid-cols-4">
         <StatCard label="Total Orders" value={orders.length} icon={<Package className="h-5 w-5" />} />
-        <Link to="/dashboard/quotes" data-testid="orders-in-quote-loop">
-          <StatCard label="In review (see All Quotes)" value={inQuoteLoop} icon={<Package className="h-5 w-5" />} />
+        <Link to={`/dashboard/quotes?filter=${NEEDS_QUOTE}`} data-testid="orders-in-quote-loop">
+          <StatCard label="Need a quote" value={inQuoteLoop} icon={<Package className="h-5 w-5" />} />
         </Link>
         <StatCard label="In Production" value={orders.filter((o) => o.status === 'in_production').length} icon={<Package className="h-5 w-5" />} />
         <StatCard

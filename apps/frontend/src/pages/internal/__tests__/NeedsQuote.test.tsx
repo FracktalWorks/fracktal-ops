@@ -53,7 +53,8 @@ describe('submitted orders waiting for a quote', () => {
     expect(screen.queryByText('FW-NEW')).not.toBeInTheDocument();
     expect(screen.queryByText('FW-SENT')).not.toBeInTheDocument();
     const inReview = screen.getByTestId('orders-in-quote-loop');
-    expect(inReview).toHaveAttribute('href', '/dashboard/quotes');
+    expect(inReview).toHaveAttribute('href', '/dashboard/quotes?filter=needs_quote');
+    expect(inReview).toHaveTextContent('Need a quote');
     expect(inReview).toHaveTextContent('1');
   });
 
@@ -166,7 +167,8 @@ describe('canonical needs-a-quote rule across Dashboard, Orders, and All Quotes 
 
     const { unmount: unmountOrders } = render(<MemoryRouter><InternalOrdersList /></MemoryRouter>);
     const inReview = screen.getByTestId('orders-in-quote-loop');
-    expect(inReview).toHaveAttribute('href', '/dashboard/quotes');
+    expect(inReview).toHaveAttribute('href', '/dashboard/quotes?filter=needs_quote');
+    expect(inReview).toHaveTextContent('Need a quote');
     expect(inReview).toHaveTextContent('5');
     unmountOrders();
 
