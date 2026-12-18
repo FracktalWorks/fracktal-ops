@@ -29,6 +29,8 @@ vi.mock('@/hooks/useInternalData', () => ({
     invalidateOrder: invalidateOrderMock,
   }),
 }));
+const { toastMock } = vi.hoisted(() => ({ toastMock: vi.fn() }));
+vi.mock('@/hooks/use-toast', () => ({ toast: toastMock }));
 vi.mock('@/components/quote/ModelViewer', () => ({ ModelViewer: () => null }));
 vi.mock('@/components/parts/ModelThumbnail', () => ({ ModelThumbnail: () => null }));
 
@@ -122,6 +124,7 @@ beforeEach(() => {
   invalidateOrdersMock.mockReset().mockResolvedValue(undefined);
   invalidateOrderMock.mockReset().mockResolvedValue(undefined);
   vi.mocked(calculatePrice).mockReset();
+  toastMock.mockReset();
   useInternalQuoteStore.setState({ currentInternalQuote: null });
   window.fetch = vi.fn(async (url: any) => ({
     ok: true,
@@ -171,8 +174,10 @@ describe('quote builder: saving (2026-10-26)', () => {
 
     await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: /save as draft|save draft/i })[0]); });
 
-    await waitFor(() => expect(alertSpy).toHaveBeenCalled());
-    expect(alertSpy.mock.calls[0][0]).toContain('printTimeSeconds: Input should be a valid integer (HTTP 422)');
+    await waitFor(() => expect(toastMock).toHaveBeenCalled());
+    expect(toastMock.mock.calls[0][0]).toMatchObject({ title: "Couldn't save the draft", variant: 'destructive' });
+    expect(toastMock.mock.calls[0][0].description).toContain('printTimeSeconds: Input should be a valid integer (HTTP 422)');
+    expect(alertSpy).not.toHaveBeenCalled();
     alertSpy.mockRestore();
   });
 });
@@ -320,6 +325,34 @@ describe('quote builder: Calculate', () => {
     expect(items.find((i) => i.id === 'p1')!.pricing.finalPrice).toBe(300);
     // The hand-priced part was not re-priced.
     expect(items.find((i) => i.id === 'p2')!.pricing.calculatedPrice).toBe(777);
+  });
+
+  it('asks for a part, not a price, when the quote has no parts (#626)', () => {
+    useInternalQuoteStore.getState().createQuote();
+    renderBuilder();
+    expect(screen.getByText('Add a part to see the quote summary.')).toBeInTheDocument();
+    expect(screen.queryByText("Some parts don't have a price yet.")).not.toBeInTheDocument();
+    expect(screen.queryByText('Price every part to see the full summary.')).not.toBeInTheDocument();
+  });
+
+  it('saving a quote with no parts shows a toast, not a browser alert (#626)', async () => {
+    useInternalQuoteStore.getState().createQuote();
+    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    const fetchSpy = vi.fn();
+    window.fetch = fetchSpy as any;
+    renderBuilder();
+
+    await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: /save as draft|save draft/i })[0]); });
+
+    await waitFor(() => expect(toastMock).toHaveBeenCalled());
+    expect(toastMock.mock.calls[0][0]).toMatchObject({
+      title: "Couldn't save the draft",
+      description: 'At least one printable part is required to save a quote.',
+      variant: 'destructive',
+    });
+    expect(alertSpy).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    alertSpy.mockRestore();
   });
 
   it('shows the summary once every part has a price, including one priced by hand', () => {
@@ -525,8 +558,12 @@ describe('quote builder: cache invalidation & send ordering (#554)', () => {
       fireEvent.click(saveDraftBtn);
     });
 
-    await waitFor(() => expect(alertSpy).toHaveBeenCalled());
-    expect(alertSpy.mock.calls[0][0]).toMatch(/at least one printable part/i);
+    await waitFor(() => expect(toastMock).toHaveBeenCalled());
+    const shown = toastMock.mock.calls[0][0];
+    expect(shown).toMatchObject({ title: "Couldn't save the draft", variant: 'destructive' });
+    expect(shown.description).toMatch(/at least one printable part/i);
+    expect(shown.description).not.toMatch(/\.\.$/);
+    expect(alertSpy).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(screen.queryByText('quotes list')).not.toBeInTheDocument();
     expect(saveDraftBtn).not.toBeDisabled();
