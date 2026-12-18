@@ -1839,7 +1839,7 @@ class TestPR466ReviewBlockers(unittest.IsolatedAsyncioTestCase):
     async def test_requeue_misconfigured_dead_letters_filters_in_db_and_is_idempotent(self):
         from app.services.notifications.dispatcher import (
             _EXACT_MISCONFIGURED_ERRORS,
-            requeue_misconfigured_logged_only_deliveries,
+            requeue_misconfigured_email_dead_letters,
         )
 
         # Simulate 60 unrelated rows (e.g. permanent 4xx dead_letters or logged_only)
@@ -1853,17 +1853,25 @@ class TestPR466ReviewBlockers(unittest.IsolatedAsyncioTestCase):
         )
 
         with patch("app.services.notifications.dispatcher.db") as mock_db:
-            mock_db.notificationdelivery.find_many = AsyncMock(side_effect=[[matching], []])
+            mock_db.notificationdelivery.find_many = AsyncMock(side_effect=[[matching], [matching], []])
             mock_db.notificationdelivery.update_many = AsyncMock(return_value=1)
 
-            first = await requeue_misconfigured_logged_only_deliveries(batch_size=50)
-            second = await requeue_misconfigured_logged_only_deliveries(batch_size=50)
+            dry = await requeue_misconfigured_email_dead_letters(batch_size=50, max_age_days=7, dry_run=True)
+            first = await requeue_misconfigured_email_dead_letters(batch_size=50, max_age_days=7)
+            second = await requeue_misconfigured_email_dead_letters(batch_size=50, max_age_days=7)
 
+        self.assertTrue(dry["dryRun"])
+        self.assertEqual(dry["scanned"], 1)
+        self.assertEqual(dry["requeued"], 0)
+        self.assertEqual(dry["candidateIds"], ["del-bad-1"])
         self.assertEqual(first["scanned"], 1)
         self.assertEqual(first["requeued"], 1)
         self.assertEqual(first["requeuedIds"], ["del-bad-1"])
+        self.assertFalse(first["dryRun"])
         find_where = mock_db.notificationdelivery.find_many.await_args_list[0].kwargs["where"]
         self.assertEqual(find_where["status"], STATUS_DEAD_LETTER)
+        self.assertIn("createdAt", find_where)
+        self.assertIn("gte", find_where["createdAt"])
         self.assertEqual(find_where["OR"][0]["lastError"]["in"], _EXACT_MISCONFIGURED_ERRORS)
         update_kwargs = mock_db.notificationdelivery.update_many.await_args.kwargs
         self.assertEqual(update_kwargs["where"], {"id": "del-bad-1", "status": STATUS_DEAD_LETTER})
@@ -1877,17 +1885,28 @@ class TestPR466ReviewBlockers(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second["requeued"], 0)
 
     async def test_internal_requeue_misconfigured_endpoint(self):
-        with patch("app.api.routes.notifications.requeue_misconfigured_logged_only_deliveries", AsyncMock(return_value={"scanned": 1, "requeued": 1, "requeuedIds": ["del-bad-1"]})) as mock_req, \
+        from app.api.routes.auth import get_current_user_optional
+
+        # Regular internal staff cannot trigger bulk resend; admin or service token can.
+        app.dependency_overrides[get_current_user_optional] = lambda: {"id": "staff-1", "role": "internal"}
+        try:
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+                forbidden_res = await client.post("/internal/notifications/requeue-misconfigured?batch_size=25")
+            self.assertEqual(forbidden_res.status_code, 403)
+        finally:
+            app.dependency_overrides.pop(get_current_user_optional, None)
+
+        with patch("app.api.routes.notifications.requeue_misconfigured_email_dead_letters", AsyncMock(return_value={"scanned": 1, "requeued": 1, "requeuedIds": ["del-bad-1"], "dryRun": False})) as mock_req, \
              patch.dict("os.environ", {"INTERNAL_SERVICE_TOKEN": "test-internal-tok"}):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
                 res = await client.post(
-                    "/internal/notifications/requeue-misconfigured?batch_size=25",
+                    "/internal/notifications/requeue-misconfigured?batch_size=25&max_age_days=14&dry_run=false",
                     headers={"X-Internal-Service-Token": "test-internal-tok"},
                 )
 
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json()["requeued"], 1)
-        mock_req.assert_awaited_once_with(batch_size=25)
+        mock_req.assert_awaited_once_with(batch_size=25, max_age_days=14, dry_run=False)
 
     async def test_process_pending_events_passes_same_worker_id_and_completes_under_lock(self):
         """Item 1: process_pending_events generates one worker_id, passes it to

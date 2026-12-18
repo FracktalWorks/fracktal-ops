@@ -674,7 +674,12 @@ _MISCONFIGURED_ERROR_PREFIXES = (
 )
 
 
-async def requeue_misconfigured_logged_only_deliveries(batch_size: int = 50) -> Dict[str, Any]:
+async def requeue_misconfigured_email_dead_letters(
+    batch_size: int = 50,
+    *,
+    max_age_days: Optional[int] = None,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
     """Safely requeue dead-lettered email deliveries caused by EmailDeliveryUnavailable
     provider misconfiguration (#521), filtering in the DB query so non-matching rows
     cannot stall batch pagination and intentional EMAIL_PROVIDER=log rows stay untouched."""
@@ -687,11 +692,23 @@ async def requeue_misconfigured_logged_only_deliveries(batch_size: int = 50) -> 
             *({"lastError": {"startswith": prefix}} for prefix in _MISCONFIGURED_ERROR_PREFIXES),
         ],
     }
+    if max_age_days is not None:
+        where_filter["createdAt"] = {"gte": now - timedelta(days=max_age_days)}
+
     candidates = await db.notificationdelivery.find_many(
         where=where_filter,
         order={"createdAt": "asc"},
         take=batch_size,
     )
+
+    if dry_run:
+        return {
+            "scanned": len(candidates),
+            "requeued": 0,
+            "requeuedIds": [],
+            "dryRun": True,
+            "candidateIds": [d.id for d in candidates],
+        }
 
     requeued_ids: List[str] = []
     for delivery in candidates:
@@ -714,6 +731,7 @@ async def requeue_misconfigured_logged_only_deliveries(batch_size: int = 50) -> 
         "scanned": len(candidates),
         "requeued": len(requeued_ids),
         "requeuedIds": requeued_ids,
+        "dryRun": False,
     }
 
 
