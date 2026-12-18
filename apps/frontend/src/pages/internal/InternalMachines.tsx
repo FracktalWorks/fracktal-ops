@@ -273,8 +273,10 @@ export default function InternalMachines() {
           <div className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-sm font-medium text-foreground">Machine Name</label>
+                  <label htmlFor="machine-name" className="text-sm font-medium text-foreground">Machine Name</label>
                   <input
+                    id="machine-name"
+                    name="name"
                     type="text"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
@@ -283,8 +285,10 @@ export default function InternalMachines() {
                   />
                 </div>
                 <div>
-                  <label className="text-sm font-medium text-foreground">Printer model</label>
+                  <label htmlFor="machine-model" className="text-sm font-medium text-foreground">Printer model</label>
                   <input
+                    id="machine-model"
+                    name="model"
                     type="text"
                     value={model}
                     onChange={(e) => setModel(e.target.value)}
@@ -302,6 +306,8 @@ export default function InternalMachines() {
                     onChange={(e) => setBuildVolumeX(e.target.value)}
                     className="input-field w-full text-center"
                     placeholder="X"
+                    aria-label="Build volume X (mm)"
+                    name="buildVolumeX"
                   />
                   <input
                     type="number"
@@ -309,6 +315,8 @@ export default function InternalMachines() {
                     onChange={(e) => setBuildVolumeY(e.target.value)}
                     className="input-field w-full text-center"
                     placeholder="Y"
+                    aria-label="Build volume Y (mm)"
+                    name="buildVolumeY"
                   />
                   <input
                     type="number"
@@ -316,12 +324,14 @@ export default function InternalMachines() {
                     onChange={(e) => setBuildVolumeZ(e.target.value)}
                     className="input-field w-full text-center"
                     placeholder="Z"
+                    aria-label="Build volume Z (mm)"
+                    name="buildVolumeZ"
                   />
                 </div>
               </div>
               <div>
-                <label className="text-sm font-medium text-foreground">Process Family</label>
-                <select value={family} onChange={(e) => handleFamilyChange(e.target.value)} className="input-field mt-1 w-full">
+                <label htmlFor="machine-family" className="text-sm font-medium text-foreground">Process Family</label>
+                <select id="machine-family" name="family" value={family} onChange={(e) => handleFamilyChange(e.target.value)} className="input-field mt-1 w-full">
                   {PROCESS_FAMILIES.map((f) => (
                     <option key={f.value} value={f.value}>{f.label}</option>
                   ))}
@@ -331,8 +341,8 @@ export default function InternalMachines() {
                 </p>
               </div>
               <div>
-                <label className="text-sm font-medium text-foreground">Process</label>
-                <select value={processId} onChange={(e) => setProcessId(e.target.value)} className="input-field mt-1 w-full">
+                <label htmlFor="machine-process" className="text-sm font-medium text-foreground">Process</label>
+                <select id="machine-process" name="processId" value={processId} onChange={(e) => setProcessId(e.target.value)} className="input-field mt-1 w-full">
                   <option value="" disabled>Select a process…</option>
                   {processesForFamily.map((p) => (
                     <option key={p.id} value={p.id}>{p.name}</option>
@@ -344,8 +354,8 @@ export default function InternalMachines() {
                 </p>
               </div>
               <div>
-                <label className="text-sm font-medium text-foreground">Slicer profile id</label>
-                <select value={slicerPrinterId} onChange={(e) => setSlicerPrinterId(e.target.value)} className="input-field mt-1 w-full">
+                <label htmlFor="machine-slicer-profile" className="text-sm font-medium text-foreground">Slicer profile id</label>
+                <select id="machine-slicer-profile" name="slicerPrinterId" value={slicerPrinterId} onChange={(e) => setSlicerPrinterId(e.target.value)} className="input-field mt-1 w-full">
                   <option value="">— Not linked (falls back to julia_250) —</option>
                   {SLICER_PRINTER_IDS.map((id) => (
                     <option key={id} value={id}>{id}</option>
@@ -369,8 +379,10 @@ export default function InternalMachines() {
                   </label>
                 </div>
                 <div>
-                  <label className="text-sm font-medium text-foreground">Max Nozzle Temp (°C)</label>
+                  <label htmlFor="machine-max-nozzle-temp" className="text-sm font-medium text-foreground">Max Nozzle Temp (°C)</label>
                   <input
+                    id="machine-max-nozzle-temp"
+                    name="maxNozzleTempC"
                     type="number"
                     step="1"
                     value={maxNozzleTempC}
@@ -382,8 +394,10 @@ export default function InternalMachines() {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-sm font-medium text-foreground">Nozzle Diameter (mm)</label>
+                  <label htmlFor="machine-nozzle-diameter" className="text-sm font-medium text-foreground">Nozzle Diameter (mm)</label>
                   <input
+                    id="machine-nozzle-diameter"
+                    name="nozzleDiameter"
                     type="number"
                     step="0.1"
                     value={nozzleDiameter}
@@ -393,8 +407,10 @@ export default function InternalMachines() {
                   />
                 </div>
                 <div>
-                  <label className="text-sm font-medium text-foreground">Cost per Hour (₹)</label>
+                  <label htmlFor="machine-cost-per-hour" className="text-sm font-medium text-foreground">Cost per Hour (₹)</label>
                   <input
+                    id="machine-cost-per-hour"
+                    name="costPerHour"
                     type="number"
                     step="1"
                     value={costPerHour}

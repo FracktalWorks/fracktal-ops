@@ -550,4 +550,15 @@ describe('quote builder: field labels (#629)', () => {
     expect(screen.getByLabelText('Charge unit price')).toBeInTheDocument();
     expect(screen.getByLabelText('Charge type')).toBeInTheDocument();
   });
+
+  it("each part's Machine, Supports and notes fields have labels", () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    store.addItemsToQuote([file('a1', 'a.stl', 1000), file('a2', 'b.stl', 1000)], { price: false });
+    renderBuilder();
+    for (const btn of screen.getAllByRole('button', { name: /show details/i })) fireEvent.click(btn);
+    expect(screen.getAllByLabelText('Machine')).toHaveLength(2);
+    expect(screen.getAllByLabelText('Supports')).toHaveLength(2);
+    expect(screen.getAllByLabelText('Internal Notes')).toHaveLength(2);
+  });
 });

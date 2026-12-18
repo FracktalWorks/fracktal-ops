@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
@@ -60,6 +60,22 @@ describe('internal portal grammar and labels (#629)', () => {
     );
     expect(screen.getByRole('button', { name: 'Edit Julia 250' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Delete Julia 250' })).toBeInTheDocument();
+  });
+
+  it('Machines add dialog: every field has a label', () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter><InternalMachines /></MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /add machine/i }));
+    for (const label of [
+      'Machine Name', 'Printer model', 'Build volume X (mm)', 'Build volume Y (mm)', 'Build volume Z (mm)',
+      'Process Family', 'Process', 'Slicer profile id', 'Heated chamber', 'Max Nozzle Temp (°C)',
+      'Nozzle Diameter (mm)', 'Cost per Hour (₹)',
+    ]) {
+      expect(screen.getByLabelText(label)).toBeInTheDocument();
+    }
   });
 
   it('Email Identities: each field has a label and each Save button says what it saves', async () => {
