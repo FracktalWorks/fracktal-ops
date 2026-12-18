@@ -226,10 +226,22 @@ export default function InternalMachines() {
       align: 'right',
       render: (machine) => (
         <div className="flex justify-end gap-2">
-          <button onClick={() => openEditModal(machine)} className="p-2 rounded hover:bg-muted transition-colors">
+          <button
+            type="button"
+            onClick={() => openEditModal(machine)}
+            className="p-2 rounded hover:bg-muted transition-colors"
+            title={`Edit ${machine.name}`}
+            aria-label={`Edit ${machine.name}`}
+          >
             <Pencil className="h-4 w-4 text-muted-foreground" />
           </button>
-          <button onClick={() => handleDelete(machine.id)} className="p-2 rounded hover:bg-destructive/10 transition-colors">
+          <button
+            type="button"
+            onClick={() => handleDelete(machine.id)}
+            className="p-2 rounded hover:bg-destructive/10 transition-colors"
+            title={`Delete ${machine.name}`}
+            aria-label={`Delete ${machine.name}`}
+          >
             <Trash2 className="h-4 w-4 text-destructive" />
           </button>
         </div>
