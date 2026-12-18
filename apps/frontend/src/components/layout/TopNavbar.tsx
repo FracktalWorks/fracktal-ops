@@ -24,6 +24,14 @@ const routeLabels: Record<string, string> = {
   ...dashboardRouteLabels,
 };
 
+// Staff detail pages (/dashboard/<section>/<id>): the id in the URL is a raw
+// UUID, so the crumb names the kind of record instead (#628). The page's own
+// heading shows the readable quote ID / order number.
+const dashboardDetailRoutes: Record<string, { label: string; parent: { label: string; path: string } }> = {
+  quote: { label: "Quote", parent: { label: "All Quotes", path: "/dashboard/quotes" } },
+  orders: { label: "Order", parent: { label: "Orders", path: "/dashboard/orders" } },
+};
+
 export function getBreadcrumbs(pathname: string) {
   const isDashboard = pathname.startsWith("/dashboard");
   const rootPath = isDashboard ? "/dashboard" : "/";
@@ -34,6 +42,14 @@ export function getBreadcrumbs(pathname: string) {
 
   if (pathname !== rootPath) {
     const segments = pathname.split("/").filter(Boolean);
+    const detail = isDashboard && segments.length === 3 && !routeLabels[pathname]
+      ? dashboardDetailRoutes[segments[1]]
+      : undefined;
+    if (detail) {
+      crumbs.push(detail.parent, { label: detail.label, path: pathname });
+      return crumbs;
+    }
+
     if (isDashboard && segments.length > 2) {
       const parentPath = `/${segments[0]}/${segments[1]}`;
       if (parentPath !== pathname && routeLabels[parentPath]) {
@@ -41,7 +57,7 @@ export function getBreadcrumbs(pathname: string) {
       }
     }
 
-    const label = routeLabels[pathname] || pathname.split("/").filter(Boolean).pop() || "";
+    const label = routeLabels[pathname] || segments[segments.length - 1] || "";
     crumbs.push({ label, path: pathname });
   }
 

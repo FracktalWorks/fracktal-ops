@@ -28,8 +28,30 @@ describe('TopNavbar — Breadcrumb navigation safety (Issue #166)', () => {
     expect(crumbs).toEqual([
       { label: 'Home', path: '/dashboard' },
       { label: 'Orders', path: '/dashboard/orders' },
-      { label: 'ord-123', path: '/dashboard/orders/ord-123' },
+      { label: 'Order', path: '/dashboard/orders/ord-123' },
     ]);
+  });
+
+  it('names a quote detail page "Quote" under All Quotes, not its raw UUID (#628)', () => {
+    const id = 'cf47d9f1-d02d-4f87-85b1-164aee70993f';
+    const crumbs = getBreadcrumbs(`/dashboard/quote/${id}`);
+    expect(crumbs).toEqual([
+      { label: 'Home', path: '/dashboard' },
+      { label: 'All Quotes', path: '/dashboard/quotes' },
+      { label: 'Quote', path: `/dashboard/quote/${id}` },
+    ]);
+  });
+
+  it('names an order detail page "Order", not its raw UUID (#628)', () => {
+    const id = '1a181e7a-ea60-4c1e-9d2b-7f0e5c3b2a11';
+    const crumbs = getBreadcrumbs(`/dashboard/orders/${id}`);
+    expect(crumbs.map((c) => c.label)).toEqual(['Home', 'Orders', 'Order']);
+    expect(crumbs.some((c) => c.label.includes(id))).toBe(false);
+  });
+
+  it('keeps named pages under the same sections, e.g. New Quote (#628)', () => {
+    expect(getBreadcrumbs('/dashboard/quote/new').map((c) => c.label)).toEqual(['Home', 'New Quote']);
+    expect(getBreadcrumbs('/dashboard/staff/new').map((c) => c.label)).toEqual(['Home', 'Add staff']);
   });
 
   it('routes Home to / for customer portal root', () => {
