@@ -49,6 +49,43 @@ describe('TopNavbar — Breadcrumb navigation safety (Issue #166)', () => {
     expect(crumbs.some((c) => c.label.includes(id))).toBe(false);
   });
 
+  it('customer order and quote pages show My Orders › Order and My Quotes › Quote, not the raw id', () => {
+    const id = 'e353f1d5-988a-46ff-a447-7df1b6314fd4';
+    expect(getBreadcrumbs(`/order/${id}`)).toEqual([
+      { label: 'Home', path: '/' },
+      { label: 'My Orders', path: '/orders' },
+      { label: 'Order', path: `/order/${id}` },
+    ]);
+    expect(getBreadcrumbs(`/quote/${id}`)).toEqual([
+      { label: 'Home', path: '/' },
+      { label: 'My Quotes', path: '/quotes' },
+      { label: 'Quote', path: `/quote/${id}` },
+    ]);
+  });
+
+  it('never shows a raw id for every routed page, customer and staff', () => {
+    const id = 'e353f1d5-988a-46ff-a447-7df1b6314fd4';
+    const pages = [
+      '/', '/checkout', '/orders', `/order/${id}`, '/quotes', `/quote/${id}`, '/projects', '/resume', '/login', '/register',
+      '/dashboard', '/dashboard/quote/new', `/dashboard/quote/${id}`, '/dashboard/quotes', '/dashboard/orders',
+      `/dashboard/orders/${id}`, '/dashboard/materials', '/dashboard/infill', '/dashboard/machines', '/dashboard/engine',
+      '/dashboard/machine-materials', '/dashboard/change-history', '/dashboard/settings', '/dashboard/staff/new',
+    ];
+    for (const page of pages) {
+      const labels = getBreadcrumbs(page).map((c) => c.label);
+      expect(labels.every((l) => l && !l.includes(id) && !l.startsWith('/')), `${page}: ${labels.join(' › ')}`).toBe(true);
+      // Every page past Home has a real name, not its URL segment.
+      if (page !== '/' && page !== '/dashboard') {
+        expect(labels[labels.length - 1], page).not.toBe(page.split('/').pop());
+      }
+    }
+  });
+
+  it('an unknown page whose last segment is an id says Details, not the id', () => {
+    expect(getBreadcrumbs('/dashboard/something/8f2c1d9e-1111-4a2b-9c3d-0123456789ab').map((c) => c.label))
+      .toEqual(['Home', 'Details']);
+  });
+
   it('keeps named pages under the same sections, e.g. New Quote (#628)', () => {
     expect(getBreadcrumbs('/dashboard/quote/new').map((c) => c.label)).toEqual(['Home', 'New Quote']);
     expect(getBreadcrumbs('/dashboard/staff/new').map((c) => c.label)).toEqual(['Home', 'Add staff']);
