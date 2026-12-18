@@ -34,6 +34,7 @@ import { useInvalidateInternalData } from '@/hooks/useInternalData';
 import { useSearchParams} from 'react-router-dom';
 import { defaultMaterial } from '@/lib/defaultMaterial';
 import { formatINR } from '@/lib/money';
+import { toast } from '@/hooks/use-toast';
 import { priceSourceFor } from '@/lib/priceSource';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
@@ -729,7 +730,11 @@ export default function InternalQuoteBuilder() {
       setIsSavingDraft(true);
       await saveQuoteToBackend('draft');
     } catch (err: any) {
-      alert(`Error saving draft: ${err.message}`);
+      toast({
+        title: "Couldn't save the draft",
+        description: err?.message || 'Something went wrong. Try again.',
+        variant: 'destructive',
+      });
     } finally {
       setIsSavingDraft(false);
     }
@@ -740,7 +745,11 @@ export default function InternalQuoteBuilder() {
       setIsSending(true);
       await saveQuoteToBackend('sent');
     } catch (err: any) {
-      alert(`Error sending quote: ${err.message}`);
+      toast({
+        title: "Couldn't send the quote",
+        description: err?.message || 'Something went wrong. Try again.',
+        variant: 'destructive',
+      });
     } finally {
       setIsSending(false);
     }
@@ -1265,17 +1274,19 @@ export default function InternalQuoteBuilder() {
             {/* Check if parts need analysis */}
             {/* A part priced by hand has no geometry (it couldn't be sliced),
                 so "no geometry" kept this up after every part had a price. */}
-            {!everyPartPriced ? (
+            {printableQuoteItems.length === 0 ? (
+              <div className="p-4 text-center text-muted-foreground bg-muted/50 rounded-lg text-sm flex flex-col items-center">
+                <IndianRupee className="h-6 w-6 mb-2 opacity-50" />
+                <p>Add a part to see the quote summary.</p>
+                {(currentInternalQuote?.items.length ?? 0) > 0 && (
+                  <p className="text-xs opacity-80 mt-1">Parts marked as can't print are left out of the quote.</p>
+                )}
+              </div>
+            ) : !everyPartPriced ? (
               <div className="p-4 text-center text-amber-800 dark:text-amber-500 bg-amber-500/10 rounded-lg text-sm flex flex-col items-center">
                 <AlertCircle className="h-6 w-6 mb-2 text-amber-700 dark:text-amber-500" />
                 <p>Some parts don't have a price yet.</p>
                 <p className="text-xs opacity-80 mt-1">Price every part to see the full summary.</p>
-              </div>
-            ) : printableQuoteItems.length === 0 ? (
-              <div className="p-4 text-center text-muted-foreground bg-muted/50 rounded-lg text-sm flex flex-col items-center">
-                <IndianRupee className="h-6 w-6 mb-2 opacity-50" />
-                <p>Ready to quote.</p>
-                <p className="text-xs opacity-80 mt-1">Click Calculate to generate pricing breakdown.</p>
               </div>
             ) : (
               <>
