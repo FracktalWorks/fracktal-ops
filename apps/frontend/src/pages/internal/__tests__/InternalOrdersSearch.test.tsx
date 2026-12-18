@@ -56,6 +56,7 @@ const mockOrders = [
 vi.mock('@/hooks/useInternalData', () => ({
   useOrdersQuery: () => ({ data: mockOrders, isLoading: false, error: null }),
   useAwaitingCheckoutOrdersQuery: () => ({ data: [], isLoading: false, error: null }),
+  useNeedsQuoteOrdersQuery: () => ({ data: [], isLoading: false, error: null }),
 }));
 
 import InternalOrdersList from '../InternalOrdersList';
