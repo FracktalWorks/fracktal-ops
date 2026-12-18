@@ -977,66 +977,82 @@ export default function InternalOrderDetail() {
         <div className="lg:col-span-2 space-y-6">
 
           {/* Customer Details */}
-          <div className="card-industrial p-5">
-            <h2 className="font-semibold text-foreground mb-4 flex items-center gap-2">
-              <User className="h-4 w-4 text-primary" />
-              Customer Details
-            </h2>
-            {order.customer ? (
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="flex items-start gap-3">
-                  <User className="h-4 w-4 text-muted-foreground mt-0.5" />
-                  <div>
-                    <p className="text-sm font-medium text-foreground">{order.customer.name}</p>
-                    <p className="text-xs text-muted-foreground">Full Name</p>
-                  </div>
-                </div>
-                {order.customer.company && (
-                  <div className="flex items-start gap-3">
-                    <Building2 className="h-4 w-4 text-muted-foreground mt-0.5" />
-                    <div>
-                      <p className="text-sm font-medium text-foreground">{order.customer.company}</p>
-                      <p className="text-xs text-muted-foreground">Company</p>
+          {(() => {
+            const detailName = order.billingName || order.customer?.name;
+            const detailCompany = order.billingCompany || order.customer?.company;
+            const detailEmail = order.contactEmail || order.customer?.email;
+            const detailPhone = order.contactPhone || order.customer?.phone;
+            const detailAddressParts = [
+              order.deliveryLine1 || order.customer?.address,
+              order.deliveryLine2,
+              order.deliveryCity || order.customer?.city,
+              order.deliveryState || order.customer?.state,
+              order.deliveryPincode || order.customer?.pincode,
+              order.deliveryCountry,
+            ].filter(Boolean);
+            const hasDetailContact = Boolean(
+              order.customer || detailName || detailCompany || detailEmail || detailPhone || detailAddressParts.length > 0
+            );
+            return (
+              <div className="card-industrial p-5">
+                <h2 className="font-semibold text-foreground mb-4 flex items-center gap-2">
+                  <User className="h-4 w-4 text-primary" />
+                  Customer Details
+                </h2>
+                {hasDetailContact ? (
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="flex items-start gap-3">
+                      <User className="h-4 w-4 text-muted-foreground mt-0.5" />
+                      <div>
+                        <p className="text-sm font-medium text-foreground">{detailName || '—'}</p>
+                        <p className="text-xs text-muted-foreground">Full Name</p>
+                      </div>
                     </div>
+                    {detailCompany && (
+                      <div className="flex items-start gap-3">
+                        <Building2 className="h-4 w-4 text-muted-foreground mt-0.5" />
+                        <div>
+                          <p className="text-sm font-medium text-foreground">{detailCompany}</p>
+                          <p className="text-xs text-muted-foreground">Company</p>
+                        </div>
+                      </div>
+                    )}
+                    {detailEmail && (
+                      <div className="flex items-start gap-3">
+                        <Mail className="h-4 w-4 text-muted-foreground mt-0.5" />
+                        <div>
+                          <p className="text-sm font-medium text-foreground">{detailEmail}</p>
+                          <p className="text-xs text-muted-foreground">Email</p>
+                        </div>
+                      </div>
+                    )}
+                    {detailPhone && (
+                      <div className="flex items-start gap-3">
+                        <Phone className="h-4 w-4 text-muted-foreground mt-0.5" />
+                        <div>
+                          <p className="text-sm font-medium text-foreground">{detailPhone}</p>
+                          <p className="text-xs text-muted-foreground">Phone</p>
+                        </div>
+                      </div>
+                    )}
+                    {detailAddressParts.length > 0 && (
+                      <div className="flex items-start gap-3 sm:col-span-2">
+                        <MapPin className="h-4 w-4 text-muted-foreground mt-0.5" />
+                        <div>
+                          <p className="text-sm font-medium text-foreground">
+                            {detailAddressParts.join(', ')}
+                          </p>
+                          <p className="text-xs text-muted-foreground">Delivery Address</p>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                )}
-                <div className="flex items-start gap-3">
-                  <Mail className="h-4 w-4 text-muted-foreground mt-0.5" />
-                  <div>
-                    <p className="text-sm font-medium text-foreground">{order.customer.email}</p>
-                    <p className="text-xs text-muted-foreground">Email</p>
-                  </div>
-                </div>
-                {order.customer.phone && (
-                  <div className="flex items-start gap-3">
-                    <Phone className="h-4 w-4 text-muted-foreground mt-0.5" />
-                    <div>
-                      <p className="text-sm font-medium text-foreground">{order.customer.phone}</p>
-                      <p className="text-xs text-muted-foreground">Phone</p>
-                    </div>
-                  </div>
-                )}
-                {(order.customer.address || order.customer.city) && (
-                  <div className="flex items-start gap-3 sm:col-span-2">
-                    <MapPin className="h-4 w-4 text-muted-foreground mt-0.5" />
-                    <div>
-                      <p className="text-sm font-medium text-foreground">
-                        {[
-                          order.customer.address,
-                          order.customer.city,
-                          order.customer.state,
-                          order.customer.pincode,
-                        ].filter(Boolean).join(', ')}
-                      </p>
-                      <p className="text-xs text-muted-foreground">Delivery Address</p>
-                    </div>
-                  </div>
+                ) : (
+                  <p className="text-sm text-muted-foreground">No customer data</p>
                 )}
               </div>
-            ) : (
-              <p className="text-sm text-muted-foreground">No customer data</p>
-            )}
-          </div>
+            );
+          })()}
 
           {/* Items */}
           <div className="card-industrial overflow-hidden">
