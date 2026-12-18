@@ -54,6 +54,10 @@ export default function InternalQuotesList() {
   );
   const loading = quotesLoading || (onlyNeedsQuote && needsQuoteLoading);
   const queryError = quotesError || (onlyNeedsQuote ? needsQuoteError : null);
+  const partsQuoted = useMemo(
+    () => rows.reduce((sum, r) => sum + r.lines.length, 0),
+    [rows]
+  );
   const error = queryError ? (queryError as Error).message || 'Failed to load quote items' : null;
 
   const toggle = (key: string) =>
@@ -201,11 +205,11 @@ export default function InternalQuotesList() {
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <div className="card-industrial p-4 flex flex-col justify-center">
-          <p className="text-2xl font-bold font-mono text-foreground">{rows.length}</p>
+          <p data-testid="quotes-requests-count" className="text-2xl font-bold font-mono text-foreground">{rows.length}</p>
           <p className="text-sm text-muted-foreground">Requests</p>
         </div>
         <div className="card-industrial p-4 flex flex-col justify-center">
-          <p className="text-2xl font-bold font-mono text-foreground">{lines.length}</p>
+          <p data-testid="quotes-parts-quoted" className="text-2xl font-bold font-mono text-foreground">{partsQuoted}</p>
           <p className="text-sm text-muted-foreground">Parts quoted</p>
         </div>
       </div>

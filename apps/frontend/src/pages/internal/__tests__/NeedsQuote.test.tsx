@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 // Without email (#395) the app itself tells staff which submitted orders need
@@ -98,6 +99,47 @@ describe('submitted orders waiting for a quote', () => {
     // Active Orders: only the order in production.
     expect(screen.getByText('FW-PROD').closest('a')).toHaveAttribute('href', '/dashboard/orders/o3');
     expect(screen.queryByText('FW-NEW')).not.toBeInTheDocument();
+  });
+
+  it('All Quotes: Parts quoted KPI sums grouped rows lines and respects the Needs a quote only filter (#620)', async () => {
+    const user = userEvent.setup();
+    const extraLines = [
+      line('n2a', { order: { id: 'o4', orderNumber: 'FW-NEW-2', reviewStage: 'needs_quote' } }),
+      line('n2b', { order: { id: 'o4', orderNumber: 'FW-NEW-2', reviewStage: 'needs_quote' } }),
+    ];
+    // Since #618 the "Needs a quote only" filter takes its orders from the
+    // canonical needs-quote list, so FW-NEW-2 must be a real waiting order too.
+    const extraOrder = { ...base, id: 'o4', orderNumber: 'FW-NEW-2', status: 'placed', reviewBeforePayment: true, reviewStage: 'needs_quote', totalAmount: 900 };
+    quotes.push(...extraLines);
+    orders.push(extraOrder);
+    try {
+      render(
+        <MemoryRouter initialEntries={['/dashboard/quotes']}>
+          <InternalQuotesList />
+        </MemoryRouter>
+      );
+
+      const requestsCount = screen.getByTestId('quotes-requests-count');
+      const partsCount = screen.getByTestId('quotes-parts-quoted');
+
+      // Unfiltered: 3 requests (FW-NEW: 1 part, FW-SENT: 2 current parts + 1 superseded s0 excluded, FW-NEW-2: 2 parts) => 5 parts quoted (not 6 raw lines).
+      expect(requestsCount).toHaveTextContent(/^3$/);
+      expect(partsCount).toHaveTextContent(/^5$/);
+
+      // Enable "Needs a quote only" -> excludes FW-SENT's 2 parts, leaving 2 requests / 3 parts.
+      const toggle = screen.getByTestId('filter-needs-quote');
+      await user.click(toggle);
+      expect(requestsCount).toHaveTextContent(/^2$/);
+      expect(partsCount).toHaveTextContent(/^3$/);
+
+      // Clear filter -> restores unfiltered grouped-row parts total (5).
+      await user.click(toggle);
+      expect(requestsCount).toHaveTextContent(/^3$/);
+      expect(partsCount).toHaveTextContent(/^5$/);
+    } finally {
+      quotes.splice(quotes.length - extraLines.length, extraLines.length);
+      orders.splice(orders.indexOf(extraOrder), 1);
+    }
   });
 });
 
