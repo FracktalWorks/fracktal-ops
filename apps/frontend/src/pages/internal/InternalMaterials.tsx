@@ -48,7 +48,9 @@ function MaterialModal({ mode, initial, onSave, onClose }: MaterialModalProps) {
       marginPercent: marginPercent ? parseFloat(marginPercent) : undefined,
       pricePerArea: pricePerArea ? parseFloat(pricePerArea) : undefined,
       startupCostBase: startupCostBase ? parseFloat(startupCostBase) : undefined,
-      machineCostPerHour: machineCostPerHour ? parseFloat(machineCostPerHour) : undefined,
+      // Cleared while editing → null, which the PATCH stores; undefined is
+      // dropped from the request and the old rate stayed.
+      machineCostPerHour: machineCostPerHour ? parseFloat(machineCostPerHour) : mode === 'edit' ? null : undefined,
     });
   };
 
@@ -174,8 +176,11 @@ function MaterialModal({ mode, initial, onSave, onClose }: MaterialModalProps) {
                   value={machineCostPerHour}
                   onChange={(e) => setMachineCostPerHour(e.target.value)}
                   className="input-field mt-1 w-full"
-                  placeholder="e.g. 100"
+                  placeholder="Machine's own rate"
                 />
+                <p className="mt-1 text-xs text-muted-foreground">
+                  On every machine. Leave empty to use each machine's rate. A material × machine rate wins over this.
+                </p>
               </div>
             </div>
           </div>

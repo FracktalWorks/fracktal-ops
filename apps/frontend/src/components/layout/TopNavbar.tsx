@@ -1,5 +1,5 @@
 import { ThemeToggle } from "@/components/ui/theme-toggle";
-import { Bell, ChevronRight, Home, Menu } from "lucide-react";
+import { ChevronRight, Home, Menu } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useLocation, Link } from "react-router-dom";
 import { dashboardRouteLabels } from "@/config/navigation";
@@ -117,19 +117,6 @@ export function TopNavbar({ className, onMenuClick }: TopNavbarProps) {
             <div className="h-5 w-px bg-border/60 mx-1 hidden sm:block" />
           </>
         )}
-        {/* Notification bell */}
-        <button
-          className="relative flex h-8 w-8 items-center justify-center rounded-lg border border-border/60 bg-secondary/50 hover:bg-secondary/80 hover:border-primary/30 text-muted-foreground hover:text-foreground transition-all duration-200"
-          title="Notifications"
-        >
-          <Bell className="h-3.5 w-3.5" />
-          {/* Notification dot — hidden by default, show when there are unread */}
-          {/* <span className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-primary animate-pulse" /> */}
-        </button>
-
-        {/* Divider */}
-        <div className="h-5 w-px bg-border/60" />
-
         {/* Theme Toggle */}
         <ThemeToggle />
       </div>

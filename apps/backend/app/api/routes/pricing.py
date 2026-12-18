@@ -521,6 +521,7 @@ async def calculate_price_endpoint(
                 # queries per quote (it read both tables every time).
                 machines=await reference_cache.get_available_machines(),
                 machine_materials=await reference_cache.get_active_machine_materials(),
+                material_cost_per_hour=match.machineCostPerHour if match else None,
             )
             if auto_selected:
                 resolved_machine = auto_selected
@@ -556,13 +557,13 @@ async def calculate_price_endpoint(
         # to the flat default rate rather than blocking the quote.
 
     if resolved_machine and match:
-        cached_overrides = await reference_cache.get_active_machine_materials()
-        override = next(
-            (o for o in cached_overrides if o.machineId == resolved_machine["id"] and o.materialId == match.id),
-            None,
+        pair_rate = machine_selection.material_rate_on_machine(
+            await reference_cache.get_active_machine_materials(), resolved_machine["id"], match.id
         )
-        if override and override.isActive and override.costPerHourOverride is not None:
-            resolved_machine["costPerHour"] = override.costPerHourOverride
+        if pair_rate is not None:
+            # Flagged so the engine ranks it above the material's own rate.
+            resolved_machine["costPerHour"] = pair_rate
+            resolved_machine["materialRateOverride"] = True
 
     # Resolve precision against the real DB PrecisionOption record (by UUID,
     # label, or keyword) instead of pricing_engine.py's own hardcoded

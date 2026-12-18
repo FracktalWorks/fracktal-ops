@@ -29,6 +29,10 @@ vi.mock('@/hooks/useInternalData', () => ({
       },
     ],
   }),
+  useNeedsQuoteOrdersQuery: () => ({
+    isLoading: false,
+    data: [],
+  }),
   useOrdersQuery: () => ({
     isLoading: false,
     data: [

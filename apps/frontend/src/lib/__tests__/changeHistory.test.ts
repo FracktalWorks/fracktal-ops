@@ -17,7 +17,7 @@ describe('change history labels (#611)', () => {
       'ParameterSet', 'PostProcessingCharge', 'Precision', 'Process', 'ProcessParameter',
     ]);
     expect(AREAS.filter((a) => a.adminOnly).map((a) => a.scope)).toEqual(['AppSetting']);
-    expect(areaLabel('MachineMaterial')).toBe('Machine rates');
+    expect(areaLabel('MachineMaterial')).toBe('Material × machine rates');
   });
 
   it('turns field and setting names into words', () => {

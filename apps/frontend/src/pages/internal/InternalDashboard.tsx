@@ -14,9 +14,9 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { FollowUpsPanel } from '@/components/internal/FollowUpsPanel';
-import { useQuotesQuery, useOrdersQuery } from '@/hooks/useInternalData';
+import { useQuotesQuery, useOrdersQuery, useNeedsQuoteOrdersQuery } from '@/hooks/useInternalData';
 import type { OrderItem } from '@/types/internal';
-import { awaitingCustomer, groupQuoteLines, type QuoteLine } from '@/lib/quoteRows';
+import { awaitingCustomer, filterNeedsQuoteOrders, groupQuoteLines, type QuoteLine } from '@/lib/quoteRows';
 import { formatINR } from '@/lib/money';
 
 interface Order {
@@ -53,6 +53,7 @@ export default function InternalDashboard() {
   // either list page no longer re-fetches the identical 200-row list.
   const { data: quotesData, isLoading: quotesLoading } = useQuotesQuery();
   const { data: ordersData, isLoading: ordersLoading } = useOrdersQuery();
+  const { data: needsQuoteOrdersData } = useNeedsQuoteOrdersQuery();
   const quoteLines = (quotesData || []) as QuoteLine[];
   const orders = (ordersData || []) as Order[];
   const loading = quotesLoading || ordersLoading;
@@ -73,7 +74,10 @@ export default function InternalDashboard() {
     (o) => !o.reviewStage && !['delivered', 'cancelled', 'refunded', 'model_confirmed'].includes(o.status)
   );
   // Submitted orders waiting on us (no email yet, #395: this is how staff find out).
-  const needsQuote = orders.filter((o) => o.reviewStage === 'needs_quote' || o.reviewStage === 'quote_rejected');
+  const needsQuote = useMemo(
+    () => filterNeedsQuoteOrders(needsQuoteOrdersData ?? orders),
+    [needsQuoteOrdersData, orders]
+  );
   const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
   // Quotes sent this week: one per request, not one per part.
   const quotesThisWeek = requests.filter(

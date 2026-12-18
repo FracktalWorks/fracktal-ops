@@ -85,6 +85,7 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
       status: 200, contentType: 'application/json',
       body: JSON.stringify({ orders: route.request().url().includes('status_filter=model_confirmed') ? [] : [order('placed')] }),
     }));
+    await json(page, '**/api/customers/orders/needs-quote**', { orders: [order('placed')], count: 1 });
     await json(page, `**/api/customers/orders/${ORDER_ID}`, order('placed'));
     // The part too complex to slice fails automatic pricing again for staff.
     await json(page, '**/api/pricing/calculate', {

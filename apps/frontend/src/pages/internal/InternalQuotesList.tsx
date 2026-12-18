@@ -1,11 +1,11 @@
 import { useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { FileText, Plus, ArrowRight, AlertCircle, ChevronDown, ChevronRight } from 'lucide-react';
-import { useQuotesQuery } from '@/hooks/useInternalData';
+import { useNeedsQuoteOrdersQuery, useQuotesQuery } from '@/hooks/useInternalData';
 import { PageHeader } from '@/components/shared/PageHeader';
 import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 import { ReviewStageBadge, NEEDS_QUOTE } from '@/components/internal/ReviewStageBadge';
-import { groupQuoteLines, needsStaffQuote, quoteLineName, REVIEW_STAGES, type QuoteLine, type QuoteRow } from '@/lib/quoteRows';
+import { buildNeedsQuoteRows, groupQuoteLines, quoteLineName, REVIEW_STAGES, type QuoteLine, type QuoteRow } from '@/lib/quoteRows';
 import { formatINR } from '@/lib/money';
 
 const STATUS_BADGE: Record<string, string> = {
@@ -39,11 +39,21 @@ export default function InternalQuotesList() {
 
   // Shares its cache with InternalDashboard (same query key) — see
   // useInternalData.ts.
-  const { data, isLoading: loading, error: queryError } = useQuotesQuery(showSelfServeDrafts);
+  const { data, isLoading: quotesLoading, error: quotesError } = useQuotesQuery(showSelfServeDrafts);
+  const {
+    data: needsQuoteOrdersData,
+    isLoading: needsQuoteLoading,
+    error: needsQuoteError,
+  } = useNeedsQuoteOrdersQuery(onlyNeedsQuote);
   const lines = (data || []) as QuoteLine[];
   // One row per order / project / staff quote, not one per model (lib/quoteRows.ts).
   const allRows = useMemo(() => groupQuoteLines(lines), [lines]);
-  const rows = onlyNeedsQuote ? needsStaffQuote(allRows) : allRows;
+  const rows = useMemo(
+    () => (onlyNeedsQuote ? buildNeedsQuoteRows(needsQuoteOrdersData, allRows) : allRows),
+    [onlyNeedsQuote, needsQuoteOrdersData, allRows]
+  );
+  const loading = quotesLoading || (onlyNeedsQuote && needsQuoteLoading);
+  const queryError = quotesError || (onlyNeedsQuote ? needsQuoteError : null);
   const partsQuoted = useMemo(
     () => rows.reduce((sum, r) => sum + r.lines.length, 0),
     [rows]

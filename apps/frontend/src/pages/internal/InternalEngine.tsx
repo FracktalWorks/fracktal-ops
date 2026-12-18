@@ -8,6 +8,7 @@ import { useMaterialsQuery, useProcessesQuery, useInvalidateReferenceData } from
 import { PROCESS_FAMILIES, processFamilyLabel } from '@/config/processFamilies';
 import type { ProcessOption } from '@/types/internal';
 import { extractErrorMessage } from '@/lib/api';
+import { normalizeNumericInput } from '@/lib/money';
 import { toast } from '@/hooks/use-toast';
 
 // Same default as lib/api.ts: the backend mounts these under /api (#557).
@@ -42,18 +43,20 @@ interface Charge {
 type SaveState = 'idle' | 'saving' | 'saved' | 'error';
 
 // ── Editable numeric cell with range validation + save feedback ─────────────
-function ValueCell({
+export function ValueCell({
   value, min, max, onSave,
 }: { value: number; min?: number | null; max?: number | null; onSave: (v: number) => Promise<void> }) {
-  const [draft, setDraft] = useState(String(value));
+  const normalizedValue = normalizeNumericInput(value);
+  const normalizedNum = parseFloat(normalizedValue);
+  const [draft, setDraft] = useState(normalizedValue);
   const [state, setState] = useState<SaveState>('idle');
-  useEffect(() => { setDraft(String(value)); }, [value]);
+  useEffect(() => { setDraft(normalizedValue); }, [normalizedValue]);
 
   const parsed = parseFloat(draft);
   const outOfRange =
     !Number.isNaN(parsed) &&
     ((min != null && parsed < min) || (max != null && parsed > max));
-  const dirty = !Number.isNaN(parsed) && parsed !== value;
+  const dirty = !Number.isNaN(parsed) && parsed !== normalizedNum;
 
   const commit = async () => {
     if (!dirty || outOfRange || Number.isNaN(parsed)) return;

@@ -31,6 +31,7 @@ export const INTERNAL_QUERY_KEYS = {
   quotes: ['internal', 'quotes'] as const,
   quote: (id: string) => ['internal', 'quote', id] as const,
   orders: ['internal', 'orders'] as const,
+  needsQuoteOrders: ['internal', 'orders', 'needs-quote'] as const,
   awaitingCheckoutOrders: ['internal', 'orders', 'awaiting-checkout'] as const,
   order: (id: string) => ['internal', 'order', id] as const,
   followUps: ['internal', 'follow-ups'] as const,
@@ -68,6 +69,18 @@ export function useOrdersQuery(): UseQueryResult<any[]> {
       const data = await fetchJson('/api/customers/orders/all?limit=200');
       return data.orders || [];
     },
+    staleTime: STALE_TIME,
+  });
+}
+
+export function useNeedsQuoteOrdersQuery(enabled = true): UseQueryResult<any[]> {
+  return useQuery({
+    queryKey: INTERNAL_QUERY_KEYS.needsQuoteOrders,
+    queryFn: async () => {
+      const data = await fetchJson('/api/customers/orders/needs-quote');
+      return data.orders || [];
+    },
+    enabled,
     staleTime: STALE_TIME,
   });
 }
@@ -140,18 +153,22 @@ export function useInvalidateInternalData() {
   // any change to either refreshes it too (#603): a recorded payment or a
   // sent quote must leave "Waiting on customer" at once, not after 30 s.
   const invalidateFollowUps = () => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.followUps });
+  const invalidateNeedsQuoteOrders = () => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.needsQuoteOrders });
   return {
     invalidateQuotes: () => Promise.all([
       queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.quotes }),
+      invalidateNeedsQuoteOrders(),
       invalidateFollowUps(),
     ]),
     invalidateQuote: (id: string) => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.quote(id) }),
     invalidateOrders: () => Promise.all([
       queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.orders }),
+      invalidateNeedsQuoteOrders(),
       invalidateFollowUps(),
     ]),
     invalidateOrder: (id: string) => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.order(id) }),
     invalidateFollowUps,
+    invalidateNeedsQuoteOrders,
   };
 }
 
