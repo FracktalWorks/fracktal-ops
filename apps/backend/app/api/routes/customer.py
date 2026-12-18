@@ -608,12 +608,17 @@ async def place_order(
         # ── 4. Update existing confirmed order or create new ──────────────────
         if body.orderId and existing_order:
             # Update confirmed order → order_placed
-            # Guard against a null subtotal: a freshly-confirmed order created by
-            # confirm_order before checkout has no subtotal written yet (the DB column
-            # allows null); multiplying None by DEFAULT_GST_RATE raises a TypeError
-            # that crashes the whole checkout before `order` is ever assigned, making
-            # every subsequent order.id / order.orderNumber reference blow up too.
-            subtotal     = existing_order.subtotal or 0.0
+            # Recompute subtotal from the persisted OrderItems when loaded so
+            # checkout never relies on a stale confirm-time subtotal (#645).
+            existing_items = getattr(existing_order, "items", None)
+            if (
+                isinstance(existing_items, list)
+                and len(existing_items) > 0
+                and all(isinstance(getattr(it, "totalPrice", None), (int, float)) for it in existing_items)
+            ):
+                subtotal = round(sum(float(getattr(it, "totalPrice", 0.0)) for it in existing_items), 2)
+            else:
+                subtotal = round(float(existing_order.subtotal or 0.0), 2)
             tax_amount   = round(subtotal * DEFAULT_GST_RATE, 2)
             total_amount = round(subtotal + tax_amount + delivery_cost, 2)
 
