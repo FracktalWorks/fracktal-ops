@@ -828,6 +828,11 @@ async def list_quote_line_items(
             conditions.append('(q.status != \'draft\' OR q."orderId" IS NOT NULL OR q."projectId" IS NOT NULL OR q."sentAt" IS NOT NULL)')
         # A staff draft replaced by a later save: never sent, never a quote.
         conditions.append('NOT (q.status = \'cancelled\' AND q."sentAt" IS NULL AND q."quoteGroupId" IS NOT NULL)')
+        # Pre-checkout orders (model_confirmed) belong in Awaiting checkout,
+        # not All Quotes, regardless of line status or includeSelfServeDrafts (#646).
+        conditions.append(
+            'NOT EXISTS (SELECT 1 FROM "orders" o_mc WHERE o_mc.id = q."orderId" AND o_mc.status = \'model_confirmed\')'
+        )
 
         where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
