@@ -570,3 +570,32 @@ describe('quote builder: cache invalidation & send ordering (#554)', () => {
     alertSpy.mockRestore();
   });
 });
+
+describe('quote builder: field labels (#629)', () => {
+  it('customer fields and the Add a charge form have accessible names', () => {
+    useInternalQuoteStore.getState().createQuote();
+    renderBuilder();
+    expect(screen.getByLabelText(/Customer Name/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Company')).toBeInTheDocument();
+    expect(screen.getByLabelText(/Email/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Internal notes')).toBeInTheDocument();
+    expect(screen.getByLabelText('Customer notes')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /add a charge/i }));
+    expect(screen.getByLabelText('Charge description')).toBeInTheDocument();
+    expect(screen.getByLabelText('Charge quantity')).toBeInTheDocument();
+    expect(screen.getByLabelText('Charge unit price')).toBeInTheDocument();
+    expect(screen.getByLabelText('Charge type')).toBeInTheDocument();
+  });
+
+  it("each part's Machine, Supports and notes fields have labels", () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    store.addItemsToQuote([file('a1', 'a.stl', 1000), file('a2', 'b.stl', 1000)], { price: false });
+    renderBuilder();
+    for (const btn of screen.getAllByRole('button', { name: /show details/i })) fireEvent.click(btn);
+    expect(screen.getAllByLabelText('Machine')).toHaveLength(2);
+    expect(screen.getAllByLabelText('Supports')).toHaveLength(2);
+    expect(screen.getAllByLabelText('Internal Notes')).toHaveLength(2);
+  });
+});

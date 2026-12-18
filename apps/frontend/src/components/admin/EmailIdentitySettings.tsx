@@ -97,9 +97,11 @@ export function EmailIdentitySettings() {
         <div className="grid gap-4 sm:grid-cols-2">
           {FIELDS.map((field) => (
             <div key={field.key} className="space-y-1.5">
-              <label className="text-sm font-medium text-foreground">{field.label}</label>
+              <label htmlFor={`email-identity-${field.key}`} className="text-sm font-medium text-foreground">{field.label}</label>
               <div className="flex gap-2">
                 <input
+                  id={`email-identity-${field.key}`}
+                  name={field.key}
                   type="text"
                   value={values[field.key] ?? ''}
                   placeholder={field.placeholder}
@@ -111,6 +113,8 @@ export function EmailIdentitySettings() {
                   className="btn-secondary shrink-0"
                   disabled={savingKey === field.key}
                   onClick={() => handleSave(field.key)}
+                  title={`Save ${field.label}`}
+                  aria-label={`Save ${field.label}`}
                 >
                   {savingKey === field.key ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
                 </button>

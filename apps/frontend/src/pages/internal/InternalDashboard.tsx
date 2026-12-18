@@ -255,7 +255,7 @@ export default function InternalDashboard() {
                           </span>
                         </div>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                          {order.billingName || order.customer?.name || 'Unknown customer'} • {order.items?.length ?? 0} items
+                          {order.billingName || order.customer?.name || 'Unknown customer'} • {order.items?.length ?? 0} {(order.items?.length ?? 0) === 1 ? 'item' : 'items'}
                         </p>
                       </div>
                       <p className="font-mono font-semibold text-foreground">{formatINR(order.totalAmount, false)}</p>
