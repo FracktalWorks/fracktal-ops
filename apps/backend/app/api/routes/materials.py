@@ -194,27 +194,28 @@ async def create_material(body: MaterialCreate, current_user: dict = Depends(req
     - **isActive** (bool, default true)
     """
     try:
-        material = await db.material.create(
-            data=typing.cast(typing.Any, {
-                "name": body.name,
-                "colors": body.colors,
-                "density": body.density,
-                "pricePerGram": body.pricePerGram,
-                "description": body.description,
-                "isActive": body.isActive,
-                "family": body.family,
-                "marginPercent": body.marginPercent,
-                "pricePerArea": body.pricePerArea,
-                "startupCostBase": body.startupCostBase,
-                "machineCostPerHour": body.machineCostPerHour,
-                })
-        )
-        if material and hasattr(material, 'colors') and isinstance(material.colors, str):
-            setattr(material, 'colors', json.loads(material.colors))
+        async with db.tx() as tx:
+            material = await tx.material.create(
+                data=typing.cast(typing.Any, {
+                    "name": body.name,
+                    "colors": body.colors,
+                    "density": body.density,
+                    "pricePerGram": body.pricePerGram,
+                    "description": body.description,
+                    "isActive": body.isActive,
+                    "family": body.family,
+                    "marginPercent": body.marginPercent,
+                    "pricePerArea": body.pricePerArea,
+                    "startupCostBase": body.startupCostBase,
+                    "machineCostPerHour": body.machineCostPerHour,
+                    })
+            )
+            if material and hasattr(material, 'colors') and isinstance(material.colors, str):
+                setattr(material, 'colors', json.loads(material.colors))
+            await write_audit(current_user.get("id"), "create", [
+                {"scope": "Material", "key": material.name, "oldValue": None, "newValue": body.model_dump()}
+            ], client=tx)
         reference_cache.invalidate("materials")
-        await write_audit(current_user.get("id"), "create", [
-            {"scope": "Material", "key": material.name, "oldValue": None, "newValue": body.model_dump()}
-        ])
         return {"message": "Material created successfully", "material": material}
     except Exception as e:
         if "Unique constraint" in str(e):
@@ -272,17 +273,18 @@ async def update_material(material_id: str, body: MaterialUpdate, current_user: 
                 detail=f"Material with id '{material_id}' not found.",
             )
 
-        material = await db.material.update(
-            where={"id": material_id},
-            data=typing.cast(typing.Any, update_data),
-        )
-        if material and hasattr(material, 'colors') and getattr(material, 'colors') and isinstance(getattr(material, 'colors'), str):
-            setattr(material, 'colors', json.loads(getattr(material, 'colors')))
+        async with db.tx() as tx:
+            material = await tx.material.update(
+                where={"id": material_id},
+                data=typing.cast(typing.Any, update_data),
+            )
+            if material and hasattr(material, 'colors') and getattr(material, 'colors') and isinstance(getattr(material, 'colors'), str):
+                setattr(material, 'colors', json.loads(getattr(material, 'colors')))
+            await write_audit(current_user.get("id"), "update", [
+                {"scope": "Material", "key": f"{existing.name}.{field}", "oldValue": getattr(existing, field, None), "newValue": new_value}
+                for field, new_value in update_data.items()
+            ], client=tx)
         reference_cache.invalidate("materials")
-        await write_audit(current_user.get("id"), "update", [
-            {"scope": "Material", "key": f"{existing.name}.{field}", "oldValue": getattr(existing, field, None), "newValue": new_value}
-            for field, new_value in update_data.items()
-        ])
         return {"message": "Material updated successfully", "material": material}
     except HTTPException:
         raise
@@ -320,11 +322,12 @@ async def delete_material(material_id: str, current_user: dict = Depends(require
                 detail=f"Material '{existing.name}' cannot be deleted because it is still in use by {quote_line_item_count} quote line item(s), {dfm_rule_count} DFM rule(s), and {machine_material_count} machine-material mapping(s). Remove or reassign those references first."
             )
 
-        await db.material.delete(where={"id": material_id})
+        async with db.tx() as tx:
+            await tx.material.delete(where={"id": material_id})
+            await write_audit(current_user.get("id"), "delete", [
+                {"scope": "Material", "key": existing.name, "oldValue": {"pricePerGram": existing.pricePerGram}, "newValue": None}
+            ], client=tx)
         reference_cache.invalidate("materials")
-        await write_audit(current_user.get("id"), "delete", [
-            {"scope": "Material", "key": existing.name, "oldValue": {"pricePerGram": existing.pricePerGram}, "newValue": None}
-        ])
         return {"message": f"Material '{existing.name}' deleted successfully."}
     except HTTPException:
         raise

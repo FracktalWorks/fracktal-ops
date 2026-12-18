@@ -19,9 +19,11 @@ Additional CRUD:
 """
 
 import logging
+import time
 import uuid
 import typing
 import inspect
+from fastapi.concurrency import run_in_threadpool
 from app.services.checkout_mode import review_before_payment
 from app.services.file_links import StoredFileUrl, sign_file_url
 from urllib.parse import quote_plus
@@ -54,7 +56,7 @@ from app.services.order_drafts import (
     has_parts, prices_expired_at, draft_expired_at, close_draft, close_expired_drafts,
     closed_draft_ids, DraftNotOpen, REASON_DISCARDED, DRAFT_CLOSED_ACTION,
 )
-from app.services.review_stage import review_stage, is_unprintable
+from app.services.review_stage import review_stage, is_unprintable, order_needs_staff_quote
 from app.services.dfm_findings import summarize as summarize_dfm
 from app.services.file_names import resolve_file_names
 from app.api.core.errors import server_error
@@ -1284,52 +1286,122 @@ async def list_orders(
         if review_ids:
             for line in await db.quotelineitem.find_many(where={"orderId": {"in": review_ids}}):
                 lines_by_order.setdefault(line.orderId, []).append(line)
-        orders_dicts = []
-        for o in orders:
-            o_dict = o.model_dump() if hasattr(o, "model_dump") else o.dict()
-            identity = resolve_order_customer_identity(o)
-            # Ensure snapshot fields are accessible on o_dict with legacy fallback
-            for k, v in {
-                "billingName": identity["name"],
-                "billingCompany": identity["company"],
-                "contactEmail": identity["email"],
-                "contactPhone": identity["phone"],
-                "deliveryLine1": identity["line1"],
-                "deliveryLine2": identity["line2"],
-                "deliveryCity": identity["city"],
-                "deliveryState": identity["state"],
-                "deliveryPincode": identity["pincode"],
-                "deliveryCountry": identity["country"],
-            }.items():
-                if o_dict.get(k) is None and v is not None:
-                    o_dict[k] = v
-            if o_dict.get("customer") is None and (identity["name"] or identity["email"]):
-                o_dict["customer"] = {
-                    "id": getattr(o, "customerId", None) or "",
-                    "name": identity["name"] or "",
-                    "email": identity["email"] or "",
-                    "phone": identity["phone"] or "",
-                    "company": identity["company"] or "",
-                    "address": identity["line1"] or "",
-                    "city": identity["city"] or "",
-                    "state": identity["state"] or "",
-                    "pincode": identity["pincode"] or "",
-                }
-            o_dict["placedAt"] = o_dict.get("createdAt")
-            o_dict["projectName"] = order_display_name(o)
-            for item_dict in (o_dict.get("items") or []):
-                item_dict["cannotPrint"] = is_unprintable(item_dict)
-            o_dict["reviewStage"] = review_stage(o, lines_by_order.get(o.id, []))
-            if status_filter == "model_confirmed":
-                expired = prices_expired_at(expiry_by_order.get(o.id, []))
-                o_dict["pricesExpiredAt"] = expired.isoformat() if expired else None
-            if o.userId is None and not is_staff and not is_guest_order_owner(o, current_user):
-                o_dict = mask_order_response(o_dict)
-            orders_dicts.append(o_dict)
+        orders_dicts = [
+            _serialize_order_summary(
+                o,
+                lines_by_order,
+                status_filter=status_filter,
+                expiry_by_order=expiry_by_order,
+                is_staff=is_staff,
+                current_user=current_user,
+            )
+            for o in orders
+        ]
         return {"orders": orders_dicts, "total": total}
     except Exception as e:
         logger.error(f"Failed to fetch orders: {e}")
         raise server_error(500, "Failed to fetch orders")
+
+
+def _serialize_order_summary(
+    o: typing.Any,
+    lines_by_order: dict,
+    *,
+    status_filter: Optional[str] = None,
+    expiry_by_order: Optional[dict] = None,
+    is_staff: bool = False,
+    current_user: Optional[dict] = None,
+) -> dict:
+    o_dict = o.model_dump() if hasattr(o, "model_dump") else o.dict()
+    identity = resolve_order_customer_identity(o)
+    # Ensure snapshot fields are accessible on o_dict with legacy fallback
+    for k, v in {
+        "billingName": identity["name"],
+        "billingCompany": identity["company"],
+        "contactEmail": identity["email"],
+        "contactPhone": identity["phone"],
+        "deliveryLine1": identity["line1"],
+        "deliveryLine2": identity["line2"],
+        "deliveryCity": identity["city"],
+        "deliveryState": identity["state"],
+        "deliveryPincode": identity["pincode"],
+        "deliveryCountry": identity["country"],
+    }.items():
+        if o_dict.get(k) is None and v is not None:
+            o_dict[k] = v
+    if o_dict.get("customer") is None and (identity["name"] or identity["email"]):
+        o_dict["customer"] = {
+            "id": getattr(o, "customerId", None) or "",
+            "name": identity["name"] or "",
+            "email": identity["email"] or "",
+            "phone": identity["phone"] or "",
+            "company": identity["company"] or "",
+            "address": identity["line1"] or "",
+            "city": identity["city"] or "",
+            "state": identity["state"] or "",
+            "pincode": identity["pincode"] or "",
+        }
+    o_dict["placedAt"] = o_dict.get("createdAt")
+    o_dict["projectName"] = order_display_name(o)
+    for item_dict in (o_dict.get("items") or []):
+        item_dict["cannotPrint"] = is_unprintable(item_dict)
+    o_dict["reviewStage"] = review_stage(o, lines_by_order.get(o.id, []))
+    if status_filter == "model_confirmed" and expiry_by_order is not None:
+        expired = prices_expired_at(expiry_by_order.get(o.id, []))
+        o_dict["pricesExpiredAt"] = expired.isoformat() if expired else None
+    if o.userId is None and not is_staff and not is_guest_order_owner(o, current_user):
+        o_dict = mask_order_response(o_dict)
+    return o_dict
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# GET /api/customers/orders/needs-quote  — canonical staff needs-quote orders
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.get("/orders/needs-quote", dependencies=[Depends(require_role(["admin", "internal"]))])
+async def list_needs_quote_orders():
+    """Return the complete, deduplicated set of submitted orders needing a staff quote.
+
+    Canonical rule: reviewBeforePayment is True, status == "placed", and
+    reviewStage is "needs_quote" or "quote_rejected" (never capped by list_orders
+    or quote-line pagination limits, and includes orders with zero quote lines).
+    """
+    try:
+        where: typing.Any = {
+            "reviewBeforePayment": True,
+            "status": "placed",
+        }
+        hidden = await closed_draft_ids(db)
+        if hidden:
+            where["id"] = {"not_in": hidden}
+
+        orders = await db.order.find_many(
+            where=where,
+            order={"createdAt": "desc"},
+            include={"customer": True, "items": True},
+        )
+        lines_by_order: dict = {}
+        order_ids = [o.id for o in orders]
+        if order_ids:
+            for line in await db.quotelineitem.find_many(where={"orderId": {"in": order_ids}}):
+                lines_by_order.setdefault(line.orderId, []).append(line)
+
+        seen_ids: set = set()
+        orders_dicts = []
+        for o in orders:
+            if o.id in seen_ids:
+                continue
+            seen_ids.add(o.id)
+            order_lines = lines_by_order.get(o.id, [])
+            if not order_needs_staff_quote(o, order_lines):
+                continue
+            orders_dicts.append(
+                _serialize_order_summary(o, lines_by_order, is_staff=True)
+            )
+        return {"orders": orders_dicts, "count": len(orders_dicts)}
+    except Exception as e:
+        logger.error(f"Failed to fetch needs-quote orders: {e}")
+        raise server_error(500, "Failed to fetch needs-quote orders")
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1536,6 +1608,7 @@ async def get_order_invoice(
                 detail="Authentication required to download this order summary.",
             )
 
+        t_lookup = time.monotonic()
         order = await db.order.find_unique(
             where={"id": order_id},
             include={
@@ -1543,6 +1616,7 @@ async def get_order_invoice(
                 "items": True,
             },
         )
+        lookup_ms = (time.monotonic() - t_lookup) * 1000.0
         if not order:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -1566,15 +1640,22 @@ async def get_order_invoice(
 
         from app.services.invoice import generate_invoice_pdf, order_summary_filename
 
+        t_pdf = time.monotonic()
         try:
-            pdf_bytes = generate_invoice_pdf(order)
+            pdf_bytes = await run_in_threadpool(generate_invoice_pdf, order)
         except Exception as invoice_err:
             logger.error(f"Failed to generate order summary PDF for order {order_id}: {invoice_err}")
             raise server_error(500, "Failed to generate order summary PDF")
+        pdf_ms = (time.monotonic() - t_pdf) * 1000.0
 
         if not pdf_bytes or not isinstance(pdf_bytes, bytes):
             logger.error(f"Order summary generator returned invalid payload for order {order_id}")
             raise server_error(500, "Failed to generate order summary PDF")
+
+        logger.info(
+            f"Generated order summary PDF for order {order_id} "
+            f"(lookup={lookup_ms:.1f}ms, pdf={pdf_ms:.1f}ms, bytes={len(pdf_bytes)})"
+        )
 
         filename = order_summary_filename(order)
 

@@ -10,6 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from app.services.file_links import canonical_file_url
 from app.services.money import with_paise
+from app.services.dfm_provenance import build_dfm_provenance, with_provenance
 from app.api.core.db import db
 from app.services.storage_service import storage_service, key_from_file_url
 from app.services.pricing_engine import (
@@ -520,6 +521,7 @@ async def calculate_price_endpoint(
                 # queries per quote (it read both tables every time).
                 machines=await reference_cache.get_available_machines(),
                 machine_materials=await reference_cache.get_active_machine_materials(),
+                material_cost_per_hour=match.machineCostPerHour if match else None,
             )
             if auto_selected:
                 resolved_machine = auto_selected
@@ -555,13 +557,13 @@ async def calculate_price_endpoint(
         # to the flat default rate rather than blocking the quote.
 
     if resolved_machine and match:
-        cached_overrides = await reference_cache.get_active_machine_materials()
-        override = next(
-            (o for o in cached_overrides if o.machineId == resolved_machine["id"] and o.materialId == match.id),
-            None,
+        pair_rate = machine_selection.material_rate_on_machine(
+            await reference_cache.get_active_machine_materials(), resolved_machine["id"], match.id
         )
-        if override and override.isActive and override.costPerHourOverride is not None:
-            resolved_machine["costPerHour"] = override.costPerHourOverride
+        if pair_rate is not None:
+            # Flagged so the engine ranks it above the material's own rate.
+            resolved_machine["costPerHour"] = pair_rate
+            resolved_machine["materialRateOverride"] = True
 
     # Resolve precision against the real DB PrecisionOption record (by UUID,
     # label, or keyword) instead of pricing_engine.py's own hardcoded
@@ -860,6 +862,10 @@ async def calculate_price_endpoint(
             logger.exception(f"Slicer service error for {uploaded_file.originalName}: {e!r}")
             raise HTTPException(status_code, error_msg)
 
+    # The material key DFM is run with; also recorded in the stored report's
+    # provenance, so the two can never disagree.
+    dfm_material_key = (match.slicerMaterialKey or match.name) if match else None
+
     async def _run_dfm() -> "tuple[Optional[dict], Optional[str], Optional[str]]":
         try:
             result = await analyze_with_dfm_engine(
@@ -871,7 +877,7 @@ async def calculate_price_endpoint(
                 # #270: score against the chosen material's DFM thresholds
                 # (docs/contracts/dfm.md: materialKey must be sent). None for
                 # an unmatched material -> process defaults, never PLA's.
-                material_key=((match.slicerMaterialKey or match.name) if match else None),
+                material_key=dfm_material_key,
                 rotation_x_deg=request.config.rotationXDeg,
                 rotation_y_deg=request.config.rotationYDeg,
                 rotation_z_deg=request.config.rotationZDeg,
@@ -1202,14 +1208,29 @@ async def calculate_price_endpoint(
         "expiresAt": datetime.utcnow() + timedelta(days=QUOTE_VALIDITY_DAYS),
         "status": "draft"
     }
+    # How this DFM result was produced: inputs, gate threshold, release.
+    # Stored with the report so a score can be explained after the engine,
+    # an admin DfmRule or a material's thresholds change.
+    dfm_provenance = build_dfm_provenance(
+        material_key=dfm_material_key,
+        process_family=process_family,
+        rotation_deg=(request.config.rotationXDeg, request.config.rotationYDeg, request.config.rotationZDeg),
+        overhang_threshold=overhang_threshold,
+        thin_wall_limit=thin_wall_limit,
+        trapped_volume_limit=trapped_volume_limit,
+        powder_escape_limit=powder_escape_limit,
+        dfm_min_score=dfm_threshold,
+        release=os.getenv("SENTRY_RELEASE") or os.getenv("K_REVISION"),
+        dfm_result=dfm_result,
+    )
     if dfm_result:
-        quote_data["dfmAnalysisJson"] = Json(dfm_result)
+        quote_data["dfmAnalysisJson"] = Json(with_provenance(dfm_result, dfm_provenance))
     elif dfm_error:
-        quote_data["dfmAnalysisJson"] = Json({
+        quote_data["dfmAnalysisJson"] = Json(with_provenance({
             "status": "failed",
             "error": dfm_error,
             **({"code": dfm_error_code} if dfm_error_code else {}),
-        })
+        }, dfm_provenance))
 
     # with_paise: the engine sends no tax paise, so taxAmountPaise was left
     # empty while taxAmount was set (#449 M2).

@@ -9,6 +9,8 @@ import {
   Code2,
   Settings,
   UserPlus,
+  History,
+  IndianRupee,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -59,7 +61,8 @@ export const navSections: NavSection[] = [
       { icon: Gauge, label: 'Infill & Precision', path: '/dashboard/infill', allowedRoles: ['internal', 'admin'] },
       { icon: Printer, label: 'Machines', path: '/dashboard/machines', allowedRoles: ['internal', 'admin'] },
       { icon: Code2, label: 'Pricing Engine', path: '/dashboard/engine', allowedRoles: ['internal', 'admin'] },
-      { icon: Settings, label: 'Machine rates', path: '/dashboard/machine-materials', allowedRoles: ['internal', 'admin'] },
+      { icon: IndianRupee, label: 'Material × machine rates', path: '/dashboard/machine-materials', allowedRoles: ['internal', 'admin'], description: 'A different hourly rate for one material on one machine' },
+      { icon: History, label: 'Change history', path: '/dashboard/change-history', allowedRoles: ['internal', 'admin'], description: 'Who changed a price, machine or DFM setting, and when' },
       { icon: Settings, label: 'Settings', path: '/dashboard/settings', allowedRoles: ['admin'] },
       { icon: UserPlus, label: 'Add staff', path: '/dashboard/staff/new', allowedRoles: ['admin'] },
     ],
@@ -76,7 +79,8 @@ export const dashboardRouteLabels: Record<string, string> = {
   '/dashboard/infill': 'Infill & Precision',
   '/dashboard/machines': 'Machines',
   '/dashboard/engine': 'Pricing Engine',
-  '/dashboard/machine-materials': 'Machine rates',
+  '/dashboard/machine-materials': 'Material × machine rates',
+  '/dashboard/change-history': 'Change history',
   '/dashboard/settings': 'Settings',
   '/dashboard/staff/new': 'Add staff',
 };

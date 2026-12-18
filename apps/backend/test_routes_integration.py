@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, patch, MagicMock
 from httpx import AsyncClient, ASGITransport
 from main import app
 from app.api.core.rate_limit import _request_counts
+from tx_stub import same_client_tx
 
 # Route tests, not rate-limit tests: the compute limiter is shared process
 # state, so a fast suite making >20 /calculate calls a minute from one test
@@ -110,6 +111,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         }
 
         with patch("app.api.routes.materials.db") as mock_db:
+            mock_db.tx = same_client_tx(mock_db)
             mock_db.material.find_many = AsyncMock(return_value=mock_materials)
             async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
                 res = await client.get("/api/materials/")
@@ -311,6 +313,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
 
         mat = FakeMaterial()
         with patch("app.api.routes.materials.db") as mock_db:
+            mock_db.tx = same_client_tx(mock_db)
             mock_db.material.find_many = AsyncMock(return_value=[mat])
             result = await get_materials_public(current_user=None)
 
@@ -336,6 +339,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
 
         mat = FakeMaterial()
         with patch("app.api.routes.materials.db") as mock_db:
+            mock_db.tx = same_client_tx(mock_db)
             mock_db.material.find_many = AsyncMock(return_value=[mat])
             result = await get_materials_public(current_user={"id": "staff-1", "role": "internal"})
 
@@ -374,6 +378,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         # module still holding the real (disconnected-in-tests) client.
         with patch("app.api.routes.engine_pricing_rules.db") as mock_db, \
              patch("app.api.routes.engine_shared.db", mock_db):
+            mock_db.tx = same_client_tx(mock_db)
             mock_db.process.find_unique = AsyncMock(return_value=fake_process)
             mock_db.material.find_unique = AsyncMock(return_value=None)
             mock_db.dfmrule.find_many = AsyncMock(return_value=[])
@@ -401,6 +406,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         from app.api.routes.engine_pricing_rules import list_dfm_rules
 
         with patch("app.api.routes.engine_pricing_rules.db") as mock_db:
+            mock_db.tx = same_client_tx(mock_db)
             mock_db.dfmrule.find_many = AsyncMock(return_value=[])
             await list_dfm_rules(processId="proc-sla-1")
 

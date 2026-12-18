@@ -19,10 +19,6 @@ vi.mock('@/store/adminStore', () => ({
     addMaterial: addMaterialMock,
     updateMaterial: vi.fn(),
     deleteMaterial: vi.fn(),
-    genericMaterials: [],
-    addGenericMaterial: vi.fn(),
-    updateGenericMaterial: vi.fn(),
-    deleteGenericMaterial: vi.fn(),
   }),
 }));
 
@@ -44,6 +40,12 @@ describe('InternalMaterials save errors (#582)', () => {
     toastMock.mockReset();
     addMaterialMock.mockReset();
     invalidateMaterialsMock.mockReset();
+  });
+
+  it('has no local-only Generic Materials tab (#602)', () => {
+    render(<InternalMaterials />);
+    expect(screen.queryByText(/generic materials/i)).toBeNull();
+    expect(screen.queryByRole('button', { name: /fracktal materials/i })).toBeNull();
   });
 
   it('flattens a 422 array detail into text and keeps the modal open', async () => {

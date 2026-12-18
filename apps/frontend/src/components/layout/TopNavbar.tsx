@@ -1,5 +1,5 @@
 import { ThemeToggle } from "@/components/ui/theme-toggle";
-import { Bell, ChevronRight, Home, Menu } from "lucide-react";
+import { ChevronRight, Home, Menu } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useLocation, Link } from "react-router-dom";
 import { dashboardRouteLabels } from "@/config/navigation";

@@ -31,9 +31,10 @@ async def update_setting(key: str, body: ValueUpdate, current_user: dict = Depen
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Unknown setting '{key}'")
     check_range(body.value, row.minValue, row.maxValue, key)
-    updated = await db.enginesetting.update(where={"key": key}, data={"value": body.value})
+    async with db.tx() as tx:
+        updated = await tx.enginesetting.update(where={"key": key}, data={"value": body.value})
+        await write_audit(current_user.get("id"), "update", [
+            {"scope": "EngineSetting", "key": key, "oldValue": row.value, "newValue": body.value},
+        ], client=tx)
     engine_config.invalidate()
-    await write_audit(current_user.get("id"), "update", [
-        {"scope": "EngineSetting", "key": key, "oldValue": row.value, "newValue": body.value},
-    ])
     return {"setting": updated}

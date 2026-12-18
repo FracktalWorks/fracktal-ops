@@ -404,10 +404,13 @@ Phasio because its parametric equations "hallucinated" prices):
   density-independent `filamentVolumeMm3`; `pricing_engine.py` re-masses it
   with the chosen DB material's density. `filamentGrams` is a PLA-normalized
   legacy fallback only.
-- **The machine owns its economics**: machine cost resolves
-  material-override → `Printer.costPerHour` (via `config.printerId`) →
-  global default. Material-level `printerCostPerHour` is an explicit
-  admin exception, not the norm.
+- **The machine owns its economics**: the hourly rate resolves most
+  specific first (2026-12-17): a "Material × machine rate"
+  (`MachineMaterial.costPerHourOverride`, one material on one machine) →
+  the material's own `machineCostPerHour` (any machine) →
+  `Machine.costPerHour` → global default. Auto machine selection ranks
+  machines by that same rate. Before 2026-12-17 the material's own rate
+  came first and silently hid a pair rate for the same material.
 - **Material physics come from `profiles/materials/*.xml.fdm_material`**
   (Fracktal-branded library) via `slicer-service/materials.py` — density,
   filament diameter, print/bed temps (pass `materialKey` to /analyze).

@@ -1,5 +1,11 @@
-import { describe, it, expect } from 'vitest';
-import { getBreadcrumbs } from '@/components/layout/TopNavbar';
+import { describe, it, expect, vi } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import { getBreadcrumbs, TopNavbar } from '@/components/layout/TopNavbar';
+
+vi.mock('@/components/ui/theme-toggle', () => ({
+  ThemeToggle: () => <button type="button" aria-label="Toggle theme" />,
+}));
 
 describe('TopNavbar — Breadcrumb navigation safety (Issue #166)', () => {
   it('routes Home to /dashboard when inside the internal/admin dashboard', () => {
@@ -39,5 +45,15 @@ describe('TopNavbar — Breadcrumb navigation safety (Issue #166)', () => {
       { label: 'Home', path: '/' },
       { label: 'My Quotes', path: '/quotes' },
     ]);
+  });
+
+  // #623 removed a dead bell placeholder; #307 wires a real one in its place.
+  it('renders the working notification bell, not the old dead placeholder (#623, #307)', () => {
+    render(
+      <MemoryRouter initialEntries={['/dashboard']}>
+        <TopNavbar />
+      </MemoryRouter>
+    );
+    expect(screen.getAllByRole('button', { name: 'Open notifications' })).toHaveLength(1);
   });
 });
