@@ -16,6 +16,9 @@ QUOTE_SENT = "quote_sent"          # customer: accept or reject it in My Quotes
 QUOTE_REJECTED = "quote_rejected"  # staff: revise and resend, or cancel
 
 
+NEEDS_QUOTE_STAGES = frozenset({NEEDS_QUOTE, QUOTE_REJECTED})
+
+
 def review_stage(order: typing.Any, quote_lines: typing.Iterable[typing.Any]) -> typing.Optional[str]:
     if not getattr(order, "reviewBeforePayment", False) or str(getattr(order, "status", "")) != "placed":
         return None
@@ -26,6 +29,23 @@ def review_stage(order: typing.Any, quote_lines: typing.Iterable[typing.Any]) ->
     if "rejected" in statuses:
         return QUOTE_REJECTED
     return NEEDS_QUOTE
+
+
+def order_needs_staff_quote(
+    order: typing.Any,
+    quote_lines: typing.Optional[typing.Iterable[typing.Any]] = None,
+) -> bool:
+    """Canonical rule: submitted review-before-payment order awaiting staff quote."""
+    if getattr(order, "reviewBeforePayment", False) is not True:
+        return False
+    if str(getattr(order, "status", "")) != "placed":
+        return False
+    stage = (
+        review_stage(order, quote_lines)
+        if quote_lines is not None
+        else getattr(order, "reviewStage", None)
+    )
+    return stage in NEEDS_QUOTE_STAGES
 
 
 

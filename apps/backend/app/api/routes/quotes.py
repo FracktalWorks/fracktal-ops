@@ -901,6 +901,7 @@ async def list_quote_line_items(
                 "customer": {"name": r["customerName"], "company": r["customerCompany"], "email": r["customerEmail"]} if r["customerName"] else None,
                 "order": {
                     "id": r["orderIdJoined"], "orderNumber": r["orderNumber"], "status": r["orderStatus"],
+                    "reviewBeforePayment": bool(r["orderReviewBeforePayment"]),
                     "reviewStage": stages.get(r["orderIdJoined"]),
                 } if r["orderIdJoined"] else None,
                 "project": {

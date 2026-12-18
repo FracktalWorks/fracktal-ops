@@ -10,7 +10,7 @@ const base = { deliveryMethod: 'pickup', paymentMethod: 'pay_later', subtotal: 0
 const orders = [
   { ...base, id: 'o1', orderNumber: 'FW-NEW', status: 'placed', reviewBeforePayment: true, reviewStage: 'needs_quote', totalAmount: 900 },
   { ...base, id: 'o2', orderNumber: 'FW-SENT', status: 'placed', reviewBeforePayment: true, reviewStage: 'quote_sent', totalAmount: 900 },
-  { ...base, id: 'o3', orderNumber: 'FW-PROD', status: 'in_production', reviewStage: null, totalAmount: 500 },
+  { ...base, id: 'o3', orderNumber: 'FW-PROD', status: 'in_production', reviewBeforePayment: false, reviewStage: null, totalAmount: 500 },
 ];
 const line = (id: string, over: object) => ({
   id, customer: { name: 'Asha' }, project: null, calculatedPrice: 100, quantity: 1, createdAt: '2026-10-16T05:00:00Z',
@@ -27,6 +27,13 @@ const quotes = [
 
 vi.mock('@/hooks/useInternalData', () => ({
   useOrdersQuery: () => ({ data: orders, isLoading: false, error: null }),
+  useNeedsQuoteOrdersQuery: () => ({
+    data: orders.filter(
+      (o) => o.reviewBeforePayment === true && o.status === 'placed' && (o.reviewStage === 'needs_quote' || o.reviewStage === 'quote_rejected')
+    ),
+    isLoading: false,
+    error: null,
+  }),
   useAwaitingCheckoutOrdersQuery: () => ({ data: [], isLoading: false, error: null }),
   useQuotesQuery: () => ({ data: quotes, isLoading: false, error: null }),
   useFollowUpsQuery: () => ({
@@ -37,6 +44,7 @@ vi.mock('@/hooks/useInternalData', () => ({
 import InternalOrdersList from '../InternalOrdersList';
 import InternalDashboard from '../InternalDashboard';
 import InternalQuotesList from '../InternalQuotesList';
+import { buildNeedsQuoteRows, filterNeedsQuoteOrders, groupQuoteLines, isSubmittedOrderNeedingQuote } from '@/lib/quoteRows';
 
 describe('submitted orders waiting for a quote', () => {
   it('Orders list: only real orders; in-review ones are counted and point to All Quotes', () => {
@@ -45,8 +53,9 @@ describe('submitted orders waiting for a quote', () => {
     expect(screen.queryByText('FW-NEW')).not.toBeInTheDocument();
     expect(screen.queryByText('FW-SENT')).not.toBeInTheDocument();
     const inReview = screen.getByTestId('orders-in-quote-loop');
-    expect(inReview).toHaveAttribute('href', '/dashboard/quotes');
-    expect(inReview).toHaveTextContent('2');
+    expect(inReview).toHaveAttribute('href', '/dashboard/quotes?filter=needs_quote');
+    expect(inReview).toHaveTextContent('Need a quote');
+    expect(inReview).toHaveTextContent('1');
   });
 
   it('old ?filter=needs_quote links on Orders open All Quotes', () => {
@@ -89,5 +98,95 @@ describe('submitted orders waiting for a quote', () => {
     // Active Orders: only the order in production.
     expect(screen.getByText('FW-PROD').closest('a')).toHaveAttribute('href', '/dashboard/orders/o3');
     expect(screen.queryByText('FW-NEW')).not.toBeInTheDocument();
+  });
+});
+
+describe('canonical needs-a-quote rule across Dashboard, Orders, and All Quotes (#618)', () => {
+  const canonicalScenarioOrders = [
+    // 1. needs_quote order (with 1 quote line) -> INCLUDED
+    { ...base, id: 'ord-nq', orderNumber: 'FW-NQ-1', status: 'placed', reviewBeforePayment: true, reviewStage: 'needs_quote', totalAmount: 900 },
+    // 2. quote_rejected order -> INCLUDED
+    { ...base, id: 'ord-rej', orderNumber: 'FW-REJ-2', status: 'placed', reviewBeforePayment: true, reviewStage: 'quote_rejected', totalAmount: 1200 },
+    // 3. quote_sent order -> EXCLUDED
+    { ...base, id: 'ord-sent', orderNumber: 'FW-SENT-3', status: 'placed', reviewBeforePayment: true, reviewStage: 'quote_sent', totalAmount: 1500 },
+    // 4. normal in-production order -> EXCLUDED
+    { ...base, id: 'ord-prod', orderNumber: 'FW-PROD-4', status: 'in_production', reviewBeforePayment: false, reviewStage: null, totalAmount: 700 },
+    // 5. matching order WITHOUT any quote lines -> INCLUDED
+    { ...base, id: 'ord-nolines', orderNumber: 'FW-NOLINES-5', status: 'placed', reviewBeforePayment: true, reviewStage: 'needs_quote', totalAmount: 450 },
+    // 6. matching order WITH multiple quote lines -> INCLUDED ONCE
+    { ...base, id: 'ord-multi', orderNumber: 'FW-MULTI-6', status: 'placed', reviewBeforePayment: true, reviewStage: 'needs_quote', totalAmount: 800 },
+    // 7. submitted order with customer-owned lines + rejected staff-sent line -> INCLUDED ONCE
+    { ...base, id: 'ord-mixed', orderNumber: 'FW-MIXED-7', status: 'placed', reviewBeforePayment: true, reviewStage: 'quote_rejected', totalAmount: 950 },
+    // 8. pre-checkout draft -> EXCLUDED
+    { ...base, id: 'ord-draft', orderNumber: 'FW-DRAFT-8', status: 'model_confirmed', reviewBeforePayment: true, reviewStage: 'needs_quote', totalAmount: 300 },
+    // 9. cancelled and delivered orders -> EXCLUDED
+    { ...base, id: 'ord-canc', orderNumber: 'FW-CANC-9', status: 'cancelled', reviewBeforePayment: true, reviewStage: 'needs_quote', totalAmount: 200 },
+    { ...base, id: 'ord-deliv', orderNumber: 'FW-DELIV-10', status: 'delivered', reviewBeforePayment: true, reviewStage: 'quote_rejected', totalAmount: 250 },
+    // Duplicate order ID -> deduplicated
+    { ...base, id: 'ord-nq', orderNumber: 'FW-NQ-1', status: 'placed', reviewBeforePayment: true, reviewStage: 'needs_quote', totalAmount: 900 },
+  ];
+
+  const scenarioQuoteLines = [
+    line('ql-1', { order: { id: 'ord-nq', orderNumber: 'FW-NQ-1', status: 'placed', reviewBeforePayment: true, reviewStage: 'needs_quote' } }),
+    line('ql-2', { order: { id: 'ord-rej', orderNumber: 'FW-REJ-2', status: 'placed', reviewBeforePayment: true, reviewStage: 'quote_rejected' }, status: 'rejected', sentAt: '2026-10-16T06:00:00Z' }),
+    line('ql-3', { order: { id: 'ord-sent', orderNumber: 'FW-SENT-3', status: 'placed', reviewBeforePayment: true, reviewStage: 'quote_sent' }, quoteGroupId: 'gs', status: 'sent', sentAt: '2026-10-16T06:00:00Z' }),
+    line('ql-4a', { order: { id: 'ord-multi', orderNumber: 'FW-MULTI-6', status: 'placed', reviewBeforePayment: true, reviewStage: 'needs_quote' } }),
+    line('ql-4b', { order: { id: 'ord-multi', orderNumber: 'FW-MULTI-6', status: 'placed', reviewBeforePayment: true, reviewStage: 'needs_quote' } }),
+    line('ql-4c', { order: { id: 'ord-multi', orderNumber: 'FW-MULTI-6', status: 'placed', reviewBeforePayment: true, reviewStage: 'needs_quote' } }),
+    line('ql-5a', { order: { id: 'ord-mixed', orderNumber: 'FW-MIXED-7', status: 'placed', reviewBeforePayment: true, reviewStage: 'quote_rejected' }, status: 'accepted', sentAt: null }),
+    line('ql-5b', { order: { id: 'ord-mixed', orderNumber: 'FW-MIXED-7', status: 'placed', reviewBeforePayment: true, reviewStage: 'quote_rejected' }, quoteGroupId: 'gm', status: 'rejected', sentAt: '2026-10-16T06:00:00Z' }),
+    // Standalone quote (no order) -> EXCLUDED
+    line('ql-standalone', { order: null, quoteGroupId: 'g-only', status: 'sent', sentAt: '2026-10-16T06:00:00Z' }),
+  ];
+
+  it('agrees across Dashboard, Orders KPI, and All Quotes for all 9 canonical scenarios', () => {
+    const canonical = filterNeedsQuoteOrders(canonicalScenarioOrders);
+    expect(canonical.map((o) => o.id)).toEqual(['ord-nq', 'ord-rej', 'ord-nolines', 'ord-multi', 'ord-mixed']);
+    expect(isSubmittedOrderNeedingQuote(canonicalScenarioOrders[2])).toBe(false); // quote_sent
+
+    const allGrouped = groupQuoteLines(scenarioQuoteLines as never);
+    const needsQuoteRows = buildNeedsQuoteRows(canonicalScenarioOrders, allGrouped);
+    expect(needsQuoteRows).toHaveLength(5);
+    expect(needsQuoteRows.map((r) => r.href)).toEqual([
+      '/dashboard/orders/ord-nq',
+      '/dashboard/orders/ord-rej',
+      '/dashboard/orders/ord-nolines',
+      '/dashboard/orders/ord-multi',
+      '/dashboard/orders/ord-mixed',
+    ]);
+
+    // Swap dataset into the live query mocks cleanly
+    orders.splice(0, orders.length, ...(canonicalScenarioOrders as typeof orders));
+    quotes.splice(0, quotes.length, ...(scenarioQuoteLines as typeof quotes));
+
+    const { unmount: unmountDash } = render(<MemoryRouter><InternalDashboard /></MemoryRouter>);
+    const banner = screen.getByTestId('needs-quote-banner');
+    expect(banner).toHaveTextContent('5 submitted orders need a quote');
+    expect(banner).toHaveAttribute('href', '/dashboard/quotes?filter=needs_quote');
+    unmountDash();
+
+    const { unmount: unmountOrders } = render(<MemoryRouter><InternalOrdersList /></MemoryRouter>);
+    const inReview = screen.getByTestId('orders-in-quote-loop');
+    expect(inReview).toHaveAttribute('href', '/dashboard/quotes?filter=needs_quote');
+    expect(inReview).toHaveTextContent('Need a quote');
+    expect(inReview).toHaveTextContent('5');
+    unmountOrders();
+
+    render(
+      <MemoryRouter initialEntries={['/dashboard/quotes?filter=needs_quote']}>
+        <InternalQuotesList />
+      </MemoryRouter>
+    );
+    const tableRows = screen.getAllByRole('row').slice(1);
+    expect(tableRows).toHaveLength(5);
+    expect(screen.getByText('Order FW-NQ-1')).toHaveAttribute('href', '/dashboard/orders/ord-nq');
+    expect(screen.getByText('Order FW-REJ-2')).toHaveAttribute('href', '/dashboard/orders/ord-rej');
+    expect(screen.getByText('Order FW-NOLINES-5')).toHaveAttribute('href', '/dashboard/orders/ord-nolines');
+    expect(screen.getByText('Order FW-MULTI-6')).toHaveAttribute('href', '/dashboard/orders/ord-multi');
+    expect(screen.getByText('Order FW-MIXED-7')).toHaveAttribute('href', '/dashboard/orders/ord-mixed');
+    expect(screen.queryByText('Order FW-SENT-3')).not.toBeInTheDocument();
+    expect(screen.queryByText('Order FW-DRAFT-8')).not.toBeInTheDocument();
+    expect(screen.queryByText('Order FW-CANC-9')).not.toBeInTheDocument();
+    expect(screen.queryByText('Order FW-DELIV-10')).not.toBeInTheDocument();
   });
 });
