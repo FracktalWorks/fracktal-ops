@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { getBreadcrumbs, TopNavbar } from '@/components/layout/TopNavbar';
 
 vi.mock('@/components/ui/theme-toggle', () => ({
@@ -72,9 +73,11 @@ describe('TopNavbar — Breadcrumb navigation safety (Issue #166)', () => {
   // #623 removed a dead bell placeholder; #307 wires a real one in its place.
   it('renders the working notification bell, not the old dead placeholder (#623, #307)', () => {
     render(
-      <MemoryRouter initialEntries={['/dashboard']}>
-        <TopNavbar />
-      </MemoryRouter>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter initialEntries={['/dashboard']}>
+          <TopNavbar />
+        </MemoryRouter>
+      </QueryClientProvider>
     );
     expect(screen.getAllByRole('button', { name: 'Open notifications' })).toHaveLength(1);
   });
