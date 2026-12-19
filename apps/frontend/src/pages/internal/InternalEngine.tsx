@@ -102,16 +102,19 @@ export default function InternalEngine() {
     }
     setAddProcessSaving(true);
     setAddProcessError(null);
-    const created = await addProcess({
-      name: newProcess.name.trim(),
-      family: newProcess.family,
-      baseMultiplier: parseFloat(newProcess.baseMultiplier) || 1.0,
-      isActive: true,
-    });
-    setAddProcessSaving(false);
-    if (!created) {
-      setAddProcessError('Failed to create process — see console for details.');
+    let created: ProcessOption;
+    try {
+      created = await addProcess({
+        name: newProcess.name.trim(),
+        family: newProcess.family,
+        baseMultiplier: parseFloat(newProcess.baseMultiplier) || 1.0,
+        isActive: true,
+      });
+    } catch (err) {
+      setAddProcessError(extractErrorMessage(err, 'Could not create process.'));
       return;
+    } finally {
+      setAddProcessSaving(false);
     }
     invalidateProcesses();
     setAddingProcess(false);

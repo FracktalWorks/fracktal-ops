@@ -828,6 +828,11 @@ async def list_quote_line_items(
             conditions.append('(q.status != \'draft\' OR q."orderId" IS NOT NULL OR q."projectId" IS NOT NULL OR q."sentAt" IS NOT NULL)')
         # A staff draft replaced by a later save: never sent, never a quote.
         conditions.append('NOT (q.status = \'cancelled\' AND q."sentAt" IS NULL AND q."quoteGroupId" IS NOT NULL)')
+        # Pre-checkout draft orders (status = 'model_confirmed') have not been
+        # submitted by the customer yet (#646): their lines are marked 'accepted'
+        # on the draft order, so exclude them from All Quotes; staff find them
+        # under Orders -> Awaiting checkout.
+        conditions.append('(o.status IS NULL OR o.status != \'model_confirmed\')')
 
         where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
@@ -912,7 +917,7 @@ async def list_quote_line_items(
             })
 
         count_rows = await db.query_raw(
-            f'SELECT count(*) as c FROM "quote_line_items" q {where_sql}',
+            f'SELECT count(*) as c FROM "quote_line_items" q LEFT JOIN "orders" o ON o.id = q."orderId" {where_sql}',
             *params[:-2],
         )
         total = count_rows[0]["c"]
