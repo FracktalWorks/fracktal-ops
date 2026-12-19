@@ -21,16 +21,24 @@ const routeLabels: Record<string, string> = {
   "/checkout": "Checkout",
   "/login": "Login",
   "/register": "Register",
+  "/resume": "Resume session",
   ...dashboardRouteLabels,
 };
 
-// Staff detail pages (/dashboard/<section>/<id>): the id in the URL is a raw
-// UUID, so the crumb names the kind of record instead (#628). The page's own
-// heading shows the readable quote ID / order number.
-const dashboardDetailRoutes: Record<string, { label: string; parent: { label: string; path: string } }> = {
-  quote: { label: "Quote", parent: { label: "All Quotes", path: "/dashboard/quotes" } },
-  orders: { label: "Order", parent: { label: "Orders", path: "/dashboard/orders" } },
+// Detail pages (<section>/<id>), customer and staff: the id in the URL is a
+// raw UUID, so the crumb names the kind of record under its list instead
+// (#628). The page's own heading shows the readable quote ID / order number.
+const detailRoutes: Record<string, { label: string; parent: { label: string; path: string } }> = {
+  "/dashboard/quote": { label: "Quote", parent: { label: "All Quotes", path: "/dashboard/quotes" } },
+  "/dashboard/orders": { label: "Order", parent: { label: "Orders", path: "/dashboard/orders" } },
+  "/order": { label: "Order", parent: { label: "My Orders", path: "/orders" } },
+  "/quote": { label: "Quote", parent: { label: "My Quotes", path: "/quotes" } },
 };
+
+// A URL segment that is a record id, never something to show a person.
+const looksLikeId = (segment: string) =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(segment) ||
+  (segment.length >= 16 && /\d/.test(segment) && /^[0-9a-z_-]+$/i.test(segment) && (segment.match(/[0-9a-f]/gi)?.length ?? 0) / segment.length > 0.75);
 
 export function getBreadcrumbs(pathname: string) {
   const isDashboard = pathname.startsWith("/dashboard");
@@ -42,22 +50,22 @@ export function getBreadcrumbs(pathname: string) {
 
   if (pathname !== rootPath) {
     const segments = pathname.split("/").filter(Boolean);
-    const detail = isDashboard && segments.length === 3 && !routeLabels[pathname]
-      ? dashboardDetailRoutes[segments[1]]
-      : undefined;
+    const parentPath = "/" + segments.slice(0, -1).join("/");
+    const detail = !routeLabels[pathname] && segments.length > 1 ? detailRoutes[parentPath] : undefined;
     if (detail) {
       crumbs.push(detail.parent, { label: detail.label, path: pathname });
       return crumbs;
     }
 
     if (isDashboard && segments.length > 2) {
-      const parentPath = `/${segments[0]}/${segments[1]}`;
-      if (parentPath !== pathname && routeLabels[parentPath]) {
-        crumbs.push({ label: routeLabels[parentPath], path: parentPath });
+      const sectionPath = `/${segments[0]}/${segments[1]}`;
+      if (sectionPath !== pathname && routeLabels[sectionPath]) {
+        crumbs.push({ label: routeLabels[sectionPath], path: sectionPath });
       }
     }
 
-    const label = routeLabels[pathname] || segments[segments.length - 1] || "";
+    const last = segments[segments.length - 1] || "";
+    const label = routeLabels[pathname] || (looksLikeId(last) ? "Details" : last);
     crumbs.push({ label, path: pathname });
   }
 
