@@ -243,7 +243,7 @@ test.describe('E2E Customer Journey Integration Suite', () => {
     await json(page, '**/api/customers/orders/ord-review', {
       id: 'ord-review', orderNumber: 'FW-REVIEW', status: 'model_confirmed', reviewBeforePayment: true,
       subtotal: 0, taxAmount: 0, totalAmount: 0, deliveryCost: 0, placedAt: new Date().toISOString(),
-      items: [{ id: 'oi-1', fileName: 'test_box.stl', quantity: 1, unitPrice: 115, totalPrice: 115,
+      items: [{ id: 'oi-1', fileName: 'test_box.stl', quantity: 1, unitPrice: 0, totalPrice: 0,
                 materialName: 'PLA Standard', color: 'Black', reviewReason: 'DFM block (score 25)' }],
     });
     let checkoutBody: any = null;
