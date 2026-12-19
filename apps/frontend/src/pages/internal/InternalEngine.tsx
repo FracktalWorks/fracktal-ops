@@ -285,6 +285,8 @@ export default function InternalEngine() {
             />
           ) : (
             <ProcessParametersSection
+              // Remount per process: an open Add form belongs to the process it was opened on.
+              key={`params-${activeProcess.id}`}
               process={activeProcess}
               parameters={paramsFor(activeProcess)}
               onSaveValue={saveParameterValue}
@@ -293,6 +295,8 @@ export default function InternalEngine() {
           )}
 
           <DfmRulesSection
+            // Remount per process: an open Add form belongs to the process it was opened on.
+            key={`rules-${activeProcess.id}`}
             process={activeProcess}
             rules={rulesFor(activeProcess)}
             materials={materials}
@@ -302,6 +306,8 @@ export default function InternalEngine() {
           />
 
           <PostProcessingChargesSection
+            // Remount per process: an open Add form belongs to the process it was opened on.
+            key={`charges-${activeProcess.id}`}
             process={activeProcess}
             charges={chargesFor(activeProcess)}
             onSaveAmount={saveChargeAmount}
