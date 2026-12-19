@@ -33,6 +33,9 @@ interface UIState {
   };
   filePreviewModal: ModalState & { fileUrl?: string; fileName?: string };
 
+  // Notifications Popover
+  notificationPopoverOpen: boolean;
+
   // Loading states
   isUploading: boolean;
   uploadProgress: number;
@@ -43,6 +46,10 @@ interface UIActions {
   // Sidebar
   toggleSidebar: () => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
+
+  // Notifications Popover
+  setNotificationPopoverOpen: (open: boolean) => void;
+  toggleNotificationPopover: () => void;
   
   // Config drawer (customer)
   openConfigDrawer: (itemId: string) => void;
@@ -80,6 +87,8 @@ export const useUIStore = create<UIState & UIActions>((set) => ({
   confirmModal: { isOpen: false },
   filePreviewModal: { isOpen: false },
 
+  notificationPopoverOpen: false,
+
   isUploading: false,
   uploadProgress: 0,
   isCalculating: false,
@@ -87,6 +96,10 @@ export const useUIStore = create<UIState & UIActions>((set) => ({
   // Sidebar
   toggleSidebar: () => set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed })),
   setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
+
+  // Notifications Popover
+  setNotificationPopoverOpen: (open) => set({ notificationPopoverOpen: open }),
+  toggleNotificationPopover: () => set((state) => ({ notificationPopoverOpen: !state.notificationPopoverOpen })),
 
   // Config drawer (customer)
   openConfigDrawer: (itemId) => set({ configDrawer: { isOpen: true, itemId } }),

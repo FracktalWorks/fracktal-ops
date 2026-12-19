@@ -434,12 +434,11 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
 
     new_status = "succeeded" if outcome.result == "captured" else "failed"
     alerts: list[tuple[str, str]] = []
-    # One transaction: the payment row, the order and, for a capture that
-    # arrives after the order left pending_payment, #489's late-capture
-    # decision (flag, restore, mark paid) commit together. If anything fails,
-    # it all rolls back, the event stays unclaimed, and the gateway's retry
-    # runs it again; apart, a failure in between left the event claimed (a
-    # redelivery stops at the eventId check above) and the handling lost.
+    pay_evt = None
+    # One transaction: the payment row, the order, #489's late-capture
+    # decision (flag, restore, mark paid), and the notification outbox event
+    # commit together. If anything fails, it all rolls back, the event stays
+    # unclaimed, and the gateway's retry runs it again.
     try:
         async with db.tx() as tx:
             if outcome.result == "captured":
@@ -449,14 +448,18 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
                 # decline (order -> lines -> payments), so the two can't
                 # deadlock.
                 await _lock_order(tx, payment.orderId)
+            should_publish = False
+            event_type = None
+            order = None
             if outcome.result == "captured":
                 await tx.payment.update(where={"id": payment.id}, data={"status": new_status, "eventId": outcome.event_id})
+                failed_marked = 0
             else:
                 # A failed attempt never undoes a capture (#548): Razorpay allows
                 # several attempts per order and doesn't promise delivery order,
                 # so attempt 1's payment.failed can arrive after attempt 2's
                 # capture. The order stays paid either way; the row must too.
-                await tx.payment.update_many(
+                failed_marked = await tx.payment.update_many(
                     where={"id": payment.id, "status": {"not": "succeeded"}},
                     data={"status": new_status, "eventId": outcome.event_id},
                 )
@@ -477,12 +480,46 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
                 ):
                     # The normal case: this capture pays the order's current
                     # total. where-guarded, so a replay finds it already paid.
-                    await _mark_order_paid(tx, payment.orderId, ["pending_payment"])
+                    should_publish = bool(await _mark_order_paid(tx, payment.orderId, ["pending_payment"]))
                 else:
                     # The order moved on, or this is an old checkout for a
                     # different total (still payable at the gateway after a
                     # decline and re-quote, #489): #489's late-capture rules.
                     alerts = await _settle_late_capture(tx, provider, payment, outcome)
+                    if not alerts and payment.id not in await _refund_flagged_payment_ids(tx, payment.orderId):
+                        order_after = await tx.order.find_unique(where={"id": payment.orderId})
+                        if order_after is not None and str(getattr(order_after, "status", "")) in _LIVE_PAID_STATUSES:
+                            order = order_after
+                            should_publish = True
+                if should_publish:
+                    from app.services.notifications import EVENT_PAYMENT_SUCCEEDED
+                    event_type = EVENT_PAYMENT_SUCCEEDED
+            else:
+                from app.services.notifications import EVENT_PAYMENT_FAILED
+                event_type = EVENT_PAYMENT_FAILED
+                should_publish = bool(failed_marked)
+                if should_publish:
+                    order = await tx.order.find_unique(where={"id": payment.orderId})
+
+            if should_publish and event_type:
+                from app.services.notifications import publish_payment_event
+                payload = {
+                    "paymentId": payment.id,
+                    "orderId": payment.orderId,
+                    "orderNumber": getattr(order, "orderNumber", None) if order else None,
+                    "amount": (payment.amount or 0) / 100,
+                    "gateway": provider.name,
+                    "reason": getattr(outcome, "reason", None) or (
+                        "Payment captured successfully" if outcome.result == "captured" else "Payment capture failed"
+                    ),
+                }
+                pay_evt = await publish_payment_event(
+                    payment_id=payment.id,
+                    event_type=event_type,
+                    provider_event_id=outcome.event_id,
+                    payload=payload,
+                    transaction=tx,
+                )
     except Exception as e:
         if "Unique constraint" in str(e):
             # eventId is globally unique -- a truly concurrent redelivery
@@ -493,6 +530,13 @@ async def handle_webhook(provider_name: str, raw_body: bytes, headers: Headers) 
     # Email only once the decision is committed (it can't be rolled back).
     for subject, body in alerts:
         await _alert_staff_payment_issue(subject=subject, body=body)
+
+    if pay_evt:
+        try:
+            from app.services.notifications import process_event
+            await process_event(pay_evt.id)
+        except Exception as notif_err:
+            logger.warning(f"Failed to process payment notification event for payment {payment.id}: {notif_err}")
 
 
 def _parse_activity_details(raw: typing.Any) -> dict[str, typing.Any]:

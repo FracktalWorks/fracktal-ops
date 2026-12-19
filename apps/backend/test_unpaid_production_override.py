@@ -136,7 +136,11 @@ class PaymentAfterAnUnpaidSend(unittest.IsolatedAsyncioTestCase):
         from app.api.routes import customer
         db, tx = self._db(o)
         body = customer.ManualPayment(method="bank_transfer", reference="UTR998877", amount=1770.0)
-        with patch.object(customer, "db", db):
+        # Recording a payment also publishes a notification event (#307); that
+        # has its own tests, here it only needs to succeed.
+        with patch.object(customer, "db", db), \
+             patch.object(customer, "publish_payment_event", AsyncMock(return_value=SimpleNamespace(id="evt-1"))), \
+             patch.object(customer, "process_event", AsyncMock()):
             r = await customer.record_manual_payment("o1", body, current_user={"id": "s1", "role": "internal"})
         return r, tx
 

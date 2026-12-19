@@ -69,14 +69,17 @@ def canonical_file_url(url: Optional[str]) -> Optional[str]:
 StoredFileUrl = Annotated[Optional[str], AfterValidator(canonical_file_url)]
 
 
-def sign_file_url(url: str, now: Optional[float] = None) -> str:
-    """Append a fresh exp/sig to a file link (replacing any old one)."""
+def sign_file_url(url: str, now: Optional[float] = None, ttl_seconds: Optional[int] = None) -> str:
+    """Append a fresh exp/sig to a file link (replacing any old one).
+
+    ttl_seconds overrides TTL_SECONDS for links that leave the app, such as
+    the production handoff email, which is read hours or days later."""
     plain = canonical_file_url(url) or url
     idx = plain.find(_MARKER)
     if idx == -1:
         return url
     storage_key = plain[idx + len(_MARKER):]
-    exp = int((now if now is not None else time.time()) + TTL_SECONDS)
+    exp = int((now if now is not None else time.time()) + (TTL_SECONDS if ttl_seconds is None else ttl_seconds))
     return f"{plain}?exp={exp}&sig={_sig(storage_key, exp)}"
 
 

@@ -295,12 +295,15 @@ class LateMoney(unittest.IsolatedAsyncioTestCase):
         db.activitylog.find_first = AsyncMock(return_value=None)
         db.activitylog.create = AsyncMock()
         db.quotelineitem.find_many = AsyncMock(return_value=[])
+        db.notificationevent.find_unique = AsyncMock(return_value=None)
+        db.notificationevent.create = AsyncMock(return_value=SimpleNamespace(id="evt-1"))
         return db
 
     async def _webhook(self, db):
         with patch("app.services.payments.service.db", db), \
              patch("app.services.payments.service.get_provider", return_value=_FakeProvider()), \
-             patch("app.services.payments.service._alert_staff_payment_issue", AsyncMock()):
+             patch("app.services.payments.service._alert_staff_payment_issue", AsyncMock()), \
+             patch("app.services.notifications.process_event", AsyncMock()):
             await handle_webhook("razorpay", b"{}", Headers({}))
 
     async def test_a_payment_after_recall_is_kept_and_flagged_for_staff(self):
@@ -396,13 +399,16 @@ class WebhookPaidAtAndLateCaptureTests(unittest.IsolatedAsyncioTestCase):
         db.order.update_many = AsyncMock(side_effect=[1, 1])
         db.activitylog.find_many = AsyncMock(return_value=[])
         db.activitylog.create = AsyncMock()
+        db.notificationevent.find_unique = AsyncMock(return_value=None)
+        db.notificationevent.create = AsyncMock(return_value=SimpleNamespace(id="evt-1"))
 
         provider = MagicMock(name="razorpay")
         provider.name = "razorpay"
         provider.parse_webhook = AsyncMock(return_value=WebhookOutcome(result="captured", intent_id="order_1", event_id="evt_1", amount_paise=150000))
 
         with patch("app.services.payments.service.db", db), \
-             patch("app.services.payments.service.get_provider", return_value=provider):
+             patch("app.services.payments.service.get_provider", return_value=provider), \
+             patch("app.services.notifications.process_event", AsyncMock()):
             await handle_webhook("razorpay", b"{}", Headers({}))
 
         db.payment.update.assert_awaited_once_with(where={"id": "pay-1"}, data={"status": "succeeded", "eventId": "evt_1"})

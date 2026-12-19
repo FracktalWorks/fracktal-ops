@@ -25,7 +25,8 @@ import typing
 import inspect
 from fastapi.concurrency import run_in_threadpool
 from app.services.checkout_mode import review_before_payment
-from app.services.file_links import StoredFileUrl
+from app.services.file_links import StoredFileUrl, sign_file_url
+from urllib.parse import quote_plus
 from app.services.project_lifecycle import settle_project_after_order
 from app.services.project_names import project_display_name
 import re
@@ -59,6 +60,20 @@ from app.services.review_stage import review_stage, is_unprintable, order_needs_
 from app.services.dfm_findings import summarize as summarize_dfm
 from app.services.file_names import resolve_file_names
 from app.api.core.errors import server_error
+from app.services.notifications import (
+    EVENT_ORDER_CANCELLED,
+    EVENT_ORDER_CREATED,
+    EVENT_ORDER_DELIVERED,
+    EVENT_ORDER_REFUNDED,
+    EVENT_ORDER_SHIPPED,
+    EVENT_ORDER_STATUS_CHANGED,
+    EVENT_ORDER_SUBMITTED_FOR_REVIEW,
+    EVENT_PAYMENT_SUCCEEDED,
+    process_event,
+    publish_order_event,
+    publish_payment_event,
+    publish_production_handoff_event,
+)
 from app.services.customer_snapshot import (
     normalize_customer_email,
     build_order_customer_snapshot,
@@ -852,62 +867,31 @@ async def place_order(
         order_recipient_name = identity["name"] or customer.name
         if order_recipient_email:
             try:
-                import os as _os
-                from app.services.email import send_email_async
-                from app.services.email_identity import support_identity
-                _from_addr, _from_name, _reply_to = await support_identity()
-                frontend_url = _os.environ.get("FRONTEND_URL", "http://localhost:5173")
-                invoice_attachment = None
-                if submit_for_review:
-                    part_count = await db.orderitem.count(where={"orderId": order.id})
-                    subject = f"Received for review — {order.orderNumber}"
-                    body = (
-                        f"Hi {order_recipient_name or 'there'},\n\n"
-                        f"We've received your {part_count} part{'s' if part_count != 1 else ''} "
-                        f"for review (reference {order.orderNumber}).\n\n"
-                        "Each part is checked by hand and you will get one quote, usually "
-                        "within 1 business day. Nothing is charged now; you pay only after "
-                        "you accept the quote.\n\n"
-                        f"Follow your submission here: {frontend_url}/order/{order.id}\n\n"
-                        "— Fracktal Works"
-                    )
-                else:
-                    try:
-                        from app.services.invoice import generate_invoice_pdf, order_summary_filename
-
-                        order_for_invoice = order if getattr(order, "items", None) is not None else (
-                            await db.order.find_unique(where={"id": order.id}, include={"items": True})
-                        )
-                        invoice_pdf_bytes = generate_invoice_pdf(order_for_invoice)
-                        invoice_attachment = [(order_summary_filename(order), invoice_pdf_bytes, "pdf")]
-                    except Exception as invoice_err:
-                        logger.error(
-                            f"Order {order.orderNumber} placed, but invoice PDF generation failed: {invoice_err}"
-                        )
-                    subject = f"Order confirmed — {order.orderNumber}"
-                    body = (
-                        f"Hi {order_recipient_name or 'there'},\n\n"
-                        f"Your order {order.orderNumber} has been placed.\n\n"
-                        f"Subtotal: Rs.{subtotal:.2f}\n"
-                        f"Tax: Rs.{tax_amount:.2f}\n"
-                        f"Delivery: Rs.{delivery_cost:.2f}\n"
-                        f"Total: Rs.{total_amount:.2f}\n\n"
-                        f"Delivery method: {delivery_method_enum}\n\n"
-                        f"Track your order here: {frontend_url}/order/{order.id}\n\n"
-                        "— Fracktal Works"
-                    )
-
-                await send_email_async(
-                    to=order_recipient_email,
-                    subject=subject,
-                    body=body,
-                    attachments=invoice_attachment,
-                    from_address=_from_addr,
-                    from_name=_from_name,
-                    reply_to=_reply_to,
+                event_type = EVENT_ORDER_SUBMITTED_FOR_REVIEW if submit_for_review else EVENT_ORDER_CREATED
+                part_count = await db.orderitem.count(where={"orderId": order.id})
+                payload = {
+                    "orderId": order.id,
+                    "orderNumber": order.orderNumber,
+                    "customerName": order_recipient_name,
+                    "customerEmail": order_recipient_email,
+                    "subtotal": subtotal,
+                    "tax": tax_amount,
+                    "shipping": delivery_cost,
+                    "total": total_amount,
+                    "deliveryMethod": str(delivery_method_enum),
+                    "reviewBeforePayment": submit_for_review,
+                    "partCount": part_count,
+                }
+                order_evt = await publish_order_event(
+                    order_id=order.id,
+                    event_type=event_type,
+                    payload=payload,
+                    actor_user_id=current_user.get("id") if current_user else None,
                 )
+                if order_evt:
+                    await process_event(order_evt.id)
             except Exception as e:
-                logger.error(f"Order {order.orderNumber} placed, but confirmation email failed: {e}")
+                logger.error(f"Order {order.orderNumber} placed, but processing notification event failed: {e}")
 
         return {
             "message":     "Order placed successfully",
@@ -2978,127 +2962,94 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate, current_us
                 detail=str(e),
             )
 
-        order = await db.order.update(
-            where={"id": order_id},
-            data=update_data,
-            include={"customer": True, "items": True},
-        )
-        # db.order.update() is typed Optional[Order]; guard here so every
-        # subsequent use of order.orderNumber / order.id / order.customer
-        # is seen as non-None by the type checker (Pyrefly CRIT fix).
-        if not order:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Order '{order_id}' not found.",
+        status_map = {
+            "shipped": EVENT_ORDER_SHIPPED,
+            "delivered": EVENT_ORDER_DELIVERED,
+            "cancelled": EVENT_ORDER_CANCELLED,
+            "refunded": EVENT_ORDER_REFUNDED,
+        }
+        status_note = body.note.strip() if body.note and body.note.strip() else None
+        # The status change and its notification commit together (outbox):
+        # a status can't change without the customer hearing about it.
+        async with db.tx() as tx:
+            order = await tx.order.update(
+                where={"id": order_id},
+                data=update_data,
+                include={"customer": True, "items": True},
             )
-
-        # Audit log for status change preserving customer notes
-        try:
-            log_details = {"newStatus": body.status, "oldStatus": existing.status}
-            if body.note and body.note.strip():
-                log_details["note"] = body.note.strip()
-            if body.trackingNumber and body.trackingNumber.strip():
-                log_details["trackingNumber"] = body.trackingNumber.strip()
-
-            await db.activitylog.create(
-                data=typing.cast(typing.Any, {
-                    "orderId": order_id,
-                    "action": "status_updated",
-                    "userId": current_user.get("id"),
-                    "details": Json(log_details),
-                })
-            )
-        except Exception as log_err:
-            logger.warning(f"Failed to record activity log for status update: {log_err}")
-
-        # The order's own contact copy (#448), not today's profile.
-        identity = resolve_order_customer_identity(order)
-        if identity["email"]:
-            try:
-                import os as _os
-                from app.services.email import send_email_async
-                from app.services.email_identity import support_identity
-                _from_addr, _from_name, _reply_to = await support_identity()
-                
-                frontend_url = _os.environ.get("FRONTEND_URL", "http://localhost:5173")
-                display_status = body.status.replace("_", " ").title()
-
-                if body.status == "cancelled":
-                    # Collect strictly unprintable items using canonical helper
-                    unprintable_items = [it for it in (getattr(order, "items", None) or []) if is_unprintable(it)]
-
-                    # Check payment state
-                    is_paid = existing.status in ("paid", "confirmed", "in_production", "quality_check", "ready", "shipped", "delivered")
-                    if not is_paid:
-                        try:
-                            is_paid = await has_succeeded_payment(order_id)
-                        except Exception:
-                            # Unknown: don't tell a customer who paid that
-                            # they won't be charged.
-                            is_paid = None
-
-                    if unprintable_items:
-                        notes_formatted = "\n\n".join(
-                            f"• {getattr(it, 'fileName', None) or 'Part'}:\n  Engineer Feedback: {unprintable_note(it)}"
-                            for it in unprintable_items
-                        )
-                        if is_paid is None:
-                            payment_clause = "your order has been cancelled. Our team will contact you about any payment you made."
-                        elif is_paid:
-                            payment_clause = "your order has been cancelled and a full refund will be processed to your original payment method."
-                        else:
-                            payment_clause = "your order has been cancelled and you will not be charged."
-                        email_subject = f"Order Cancelled — {order.orderNumber} (Manufacturing Feasibility Review)"
-                        email_body = (
-                            f"Hi {identity['name'] or 'there'},\n\n"
-                            f"Thank you for your order ({order.orderNumber}) with Fracktal Works.\n\n"
-                            f"During our engineering review, our technical team determined that one or more parts "
-                            f"in your order cannot be manufactured reliably as currently designed:\n\n"
-                            f"{notes_formatted}\n\n"
-                            f"How to fix your CAD model:\n"
-                            f"• Wall Thickness: Ensure all walls meet the minimum recommended thickness for your chosen manufacturing process and material.\n"
-                            f"• Watertight Geometry: Verify that your 3D mesh is fully manifold (watertight) with no holes, inverted normals, or self-intersecting faces.\n"
-                            f"• Fragile Features: Thicken or support thin pins, tall delicate posts, or steep unsupported overhangs before exporting.\n\n"
-                            f"Because these parts cannot be produced to our quality standards, {payment_clause}\n\n"
-                            f"Next Steps & Fixes:\n"
-                            f"You can view your full order and engineer review notes here:\n"
-                            f"{frontend_url}/order/{order.id}\n\n"
-                            f"We encourage you to update your CAD design and upload the revised 3D file on our website at any time. "
-                            f"If you'd like advice on modifying your design or have questions about the feedback, simply reply to this email "
-                            f"or contact us at {_reply_to} — our engineering team is here to help.\n\n"
-                            f"Best regards,\n"
-                            f"The Fracktal Works Team"
-                        )
-                    else:
-                        status_note = body.note.strip() if body.note else None
-                        general_note = f"\n\nReason: {status_note}" if status_note else ""
-                        email_subject = f"Order Cancelled — {order.orderNumber}"
-                        email_body = (
-                            f"Hi {identity['name'] or 'there'},\n\n"
-                            f"The status of your order {order.orderNumber} has been updated to: Cancelled.{general_note}\n\n"
-                            f"You can view your order details here: {frontend_url}/order/{order.id}\n\n"
-                            f"If this cancellation was unexpected or if you need assistance, please reply directly to this email or contact {_reply_to}.\n\n"
-                            f"— Fracktal Works"
-                        )
-                else:
-                    email_subject = f"Order Update — {order.orderNumber} is now {display_status}"
-                    email_body = (
-                        f"Hi {identity['name'] or 'there'},\n\n"
-                        f"The status of your order {order.orderNumber} has been updated to: {display_status}.\n\n"
-                        f"Track your order here: {frontend_url}/order/{order.id}\n\n"
-                        "— Fracktal Works"
-                    )
-
-                await send_email_async(
-                    to=identity["email"],
-                    subject=email_subject,
-                    body=email_body,
-                    from_address=_from_addr,
-                    from_name=_from_name,
-                    reply_to=_reply_to,
+            # db.order.update() is typed Optional[Order]; guard here so every
+            # subsequent use of order.orderNumber / order.id / order.customer
+            # is seen as non-None by the type checker (Pyrefly CRIT fix).
+            if not order:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=f"Order '{order_id}' not found.",
                 )
-            except Exception as email_err:
-                logger.error(f"Failed to send status update email for order {order.orderNumber}: {email_err}")
+
+            # Audit log for status change preserving customer notes
+            try:
+                log_details = {"newStatus": body.status, "oldStatus": existing.status}
+                if status_note:
+                    log_details["note"] = status_note
+                if body.trackingNumber and body.trackingNumber.strip():
+                    log_details["trackingNumber"] = body.trackingNumber.strip()
+
+                await tx.activitylog.create(
+                    data=typing.cast(typing.Any, {
+                        "orderId": order_id,
+                        "action": "status_updated",
+                        "userId": current_user.get("id"),
+                        "details": Json(log_details),
+                    })
+                )
+            except Exception as log_err:
+                logger.warning(f"Failed to record activity log for status update: {log_err}")
+
+            event_payload: typing.Dict[str, typing.Any] = {
+                "orderId": order.id,
+                "orderNumber": order.orderNumber,
+                "oldStatus": str(getattr(existing, "status", "")),
+                "newStatus": body.status,
+                "trackingNumber": update_data.get("trackingNumber") or getattr(existing, "trackingNumber", None),
+            }
+            if status_note:
+                event_payload["note"] = status_note
+
+            if body.status == "cancelled":
+                unprintable_items = [
+                    it for it in (getattr(order, "items", None) or []) if is_unprintable(it)
+                ]
+                if unprintable_items:
+                    event_payload["unprintableItems"] = [
+                        {
+                            "fileName": getattr(it, "fileName", None) or "Part",
+                            "note": unprintable_note(it),
+                        }
+                        for it in unprintable_items
+                    ]
+                is_paid: typing.Optional[bool] = existing.status in (
+                    "paid", "confirmed", "in_production", "quality_check", "ready", "shipped", "delivered"
+                )
+                if not is_paid:
+                    try:
+                        is_paid = await has_succeeded_payment(order_id)
+                    except Exception:
+                        is_paid = None
+                event_payload["isPaid"] = is_paid
+
+            status_event = await publish_order_event(
+                order_id=order.id,
+                event_type=status_map.get(body.status, EVENT_ORDER_STATUS_CHANGED),
+                payload=event_payload,
+                transition_id=uuid.uuid4().hex[:8],
+                transaction=tx,
+            )
+
+        if status_event:
+            try:
+                await process_event(status_event.id)
+            except Exception as e:
+                logger.error(f"Immediate dispatch for order status event {status_event.id} failed: {e}")
 
         return {"message": f"Order status updated to '{body.status}'", "order": order}
     except HTTPException:
@@ -3219,6 +3170,7 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
         )
     if already:
         raise HTTPException(status.HTTP_409_CONFLICT, _duplicate_reference_message(body.method, reference, already))
+    pay_event = None
     try:
         async with db.tx() as tx:
             # Lock the order and check again (#549): two staff recording at
@@ -3250,9 +3202,29 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
                     "paymentId": payment.id, "by": current_user.get("name") or current_user.get("email"),
                 }),
             }))
+            pay_event = await publish_payment_event(
+                payment_id=payment.id,
+                event_type=EVENT_PAYMENT_SUCCEEDED,
+                provider_event_id=f"manual:{payment.id}",
+                payload={
+                    "paymentId": payment.id,
+                    "orderId": order.id,
+                    "orderNumber": order.orderNumber,
+                    "amount": (received or 0) / 100,
+                    "gateway": gateway,
+                },
+                actor_user_id=current_user.get("id"),
+                transaction=tx,
+            )
     except UniqueViolationError:
         raise HTTPException(status.HTTP_409_CONFLICT, _duplicate_reference_message(body.method, reference, None))
     logger.info(f"Order {order.orderNumber}: {body.method} payment {reference} recorded by {current_user.get('email')}")
+    if pay_event:
+        try:
+            await process_event(pay_event.id)
+        except Exception as e:
+            logger.error(f"Immediate dispatch for manual payment event {pay_event.id} failed: {e}")
+
     kept = str(getattr(current.status, "value", current.status))
     return {"orderId": order.id, "status": kept if keep_status else "paid", "paymentId": payment.id}
 
@@ -3432,6 +3404,22 @@ async def send_order_to_production(
     else:
         logger.info(f"Order {order.orderNumber} sent to production by {current_user.get('email')}")
 
+    try:
+        handoff_evt = await publish_production_handoff_event(
+            order_id=order.id,
+            sent_to_production_at=update_data["sentToProductionAt"],
+            payload={
+                "orderId": order.id,
+                "orderNumber": order.orderNumber,
+                "by": sender,
+            },
+            actor_user_id=current_user.get("id"),
+        )
+        if handoff_evt:
+            await process_event(handoff_evt.id)
+    except Exception as handoff_err:
+        logger.warning(f"Failed to process production handoff notification event for order {order.orderNumber}: {handoff_err}")
+
     emailed = await _email_production_handoff(order, current_user, override_reason=override_reason)
     return {
         "message": f"Order {order.orderNumber} is in production.",
@@ -3442,6 +3430,10 @@ async def send_order_to_production(
 
 # Already in production or past it, or no longer an order.
 _NOT_SENDABLE = ("in_production", "quality_check", "ready", "shipped", "delivered", "cancelled", "refunded")
+
+
+# Production reads the handoff email and prints from it over days, not minutes.
+PRODUCTION_LINK_TTL_SECONDS = 14 * 24 * 3600
 
 
 async def _email_production_handoff(
@@ -3535,6 +3527,14 @@ async def _email_production_handoff(
                 uploaded = await db.uploadedfile.find_unique(where={"id": quote.uploadedFileId})
                 if uploaded:
                     file_url = uploaded.fileUrl
+        if file_url:
+            # Stored links are unsigned, and an unsigned link only opens with
+            # a staff login header, which a click in an email never sends:
+            # production got a 403 on every part. Signed for long enough to
+            # be read and printed, saved under the customer's file name.
+            file_url = sign_file_url(file_url, ttl_seconds=PRODUCTION_LINK_TTL_SECONDS)
+            if item.fileName and "/api/files/" in file_url:
+                file_url += "&name=" + quote_plus(item.fileName)
 
         lines.append(
             f"  - {item.fileName or 'unnamed part'} | material: {item.materialName or 'N/A'} | "
