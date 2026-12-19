@@ -9,12 +9,25 @@ name: Harness review
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    # A docs-only change has no code to review.
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
 
 permissions:
   contents: read
 
+# Cost: a newer push to the same PR cancels this one. Outside a
+# PR (deploy.yml's workflow_call) the key is the run id, so a deploy never
+# waits on or cancels itself.
+concurrency:
+  group: harness-review-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   review:
+    if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,6 +38,7 @@ jobs:
         uses: astral-sh/setup-uv@v3
         with:
           version: latest
+          enable-cache: true
 
       # Pinned to the commit this repo was set up and measured with.
       - name: Install agentic-harness
