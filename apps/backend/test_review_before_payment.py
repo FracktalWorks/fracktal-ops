@@ -206,6 +206,9 @@ class ReviewEmail(unittest.IsolatedAsyncioTestCase):
 
     async def test_submitting_for_review_emails_receipt_without_totals_or_invoice(self):
         from main import app
+        from app.api.routes.customer import get_ordering_user
+        app.dependency_overrides[get_ordering_user] = lambda: {"id": "u1", "role": "customer", "email": "jane@example.com"}
+        self.addCleanup(app.dependency_overrides.pop, get_ordering_user, None)
         customer = SimpleNamespace(id="c1", name="Jane", email="jane@example.com", phone="1", company=None)
         order = SimpleNamespace(id="o1", orderNumber="FW-R1", projectId=None, items=None)
         db = MagicMock()

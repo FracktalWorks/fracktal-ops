@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
+import { loginThenReturnTo } from '@/lib/nextPath';
 import { useReviewBeforePayment } from '@/lib/checkoutMode';
 import { projectDisplayName } from '@/lib/projectName';
 import { toast } from '@/hooks/use-toast';
@@ -1015,13 +1016,24 @@ export default function CustomerHomePage() {
           description: 'Log in again to place this order. Your project is saved and will be here when you return.',
           variant: 'destructive',
         });
-        navigate('/login');
+        navigate(loginThenReturnTo('/'));
       };
       // Also when the session already ended in the background: the order
       // belongs on their account, not placed as a guest.
       const auth = useCustomerAuthStore.getState();
       if (isTokenExpired(auth.token) || (!auth.isAuthenticated && auth.expiredUserId)) {
         askToLogInAgain();
+        return;
+      }
+      // Ordering needs an account (2026-10-29). The parts stay in this
+      // browser and move into the account on login (authStore's
+      // adoptGuestWork), so they come straight back here to confirm.
+      if (!auth.isAuthenticated) {
+        toast({
+          title: 'Log in to place your order',
+          description: 'Log in or create an account. Your parts stay here, ready to confirm.',
+        });
+        navigate(loginThenReturnTo('/'));
         return;
       }
       const userId = useCustomerAuthStore.getState().user?.id || undefined;

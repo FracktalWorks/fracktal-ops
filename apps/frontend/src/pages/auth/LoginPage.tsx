@@ -1,14 +1,18 @@
 import { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { useCustomerAuthStore, useStaffAuthStore } from '@/store/authStore';
 import { loginUser, extractErrorMessage } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import { Mail, Lock, ArrowRight, Loader2, Eye, EyeOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { BrandLogo } from '@/components/layout/BrandLogo';
+import { safeNextPath } from '@/lib/nextPath';
 export default function LoginPage() {
   const navigate = useNavigate();
   const setCredentials = useCustomerAuthStore((state) => state.setCredentials);
+  // Back to where they were, e.g. their parts after "Log in to place this order".
+  const [searchParams] = useSearchParams();
+  const nextPath = safeNextPath(searchParams.get('next'));
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -40,7 +44,7 @@ export default function LoginPage() {
         navigate('/dashboard');
       } else {
         setCredentials(data.access_token, data.user);
-        navigate('/');
+        navigate(nextPath);
       }
     } catch (err: any) {
       toast({
@@ -64,7 +68,7 @@ export default function LoginPage() {
         </h2>
         <p className="mt-2 text-center text-sm text-muted-foreground">
           Or{' '}
-          <Link to="/register" className="font-medium text-primary hover:text-primary/80 transition-colors">
+          <Link to={searchParams.get('next') ? `/register?next=${encodeURIComponent(nextPath)}` : '/register'} className="font-medium text-primary hover:text-primary/80 transition-colors">
             create a new account
           </Link>
         </p>
@@ -112,6 +116,11 @@ export default function LoginPage() {
                 >
                   {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
                 </button>
+              </div>
+              <div className="mt-2 text-right">
+                <Link to="/forgot-password" className="text-sm text-primary hover:text-primary/80">
+                  Forgot your password?
+                </Link>
               </div>
             </div>
 

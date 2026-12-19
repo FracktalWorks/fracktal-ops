@@ -28,7 +28,6 @@ interface CheckoutFormState {
   delivery: DeliveryInfo;
   payment: PaymentInfo;
   notes: string;
-  createAccount: boolean;
 }
 
 interface CheckoutFormActions {
@@ -36,7 +35,6 @@ interface CheckoutFormActions {
   setDelivery: (delivery: DeliveryInfo) => void;
   setPayment: (payment: PaymentInfo) => void;
   setNotes: (notes: string) => void;
-  setCreateAccount: (createAccount: boolean) => void;
   /** Populate customer info from authenticated user profile */
   populateFromUser: (user: { name?: string; email?: string; phone?: string; company?: string }) => void;
   /** Called after a successful order placement so the next, unrelated
@@ -51,12 +49,10 @@ export const useCheckoutFormStore = create<CheckoutFormState & CheckoutFormActio
       delivery: DEFAULT_DELIVERY,
       payment: DEFAULT_PAYMENT,
       notes: '',
-      createAccount: false,
       setCustomer: (customer) => set({ customer }),
       setDelivery: (delivery) => set({ delivery }),
       setPayment: (payment) => set({ payment }),
       setNotes: (notes) => set({ notes }),
-      setCreateAccount: (createAccount) => set({ createAccount }),
       populateFromUser: (user) => set((state) => ({
         customer: {
           fullName: user.name || state.customer.fullName,
@@ -70,7 +66,6 @@ export const useCheckoutFormStore = create<CheckoutFormState & CheckoutFormActio
         delivery: DEFAULT_DELIVERY,
         payment: DEFAULT_PAYMENT,
         notes: '',
-        createAccount: false,
       }),
     }),
     {

@@ -59,6 +59,7 @@ from app.services.review_stage import review_stage, is_unprintable, order_needs_
 from app.services.dfm_findings import summarize as summarize_dfm
 from app.services.file_names import resolve_file_names
 from app.api.core.errors import server_error
+from app.services.account_mail import email_verification_required
 from app.services.customer_snapshot import (
     normalize_customer_email,
     build_order_customer_snapshot,
@@ -157,11 +158,6 @@ class CheckoutRequest(BaseModel):
     cart: List[ConfirmOrderItemPayload]
     projectName: Optional[str] = None
     projectId: Optional[str] = None
-    # Optional "create an account" at checkout (product decision, see
-    # place_order's own comment on this block). Omitting it entirely is
-    # byte-identical to guest checkout as it existed before this field —
-    # every code path below is gated on `if body.password`.
-    password: Optional[str] = None
     expectedDeliveryCostPaise: Optional[int] = None
 
 
@@ -295,10 +291,30 @@ async def estimate_checkout_shipping(
 # ──────────────────────────────────────────────────────────────────────────────
 
 
+async def get_ordering_user(current_user: Optional[dict] = Depends(get_current_user_optional)) -> dict:
+    """Placing an order needs an account (2026-10-29): the customer's details
+    and saved addresses come from it, every order shows up in their order
+    list, and their quote and invoice emails reach a real address. Staff
+    order on a customer's behalf with their own login. When
+    REQUIRE_EMAIL_VERIFICATION is on, a customer confirms their email first."""
+    if not current_user:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Log in or create an account to place an order.")
+    if (
+        current_user.get("role") == "customer"
+        and email_verification_required()
+        and not current_user.get("emailVerifiedAt")
+    ):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Confirm your email address to place an order. We sent you a link; you can send it again from your account page.",
+        )
+    return current_user
+
+
 @router.post("/confirm-order", status_code=status.HTTP_201_CREATED)
 async def confirm_order(
     body: ConfirmOrderRequest,
-    current_user: Optional[dict] = Depends(get_current_user_optional),
+    current_user: dict = Depends(get_ordering_user),
 ):
     """
     Create an Order with status='model_confirmed' and attach OrderItems.
@@ -353,7 +369,7 @@ async def confirm_order(
         result = await create_order_from_quote_lines(
             [item.quoteLineId for item in body.items],
             project_id=body.projectId,
-            user_id=body.userId,
+            user_id=body.userId or (current_user.get("id") if current_user.get("role") == "customer" else None),
             project_name=body.projectName,
             allow_dfm_override=any_override_requested,
             dfm_override_reason=(
@@ -402,7 +418,7 @@ async def _submits_for_review(body: "CheckoutRequest", existing_order: typing.An
 @router.post("/checkout", status_code=status.HTTP_201_CREATED)
 async def place_order(
     body: CheckoutRequest,
-    current_user: Optional[dict] = Depends(get_current_user_optional),
+    current_user: dict = Depends(get_ordering_user),
 ):
     """
     If orderId is provided, updates the existing confirmed order to order_placed.
@@ -760,69 +776,6 @@ async def place_order(
         if not order:
             raise HTTPException(status_code=500, detail="Failed to create or update order")
 
-        # ── 4b. Optional "create password" at checkout ────────────────────────
-        # Product decision: an OPTIONAL password field lets a guest turn
-        # this checkout into a real account without a separate register
-        # step. Opt-in only -- this entire block is a no-op when
-        # body.password is omitted, so a plain guest checkout behaves
-        # exactly as it did before this feature. Response contract for the
-        # frontend (kept simple/flat on purpose):
-        #   accountCreated: true + access_token/user set  -> new account
-        #     made, order.userId now points at it, caller is logged in.
-        #   accountExists: true (accountCreated stays false, no
-        #     access_token/user) -> the checkout email already has a User
-        #     account; nothing was created (never silently duplicate, and
-        #     never fail the whole checkout over this) -- order is placed
-        #     as a guest exactly as it would be without a password, and
-        #     the frontend should prompt "log in to link this order"
-        #     instead of erroring.
-        #   neither flag true -> body.password wasn't provided at all.
-        account_created = False
-        account_exists = False
-        new_account_token: Optional[str] = None
-        new_account_user: Optional[typing.Any] = None
-        if body.password:
-            from app.api.routes.auth import create_user_account
-
-            existing_user_for_email = await db.user.find_unique(where={"email": customer.email})
-            if existing_user_for_email:
-                account_exists = True
-            else:
-                new_user, new_account_token = await create_user_account(
-                    name=body.customer.fullName,
-                    email=customer.email,
-                    password=body.password,
-                    role="customer",
-                    company=body.customer.company,
-                    phone=body.customer.phone,
-                )
-                # Linked directly at creation time -- no email-matching
-                # needed for this path, unlike list_orders' guest-order
-                # lookup (that's for orders that were NEVER linked at
-                # creation; this one always is, immediately).
-                # Include customer + items so the reassigned `order` stays
-                # complete: without include, order.orderNumber is still present
-                # (it's a scalar) but order.items becomes None, breaking the
-                # invoice-fetch check at line 556 that guards on
-                # `getattr(order, "items", None) is not None`.
-                linked_order = await db.order.update(
-                    where={"id": order.id},
-                    data={"user": {"connect": {"id": new_user.id}}},
-                    include={"customer": True, "items": True},
-                )
-                if not linked_order:
-                    # Extremely unlikely (the row was just created), but
-                    # db.order.update() is typed Optional[Order] and we
-                    # must keep `order` narrowed to non-None for everything
-                    # below (steps 5 & 6 use order.id / order.orderNumber).
-                    raise HTTPException(
-                        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                        detail="Failed to link order to new account.",
-                    )
-                order = linked_order
-                account_created = True
-                new_account_user = new_user
-
         # ── 5. Move the ordered parts out of the project ─────────────────────
         # They live on the order now. The project becomes 'ordered' only when
         # nothing is left in it; parts still with our engineers keep it open
@@ -926,22 +879,6 @@ async def place_order(
                 "phone":   customer.phone,
                 "company": customer.company,
             },
-            "accountCreated": account_created,
-            "accountExists":  account_exists,
-            # Matches the exact response shape auth.py's register()/login()
-            # already use everywhere else in the app (access_token + user,
-            # snake_case) -- useCustomerAuthStore.setCredentials(data.access_token,
-            # data.user) is the established consumer pattern (LoginPage.tsx,
-            # RegisterPage.tsx). Deliberately not "accessToken"/no "user" --
-            # that would be a one-off shape only this endpoint used.
-            "access_token": new_account_token,
-            "user": {
-                "id": new_account_user.id,
-                "name": new_account_user.name,
-                "email": new_account_user.email,
-                "company": new_account_user.company,
-                "role": "customer",
-            } if new_account_user else None,
         }
 
     except HTTPException:

@@ -1,7 +1,7 @@
 import { useEffect, useState, useMemo, lazy, Suspense } from 'react';
 import { useReviewBeforePayment } from '@/lib/checkoutMode';
 import { projectDisplayName } from '@/lib/projectName';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useProjectStore } from '@/store/projectStore';
 import { useCustomerAuthStore } from '@/store/authStore';
@@ -20,17 +20,21 @@ import { CreditCard,
   Check,
   AlertCircle,
   Trash2,
-  Eye,
-  EyeOff,
   Loader2,
+  MapPin,
+  Pencil,
 } from 'lucide-react';
-import { uploadFiles, getAuthHeaders, extractErrorMessage } from '@/lib/api';
+import {
+  uploadFiles, getAuthHeaders, extractErrorMessage, getAccount, addAddress, updateAddress,
+  type Account, type SavedAddress,
+} from '@/lib/api';
+import { AddressForm, addressToFields, formatAddress } from '@/components/account/AddressForm';
+import { loginThenReturnTo } from '@/lib/nextPath';
 import axios from 'axios';
 import { cn } from '@/lib/utils';
 import { GST_RATE } from '@/lib/money';
 import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
 import { getCleanModelUrl, LocalFileCache } from '@/lib/blobRegistry';
-import { addGuestOrderId } from '@/lib/guestOrders';
 import { openRazorpayCheckout, pollForOrderPaid } from '@/lib/razorpay';
 import {
   Dialog,
@@ -39,7 +43,6 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { Checkbox } from '@/components/ui/checkbox';
-import { ToastAction } from '@/components/ui/toast';
 
 // Lazy — ModelViewer pulls in three.js/@react-three/fiber/@react-three/drei,
 // and this is the public checkout route. Only mounted inside the 3D-preview
@@ -91,14 +94,7 @@ interface FormErrors {
   city?: string;
   state?: string;
   postalCode?: string;
-  password?: string;
 }
-
-// Client-side only -- catches obvious typos before a round trip, never
-// trusted as the real check. A password field here creates an OPTIONAL
-// customer account at checkout time (see the "create a password" checkbox
-// below); this is not meant to be an elaborate policy, just a sane floor.
-const PASSWORD_MIN_LENGTH = 8;
 
 // Client-side regex pattern validators for email, phone, pincode
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -278,8 +274,8 @@ export default function CheckoutPage() {
   // Plain useState here would be cleared on every unmount, which is
   // exactly what happens on any navigation away from this page.
   const {
-    customer, delivery, payment, notes, createAccount,
-    setCustomer, setDelivery, setPayment, setNotes, setCreateAccount,
+    customer, delivery, payment, notes,
+    setCustomer, setDelivery, setPayment, setNotes,
     populateFromUser,
     reset: resetCheckoutForm,
   } = useCheckoutFormStore();
@@ -295,8 +291,7 @@ export default function CheckoutPage() {
   const [shippingEstimateError, setShippingEstimateError] = useState<string | null>(null);
   const [estimateRetryNonce, setEstimateRetryNonce] = useState(0);
 
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
+  const location = useLocation();
   const user = useCustomerAuthStore((s) => s.user);
   const isCustomerLoggedIn = useCustomerAuthStore((s) => s.isAuthenticated);
 
@@ -306,6 +301,47 @@ export default function CheckoutPage() {
       populateFromUser(user);
     }
   }, [user, populateFromUser]);
+
+  // The account fills checkout: contact details and the default address, so
+  // a returning customer doesn't type them again (2026-10-29). They edit
+  // them here for this order, or for good on the account page.
+  const [account, setAccount] = useState<Account | null>(null);
+  const [addressChoice, setAddressChoice] = useState<string>('new'); // a saved address id, or 'new'
+  const [editingContact, setEditingContact] = useState(false);
+  const [editingAddressId, setEditingAddressId] = useState<string | null>(null);
+  const [saveNewAddress, setSaveNewAddress] = useState(true);
+
+  const chooseSavedAddress = (a: SavedAddress) => {
+    setAddressChoice(a.id);
+    const current = useCheckoutFormStore.getState().delivery;
+    setDelivery({
+      ...current,
+      address: { line1: a.line1, line2: a.line2 ?? '', city: a.city, state: a.state, postalCode: a.pincode, country: a.country },
+    });
+  };
+
+  useEffect(() => {
+    if (!isCustomerLoggedIn) return;
+    let cancelled = false;
+    getAccount()
+      .then((acct) => {
+        if (cancelled) return;
+        setAccount(acct);
+        // The login email is the order's email (the backend refuses another).
+        setCustomer({
+          fullName: acct.name,
+          email: acct.email,
+          phone: acct.phone ?? '',
+          company: acct.company ?? '',
+        });
+        const preferred = acct.addresses.find((a) => a.isDefault) ?? acct.addresses[0];
+        if (preferred) chooseSavedAddress(preferred);
+        if (!acct.phone) setEditingContact(true);
+      })
+      .catch(() => setEditingContact(true));
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isCustomerLoggedIn]);
 
   const isFormValid = useMemo(() => {
     if (!customer.fullName.trim()) return false;
@@ -317,11 +353,8 @@ export default function CheckoutPage() {
       if (!delivery.address?.state?.trim()) return false;
       if (!delivery.address?.postalCode?.trim() || !PINCODE_PATTERN.test(delivery.address.postalCode.trim())) return false;
     }
-    if (createAccount) {
-      if (!password.trim() || password.length < PASSWORD_MIN_LENGTH) return false;
-    }
     return true;
-  }, [customer, delivery, createAccount, password]);
+  }, [customer, delivery]);
 
   useEffect(() => {
     // Only redirect home if no orderId AND cart is empty
@@ -616,14 +649,6 @@ export default function CheckoutPage() {
       }
     }
 
-    if (createAccount) {
-      if (!password.trim()) {
-        newErrors.password = 'Password is required to create an account';
-      } else if (password.length < PASSWORD_MIN_LENGTH) {
-        newErrors.password = `Password must be at least ${PASSWORD_MIN_LENGTH} characters`;
-      }
-    }
-
     setErrors(newErrors);
     return newErrors;
   };
@@ -638,7 +663,6 @@ export default function CheckoutPage() {
     city: 'City',
     state: 'State',
     postalCode: 'PIN code',
-    password: 'Password',
   };
 
 
@@ -711,15 +735,6 @@ export default function CheckoutPage() {
           delivery,
           payment,
           notes,
-          // Optional: only set when the customer opted into "Create a
-          // password to track your orders" and actually filled it in.
-          // Backend contract (apps/backend/app/api/routes/customer.py,
-          // built in parallel): creates an account and returns a JWT
-          // when this succeeds, or -- if the email already has an
-          // account -- places the order as a guest and returns
-          // `accountExists: true` instead of failing. See the response
-          // handling right after this call.
-          password: createAccount && password ? password : undefined,
           projectName: checkoutProjectName,
           projectId: checkoutProjectId,
           // Backend contract is CheckoutRequest.cart: List[ConfirmOrderItemPayload]
@@ -759,6 +774,21 @@ export default function CheckoutPage() {
           }
         }
 
+      // A new address typed here is kept for next time (best effort: the
+      // order never waits on it or fails because of it).
+      if (delivery.method === 'courier' && addressChoice === 'new' && saveNewAddress && account && delivery.address) {
+        try {
+          const saved = await addAddress({
+            line1: delivery.address.line1, line2: delivery.address.line2 || null, city: delivery.address.city,
+            state: delivery.address.state, pincode: delivery.address.postalCode.trim(),
+            isDefault: account.addresses.length === 0,
+          });
+          setAccount({ ...account, addresses: [...account.addresses, saved] });
+        } catch (saveErr) {
+          console.warn('Could not save the new address to the account:', saveErr);
+        }
+      }
+
       // Same missing-auth-header bug as CustomerHomePage.tsx's confirm-order
       // call (getAuthHeaders() is already used correctly elsewhere in this
       // same file — GET/DELETE order calls above — just missed here). An
@@ -773,23 +803,6 @@ export default function CheckoutPage() {
         { headers: getAuthHeaders() },
       );
       console.log('Order saved to backend:', apiOrder);
-      // customer.py's checkout response returns "orderId", never "id" — this
-      // read the wrong field, so addGuestOrderId's own !orderId guard
-      // silently no-op'd on every real checkout. The order placed fine
-      // server-side (the "Order Placed!" toast below reads orderNumber,
-      // which WAS correct, masking this), it just never got remembered in
-      // this browser's localStorage, so it could never show up in a guest's
-      // own "My Orders" list. Found live 2026-08-12.
-      if (apiOrder?.orderId) addGuestOrderId(apiOrder.orderId);
-
-      // If we asked to create an account and the backend actually did
-      // (not the accountExists branch below), log the customer in
-      // immediately with the JWT the checkout response carries -- same
-      // storage mechanism as RegisterPage.tsx (setCredentials(token, user)).
-      if (createAccount && !apiOrder?.accountExists && apiOrder?.access_token && apiOrder?.user) {
-        useCustomerAuthStore.getState().setCredentials(apiOrder.access_token, apiOrder.user);
-      }
-
       // 3.5. card/upi -- open Razorpay's Checkout.js widget and wait for
       // the webhook (via polling) to actually confirm payment before
       // treating this as a successful order. bank_transfer/pay_later
@@ -868,29 +881,12 @@ export default function CheckoutPage() {
 
       if (order || orderId) {
         const orderNumberText = apiOrder.orderNumber || (order && order.orderNumber) || '';
-        if (apiOrder?.accountExists) {
-          // Email already belongs to an existing account -- the order
-          // still went through as a guest (no account created). Toaster
-          // is mounted at the App root (App.tsx) and toasts persist for
-          // ~1000s (hooks/use-toast.ts), so this survives the navigate()
-          // below rather than disappearing with the page.
-          toast({
-            title: 'Order Placed!',
-            description: `Your order ${orderNumberText} has been placed successfully. You already have an account with this email — log in to see all your orders.`,
-            action: (
-              <ToastAction altText="Log in" onClick={() => navigate('/login')}>
-                Log in
-              </ToastAction>
-            ),
-          });
-        } else {
-          toast({
-            title: reviewBeforePayment ? 'Submitted for review' : 'Order Placed!',
-            description: reviewBeforePayment
-              ? `Order ${orderNumberText} is being reviewed. Your quote will appear in My Quotes, usually within 1 business day.`
-              : `Your order ${orderNumberText} has been placed successfully`,
-          });
-        }
+        toast({
+          title: reviewBeforePayment ? 'Submitted for review' : 'Order Placed!',
+          description: reviewBeforePayment
+            ? `Order ${orderNumberText} is being reviewed. Your quote will appear in My Quotes, usually within 1 business day.`
+            : `Your order ${orderNumberText} has been placed successfully`,
+        });
         if (orderId) clearCart();
         navigate('/orders');
         return;
@@ -916,6 +912,12 @@ export default function CheckoutPage() {
       setIsSubmitting(false);
     }
   };
+
+  // Ordering needs an account (2026-10-29). The parts stay in the cart, and
+  // login brings the customer straight back here.
+  if (!isCustomerLoggedIn) {
+    return <Navigate to={loginThenReturnTo(`${location.pathname}${location.search}`)} replace />;
+  }
 
   return (
     <div className="mx-auto max-w-6xl space-y-8 pb-10">
@@ -1034,6 +1036,23 @@ export default function CheckoutPage() {
                 </span>
               </div>
 
+              {account && !editingContact ? (
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                  <dl className="grid flex-1 gap-3 text-sm sm:grid-cols-2">
+                    <div><dt className="text-muted-foreground">Name</dt><dd className="font-medium text-foreground">{customer.fullName}</dd></div>
+                    <div><dt className="text-muted-foreground">Email</dt><dd className="break-all font-medium text-foreground">{customer.email}</dd></div>
+                    <div><dt className="text-muted-foreground">Phone</dt><dd className="font-medium text-foreground">{customer.phone}</dd></div>
+                    <div><dt className="text-muted-foreground">Company</dt><dd className="font-medium text-foreground">{customer.company || '—'}</dd></div>
+                  </dl>
+                  <button
+                    type="button"
+                    onClick={() => setEditingContact(true)}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm font-medium text-foreground transition-colors hover:border-primary/50"
+                  >
+                    <Pencil className="h-3.5 w-3.5" /> Edit for this order
+                  </button>
+                </div>
+              ) : (
               <div className="grid gap-4 sm:grid-cols-2">
                 <label className="space-y-2 sm:col-span-2">
                   <span className={labelClass}>Full name</span>
@@ -1065,6 +1084,9 @@ export default function CheckoutPage() {
                   <span className={labelClass}>Email</span>
                   <input
                     type="email"
+                    // The order goes to the account's own email (#448).
+                    readOnly={isCustomerLoggedIn}
+                    title={isCustomerLoggedIn ? 'Your login email' : undefined}
                     value={customer.email}
                     onChange={(e) => {
                       setCustomer({ ...customer, email: e.target.value });
@@ -1091,63 +1113,14 @@ export default function CheckoutPage() {
                   {errors.phone && <p className="text-xs text-destructive">{errors.phone}</p>}
                 </label>
 
-                {/* "Create a password" only makes sense for a guest -- a
-                    customer who's already logged in has an account and a
-                    password already; showing this unconditionally asked a
-                    logged-in customer to set a NEW password mid-checkout
-                    for no reason. Found live 2026-09-02. */}
-                {!isCustomerLoggedIn && (
-                <div className="sm:col-span-2 space-y-3 rounded-2xl border border-border/60 bg-background/30 p-4">
-                  <label className="flex items-center gap-3 cursor-pointer select-none">
-                    <Checkbox
-                      checked={createAccount}
-                      onCheckedChange={(checked) => {
-                        const isChecked = checked === true;
-                        setCreateAccount(isChecked);
-                        if (!isChecked) {
-                          setPassword('');
-                          setErrors((prev) => ({ ...prev, password: undefined }));
-                        }
-                      }}
-                    />
-                    <span className="text-sm font-medium text-foreground">
-                      Create a password to track your orders
-                    </span>
-                  </label>
-
-                  {createAccount && (
-                    <div className="space-y-2 pl-7">
-                      <span className={labelClass}>Password</span>
-                      <div className="relative">
-                        <input
-                          type={showPassword ? 'text' : 'password'}
-                          value={password}
-                          onChange={(e) => setPassword(e.target.value)}
-                          className={cn(inputShellClass, 'pr-10')}
-                          placeholder={`At least ${PASSWORD_MIN_LENGTH} characters`}
-                        />
-                        <button
-                          type="button"
-                          onClick={() => setShowPassword((s) => !s)}
-                          className="absolute inset-y-0 right-0 flex items-center pr-3 text-muted-foreground hover:text-foreground transition-colors"
-                          aria-label={showPassword ? 'Hide password' : 'Show password'}
-                        >
-                          {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                        </button>
-                      </div>
-                      {errors.password && (
-                        <p className="text-xs text-destructive">{errors.password}</p>
-                      )}
-                      <p className="text-xs text-muted-foreground">
-                        We'll use this so you can log in later and see all your orders in one place.
-                        If this email already has an account, your order still goes through as a
-                        guest and no new account is created.
-                      </p>
-                    </div>
-                  )}
-                </div>
-                )}
+              {account && (
+                <p className="text-xs text-muted-foreground sm:col-span-2">
+                  These changes are for this order. To change them for good, edit{' '}
+                  <Link to="/account" className="text-primary hover:underline">your account</Link>.
+                </p>
+              )}
               </div>
+              )}
             </div>
 
             <div className="rounded-3xl border border-border/70 bg-card/50 p-6 shadow-card">
@@ -1162,6 +1135,93 @@ export default function CheckoutPage() {
                 </span>
               </div>
 
+              {delivery.method === 'pickup' ? (
+                <p className="text-sm text-muted-foreground">
+                  You chose pickup, so no delivery address is needed. Choose courier below to have it delivered.
+                </p>
+              ) : (
+              <div className="space-y-4">
+                {account && account.addresses.length > 0 && (
+                  <div role="radiogroup" aria-label="Delivery address" className="space-y-2">
+                    {account.addresses.map((a) => editingAddressId === a.id ? (
+                      <div key={a.id} className="rounded-md border border-border p-4">
+                        <AddressForm
+                          initial={addressToFields(a)}
+                          submitLabel="Save address"
+                          hideDefaultToggle={a.isDefault}
+                          onCancel={() => setEditingAddressId(null)}
+                          onSubmit={async (input) => {
+                            try {
+                              const updated = await updateAddress(a.id, input);
+                              setAccount((prev) => prev && {
+                                ...prev,
+                                addresses: prev.addresses.map((x) =>
+                                  x.id === a.id ? updated : updated.isDefault ? { ...x, isDefault: false } : x),
+                              });
+                              if (addressChoice === a.id) chooseSavedAddress(updated);
+                              setEditingAddressId(null);
+                            } catch (err) {
+                              toast({ title: "Couldn't save the address", description: extractErrorMessage(err), variant: 'destructive' });
+                            }
+                          }}
+                        />
+                      </div>
+                    ) : (
+                      <label
+                        key={a.id}
+                        className={cn(
+                          'flex cursor-pointer items-start gap-3 rounded-md border p-4 transition-colors',
+                          addressChoice === a.id ? 'border-primary bg-primary/5' : 'border-border hover:border-primary/50',
+                        )}
+                      >
+                        <input
+                          type="radio"
+                          name="delivery-address"
+                          className="mt-1 accent-primary"
+                          checked={addressChoice === a.id}
+                          onChange={() => chooseSavedAddress(a)}
+                        />
+                        <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+                        <span className="flex-1 text-sm">
+                          <span className="font-medium text-foreground">
+                            {a.label || a.line1}
+                            {a.isDefault && (
+                              <span className="ml-2 rounded-md bg-primary/10 px-1.5 py-0.5 text-[11px] font-semibold text-primary">Default</span>
+                            )}
+                          </span>
+                          <span className="block text-muted-foreground">{formatAddress(a)}</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => { e.preventDefault(); setEditingAddressId(a.id); }}
+                          className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                          aria-label={`Edit ${a.label || a.line1}`}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                      </label>
+                    ))}
+                    <label
+                      className={cn(
+                        'flex cursor-pointer items-center gap-3 rounded-md border p-4 text-sm transition-colors',
+                        addressChoice === 'new' ? 'border-primary bg-primary/5' : 'border-border hover:border-primary/50',
+                      )}
+                    >
+                      <input
+                        type="radio"
+                        name="delivery-address"
+                        className="accent-primary"
+                        checked={addressChoice === 'new'}
+                        onChange={() => {
+                          setAddressChoice('new');
+                          setDelivery({ ...delivery, address: { line1: '', line2: '', city: '', state: '', postalCode: '', country: 'India' } });
+                        }}
+                      />
+                      <span className="font-medium text-foreground">Deliver to a different address</span>
+                    </label>
+                  </div>
+                )}
+                {addressChoice === 'new' && (
               <div className="grid gap-4">
                 <label className="space-y-2">
                   <span className={labelClass}>Address line 1</span>
@@ -1252,19 +1312,17 @@ export default function CheckoutPage() {
                     {errors.postalCode && <p className="text-xs text-destructive">{errors.postalCode}</p>}
                   </label>
 
-                  <label className="space-y-2">
-                    <span className={labelClass}>Method</span>
-                    <select
-                      value={delivery.method}
-                      onChange={(e) => setDelivery({ ...delivery, method: e.target.value as DeliveryInfo['method'] })}
-                      className={inputShellClass}
-                    >
-                      <option value="pickup">Pickup</option>
-                      <option value="courier">Courier</option>
-                    </select>
-                  </label>
                 </div>
+                {account && (
+                  <label className="flex cursor-pointer items-center gap-2 text-sm">
+                    <Checkbox checked={saveNewAddress} onCheckedChange={(checked) => setSaveNewAddress(checked === true)} />
+                    Save this address to my account
+                  </label>
+                )}
               </div>
+                )}
+              </div>
+              )}
             </div>
 
             <div className="rounded-3xl border border-border/70 bg-card/50 p-6 shadow-card">

@@ -348,8 +348,10 @@ class CheckoutGuardTests(unittest.IsolatedAsyncioTestCase):
         app.dependency_overrides.pop(get_current_user_optional, None)
 
     async def _checkout(self, read_status, locked_status=None):
-        app.dependency_overrides[get_current_user_optional] = lambda: None
-        order = SimpleNamespace(id=DRAFT_ID, orderNumber="FW-1", userId=None, subtotal=100.0, projectId=None,
+        # Ordering needs a login (#468): the draft's own customer checks out.
+        app.dependency_overrides[get_current_user_optional] = lambda: {
+            "id": "u1", "role": "customer", "email": "jane@example.com", "emailVerifiedAt": "2026-12-01T00:00:00Z"}
+        order = SimpleNamespace(id=DRAFT_ID, orderNumber="FW-1", userId="u1", subtotal=100.0, projectId=None,
                                 reviewBeforePayment=False, status=read_status,
                                 items=[SimpleNamespace(id="i1", quantity=1, quoteLine=None)])
         db = MagicMock()

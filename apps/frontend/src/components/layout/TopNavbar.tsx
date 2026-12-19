@@ -21,6 +21,10 @@ const routeLabels: Record<string, string> = {
   "/checkout": "Checkout",
   "/login": "Login",
   "/register": "Register",
+  "/account": "My Account",
+  "/forgot-password": "Reset password",
+  "/reset-password": "Reset password",
+  "/verify-email": "Confirm email",
   ...dashboardRouteLabels,
 };
 

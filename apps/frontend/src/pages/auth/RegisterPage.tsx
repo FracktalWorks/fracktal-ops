@@ -1,14 +1,17 @@
 import { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { useCustomerAuthStore } from '@/store/authStore';
 import { registerUser, extractErrorMessage } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import { User, Building2, Mail, Lock, ArrowRight, Loader2, Eye, EyeOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { BrandLogo } from '@/components/layout/BrandLogo';
+import { safeNextPath } from '@/lib/nextPath';
 export default function RegisterPage() {
   const navigate = useNavigate();
   const setCredentials = useCustomerAuthStore((state) => state.setCredentials);
+  const [searchParams] = useSearchParams();
+  const nextPath = safeNextPath(searchParams.get('next'));
 
   const [formData, setFormData] = useState({
     name: '',
@@ -27,6 +30,10 @@ export default function RegisterPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (formData.password.length < 8) {
+      toast({ title: 'Choose a longer password', description: 'Use at least 8 characters.', variant: 'destructive' });
+      return;
+    }
     if (formData.password !== formData.confirm_password) {
       toast({
         title: 'Validation Error',
@@ -44,10 +51,10 @@ export default function RegisterPage() {
       
       toast({
         title: 'Registration Successful',
-        description: `Welcome, ${data.user.name}! Your account has been created.`,
+        description: `Welcome, ${data.user.name}! We've sent a link to ${data.user.email} to confirm your email.`,
       });
-      
-      navigate('/');
+
+      navigate(nextPath);
     } catch (err: any) {
       toast({
         title: 'Registration Failed',
@@ -70,7 +77,7 @@ export default function RegisterPage() {
         </h2>
         <p className="mt-2 text-center text-sm text-muted-foreground">
           Already have an account?{' '}
-          <Link to="/login" className="font-medium text-primary hover:text-primary/80 transition-colors">
+          <Link to={searchParams.get('next') ? `/login?next=${encodeURIComponent(nextPath)}` : '/login'} className="font-medium text-primary hover:text-primary/80 transition-colors">
             Log in here
           </Link>
         </p>

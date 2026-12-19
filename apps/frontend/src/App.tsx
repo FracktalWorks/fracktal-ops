@@ -76,6 +76,10 @@ import DfmCheckPage from "@/pages/DfmCheckPage";
 import NotFound from "@/pages/NotFound";
 import LoginPage from "@/pages/auth/LoginPage";
 import RegisterPage from "@/pages/auth/RegisterPage";
+import ForgotPasswordPage from "@/pages/auth/ForgotPasswordPage";
+import ResetPasswordPage from "@/pages/auth/ResetPasswordPage";
+import VerifyEmailPage from "@/pages/auth/VerifyEmailPage";
+import AccountPage from "@/pages/customer/AccountPage";
 import StaffLoginPage from "@/pages/auth/StaffLoginPage";
 
 /** Redirects an old /internal or /admin :id route to its /dashboard equivalent, carrying the param. */
@@ -100,6 +104,10 @@ const router = createBrowserRouter(
         { path: "/quotes", element: <CustomerQuotesPage /> },
         { path: "/login", element: <LoginPage /> },
         { path: "/register", element: <RegisterPage /> },
+        { path: "/forgot-password", element: <ForgotPasswordPage /> },
+        { path: "/reset-password", element: <ResetPasswordPage /> },
+        { path: "/verify-email", element: <VerifyEmailPage /> },
+        { path: "/account", element: <AccountPage /> },
         { path: "/quote/:id", element: <QuoteDetailPage /> },
         { path: "/projects", element: <ProjectsPage /> },
         { path: "/resume", element: <ResumeSessionPage /> },
