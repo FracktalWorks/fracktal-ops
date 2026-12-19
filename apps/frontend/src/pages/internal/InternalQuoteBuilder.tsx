@@ -1005,6 +1005,7 @@ export default function InternalQuoteBuilder() {
                 </label>
                 <input
                   id="quote-customer-name"
+                  name="customerName"
                   type="text"
                   value={currentInternalQuote.customer.name}
                   onChange={(e) =>
@@ -1025,6 +1026,7 @@ export default function InternalQuoteBuilder() {
                 <label htmlFor="quote-customer-company" className="text-sm font-medium text-foreground">Company</label>
                 <input
                   id="quote-customer-company"
+                  name="customerCompany"
                   type="text"
                   value={currentInternalQuote.customer.company || ''}
                   onChange={(e) =>
@@ -1045,6 +1047,7 @@ export default function InternalQuoteBuilder() {
                 <label htmlFor="quote-customer-email" className="text-sm font-medium text-foreground">Email *</label>
                 <input
                   id="quote-customer-email"
+                  name="customerEmail"
                   type="email"
                   value={currentInternalQuote.customer.email}
                   onChange={(e) =>
@@ -1205,6 +1208,8 @@ export default function InternalQuoteBuilder() {
                       }
                       className="input-field"
                       placeholder="Description"
+                      aria-label="Charge description"
+                      name="chargeDescription"
                     />
                   </div>
                   <div>
@@ -1219,6 +1224,8 @@ export default function InternalQuoteBuilder() {
                       }
                       className="input-field"
                       placeholder="Qty"
+                      aria-label="Charge quantity"
+                      name="chargeQuantity"
                       min={1}
                     />
                   </div>
@@ -1234,6 +1241,8 @@ export default function InternalQuoteBuilder() {
                       }
                       className="input-field"
                       placeholder="Price"
+                      aria-label="Charge unit price"
+                      name="chargeUnitPrice"
                     />
                   </div>
                 </div>
@@ -1244,6 +1253,8 @@ export default function InternalQuoteBuilder() {
                       setNewLineItem({ ...newLineItem, category: e.target.value as any })
                     }
                     className="input-field"
+                    aria-label="Charge type"
+                    name="chargeCategory"
                   >
                     <option value="design">Design Fee</option>
                     <option value="assembly">Assembly</option>
@@ -1289,6 +1300,8 @@ export default function InternalQuoteBuilder() {
               </h3>
               <textarea
                 value={currentInternalQuote.internalNotes || ''}
+                aria-label="Internal notes"
+                name="internalNotes"
                 onChange={(e) => updateQuote({ internalNotes: e.target.value })}
                 className="input-field min-h-[100px] resize-none"
                 placeholder="Notes visible only to team..."
@@ -1301,6 +1314,8 @@ export default function InternalQuoteBuilder() {
               </h3>
               <textarea
                 value={currentInternalQuote.customerNotes || ''}
+                aria-label="Customer notes"
+                name="customerNotes"
                 onChange={(e) => updateQuote({ customerNotes: e.target.value })}
                 className="input-field min-h-[100px] resize-none"
                 placeholder="Notes visible to customer..."
