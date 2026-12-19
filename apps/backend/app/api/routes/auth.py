@@ -5,7 +5,7 @@ import hashlib
 import hmac
 import time
 from collections import defaultdict, deque
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from threading import Lock
 import jwt
 import logging
@@ -15,6 +15,7 @@ from typing import Literal, Optional, List
 from app.api.core.db import db
 
 router = APIRouter()
+logger = logging.getLogger("uvicorn")
 
 
 # ──────────────────────────────────────────────
@@ -23,13 +24,10 @@ router = APIRouter()
 # A brute-forced staff/admin account directly controls pricing config
 # (engine_config.py's admin-only routes) -- /login, /internal/login, and
 # /admin/login had no rate limiting or lockout at all, a real security
-# gap, not a cosmetic one. In-memory, per-(IP, email) sliding window --
-# same design apps/dfm/rate_limit.py already uses in this org (deliberately
-# not Redis-backed: this backend is single-instance today, same as that
-# service; if it ever runs multiple replicas the limit becomes per-replica
-# rather than global, worth revisiting then, not before). Scoped to a
-# plain function called from each login route rather than a blanket
-# middleware, since nothing else here needs it yet.
+# gap, not a cosmetic one. Per-(IP, email) sliding window. The shared,
+# database-backed limit below (enforce_login_rate_limit, #527) is what login
+# and register use; this in-memory one is its fallback when the
+# login_attempts table can't be used, and counts per instance only.
 _LOGIN_WINDOW_SECONDS = 60
 _LOGIN_MAX_ATTEMPTS = 5
 _login_attempts: dict = defaultdict(deque)
@@ -81,6 +79,85 @@ def _check_login_rate_limit(request: Request, email: str) -> None:
                 f"Too many login attempts for this account. Try again in a minute.",
             )
         hits.append(now)
+
+
+# Shared limit (#527 step 5). The in-memory limit above counts per Cloud Run
+# instance, so a scale-out or a restart reset it. Each allowed attempt is a
+# login_attempts row, counted across every instance. A request already over
+# the limit is refused without writing (so a flood costs one COUNT, and the
+# lock lifts a minute after the attempts that caused it). An allowed attempt
+# is written and counted again, so attempts arriving together on different
+# instances see each other. If the table can't be used, the in-memory limit
+# applies and an error is logged (at most every 10 minutes per instance).
+_LOGIN_ATTEMPT_RETENTION = timedelta(hours=1)
+_LOGIN_ATTEMPT_CLEANUP_SECONDS = 600
+_LOGIN_FALLBACK_ALERT_SECONDS = 600
+_last_attempt_cleanup: float | None = None
+_last_fallback_alert: float | None = None
+
+_TOO_MANY_LOGINS = "Too many login attempts for this account. Try again in a minute."
+
+
+def _attempt_key(client_ip: str, email: str) -> str:
+    """HMAC of IP + email: the table never holds a raw email or IP."""
+    raw = f"{client_ip}:{(email or '').strip().lower()}"
+    return hmac.new(SECRET_KEY.encode("utf-8"), raw.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+async def _delete_old_login_attempts(now: datetime) -> None:
+    """Best effort, at most every 10 minutes per instance; never fails a login."""
+    global _last_attempt_cleanup
+    tick = time.monotonic()
+    if (
+        _last_attempt_cleanup is not None
+        and _last_attempt_cleanup > 0
+        and tick - _last_attempt_cleanup < _LOGIN_ATTEMPT_CLEANUP_SECONDS
+    ):
+        return
+    _last_attempt_cleanup = tick
+    try:
+        await db.loginattempt.delete_many(where={"createdAt": {"lt": now - _LOGIN_ATTEMPT_RETENTION}})
+    except Exception:
+        logger.warning("Could not delete old login attempts.", exc_info=True)
+
+
+def _log_shared_limit_unavailable() -> None:
+    global _last_fallback_alert
+    tick = time.monotonic()
+    if (
+        _last_fallback_alert is None
+        or _last_fallback_alert <= 0
+        or tick - _last_fallback_alert >= _LOGIN_FALLBACK_ALERT_SECONDS
+    ):
+        _last_fallback_alert = tick
+        logger.error(
+            "Shared login rate limit unavailable (login_attempts); each instance is counting on its own.",
+            exc_info=True,
+        )
+    else:
+        logger.debug("Shared login rate limit still unavailable.", exc_info=True)
+
+
+async def enforce_login_rate_limit(request: Request, email: str) -> None:
+    """429 once (client IP, email) has made _LOGIN_MAX_ATTEMPTS attempts in
+    _LOGIN_WINDOW_SECONDS, counted across every instance."""
+    client_ip = request.client.host if request.client else "unknown"
+    key = _attempt_key(client_ip, email)
+    now = datetime.now(timezone.utc)
+    window = {"key": key, "createdAt": {"gte": now - timedelta(seconds=_LOGIN_WINDOW_SECONDS)}}
+    try:
+        if await db.loginattempt.count(where=window) >= _LOGIN_MAX_ATTEMPTS:
+            over_limit = True
+        else:
+            await db.loginattempt.create(data={"key": key, "createdAt": now})
+            over_limit = await db.loginattempt.count(where=window) > _LOGIN_MAX_ATTEMPTS
+    except Exception:
+        _log_shared_limit_unavailable()
+        _check_login_rate_limit(request, email)
+        return
+    await _delete_old_login_attempts(now)
+    if over_limit:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _TOO_MANY_LOGINS)
 
 # ──────────────────────────────────────────────
 # JWT Config
@@ -470,7 +547,7 @@ class CurrentUserOut(BaseModel):
 async def register(body: RegisterRequest, request: Request):
     # Per IP, like login: registration had no limit, so a script could create
     # accounts without end (2026-10-26 audit).
-    _check_login_rate_limit(request, "<register>")
+    await enforce_login_rate_limit(request, "<register>")
     if body.password != body.confirm_password:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -512,7 +589,7 @@ async def register(body: RegisterRequest, request: Request):
 
 @router.post("/login", status_code=status.HTTP_200_OK, response_model=LoginResponse)
 async def login(body: LoginRequest, request: Request):
-    _check_login_rate_limit(request, str(body.email))
+    await enforce_login_rate_limit(request, str(body.email))
     user = await db.user.find_unique(where={"email": str(body.email)})
     
     if not user or not user.passwordHash:
