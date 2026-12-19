@@ -27,6 +27,7 @@ from main import app
 from app.api.core.db import db
 from app.api.routes.auth import create_access_token
 from local_db_guard import require_local_database
+from money_fixtures import paise_rows
 
 
 def setUpModule():
@@ -64,12 +65,12 @@ class TestReviewQuoteRows(unittest.IsolatedAsyncioTestCase):
 
     async def _order(self) -> str:
         order_id = str(uuid.uuid4())
-        await db.order.create(data=cast(Any, {
+        await db.order.create(data=paise_rows(cast(Any, {
             "id": order_id, "orderNumber": f"FW-T433-{uuid.uuid4().hex[:8]}",
             "userId": self.buyer.id, "status": OrderStatus.placed, "reviewBeforePayment": True,
             "deliveryMethod": "standard", "deliveryCost": 40.0, "estimatedDays": 7, "paymentMethod": "pay_later",
             "subtotal": 429.92, "taxAmount": 77.39, "totalAmount": 547.31,
-        }))
+        })))
         self.ids["orders"].append(order_id)
         return order_id
 
@@ -86,7 +87,7 @@ class TestReviewQuoteRows(unittest.IsolatedAsyncioTestCase):
         else:
             # The customer's own self-serve price, accepted when they submitted.
             data.update(status="accepted")
-        line = await db.quotelineitem.create(data=cast(Any, data))
+        line = await db.quotelineitem.create(data=paise_rows(cast(Any, data)))
         self.ids["lines"].append(line.id)
         return line.id
 
