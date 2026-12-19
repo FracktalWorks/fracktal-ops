@@ -91,6 +91,27 @@ class ReviewOrderCreation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((croc["fileName"], croc["unitPrice"], croc["totalPrice"]), ("croc.stl", 0.0, 0.0))
         self.assertEqual(croc["reviewReason"], "Mesh too complex to price automatically")
 
+    async def test_a_flagged_part_carries_no_price_on_the_review_order(self):
+        # #645: checkout showed it as "Priced in our quote"; the order must agree.
+        db, result = await self._create(flagged_quote(), for_review=True)
+        item = result["order"].items[0]
+        self.assertEqual((item["unitPrice"], item["unitPricePaise"], item["totalPrice"], item["totalPricePaise"]), (0.0, 0, 0.0, 0))
+        self.assertEqual((result["subtotal"], result["taxAmount"]), (0.0, 0.0))
+        self.assertEqual(item["quoteLineId"], QID)  # staff still start from the slice price
+
+    async def test_a_part_the_customer_asked_about_is_priced_by_staff_too(self):
+        passing = flagged_quote(dfmVerdict="pass", dfmScore=90)
+        db, result = await self._create(passing, for_review=True, customer_notes={QID: "Nylon instead?"})
+        self.assertEqual(result["order"].items[0]["totalPrice"], 0.0)
+        self.assertEqual(result["subtotal"], 0.0)
+
+    async def test_a_passing_part_keeps_its_price_on_the_review_order(self):
+        passing = flagged_quote(dfmVerdict="pass", dfmScore=90)
+        db, result = await self._create(passing, for_review=True)
+        item = result["order"].items[0]
+        self.assertEqual((item["unitPrice"], item["totalPrice"]), (150.0, 300.0))
+        self.assertEqual(result["subtotal"], 300.0)
+
     async def test_a_submission_of_only_unpriced_parts_is_allowed_for_review(self):
         unpriced = {"fileUrl": "https://h/api/files/quote/croc.stl", "fileName": "croc.stl", "quantity": 1}
         db, result = await self._create(None, for_review=True, review_items=[unpriced])
@@ -140,6 +161,8 @@ class Resubmission(unittest.IsolatedAsyncioTestCase):
 
     async def test_submitting_again_rebuilds_the_same_draft_order(self):
         db, tx, subtotal = self._db(draft_user="u1")
+        # A passing part, so its price is on the order (a flagged one is 0, #645).
+        db.quotelineitem.find_unique = AsyncMock(return_value=flagged_quote(dfmVerdict="pass", dfmScore=90))
         result = await self._resubmit(db, for_review=True)
         self.assertEqual(result["orderId"], "o1")
         tx.orderitem.delete_many.assert_awaited_once_with(where={"orderId": "o1"})

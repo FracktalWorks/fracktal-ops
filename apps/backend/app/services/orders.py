@@ -521,14 +521,22 @@ async def create_order_from_quote_lines(
                 line_total = quote.calculatedPrice * quantity
         else:
             line_total = quote.calculatedPrice * quantity
-            
-        subtotal += line_total
-        validated.append((quote, quantity, line_total))
+
         # The customer's own question comes first: it is why they asked us (#379).
         note = (customer_notes or {}).get(quote.id)
         if note:
             line_review_reasons.insert(0, f"Customer asked: {note}")
         review_reasons_by_quote[quote.id] = "; ".join(line_review_reasons) or None
+        # A part sent to our engineers (DFM, provisional estimate or the
+        # customer's question) is priced in the staff quote, not at its slice
+        # price: checkout left it out of the estimate the customer saw, so the
+        # order must too (#645). The quote line keeps its slice price, which
+        # the Quote Builder starts from.
+        if for_review and line_review_reasons:
+            line_total = 0.0
+
+        subtotal += line_total
+        validated.append((quote, quantity, line_total))
 
     # Every part passed: now empty the draft this submission replaces.
     if replaced_draft is not None:
@@ -708,11 +716,14 @@ async def create_order_from_quote_lines(
         if safe_name:
             resolved_file_name = safe_name
 
+        # In review (#645): no price on the order until staff quote it.
+        priced_by_staff = for_review and bool(review_reasons_by_quote.get(quote.id))
+        unit_price = 0.0 if priced_by_staff else quote.calculatedPrice
         order_items_data.append(
             {
                 "quantity": qty,
-                "unitPrice": quote.calculatedPrice,
-                "unitPricePaise": quote.calculatedPricePaise or to_paise(quote.calculatedPrice),
+                "unitPrice": unit_price,
+                "unitPricePaise": 0 if priced_by_staff else (quote.calculatedPricePaise or to_paise(quote.calculatedPrice)),
                 "totalPrice": line_total,
                 "totalPricePaise": to_paise(line_total),
                 "fileName": resolved_file_name,

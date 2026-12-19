@@ -787,6 +787,13 @@ export default function OrderPage() {
                 ₹{(order.totalAmount || 0).toLocaleString()}
               </span>
             </div>
+            {/* Parts our engineers price are not in the total until the quote (#645). */}
+            {(order.reviewStage === 'needs_quote' || order.reviewStage === 'quote_rejected') &&
+              order.items.some((item: any) => !(item.totalPrice > 0) && item.cannotPrint !== true) && (
+              <p data-testid="order-total-excludes-review" className="text-xs text-muted-foreground">
+                Parts marked "Needs a quote" aren't in this total yet. Our quote will include them; nothing is charged until you accept it.
+              </p>
+            )}
           </div>
         </div>
 
