@@ -59,3 +59,70 @@ describe('internalQuoteStore: a part that could not be priced automatically', ()
     vi.mocked(calculatePrice).mockResolvedValue({ unit_price: 100, total_price: 100, breakdown: {}, quoteLineId: 'q1' } as any);
   });
 });
+
+describe('internalQuoteStore: custom lines, discount, and cannot-print totals (#553)', () => {
+  it('recalculates subtotal, discount, tax, and total when adding/removing custom lines and changing discount', () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    store.addItemsToQuote([file], { price: false });
+    const itemId = useInternalQuoteStore.getState().currentInternalQuote!.items[0].id;
+    store.overrideItemPrice(itemId, 1000);
+
+    store.addCustomLineItem({
+      description: 'Post-processing',
+      category: 'finishing',
+      quantity: 2,
+      unitPrice: 150,
+      totalPrice: 300,
+    });
+    let q = useInternalQuoteStore.getState().currentInternalQuote!;
+    expect(q.subtotal).toBe(1300);
+    expect(q.tax).toBe(234);
+    expect(q.total).toBe(1534);
+
+    store.setDiscount(10, 'Bulk order');
+    q = useInternalQuoteStore.getState().currentInternalQuote!;
+    expect(q.discount).toBe(130);
+    expect(q.tax).toBe(210.6); // 1170 * 0.18
+    expect(q.total).toBe(1380.6);
+
+    store.setDiscount(100, 'Free promo');
+    q = useInternalQuoteStore.getState().currentInternalQuote!;
+    expect(q.discount).toBe(1300);
+    expect(q.tax).toBe(0);
+    expect(q.total).toBe(0);
+
+    store.setDiscount(0);
+    const customId = q.customLineItems[0].id;
+    store.removeCustomLineItem(customId);
+    q = useInternalQuoteStore.getState().currentInternalQuote!;
+    expect(q.subtotal).toBe(1000);
+    expect(q.discount).toBe(0);
+    expect(q.tax).toBe(180);
+    expect(q.total).toBe(1180);
+  });
+
+  it('excludes cannotPrint items from parts subtotal while keeping custom line items', () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    const file2 = { ...file, id: 'f2', name: 'bad.stl' };
+    store.addItemsToQuote([file, file2], { price: false });
+    const items = useInternalQuoteStore.getState().currentInternalQuote!.items;
+    store.overrideItemPrice(items[0].id, 1000);
+    store.overrideItemPrice(items[1].id, 500);
+    store.setCannotPrint(items[1].id, true, 'Thin walls');
+
+    store.addCustomLineItem({
+      description: 'Shipping',
+      category: 'shipping',
+      quantity: 1,
+      unitPrice: 100,
+      totalPrice: 100,
+    });
+
+    const q = useInternalQuoteStore.getState().currentInternalQuote!;
+    expect(q.subtotal).toBe(1100);
+    expect(q.tax).toBe(198);
+    expect(q.total).toBe(1298);
+  });
+});

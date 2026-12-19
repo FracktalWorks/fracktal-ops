@@ -52,6 +52,14 @@ class QuoteTotalsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(totals, {"subtotal": 1500.0, "taxAmount": 270.0, "shippingPrice": 150.0, "total": 1920.0,
                                   "shippingIfDelivered": False, "pickupTotal": 1770.0})
 
+    async def test_preloaded_order_delivery_cost_keeps_the_order_quote_shape(self):
+        order = SimpleNamespace(id="ord-1", deliveryCost=150.0)
+        totals = await quotes._quote_totals([
+            quotes._totals_view(row(orderId="ord-1", order=order, shippingPrice=0.0))
+        ])
+        self.assertEqual(totals["total"], 1920.0)
+        self.assertFalse(totals["shippingIfDelivered"])
+
 
 class SingleLineEmailTests(unittest.IsolatedAsyncioTestCase):
     async def _send(self, updated, order=None):

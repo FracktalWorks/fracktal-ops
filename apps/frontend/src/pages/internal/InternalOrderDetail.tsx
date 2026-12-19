@@ -1411,6 +1411,29 @@ export default function InternalOrderDetail() {
               </p>
             )}
             <div className="space-y-3 text-sm">
+              {Array.isArray((order as any).adjustments) && (order as any).adjustments.length > 0 && (
+                <>
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Parts</span>
+                    <span className="font-mono">
+                      {formatINR(
+                        (order.items || []).reduce((sum: number, it: OrderItem) => sum + (it.totalPrice || 0), 0),
+                        false
+                      )}
+                    </span>
+                  </div>
+                  {(order as any).adjustments.map((adj: any, idx: number) => (
+                    <div key={adj.id || idx} className="flex justify-between">
+                      <span className={adj.type === 'discount' ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'}>
+                        {adj.description}
+                      </span>
+                      <span className={`font-mono ${adj.type === 'discount' ? 'text-emerald-600 dark:text-emerald-400' : ''}`}>
+                        {adj.amount < 0 ? `-${formatINR(Math.abs(adj.amount), false)}` : formatINR(adj.amount, false)}
+                      </span>
+                    </div>
+                  ))}
+                </>
+              )}
               <div className="flex justify-between">
                 <span className="text-muted-foreground">Subtotal</span>
                 <span className="font-mono">{formatINR(order.subtotal, false)}</span>

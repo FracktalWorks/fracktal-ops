@@ -37,6 +37,10 @@ export interface QuoteLine {
   material: { name: string } | null;
   quantity: number;
   status: string;
+  quoteGroupSnapshot?: {
+    totalAmount?: number;
+    discountedSubtotal?: number;
+  } | null;
 }
 
 export type QuoteRowKind = 'project' | 'order' | 'quote' | 'line';
@@ -131,7 +135,11 @@ export function groupQuoteLines(lines: QuoteLine[]): QuoteRow[] {
   for (const [key, { kind, lines: all }] of groups) {
     const ls = kind === 'order' ? currentQuote(all) : all;
     const first = ls[0];
-    const total = Math.round(ls.reduce((s, l) => s + (l.calculatedPrice || 0) * (l.quantity || 1), 0) * 100) / 100;
+    const snapshot = ls.find((l) => l.quoteGroupSnapshot)?.quoteGroupSnapshot;
+    const total =
+      snapshot && typeof snapshot.totalAmount === 'number'
+        ? snapshot.totalAmount
+        : Math.round(ls.reduce((s, l) => s + (l.calculatedPrice || 0) * (l.quantity || 1), 0) * 100) / 100;
     const updatedAt = all.reduce((m, l) => (l.createdAt > m ? l.createdAt : m), first.createdAt);
     const stage = all.find((l) => l.order?.reviewStage)?.order?.reviewStage;
     const { status, mixed } = stage ? { status: stage, mixed: false } : summariseStatus(ls);

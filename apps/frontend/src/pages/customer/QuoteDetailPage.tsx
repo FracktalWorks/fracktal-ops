@@ -112,13 +112,31 @@ function formatDimensions(dim?: { x: number; y: number; z: number }): string {
   return `${dim.x} × ${dim.y} × ${dim.z} mm`;
 }
 
+interface CustomLineItem {
+  id?: string;
+  description: string;
+  category: string;
+  quantity: number;
+  unitPrice: number;
+  totalPrice: number;
+}
+
 interface QuoteGroup {
   id: string;
   items: QuoteLineItem[];
   status: 'draft' | 'sent' | 'accepted' | 'rejected';
   subtotal: number;
+  partsSubtotal?: number;
+  customLineItems?: CustomLineItem[];
+  customServicesSubtotal?: number;
+  grossSubtotal?: number;
+  discountPercent?: number;
+  discountReason?: string | null;
+  discountAmount?: number;
+  discountedSubtotal?: number;
   taxAmount: number;
   shippingPrice: number;
+  totalAmount?: number;
   /** No order yet (#566): shippingPrice is the courier figure, charged only
    *  if the customer chooses delivery when they accept. */
   shippingIfDelivered?: boolean;
@@ -302,8 +320,14 @@ export default function QuoteDetailPage() {
   const statusInfo = statusConfig[status];
   const StatusIcon = statusInfo.icon;
 
+  const partsSubtotal = quoteGroup.partsSubtotal ?? quoteGroup.subtotal;
+  const customLineItems = quoteGroup.customLineItems ?? [];
+  const customServicesSubtotal = quoteGroup.customServicesSubtotal ?? 0;
+  const discountPercent = quoteGroup.discountPercent ?? 0;
+  const discountAmount = quoteGroup.discountAmount ?? 0;
+  const hasBreakdownExtras = customLineItems.length > 0 || discountAmount > 0;
+  const total = quoteGroup.totalAmount ?? (quoteGroup.subtotal + quoteGroup.taxAmount + quoteGroup.shippingPrice);
   const subtotal = quoteGroup.subtotal;
-  const total = subtotal + quoteGroup.taxAmount + quoteGroup.shippingPrice;
   // No order yet (#566): delivery is chosen when the customer accepts.
   const chooseDelivery = !!quoteGroup.shippingIfDelivered;
   const pickupTotal = quoteGroup.pickupTotal ?? subtotal + quoteGroup.taxAmount;
@@ -719,11 +743,42 @@ export default function QuoteDetailPage() {
             {/* Financial Breakdown */}
             <div className="space-y-2.5 text-sm pt-1">
               <div className="flex justify-between">
-                <span className="text-muted-foreground text-xs">Subtotal</span>
+                <span className="text-muted-foreground text-xs">
+                  {hasBreakdownExtras ? 'Parts Subtotal' : 'Subtotal'}
+                </span>
                 <span className="font-mono text-xs text-foreground font-medium">
-                  ₹{subtotal.toLocaleString()}
+                  ₹{partsSubtotal.toLocaleString()}
                 </span>
               </div>
+              {customLineItems.length > 0 && (
+                <div className="space-y-1.5 border-t border-border/50 pt-2">
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground text-xs font-medium">Additional Services</span>
+                    <span className="font-mono text-xs text-foreground font-medium">
+                      ₹{customServicesSubtotal.toLocaleString()}
+                    </span>
+                  </div>
+                  {customLineItems.map((c, idx) => (
+                    <div key={c.id || idx} className="flex justify-between text-[11px] text-muted-foreground pl-2">
+                      <span className="truncate pr-2">
+                        {c.description}
+                        {c.quantity > 1 ? ` ×${c.quantity}` : ''}
+                      </span>
+                      <span className="font-mono shrink-0">₹{(c.totalPrice || 0).toLocaleString()}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {discountAmount > 0 && (
+                <div className="flex justify-between text-emerald-600 dark:text-emerald-400">
+                  <span className="text-xs">
+                    Discount ({discountPercent}%{quoteGroup.discountReason ? ` — ${quoteGroup.discountReason}` : ''})
+                  </span>
+                  <span className="font-mono text-xs font-medium">
+                    -₹{discountAmount.toLocaleString()}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between">
                 <span className="text-muted-foreground text-xs">GST (18%)</span>
                 <span className="font-mono text-xs text-foreground font-medium">
