@@ -728,3 +728,34 @@ export async function downloadOrderInvoice(
     window.URL.revokeObjectURL(objectUrl);
   }
 }
+
+export interface CustomerSearchResult {
+  id: string;
+  name: string;
+  email: string;
+  company?: string | null;
+  phone?: string | null;
+}
+
+export interface CustomerSearchResponse {
+  customers: CustomerSearchResult[];
+  total: number;
+}
+
+export async function searchCustomers(
+  query: string,
+  options?: { limit?: number; signal?: AbortSignal },
+): Promise<CustomerSearchResponse> {
+  const trimmed = query.trim();
+  if (trimmed.length < 2) {
+    return { customers: [], total: 0 };
+  }
+  const response = await apiClient.get<CustomerSearchResponse>('/customers/search', {
+    params: { q: trimmed, limit: options?.limit ?? 10 },
+    signal: options?.signal,
+  });
+  return {
+    customers: response.data?.customers ?? [],
+    total: response.data?.total ?? 0,
+  };
+}
