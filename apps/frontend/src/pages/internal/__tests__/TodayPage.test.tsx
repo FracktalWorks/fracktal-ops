@@ -9,10 +9,15 @@ const q = vi.hoisted(() => ({
   orders: { data: [] as any[], isLoading: false, isError: false, refetch: vi.fn() },
   needsQuote: { data: [] as any[] | undefined, isLoading: false, isError: false, refetch: vi.fn() },
   quotes: { data: [] as any[], isLoading: false, isError: false, refetch: vi.fn() },
+  ordersTotal: undefined as number | undefined,
 }));
 
 vi.mock('@/hooks/useInternalData', () => ({
-  useOrdersQuery: () => q.orders,
+  WORK_QUEUE_LIMIT: 500,
+  useWorkQueueOrdersQuery: () => ({
+    ...q.orders,
+    data: q.orders.data === undefined ? undefined : { orders: q.orders.data, total: q.ordersTotal ?? q.orders.data.length },
+  }),
   useNeedsQuoteOrdersQuery: () => q.needsQuote,
   useQuotesQuery: () => q.quotes,
   useFollowUpsQuery: () => ({
@@ -38,6 +43,7 @@ beforeEach(() => {
   q.orders = { data: [], isLoading: false, isError: false, refetch: vi.fn() };
   q.needsQuote = { data: [], isLoading: false, isError: false, refetch: vi.fn() };
   q.quotes = { data: [], isLoading: false, isError: false, refetch: vi.fn() };
+  q.ordersTotal = undefined;
 });
 
 describe('Today: the work queue', () => {
@@ -72,9 +78,30 @@ describe('Today: the work queue', () => {
     expect(within(block).queryByText('FW-inreview')).not.toBeInTheDocument();
   });
 
+  it('record a payment: placed bank-transfer / Pay Later orders, not accepted quotes or review orders', () => {
+    const blocked = 'paid by bank transfer and no payment is recorded yet';
+    q.orders.data = [
+      order({ id: 'bank', status: 'placed', productionBlockedReason: blocked }),
+      order({ id: 'accepted', status: 'quote_approved', productionBlockedReason: blocked }),
+      review({ id: 'inreview' }),
+    ];
+    renderToday();
+    const block = screen.getByTestId('today-payment');
+    expect(screen.getByTestId('today-payment-count')).toHaveTextContent(/^1$/);
+    expect(within(block).getByRole('link', { name: 'Record payment for FW-bank' })).toHaveAttribute('href', '/dashboard/orders/bank');
+    expect(within(block).queryByText('FW-accepted')).not.toBeInTheDocument();
+  });
+
+  it('says so when more open orders exist than were loaded', () => {
+    q.orders.data = [order({ id: 'a' })];
+    q.ordersTotal = 501;
+    renderToday();
+    expect(screen.getByTestId('today-truncated')).toHaveTextContent('More than 500 open orders');
+  });
+
   it('on the floor: one column per stage, and a late order says so', () => {
     q.orders.data = [
-      order({ id: 'late', status: 'in_production', placedAt: daysAgo(12), estimatedDays: 7 }),
+      order({ id: 'late', status: 'in_production', placedAt: daysAgo(20), sentToProductionAt: daysAgo(15), estimatedDays: 7 }),
       order({ id: 'qc', status: 'quality_check' }),
       order({ id: 'ship', status: 'shipped', placedAt: daysAgo(20) }),
       order({ id: 'done', status: 'delivered' }),
@@ -92,6 +119,7 @@ describe('Today: the work queue', () => {
     expect(screen.getByText('No submitted orders are waiting for a quote.')).toBeInTheDocument();
     expect(screen.getByText('Nothing paid is waiting to be sent to production.')).toBeInTheDocument();
     expect(screen.getByText('Nothing is in production or with the courier.')).toBeInTheDocument();
+    expect(screen.getByText('No placed order is waiting for a payment to be recorded.')).toBeInTheDocument();
   });
 });
 
@@ -101,7 +129,7 @@ describe('Today: loading and failures never read as zero', () => {
     q.needsQuote = { data: undefined, isLoading: false, isError: true, refetch: vi.fn() };
     q.quotes = { data: undefined as any, isLoading: false, isError: true, refetch: vi.fn() };
     renderToday();
-    for (const id of ['today-needs-quote-count', 'today-ready-count', 'today-floor-count']) {
+    for (const id of ['today-needs-quote-count', 'today-payment-count', 'today-ready-count', 'today-floor-count']) {
       expect(screen.getByTestId(id)).toHaveTextContent(/^\?$/);
     }
     expect(screen.getByTestId('dashboard-pipeline-value')).toHaveTextContent(/^\?$/);

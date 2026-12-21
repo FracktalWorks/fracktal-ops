@@ -3,13 +3,14 @@ import { Link } from 'react-router-dom';
 import { ArrowRight, Plus, RotateCw } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { FollowUpsPanel } from '@/components/internal/FollowUpsPanel';
-import { useQuotesQuery, useOrdersQuery, useNeedsQuoteOrdersQuery } from '@/hooks/useInternalData';
+import { useQuotesQuery, useWorkQueueOrdersQuery, useNeedsQuoteOrdersQuery, WORK_QUEUE_LIMIT } from '@/hooks/useInternalData';
 import { awaitingCustomer, filterNeedsQuoteOrders, groupQuoteLines, type QuoteLine } from '@/lib/quoteRows';
 import { formatINR } from '@/lib/money';
 import {
   customerName,
   dueDate,
   floorColumns,
+  isAwaitingRecordedPayment,
   isLate,
   isReadyForProduction,
   oldestFirst,
@@ -64,7 +65,7 @@ function QueueBlock({
           </button>
         </div>
       ) : isLoading ? (
-        <div className="p-4 space-y-2" aria-busy="true" aria-label={`Loading ${title}`}>
+        <div className="p-4 space-y-2" role="status" aria-busy="true" aria-label={`Loading ${title}`}>
           {[90, 70, 80].map((w) => (
             <div key={w} className="h-3 rounded bg-muted animate-pulse" style={{ width: `${w}%` }} />
           ))}
@@ -128,22 +129,26 @@ function Kpi({ value, label, rule, testId }: { value: ReactNode; label: string; 
 export default function InternalDashboard() {
   // Shares its cache with the list pages (same query keys, useInternalData.ts).
   const quotesQuery = useQuotesQuery();
-  const ordersQuery = useOrdersQuery();
+  // Every open order, by status (useInternalData.ts): delivered and cancelled
+  // orders can't crowd open ones out of the row limit.
+  const ordersQuery = useWorkQueueOrdersQuery();
   const needsQuoteQuery = useNeedsQuoteOrdersQuery();
 
   const quoteLines = (quotesQuery.data || []) as QuoteLine[];
-  const orders = (ordersQuery.data || []) as TodayOrder[];
+  const orders = (ordersQuery.data?.orders || []) as TodayOrder[];
+  const ordersTruncated = !!ordersQuery.data && ordersQuery.data.total > ordersQuery.data.orders.length;
 
   // ── 1. Needs a quote: the server's canonical list (#630). If that request
   // fails but the orders list loaded, the same rule over the orders list.
   const needsQuote = useMemo(() => {
-    const source = needsQuoteQuery.data ?? (needsQuoteQuery.isError ? ordersQuery.data : undefined);
+    const source = needsQuoteQuery.data ?? (needsQuoteQuery.isError ? ordersQuery.data?.orders : undefined);
     return oldestFirst(filterNeedsQuoteOrders((source ?? []) as any[]) as TodayOrder[]);
   }, [needsQuoteQuery.data, needsQuoteQuery.isError, ordersQuery.data]);
   const needsQuoteLoading = needsQuoteQuery.isLoading || (needsQuoteQuery.isError && ordersQuery.isLoading);
   const needsQuoteError = needsQuoteQuery.isError && ordersQuery.isError;
 
-  // ── 3. Ready for production, 4. On the floor (orders list).
+  // ── Record a payment, ready for production, on the floor (open orders).
+  const awaitingPayment = useMemo(() => oldestFirst(orders.filter(isAwaitingRecordedPayment)), [orders]);
   const ready = useMemo(() => oldestFirst(orders.filter(isReadyForProduction)), [orders]);
   const floor = useMemo(() => floorColumns(orders), [orders]);
   const onFloor = floor.reduce((n, c) => n + c.orders.length, 0);
@@ -204,8 +209,35 @@ export default function InternalDashboard() {
         </ul>
       </QueueBlock>
 
-      {/* 2. Whom to chase (#592): the server's follow-up list and threshold. */}
+      {/* Whom to chase (#592): the server's follow-up list and threshold. */}
       <FollowUpsPanel />
+
+      <QueueBlock
+        title="Record a payment"
+        testId="today-payment"
+        count={awaitingPayment.length}
+        note="Bank transfer or Pay Later, no payment recorded. Record it, or send to production with a reason."
+        isLoading={ordersQuery.isLoading}
+        isError={ordersQuery.isError}
+        onRetry={() => ordersQuery.refetch()}
+        empty="No placed order is waiting for a payment to be recorded."
+        footer={<><span>Oldest first</span><Link to="/dashboard/orders" className="text-primary hover:underline">All orders →</Link></>}
+      >
+        <ul className="divide-y divide-border">
+          {awaitingPayment.slice(0, ROWS_PER_BLOCK).map((o) => {
+            const parts = o.items?.length ?? 0;
+            return (
+              <OrderRow
+                key={o.id}
+                order={o}
+                detail={`${parts} part${parts === 1 ? '' : 's'} · ${formatINR(o.totalAmount ?? 0, false)} due`}
+                age={waitedFor(o.placedAt)}
+                action="Record payment"
+              />
+            );
+          })}
+        </ul>
+      </QueueBlock>
 
       <QueueBlock
         title="Ready for production"
@@ -226,7 +258,7 @@ export default function InternalDashboard() {
                 key={o.id}
                 order={o}
                 detail={`${parts} part${parts === 1 ? '' : 's'} · ${formatINR(o.totalAmount ?? 0, false)}`}
-                age={waitedFor(o.updatedAt ?? o.placedAt)}
+                age={waitedFor(o.paidAt ?? o.updatedAt ?? o.placedAt)}
                 action="Send to production"
               />
             );
@@ -245,7 +277,7 @@ export default function InternalDashboard() {
         isError={ordersQuery.isError}
         onRetry={() => ordersQuery.refetch()}
         empty="Nothing is in production or with the courier."
-        footer={<><span>Due = placed date + estimated days</span><Link to="/dashboard/orders" className="text-primary hover:underline">All orders →</Link></>}
+        footer={<><span>Due = estimated business days from the start of production</span><Link to="/dashboard/orders" className="text-primary hover:underline">All orders →</Link></>}
       >
         <div className="p-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {floor.map((col) => (
@@ -276,11 +308,17 @@ export default function InternalDashboard() {
         </div>
       </QueueBlock>
 
+      {ordersTruncated && (
+        <p role="alert" className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-400" data-testid="today-truncated">
+          More than {WORK_QUEUE_LIMIT} open orders: the oldest aren't shown above. Use the Orders list to see them all.
+        </p>
+      )}
+
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Kpi value={quotesUnknown ?? pendingQuotes.length} label="Quotes with customers" rule="Sent, waiting for the customer's answer" />
         <Kpi value={quotesUnknown ?? formatINR(pipelineValue, false)} label="Value with customers" rule="Total of those quotes" testId="dashboard-pipeline-value" />
         <Kpi value={quotesUnknown ?? quotesThisWeek} label="Quotes sent, last 7 days" rule="Requests with a part sent in the last 7 days" />
-        <Kpi value={ordersUnknown ?? ready.length + onFloor} label="Orders in work" rule="Ready for production + on the floor" />
+        <Kpi value={ordersUnknown ?? awaitingPayment.length + ready.length + onFloor} label="Orders in work" rule="Awaiting payment + ready for production + on the floor" />
       </div>
     </div>
   );

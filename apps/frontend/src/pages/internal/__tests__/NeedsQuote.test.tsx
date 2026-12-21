@@ -28,6 +28,7 @@ const quotes = [
 
 vi.mock('@/hooks/useInternalData', () => ({
   useOrdersQuery: () => ({ data: orders, isLoading: false, error: null }),
+  useWorkQueueOrdersQuery: () => ({ data: { orders, total: orders.length }, isLoading: false, isError: false }),
   useNeedsQuoteOrdersQuery: () => ({
     data: orders.filter(
       (o) => o.reviewBeforePayment === true && o.status === 'placed' && (o.reviewStage === 'needs_quote' || o.reviewStage === 'quote_rejected')

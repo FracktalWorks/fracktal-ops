@@ -51,6 +51,24 @@ vi.mock('@/hooks/useInternalData', () => ({
       },
     ],
   }),
+  useWorkQueueOrdersQuery: () => ({
+    isLoading: false,
+    data: { orders: [
+      {
+        id: 'ord-1',
+        orderNumber: 'FW-1001',
+        // Paid and not sent yet: on Today's "Ready for production" list,
+        // which shows each order's total.
+        status: 'confirmed',
+        reviewStage: null,
+        productionBlockedReason: null,
+        totalAmount: 100000,
+        placedAt: new Date().toISOString(),
+        customer: { name: 'Ravi' },
+        items: [{ id: 'oi-1', quantity: 1, unitPrice: 100000, totalPrice: 100000 }],
+      },
+    ], total: 1 },
+  }),
 }));
 
 describe('InternalDashboard currency formatting (#584)', () => {

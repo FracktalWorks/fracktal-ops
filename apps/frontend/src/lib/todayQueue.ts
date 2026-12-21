@@ -20,6 +20,8 @@ export interface TodayOrder {
   estimatedDays?: number | null;
   deliveryMethod?: string | null;
   sentToProductionAt?: string | null;
+  paidAt?: string | null;
+  reviewBeforePayment?: boolean | null;
   /** From the staff orders list: null = may go to production now. */
   productionBlockedReason?: string | null;
   projectName?: string | null;
@@ -52,24 +54,58 @@ export function partsNeedingPrice(o: TodayOrder): number {
  * Paid (or payment recorded), not sent to production yet. Uses the server's
  * productionBlockedReason; an order without the field (older backend) is not
  * counted, so the block can only under-report, never offer a blocked order.
+ * An order with no parts can't be sent (the server refuses), so it isn't offered.
  */
 export function isReadyForProduction(o: TodayOrder): boolean {
   return (
     !o.sentToProductionAt &&
     o.productionBlockedReason === null &&
+    (o.items?.length ?? 0) > 0 &&
     !PAST_PRODUCTION.has(o.status) &&
     o.status !== 'model_confirmed' &&
     !QUOTE_LOOP.has(o.reviewStage ?? '')
   );
 }
 
-/** When the order was promised: placed date plus its estimated days. */
-export function dueDate(o: TodayOrder): Date | null {
-  if (!o.placedAt || !o.estimatedDays) return null;
-  const d = new Date(o.placedAt);
-  if (Number.isNaN(d.getTime())) return null;
-  d.setDate(d.getDate() + o.estimatedDays);
+/**
+ * Placed with bank transfer or Pay Later, no payment recorded yet, not sent:
+ * staff record the payment (or send it anyway with a reason) on the order
+ * page. Accepted quotes waiting for payment (quote_approved, pending_payment)
+ * are follow-ups instead, and review orders wait for their quote first.
+ */
+export function isAwaitingRecordedPayment(o: TodayOrder): boolean {
+  return (
+    typeof o.productionBlockedReason === 'string' &&
+    o.reviewBeforePayment !== true &&
+    !o.sentToProductionAt &&
+    (o.status === 'placed' || o.status === 'confirmed')
+  );
+}
+
+/** Adds working days (Monday to Friday) to a date. */
+export function addBusinessDays(start: Date, days: number): Date {
+  const d = new Date(start);
+  let left = days;
+  while (left > 0) {
+    d.setDate(d.getDate() + 1);
+    const day = d.getDay();
+    if (day !== 0 && day !== 6) left -= 1;
+  }
   return d;
+}
+
+/**
+ * When the order is expected out: its estimated business days (the order
+ * page promises "~N business days"), counted from when production started,
+ * else payment, else placement. Not from placedAt alone: that is when the
+ * customer first pressed Continue, which can be weeks before they paid.
+ */
+export function dueDate(o: TodayOrder): Date | null {
+  const startIso = o.sentToProductionAt || o.paidAt || o.placedAt;
+  if (!startIso || !o.estimatedDays) return null;
+  const start = new Date(startIso);
+  if (Number.isNaN(start.getTime())) return null;
+  return addBusinessDays(start, o.estimatedDays);
 }
 
 /** Still on the floor and past its due date. Shipped orders are with the courier. */

@@ -19,6 +19,7 @@ vi.mock('@/hooks/useInternalData', () => ({
   useQuotesQuery: () => ({ isLoading: false, data: [] }),
   useNeedsQuoteOrdersQuery: () => ({ isLoading: false, data: [] }),
   useOrdersQuery: () => ({ isLoading: false, data: [orderWith('one', 1), orderWith('two', 2)] }),
+  useWorkQueueOrdersQuery: () => ({ isLoading: false, data: { orders: [orderWith('one', 1), orderWith('two', 2)], total: 2 } }),
 }));
 
 vi.mock('@/hooks/useReferenceData', () => ({
