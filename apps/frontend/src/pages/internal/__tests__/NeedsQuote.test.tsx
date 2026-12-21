@@ -85,6 +85,22 @@ describe('submitted orders waiting for a quote', () => {
     expect(within(fresh).getByTestId('review-stage-needs_quote')).toBeInTheDocument();
   });
 
+  it('All Quotes: hides unsubmitted model_confirmed draft orders so they never appear as Accepted (#646)', () => {
+    const draftLine = line('draft-1', {
+      order: { id: 'o-draft', orderNumber: 'FW-1A287C278F7', status: 'model_confirmed', reviewBeforePayment: true, reviewStage: null },
+      status: 'accepted',
+      calculatedPrice: 1108.61,
+    });
+    quotes.push(draftLine);
+    try {
+      render(<MemoryRouter><InternalQuotesList /></MemoryRouter>);
+      expect(screen.queryByText('Order FW-1A287C278F7')).not.toBeInTheDocument();
+      expect(screen.getByTestId('quotes-requests-count')).toHaveTextContent(/^2$/);
+    } finally {
+      quotes.pop();
+    }
+  });
+
   it('Dashboard: banner opens All Quotes; the sent quote is pending; in-review orders are not active orders', () => {
     render(<MemoryRouter><InternalDashboard /></MemoryRouter>);
     const banner = screen.getByTestId('needs-quote-banner');

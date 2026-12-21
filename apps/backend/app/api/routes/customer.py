@@ -31,7 +31,7 @@ from app.services.project_names import project_display_name
 import re
 from typing import List, Optional
 from pydantic import BaseModel, EmailStr, Field
-from fastapi import APIRouter, HTTPException, status, Depends, Response
+from fastapi import APIRouter, HTTPException, Query, status, Depends, Response
 from app.api.core.db import db
 from app.api.routes.auth import get_current_user_optional, require_role, get_current_user
 from app.services.money import to_paise, rupees_of, DEFAULT_GST_RATE, compute_shipping_price, calculate_order_delivery_cost
@@ -608,12 +608,17 @@ async def place_order(
         # ── 4. Update existing confirmed order or create new ──────────────────
         if body.orderId and existing_order:
             # Update confirmed order → order_placed
-            # Guard against a null subtotal: a freshly-confirmed order created by
-            # confirm_order before checkout has no subtotal written yet (the DB column
-            # allows null); multiplying None by DEFAULT_GST_RATE raises a TypeError
-            # that crashes the whole checkout before `order` is ever assigned, making
-            # every subsequent order.id / order.orderNumber reference blow up too.
-            subtotal     = existing_order.subtotal or 0.0
+            # Recompute subtotal from the persisted OrderItems when loaded so
+            # checkout never relies on a stale confirm-time subtotal (#645).
+            existing_items = getattr(existing_order, "items", None)
+            if (
+                isinstance(existing_items, list)
+                and len(existing_items) > 0
+                and all(isinstance(getattr(it, "totalPrice", None), (int, float)) for it in existing_items)
+            ):
+                subtotal = round(sum(float(getattr(it, "totalPrice", 0.0)) for it in existing_items), 2)
+            else:
+                subtotal = round(float(existing_order.subtotal or 0.0), 2)
             tax_amount   = round(subtotal * DEFAULT_GST_RATE, 2)
             total_amount = round(subtotal + tax_amount + delivery_cost, 2)
 
@@ -979,6 +984,69 @@ async def list_customers(
         return {"customers": customers, "total": total}
     except Exception:
         raise server_error(500, "Failed to fetch customers")
+
+
+class CustomerSearchItem(BaseModel):
+    id: str
+    name: str
+    email: str
+    company: Optional[str] = None
+    phone: Optional[str] = None
+
+
+class CustomerSearchResponse(BaseModel):
+    customers: List[CustomerSearchItem]
+    total: int
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# GET /api/customers/search  — lightweight staff customer search (#627)
+# ──────────────────────────────────────────────────────────────────────────────
+# Declared BEFORE GET /{customer_id} so FastAPI does not match "search" as {customer_id}.
+
+@router.get(
+    "/search",
+    dependencies=[Depends(require_role(["admin", "internal"]))],
+    response_model=CustomerSearchResponse,
+)
+async def search_customers(
+    q: Optional[str] = Query(None, max_length=120),
+    limit: int = Query(10, ge=1, le=20),
+):
+    """Search customers case-insensitively by name, company, or email."""
+    query = q.strip() if isinstance(q, str) else ""
+    if len(query) < 2:
+        return {"customers": [], "total": 0}
+
+    try:
+        where: typing.Any = {
+            "OR": [
+                {"name": {"contains": query, "mode": "insensitive"}},
+                {"company": {"contains": query, "mode": "insensitive"}},
+                {"email": {"contains": query, "mode": "insensitive"}},
+            ]
+        }
+        customers = await db.customer.find_many(
+            where=where,
+            order={"name": "asc"},
+            take=limit,
+        )
+        total = await db.customer.count(where=where)
+        return {
+            "customers": [
+                {
+                    "id": c.id,
+                    "name": c.name,
+                    "email": c.email,
+                    "company": getattr(c, "company", None),
+                    "phone": getattr(c, "phone", None),
+                }
+                for c in customers
+            ],
+            "total": total,
+        }
+    except Exception:
+        raise server_error(500, "Failed to search customers")
 
 
 # ──────────────────────────────────────────────────────────────────────────────
