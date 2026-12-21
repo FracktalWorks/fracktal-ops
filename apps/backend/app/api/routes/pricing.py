@@ -1,23 +1,17 @@
-import asyncio
 import logging
-import os
-from enum import Enum
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends
 from app.api.core.rate_limit import ComputeRateLimit
 from app.api.core.gcp_auth import get_cloud_run_identity_token
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
-from app.services.file_links import canonical_file_url
-from app.services.money import with_paise
 from app.services.dfm_provenance import build_dfm_provenance, with_provenance
 from app.api.core.db import db
-from app.services.storage_service import storage_service, key_from_file_url
+from app.services.storage_service import storage_service
 from app.services.pricing_engine import (
     calculate_price,
     compute_startup_cost,
     build_engine_snapshot,
-    PRICING_ENGINE_VERSION
 )
 from app.services import config as engine_config
 from app.services.dfm_policy import evaluate as evaluate_dfm_policy
@@ -25,18 +19,12 @@ from app.services import machine_selection
 from app.services.stl_bbox import stl_bounding_box
 from app.services import slice_outcomes
 from app.services import slice_cache
-from app.services.precision import normalize_precision_ref
-from app.services.circuit_breaker import SLICER_SERVICE_BREAKER, CircuitOpenError
-from app.api.core.request_context import outbound_request_id_header
+from app.services.circuit_breaker import SLICER_SERVICE_BREAKER
 from app.services.resolve import resolve_by_id_or_label
 from app.services import reference_cache
-from prisma.enums import ProcessFamily, AnalysisStatus
-from prisma.types import QuoteLineItemCreateInput
 from app.services.workflow_service import validate_upload_invariants
-from typing import Any, Literal, Optional, cast
+from typing import Any, Literal, Optional
 from app.api.routes.auth import get_current_user_optional
-from app.api.core.errors import server_error
-from app.services.order_drafts import QUOTE_VALIDITY_DAYS
 from app.services.quote_calculation import PricingDeps, calculate_quote_price
 
 router = APIRouter()
@@ -171,8 +159,8 @@ class PriceResponse(BaseModel):
     shipping_price: float
     shipping_price_paise: Optional[int] = None
     break_down:     BreakDown
-    # Absent (not zero) for a non-staff caller — see calculate_price_endpoint's
-    # staff check below. Margin is the shop's own markup, never sent to a
+    # Absent (not zero) for a non-staff caller — see the staff check at the
+    # end of services/quote_calculation.py's calculate_quote_price. Margin is the shop's own markup, never sent to a
     # customer/guest caller regardless of what the frontend chooses to render,
     # since this endpoint has no auth requirement and a network-inspecting
     # customer could otherwise read it straight off the response body.
@@ -189,7 +177,7 @@ class PriceResponse(BaseModel):
     processBreakdown: Optional[dict] = None
     dfmVerdict: Optional[str] = None
     # Missing from this model despite the endpoint always setting
-    # price_data["dfmScore"] below (twice) — the exact same
+    # price_data["dfmScore"] (twice, now in services/quote_calculation.py) — the exact same
     # declared-dict-vs-model-field gap the resolvedMachine comment above
     # already hit once. Pydantic's default extra="ignore" silently dropped
     # it from every real response with no error anywhere, so
@@ -225,12 +213,12 @@ class PriceResponse(BaseModel):
     # AND the caller is staff; None both in the data-quality-gap case
     # (upload-time geometry incomplete — a genuine "nothing fits" is a 400,
     # not a null here) and, deliberately, for every non-staff caller — see
-    # calculate_price_endpoint's staff check below. Which machine actually
+    # the staff check at the end of services/quote_calculation.py. Which machine actually
     # produces a part is shop-floor/operational detail, not something a
     # customer needs or should see; internal/admin still gets it, e.g. when
     # re-running a quote in the internal builder.
     # Re-declared 2026-08-17 -- was dropped from this model while the code
-    # below kept setting it, so response_model=PriceResponse (Pydantic's
+    # (now services/quote_calculation.py) kept setting it, so response_model=PriceResponse (Pydantic's
     # default "strip unknown fields" behavior) silently discarded it from
     # every real response with no error anywhere.
     resolvedMachine: Optional[dict] = None
@@ -240,11 +228,6 @@ class PriceResponse(BaseModel):
     provisional: Optional[bool] = None
     fdm_approximation_note: Optional[str] = None
     process_family: Optional[str] = None
-
-
-# Process families the DFM engine has its own check set for; anything else
-# falls through to its FDM checks (see DFM-Engine main.py's routing).
-DFM_ENGINE_PROCESS_FAMILIES = frozenset({"fdm", "sla", "sls", "mjf"})
 
 
 # ── Endpoints ──────────────────────────────────────────────────────────────
@@ -257,8 +240,6 @@ def _is_staff_caller(current_user: Optional[dict]) -> bool:
     return bool(current_user) and current_user.get("role") in ("internal", "admin")
 
 
-# Below this, a slice's support volume is extrusion noise, not a support.
-SUPPORTS_REQUIRED_MIN_MM3 = 1.0
 
 
 def resolve_support_mode(config: "JobConfig", current_user: Optional[dict]) -> Literal["auto", "off"]:
@@ -337,7 +318,7 @@ async def calculate_price_endpoint(
     request: PriceRequest,
     current_user: Optional[dict] = Depends(get_current_user_optional),
 ):
-    """Calculate the price for a 3D-printed part via server-authoritative pricing."""
+    """Calculate the price for a 3D-printed part via Server-Authoritative pricing."""
     deps = PricingDeps(
         db=db,
         reference_cache=reference_cache,

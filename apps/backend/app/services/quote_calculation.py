@@ -88,7 +88,16 @@ async def _load_uploaded_file_and_content(
     if not uploaded_file:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"File {file_id} not found.")
 
+    # Key = everything after /api/files/ (may contain a slash: quote/<sha>.stl).
     filename = key_from_file_url(uploaded_file.fileUrl)
+    # StorageService is synchronous (network transfer of up to a 50MB file) --
+    # calling it directly with no await/threadpool offload blocks the whole
+    # single-process event loop on the single most latency-sensitive
+    # customer-facing endpoint. Offload to Starlette's threadpool instead.
+    # All providers (GCS / local) go through this one path, so a
+    # provider swap needs no change here. quote/<x> falls back to order/<x>
+    # inside get_file_content, so a promoted file still prices after the
+    # quote copy has expired.
     content, dl_err, dl_status = await deps.run_in_threadpool(
         deps.storage_service.get_file_content, filename
     )
@@ -102,6 +111,12 @@ async def _load_uploaded_file_and_content(
 async def _resolve_process(
     process_ref: Optional[str], deps: PricingDeps
 ) -> tuple[Optional[dict[str, Any]], ProcessFamily]:
+    # Resolve the manufacturing process family FIRST — Material/Machine
+    # compatibility below is validated against it. Reads Process.family
+    # directly (an admin-set enum) instead of keyword-matching name/
+    # description text, which used to silently default unrecognized
+    # processes to FDM pricing with no error anywhere. A processId that
+    # doesn't match any Process row is now a hard 400, not a guess.
     effective_family: ProcessFamily = ProcessFamily.fdm
     processes = await deps.reference_cache.get_active_processes()
     if process_ref:
@@ -118,6 +133,16 @@ async def _resolve_process(
             "multiplier": proc_match.multiplier,
         }, effective_family
 
+    # No processId supplied (the customer flow has no process picker —
+    # every real caller today defaults here). Previously this left
+    # resolved_process as None, meaning Process.multiplier was silently
+    # NEVER applied to a real customer quote — admins editing "Base
+    # Multiplier" saw no effect, since nothing populated it here.
+    # Resolve the default active Process for the assumed family (fdm)
+    # instead, same as an explicit selection would. Oldest-first is an
+    # arbitrary but stable tiebreak for today's real case (exactly one
+    # Process per family) — a real picker is backlog #21 (auto process/
+    # machine selection), not solved here.
     candidate_procs = [p for p in processes if p.family == effective_family]
     default_proc = min(candidate_procs, key=lambda p: p.createdAt) if candidate_procs else None
     if default_proc is None:
@@ -132,8 +157,17 @@ async def _resolve_process(
 async def _resolve_material(
     material_id: str, effective_family: ProcessFamily, deps: PricingDeps
 ) -> tuple[Any, Optional[dict[str, Any]]]:
+    # Try to find the material by exact name or ID
+    # Since find_first doesn't support case-insensitive easily across all Prisma DBs,
+    # we fetch all active materials and do the match in Python, matching the old logic.
     materials = await deps.reference_cache.get_active_materials()
     match = deps.resolve_by_id_or_label(materials, material_id, label_attr="name")
+    # An unmatched materialId used to silently fall back to materials[0] —
+    # whatever the DB happened to return first — so a stale/typo'd/deleted
+    # material id quoted using a COMPLETELY DIFFERENT material's rate/density/
+    # margin with no error anywhere. printerId/processId below already 400 on
+    # no match; materialId is now consistent with that instead of being the
+    # one silent-substitution path into the price.
     if match is None and materials:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
@@ -169,6 +203,9 @@ async def _resolve_machine(
     config: Any,
     deps: PricingDeps,
 ) -> tuple[Any, Optional[dict[str, Any]]]:
+    # Resolve the machine so machine cost comes from the machine's own
+    # economics (Machine.costPerHour per Julia variant), not a material-level
+    # constant. Matches by DB id or (case-insensitive) name.
     resolved_machine: Optional[dict[str, Any]] = None
     machine_match = None
 
@@ -190,6 +227,24 @@ async def _resolve_machine(
             "buildVolumeMm": [machine_match.buildVolumeX, machine_match.buildVolumeY, machine_match.buildVolumeZ],
         }
     else:
+        # No machineId supplied — the real customer flow's actual state
+        # today, since it has no machine picker at all. Previously this
+        # left resolved_machine as None, meaning every such quote silently
+        # fell back to the flat EngineSetting.default_printer_cost_per_hour
+        # rate regardless of the part's size or the material's real print
+        # temperature. Auto-select the cheapest available machine whose
+        # build volume actually fits the part and whose temperature
+        # capability covers the material, when known. "Nothing fits" is
+        # not an error here — resolved_machine just stays None and pricing
+        # falls back exactly as it does today.
+        # Bounding box: the one an earlier slice of this file stored on the
+        # UploadedFile (below, after slicing), else read from the file
+        # itself. Upload stores none, so a file's first Calculate used to
+        # skip machine selection and price on the flat default rate and the
+        # default printer, unlike every later Calculate of the same file
+        # (services/stl_bbox.py). Not from the request body: PriceRequest
+        # carries no geometry (a stale `request.geometry` reference here once
+        # raised AttributeError on every real no-machineId call).
         if (
             uploaded_file.boundingBoxX is not None
             and uploaded_file.boundingBoxY is not None
@@ -212,6 +267,8 @@ async def _resolve_machine(
                 rotation_x_deg=config.rotationXDeg,
                 rotation_y_deg=config.rotationYDeg,
                 rotation_z_deg=config.rotationZDeg,
+                # The same cached rows as the rest of this route: no extra
+                # queries per quote (it read both tables every time).
                 machines=await deps.reference_cache.get_available_machines(),
                 machine_materials=await deps.reference_cache.get_active_machine_materials(),
                 material_cost_per_hour=match.machineCostPerHour if match else None,
@@ -219,6 +276,14 @@ async def _resolve_machine(
             if auto_selected:
                 resolved_machine = auto_selected
             else:
+                # Real geometry known, checked against every available
+                # machine, and genuinely nothing fits — this used to fall
+                # through silently to a flat default rate, quoting a price
+                # for a part that can't actually be produced on anything we
+                # have. machine_selection.py's own docstring says this
+                # should never be a silent fallback; this is where that
+                # promise is actually kept, for the customer flow's real
+                # no-machineId path.
                 reason = await deps.machine_selection.explain_no_fit(
                     deps.db,
                     bounding_box=upload_bbox,
@@ -228,12 +293,19 @@ async def _resolve_machine(
                     rotation_y_deg=config.rotationYDeg,
                     rotation_z_deg=config.rotationZDeg,
                 )
+                # A "nothing fits" 400 is customer-facing, but production
+                # (whoever's on call) needs a traceable log line too --
+                # this was previously silent server-side, indistinguishable
+                # in the logs from any other 400.
                 logger.warning(
                     f"No machine fit for uploadedFileId={file_id} bbox={upload_bbox} "
                     f"family={effective_family} material={match.name if match else None}: {reason}"
                 )
                 raise HTTPException(status.HTTP_400_BAD_REQUEST, reason)
 
+    # else: the file's size can't be read at all (not a readable STL) —
+    # a data-quality gap, not a "doesn't fit" fact, so this falls back
+    # to the flat default rate rather than blocking the quote.
     if resolved_machine and match:
         pair_rate = deps.machine_selection.material_rate_on_machine(
             await deps.reference_cache.get_active_machine_materials(),
@@ -241,6 +313,7 @@ async def _resolve_machine(
             match.id,
         )
         if pair_rate is not None:
+            # Flagged so the engine ranks it above the material's own rate.
             resolved_machine["costPerHour"] = pair_rate
             resolved_machine["materialRateOverride"] = True
 
@@ -252,7 +325,12 @@ async def _resolve_precision(
     resolved_process: Optional[dict[str, Any]],
     deps: PricingDeps,
 ) -> Optional[dict[str, Any]]:
+    # Resolve precision against the real DB PrecisionOption record (by UUID,
+    # label, or keyword) instead of pricing_engine.py's own hardcoded
+    # PRECISION_FACTORS fallback — an admin editing a precision's multiplier
+    # in Admin previously had zero effect on the actual quote.
     resolved_precision: Optional[dict[str, Any]] = None
+    # Id, label, or a legacy "1"/"2"/"3" code (services/precision.py).
     precision_ref = normalize_precision_ref(precision_id)
     if not precision_ref:
         return None
@@ -268,6 +346,14 @@ async def _resolve_precision(
             "multiplier": prec_match.multiplier,
             "layerHeightMm": prec_match.layerHeightMm,
         }
+    # A ParameterSet scoped to this specific resolved process wins over
+    # the flat, technology-agnostic PrecisionOption above when both
+    # exist for the same label — real per-process quality tiers
+    # (docs/PRICING-ENGINE-SPEC.md) instead of one global precision list
+    # shared across every process. Falls back to the flat match above
+    # (or None) when no ParameterSet has been configured for this
+    # process yet, so this is additive, not a behavior change for any
+    # process without one.
     if resolved_process and resolved_process.get("id"):
         all_param_sets = await deps.reference_cache.get_active_parameter_sets()
         param_sets = [p for p in all_param_sets if p.processId == str(resolved_process["id"])]
@@ -293,6 +379,10 @@ def _extract_dfm_thresholds(
     from app.services.config import dfm_rules_for
 
     resolved_rules = dfm_rules_for(db_config, process_family, mat_id, proc_id)
+    # #270: overhang/thin-wall are sent only when an admin DfmRule sets them.
+    # An explicit value beats materialKey in DFM-Engine's resolve_thresholds,
+    # so the old 45 deg / 2.0 mm literals made every material score on generic
+    # thresholds. None -> DFM-Engine resolves material -> process -> global.
     overhang_threshold: Optional[float] = None
     thin_wall_limit: Optional[float] = None
     trapped_volume_limit = 1000.0
@@ -316,7 +406,18 @@ def _raise_slicer_http_error(
     too_complex_key: str,
     deps: PricingDeps,
 ) -> None:
+    # A real slicer-service error is JSON with a "detail" field.
+    # A platform-level failure (the hosting platform's own 502
+    # proxy page while the service restarts) is a full HTML
+    # document instead -- previously passed straight through,
+    # dumping a wall of raw HTML + base64 font data into the
+    # customer-facing UI as the error message. Found live
+    # 2026-08-19 during a real slicer-service restart.
     if deps.slice_outcomes.is_part_timeout(slicer_response.status_code):
+        # CuraEngine's per-part time limit: the slicer is healthy,
+        # this part needs an engineer. Not a breaker failure, and
+        # the raw detail (it carries the CuraEngine command line)
+        # never reaches the customer (#232).
         logger.warning(
             f"Slice timed out for {original_name} "
             f"(support={support_enabled}); routed to engineers"
@@ -326,6 +427,9 @@ def _raise_slicer_http_error(
             status.HTTP_422_UNPROCESSABLE_ENTITY, deps.slice_outcomes.TOO_COMPLEX_MESSAGE
         )
     if slicer_response.status_code >= 500:
+        # 5xx means slicer-service itself is unhealthy --
+        # counts toward the breaker. A 4xx means it's up
+        # and rejecting this specific request.
         deps.slicer_breaker.record_failure()
     try:
         detail = slicer_response.json().get("detail") or slicer_response.text
@@ -380,11 +484,23 @@ async def _reuse_or_slice(
     analyze_url: str,
     deps: PricingDeps,
 ) -> dict:
+    # Runs once per key at a time and can outlive the request that
+    # started it (slice_cache.single_flight), so it opens its own client
+    # and turns every failure into an HTTPException itself: the breaker
+    # then counts one failure per slice, not one per waiting request.
     cached = await deps.slice_cache.lookup(cache_key)
     if cached:
         logger.info(f"Slice cache hit for {uploaded_file.originalName} ({cache_key[:8]})")
         return cached
 
+    # Circuit breaker, checked after the cache so a stored slice is still
+    # served while the slicer is down. After repeated consecutive
+    # slicer-service failures, fail fast with a clear 503 instead of making this
+    # (the single most latency-sensitive customer-facing endpoint)
+    # wait out the full 300s timeout on a service that's already known
+    # to be down. Shared breaker instance with upload.py/slicer.py's
+    # own slicer-service calls -- one outage should trip it for all
+    # callers, not just whichever one happened to notice first.
     try:
         deps.slicer_breaker.before_call()
     except CircuitOpenError as e:
@@ -423,10 +539,12 @@ async def _reuse_or_slice(
         raise
     except Exception as e:
         deps.slicer_breaker.record_failure()
+        # Catch the known anyio connection-refused bug masquerading as an AttributeError
         if isinstance(e, AttributeError) and "getpeername" in str(e):
             error_msg = "Slicer service is unreachable (Connection Refused). Is it running on the correct port?"
             status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         else:
+            # The detail (repr(e)) goes to the log only, never the customer (H2).
             error_msg = "The slicer is unavailable. Please try again in a moment."
             status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
         logger.exception(f"Slicer service error for {uploaded_file.originalName}: {e!r}")
@@ -473,6 +591,14 @@ async def _run_dfm_check(
 
 
 async def _refresh_retention(filename: str, deps: PricingDeps) -> None:
+    # Creating a quote re-references the file: restart its retention clock
+    # (GCS customTime) so the file outlives the quote it backs. Without
+    # this, a file uploaded on day 0 and priced on day 20 would be
+    # lifecycle-deleted on day 35 while its quote is valid until day 50,
+    # and order creation would find nothing to promote. Runs inside the
+    # gather below (so it adds no latency next to the multi-second slicer/
+    # DFM calls); no-op on local disk; a failure is logged, never
+    # raised -- it must not fail pricing.
     try:
         await deps.run_in_threadpool(deps.storage_service.touch, filename)
     except Exception as e:
@@ -486,6 +612,7 @@ async def _persist_uploaded_geometry(
         return
     bbox = geometry_data.get("boundingBox", [])
     try:
+        # We also pass the base properties as requested (originalName, fileUrl, etc.)
         update_payload = {
             "originalName": uploaded_file.originalName,
             "fileUrl": uploaded_file.fileUrl,
@@ -524,8 +651,31 @@ async def _evaluate_dfm_and_charges(
     dfm_charges: list = []
     dfm_verdict: Optional[str] = None
     dfm_violations: list = []
+    # Previously this raised a hard HTTPException(400) right here, before any
+    # price was ever computed -- the customer got a bare error string ("DFM
+    # score 22 is below the acceptable threshold (30.0)."), no price, no
+    # print-time/mass, nothing to act on. Contrast every OTHER "needs manual
+    # review" outcome from dfm_policy.py below (e.g. a `manifold` rule firing
+    # a `consult` verdict at score 45): those return a normal 200 with the
+    # computed price/dfmVerdict, and the frontend (InlinePartCard.tsx) shows
+    # the full breakdown with Confirm disabled and Get Help promoted -- the
+    # graceful path. Git history (a1b63149, 2026-08-08) shows this hard gate
+    # was added in the same PR that first wired dfm_score into pricing, with
+    # no rationale recorded for why it bypasses the verdict system entirely;
+    # dfm_policy.py already existed by then (2026-07-18). Folding it into the
+    # same verdict system below instead of a second, cruder gate: a
+    # below-threshold score now forces dfm_verdict to "block" (the same worst
+    # action dfm_policy.py itself uses) but still lets the request fall
+    # through to calculate_price() and return 200.
     score_below_threshold = dfm_score is not None and dfm_score < dfm_threshold
 
+    # #187: the DFM policy rules are evaluated on this endpoint's own DFM
+    # measurements only; request.dfmMeasurements is no longer read. Besides
+    # being spoofable, the client's `thin_wall` was thin_wall_percentage (a
+    # share of the part, 0-100) while the rule compares a thickness in mm,
+    # so a clean part (0) warned and a thin one passed. dfm_result's
+    # min_wall_thickness_mm is the unit the rule expects. With no usable
+    # server result, no rule runs and dfm_score is None -> "consult" below.
     if dfm_result is not None and dfm_score is not None:
         manifold_val = True
         overhang_val = 0.0
@@ -548,6 +698,8 @@ async def _evaluate_dfm_and_charges(
                 if openings:
                     powder_escape_val = min(float(o.get("estimated_diameter_mm", 999.0)) for o in openings)
         except (ValueError, TypeError, AttributeError, KeyError):
+            # Malformed measurements: don't guess, and don't 500 the quote.
+            # Dropping the score routes the line to manual review below.
             logger.error(f"Malformed DFM measurements for {uploaded_file.originalName}; routing to manual review")
             dfm_score = None
             score_below_threshold = False
@@ -555,7 +707,7 @@ async def _evaluate_dfm_and_charges(
             measurements_dict = {
                 "overhang": overhang_val,
                 "thin_wall": thin_wall_val,
-                "manifold": not manifold_val,
+                "manifold": not manifold_val,  # True means it violates the rule (is not manifold)
                 "support_burn": support_burn_val,
                 "oversize": oversize_val,
                 "trapped_volume": trapped_volume_val,
@@ -572,12 +724,18 @@ async def _evaluate_dfm_and_charges(
                 charges = await deps.db.postprocessingcharge.find_many(
                     where={"id": {"in": policy_result["chargeIds"]}, "isActive": True}
                 )
+                # DFM Rules integration
                 dfm_charges = []
                 for c in charges:
                     c_dict = c.model_dump()
-                    c_dict["label"] = c.name
+                    c_dict["label"] = c.name  # Map name to label for frontend compatibility
                     dfm_charges.append(c_dict)
 
+    # Merge the score-based gate into the same verdict severity system dfm_
+    # policy.py uses, rather than a separate hardcoded check (see the
+    # score_below_threshold comment above). "block" is already the most
+    # severe action dfm_policy.py itself produces, so this only escalates,
+    # never downgrades, whatever the rule-based evaluation found.
     if score_below_threshold and dfm_verdict != "block":
         dfm_verdict = "block"
         dfm_violations = dfm_violations + [{
@@ -617,10 +775,13 @@ async def calculate_quote_price(
     """Orchestrate a single server-authoritative /pricing/calculate quote."""
     from app.services.config import get_config
 
+    # A file link from the client may carry a signature; rows store it plain.
     file_id = canonical_file_url(request.uploadedFileId)
     if not file_id:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Missing uploadedFileId")
 
+    # Resolved once, written back so every later use (slicer,
+    # engine snapshot) sees the same server-decided value.
     request.config.supportMode = deps.resolve_support_mode(request.config, current_user)
     request.config.supportEnabled = request.config.supportMode != "off"
 
@@ -640,6 +801,12 @@ async def calculate_quote_price(
     )
     resolved_precision = await _resolve_precision(request.config.precisionId, resolved_process, deps)
 
+    # ── Phase A: Validation-time startup cost ──────────────────────────
+    # Runs before the slicer call because it depends only on already-resolved
+    # configuration — no geometry or slicer output needed.
+    # Formula: (startup_cost_base × precision_mul) / quantity
+    # Result is injected into the pricing payload so calculate_price() reuses
+    # it (Phase B) instead of recomputing the same value a second time.
     phase_a_payload: dict = {
         "config": request.config.model_dump(),
         "resolvedMaterial": resolved_material,
@@ -657,20 +824,65 @@ async def calculate_quote_price(
     mat_id = match.id if match else None
     proc_id = str(resolved_process["id"]) if resolved_process else None
 
+    # 2. Resolve custom DFM thresholds — computed before the two network
+    # calls below since it depends only on already-resolved process/material
+    # context (not on the slicer's response), so both calls can start with
+    # everything they need.
     overhang_threshold, thin_wall_limit, trapped_volume_limit, powder_escape_limit = (
         _extract_dfm_thresholds(db_config, process_family, mat_id, proc_id)
     )
 
+    # "clearance" removed 2026-08-20 — see dfm_policy.py's
+    # _BELOW_THRESHOLD_CHECKS comment; it was a dead field with no real
+    # measurement ever backing it.
+    # 3. Run the estimate + DFM concurrently — the ONE real estimate for this
+    # quote (single-slice architecture: this response's geometry/slicer
+    # stats are also returned to the caller below so the frontend never
+    # needs its own separate pre-price slicerAnalyze() call, which used to
+    # slice the same part twice with two chances for the preview and the
+    # priced result to diverge) alongside the real server-side DFM
+    # measurement. The two calls are independent — DFM analyzes the same
+    # raw file bytes and doesn't depend on the estimate — so they're
+    # gathered concurrently instead of run as two sequential `await`s,
+    # mirroring upload.py's process_single_file.
+    #
+    # The price comes from a real CuraEngine slice (slicer-service /analyze).
+    # The Tier 1 estimator that sat in front of it was retired 2026-10-16
+    # (#391): the real slice is the price.
+    #
+    # printerId MUST be resolved_machine's real slicerPrinterId
+    # ("julia_250"/"volterra_300_alf"), never its DB display name
+    # ("Julia 250"/"Volterra 300 ALF") — the vendored .def.json files and
+    # slicer.py's _PRINTER_QUALITY_DIR dict are keyed by the lowercase id,
+    # not the human-readable Machine.name. Same class of bug as
+    # materialKey (display label vs. real key) and the exact thing that
+    # would have 500'd every auto-selected quote once real per-machine
+    # definitions existed.
+    #
+    # materialKey: the Material row's slicerMaterialKey is now sent as-is.
+    # This route used to prefix "fracktal_" and stop, producing e.g.
+    # "fracktal_cf-nylon" — neither a bare key nor the full
+    # "fracktal_cf-nylon_175" stem — which slicer-service 400s (issue #248).
     resolved_printer_id = (
         (resolved_machine.get("slicerPrinterId") if resolved_machine else None)
         or "julia_250"
     )
+    # qualityType was never sent alongside layerHeight — slicer-service's
+    # main.py defaults it to "normal" (main.py:48), so every real quote
+    # got its correct numeric layer height (0.3/0.2/0.12mm from the DB
+    # PrecisionOption) but was internally validated/nozzle-selected as if
+    # it were always a "normal"-tier job, regardless of whether the
+    # customer picked Draft or High. See _resolve_quality_type()'s
+    # docstring above for the tier-classification landmine this replaced.
     resolved_layer_height = resolved_precision["layerHeightMm"] if resolved_precision else 0.2
     resolved_quality_type = deps.resolve_quality_type(resolved_precision)
 
+    # Prices from a real slice: slicer-service /analyze.
     legacy_slicer_url = os.environ.get("SLICER_SERVICE_URL", "http://localhost:8002")
     analyze_url = f"{legacy_slicer_url}/analyze"
     resolved_material_key = deps.slicer_material_key(resolved_material)
+    # The same file with the same slicer settings reuses its slice
+    # (services/slice_cache.py): still a real slice, without the wait.
     content_hash = await asyncio.to_thread(deps.slice_cache.file_hash, content)
 
     async def _run_legacy_slicer() -> dict:
@@ -680,11 +892,23 @@ async def calculate_quote_price(
             "infillPercent": str(request.config.infillPercent),
             "layerHeight": str(resolved_layer_height),
             "qualityType": resolved_quality_type,
+            # MUST be rotationXDeg/YDeg/ZDeg — apps/slicer-service's
+            # main.py declares its Form params with that exact name
+            # (see AnalyzeParams in api.ts, which sends both names
+            # defensively). The old "rotationX"/"rotationY"/"rotationZ"
+            # keys here never matched anything on the receiving end —
+            # FastAPI just silently defaulted them to 0.0, meaning this
+            # backend's own re-slice call NEVER actually rotated the
+            # mesh, regardless of what the frontend sent. Found live
+            # 2026-08-08 by slicing the same rotation twice and getting
+            # byte-identical print time/layers both times.
             "rotationXDeg": str(request.config.rotationXDeg),
             "rotationYDeg": str(request.config.rotationYDeg),
             "rotationZDeg": str(request.config.rotationZDeg),
             "supportEnabled": "true" if request.config.supportEnabled else "false",
         }
+        # This part timed out with these exact settings recently:
+        # don't burn another full slice budget on it (#232).
         too_complex_key = deps.slice_outcomes.part_key(
             str(getattr(uploaded_file, "geometryHash", None) or uploaded_file.id), slicer_data
         )
@@ -693,6 +917,8 @@ async def calculate_quote_price(
                 status.HTTP_422_UNPROCESSABLE_ENTITY, deps.slice_outcomes.TOO_COMPLEX_MESSAGE
             )
         cache_key = deps.slice_cache.key_for(content_hash, slicer_data)
+        # Identical requests arriving together (a double-click, a second
+        # tab, a retry while the first is still slicing) share one slice.
         return await deps.slice_cache.single_flight(
             cache_key,
             lambda: _reuse_or_slice(
@@ -708,6 +934,8 @@ async def calculate_quote_price(
             ),
         )
 
+    # The material key DFM is run with; also recorded in the stored report's
+    # provenance, so the two can never disagree.
     dfm_material_key = (match.slicerMaterialKey or match.name) if match else None
 
     legacy_result, (dfm_result, dfm_error, dfm_error_code), _ = await asyncio.gather(
@@ -727,6 +955,14 @@ async def calculate_quote_price(
     )
     slicer_result = legacy_result or {}
 
+    # #187: the score comes from this endpoint's own DFM call only. A
+    # client-supplied dfmMeasurements.score is never used -- it was the
+    # override hole (send score 95, skip the gate). The server call scores
+    # the customer's chosen rotation (rotation_*_deg in _run_dfm), so the
+    # old reason for preferring the client's number (it saw the rotated
+    # part, the server didn't) no longer applies. No usable server result
+    # (#188: failed/timed out, or malformed) leaves dfm_score None, which
+    # forces dfmVerdict="consult" below: manual review, never a silent pass.
     dfm_score: Optional[int] = None
     if not dfm_error and dfm_result is not None:
         try:
@@ -734,11 +970,24 @@ async def calculate_quote_price(
         except (KeyError, TypeError, ValueError):
             logger.error(f"Malformed DFM score for {uploaded_file.originalName}; routing to manual review")
 
+    # Server-Side DFM Gate — reads EngineSetting.DFM_MIN_SCORE via the same
+    # db_config already resolved above, matching the pattern
+    # orders.py/customer.py's checkout gate already uses, instead of a
+    # hardcoded 30. Before this fix, the four DFM-threshold call sites
+    # (this gate, projects.py's DFM_LEAD_THRESHOLD, and orders.py/
+    # customer.py's checkout gate) only agreed by coincidence — the seeded
+    # EngineSetting default happens to be 30 — so editing DFM_MIN_SCORE via
+    # the fully-supported admin console would silently make quote
+    # calculation and project-routing diverge from what checkout actually
+    # enforces.
     dfm_threshold = float(db_config.get("settings", {}).get("DFM_MIN_SCORE", 30.0))
 
+    # Store the calculated geometry values back to the UploadedFile table.
+    # We update unconditionally to capture the latest rotation/configuration changes.
     geometry_data = slicer_result.get("geometry", {})
     await _persist_uploaded_geometry(uploaded_file, geometry_data, deps)
 
+    # Construct payload for calculate_price
     payload: dict[str, Any] = {
         "geometry": geometry_data,
         "slicer": slicer_result.get("slicer", {}),
@@ -752,7 +1001,12 @@ async def calculate_quote_price(
         payload["resolvedProcess"] = resolved_process
     if resolved_precision:
         payload["resolvedPrecision"] = resolved_precision
+    # DB-configured engine settings + process params (cached; falls back to
+    # the engine's code defaults if config is empty/unavailable).
     payload["resolvedConfig"] = await deps.engine_config.get_config()
+    # ── Phase A result injected here so calculate_price() reuses it ────────
+    # Phase B (surface_area_cost + dfm_surcharge_total) is computed inside
+    # calculate_price() after geometry is available from the slicer output.
     payload["phaseA"] = startup_phase_a
 
     dfm_score, dfm_verdict, dfm_violations, dfm_charges = await _evaluate_dfm_and_charges(
@@ -775,9 +1029,32 @@ async def calculate_quote_price(
     except Exception:
         raise server_error(500, "Failed to calculate price")
 
+    # Contract §4 item 2: mark a fallback line provisional. The schema has
+    # no provisional/source column (and schema.prisma is Track A's), so the
+    # estimate metadata is merged into the same engineSnapshotJson #230/#233
+    # already write — additive keys only (estimateSource/provisional/
+    # estimate/fallback), none of build_engine_snapshot's own keys touched,
+    # so orders.py's result.total_price read is unaffected. Queryable as
+    # "engineSnapshotJson"->>'estimateSource' (see routes/estimates.py).
     engine_snapshot = deps.build_engine_snapshot(payload, price_data)
 
     display_name = deps.quote_display_name(request.config.fileName, uploaded_file, file_id)
+    # 4. Save QuoteLineItem snapshot
+    # QuoteLineItem.calculatedPrice is the ONLY price field this model has --
+    # orders.py's create_order_from_quote_lines multiplies it directly by
+    # quantity for the real order total, and every internal quote view
+    # (InternalDashboard/InternalQuotesList/InternalQuoteDetail) displays it
+    # verbatim. It must be the price the customer was actually quoted.
+    # price_data["calculatedPrice"] is pricing_engine.py's PRE-minimum-floor
+    # value (calculated_unit, before max(calculated_unit, min_unit_price));
+    # price_data["unit_price"] is the real, floor-applied price already
+    # shown correctly on-screen during live configuration. Persisting the
+    # pre-floor value here meant the minimum_unit_price floor was enforced
+    # only for the on-screen number and silently dropped the moment a quote
+    # became a real order -- a customer's part priced below the floor
+    # (e.g. a tiny/quick print) would checkout at the un-floored price.
+    # Found live 2026-08-12 while verifying every EngineSetting actually
+    # affects a real price end-to-end, not assumed from the on-screen total.
     quote_data: dict[str, Any] = {
         "calculatedPrice": price_data["unit_price"],
         "calculatedPricePaise": price_data.get("unit_price_paise"),
@@ -795,9 +1072,23 @@ async def calculate_quote_price(
         "laborCostPaise": price_data["break_down"].get("post_processing_cost_paise"),
         "quantity": request.config.quantity,
         "color": request.config.color,
+        # Never set here before -- every real QuoteLineItem's folderPath (and
+        # therefore every OrderItem's, since create_order_from_quote_lines
+        # just copies it forward) was silently None. Internal's "Approve &
+        # Create Quote" / re-Analyze flow reads this to re-fetch the original
+        # file; with it always null, InternalQuoteBuilder.tsx fell back to
+        # uploadedFileId=item.file.name (a bare filename, not a UUID or URL),
+        # which pricing.py's own uuid.UUID(file_id) parse then 400s on, and
+        # handleAnalyzeItem couldn't extract a stored filename at all ("Could
+        # not determine the stored filename from the file URL"). Found live
+        # 2026-08-12 via issue #132's follow-on internal-side symptoms.
         "folderPath": uploaded_file.fileUrl,
         "materialId": match.id if match else None,
         "processId": str(resolved_process["id"]) if resolved_process else None,
+        # machine_match is only set on an explicit machineId; an
+        # auto-selected machine (the real customer-flow path) previously
+        # left this null even though a machine WAS chosen and priced —
+        # the snapshot should reflect what actually determined the price.
         "machineId": machine_match.id if machine_match else (resolved_machine.get("id") if resolved_machine else None),
         "printTimeSeconds": int((slicer_result.get("slicer") or {}).get("printTimeSeconds", 0)),
         "filamentGrams": float((slicer_result.get("slicer") or {}).get("filamentGrams", 0)),
@@ -806,8 +1097,18 @@ async def calculate_quote_price(
         "infillVolumeMm3": float((slicer_result.get("slicer") or {}).get("infillVolumeMm3", 0)),
         "shellVolumeMm3": float((slicer_result.get("slicer") or {}).get("shellVolumeMm3", 0)),
         "geometryHash": uploaded_file.geometryHash,
+        # Direct FK to the exact UploadedFile row that was priced. Replaces the
+        # non-deterministic find_first(geometryHash) fallback in orders.py and
+        # customer.py that could return another customer's row when two customers
+        # upload geometry-identical STLs (pre-launch audit 2026-09-18).
         "uploadedFileId": uploaded_file.id,
         "slicerJson": Json(slicer_result.get("slicer") or {}),
+        # fileName snapshots the name of the EXACT UploadedFile row this caller
+        # priced (looked up by id), so it is scoped to this quote line. Later
+        # displays must use it rather than a fileUrl/geometryHash lookup: with
+        # content-addressed dedupe those match other customers' rows too
+        # (services/file_names.py). Not snapshotted when the row was found by
+        # fileUrl (ambiguous which customer's row that is).
         "configJson": Json({
             **request.config.model_dump(exclude={"fileName"}),
             **({"fileName": display_name} if display_name else {}),
@@ -820,7 +1121,13 @@ async def calculate_quote_price(
         "status": "draft",
     }
 
+    # How this DFM result was produced: inputs, gate threshold, release.
+    # Stored with the report so a score can be explained after the engine,
+    # an admin DfmRule or a material's thresholds change.
     dfm_provenance = deps.build_dfm_provenance(
+        # #270: score against the chosen material's DFM thresholds
+        # (docs/contracts/dfm.md: materialKey must be sent). None for
+        # an unmatched material -> process defaults, never PLA's.
         material_key=dfm_material_key,
         process_family=process_family,
         rotation_deg=(request.config.rotationXDeg, request.config.rotationYDeg, request.config.rotationZDeg),
@@ -841,6 +1148,8 @@ async def calculate_quote_price(
             **({"code": dfm_error_code} if dfm_error_code else {}),
         }, dfm_provenance))
 
+    # with_paise: the engine sends no tax paise, so taxAmountPaise was left
+    # empty while taxAmount was set (#449 M2).
     quote_line = await deps.db.quotelineitem.create(
         data=cast(QuoteLineItemCreateInput, with_paise(quote_data))
     )
@@ -848,9 +1157,15 @@ async def calculate_quote_price(
     price_data["quoteLineId"] = quote_line.id
     price_data["dfmVerdict"] = dfm_verdict
     price_data["dfmScore"] = dfm_score
+    # Single-slice architecture: hand back this request's own real geometry
+    # + slicer stats so the frontend can render the viewer/debug panel from
+    # THIS slice instead of running its own separate one beforehand.
     price_data["geometry"] = slicer_result.get("geometry") or {}
     price_data["slicer"] = slicer_result.get("slicer") or {}
-    price_data["estimateSource"] = "slicer"
+    # Additive (contract §4 item 2): lets a client show a fallback line as
+    # "estimated, pending confirmation". No existing consumer reads them;
+    # the order-time review gate (orders.py) does not depend on the client.
+    price_data["estimateSource"] = "slicer"  # always a real slice since #391
     _sl = slicer_result.get("slicer") or {}
     _support_mm3 = float(_sl.get("supportVolumeMm3") or 0.0)
     price_data["supportMode"] = request.config.supportMode
@@ -860,6 +1175,10 @@ async def calculate_quote_price(
     )
     price_data["supportTimeSeconds"] = round(float(_sl.get("supportTimeS") or 0.0))
     price_data["provisional"] = False
+    # The DFM engine routes fdm / sla / sls / mjf to their own check sets
+    # (DFM-Engine #3). Any other family (polyjet, vacuum casting, dmls, ...)
+    # still gets the FDM check set, so say so rather than presenting FDM
+    # results as if they applied to that process.
     price_data["process_family"] = process_family
     if (process_family or "fdm").lower() not in DFM_ENGINE_PROCESS_FAMILIES:
         price_data["fdm_approximation_note"] = (
@@ -872,6 +1191,12 @@ async def calculate_quote_price(
             "name": resolved_machine.get("name"),
             "buildVolumeMm": resolved_machine.get("buildVolumeMm"),
         }
+    # Margin and the resolved machine are shop-floor/business detail, not
+    # something a customer needs or should be able to see — this endpoint
+    # has no auth requirement (guest checkout has to reach it), so this is
+    # the only place that can actually enforce it; hiding these two fields
+    # in the frontend alone would still leave them readable in the raw
+    # network response to anyone opening devtools.
     if not deps.is_staff_caller(current_user):
         price_data["margin_price"] = None
         price_data["margin_price_paise"] = None
