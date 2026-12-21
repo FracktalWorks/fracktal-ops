@@ -1430,6 +1430,13 @@ def _serialize_order_summary(
     for item_dict in (o_dict.get("items") or []):
         item_dict["cannotPrint"] = is_unprintable(item_dict)
     o_dict["reviewStage"] = review_stage(o, lines_by_order.get(o.id, []))
+    if is_staff:
+        # The order page's own rule (production_gate.py), so the staff Today
+        # page can list orders ready for production without a second copy of
+        # it in the browser. Staff only: it names the payment method.
+        o_dict["productionBlockedReason"] = (
+            None if getattr(o, "sentToProductionAt", None) else production_block_reason(o)
+        )
     if status_filter == "model_confirmed" and expiry_by_order is not None:
         expired = prices_expired_at(expiry_by_order.get(o.id, []))
         o_dict["pricesExpiredAt"] = expired.isoformat() if expired else None

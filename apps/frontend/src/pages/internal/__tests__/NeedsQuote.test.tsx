@@ -101,20 +101,21 @@ describe('submitted orders waiting for a quote', () => {
     }
   });
 
-  it('Dashboard: banner opens All Quotes; the sent quote is pending; in-review orders are not active orders', () => {
+  it('Today: needs-a-quote block opens All Quotes; the sent quote counts as with the customer; in-review orders are not on the floor', () => {
     render(<MemoryRouter><InternalDashboard /></MemoryRouter>);
-    const banner = screen.getByTestId('needs-quote-banner');
-    expect(banner).toHaveTextContent('1 submitted order needs a quote');
-    expect(banner).toHaveAttribute('href', '/dashboard/quotes?filter=needs_quote');
-    // Pending Quotes: the quote with the customer (was "0", #433).
-    const pending = screen.getByText('Order FW-SENT').closest('a')!;
-    expect(pending).toHaveAttribute('href', '/dashboard/orders/o2');
-    expect(within(pending).getByText('₹490.63')).toBeInTheDocument();
-    // pipeline value: rupees, two decimals (#584); was rounded to '₹491'
+    const block = screen.getByTestId('today-needs-quote');
+    expect(screen.getByTestId('today-needs-quote-count')).toHaveTextContent(/^1$/);
+    expect(within(block).getByText('FW-NEW')).toHaveAttribute('href', '/dashboard/orders/o1');
+    expect(within(block).getByRole('link', { name: /view all 1/i })).toHaveAttribute('href', '/dashboard/quotes?filter=needs_quote');
+    expect(within(block).queryByText('FW-SENT')).not.toBeInTheDocument();
+    // The quote with the customer is in the pipeline (was "0", #433):
+    // rupees, two decimals (#584); was rounded to '₹491'.
     expect(screen.getByTestId('dashboard-pipeline-value')).toHaveTextContent(/^₹490\.63$/);
-    // Active Orders: only the order in production.
-    expect(screen.getByText('FW-PROD').closest('a')).toHaveAttribute('href', '/dashboard/orders/o3');
-    expect(screen.queryByText('FW-NEW')).not.toBeInTheDocument();
+    // On the floor: only the order in production.
+    const floor = screen.getByTestId('today-floor');
+    expect(within(floor).getByText('FW-PROD')).toHaveAttribute('href', '/dashboard/orders/o3');
+    expect(within(floor).queryByText('FW-NEW')).not.toBeInTheDocument();
+    expect(within(floor).queryByText('FW-SENT')).not.toBeInTheDocument();
   });
 
   it('All Quotes: Parts quoted KPI sums grouped rows lines and respects the Needs a quote only filter (#620)', async () => {
@@ -218,9 +219,9 @@ describe('canonical needs-a-quote rule across Dashboard, Orders, and All Quotes 
     quotes.splice(0, quotes.length, ...(scenarioQuoteLines as typeof quotes));
 
     const { unmount: unmountDash } = render(<MemoryRouter><InternalDashboard /></MemoryRouter>);
-    const banner = screen.getByTestId('needs-quote-banner');
-    expect(banner).toHaveTextContent('5 submitted orders need a quote');
-    expect(banner).toHaveAttribute('href', '/dashboard/quotes?filter=needs_quote');
+    expect(screen.getByTestId('today-needs-quote-count')).toHaveTextContent(/^5$/);
+    expect(within(screen.getByTestId('today-needs-quote')).getByRole('link', { name: /view all 5/i }))
+      .toHaveAttribute('href', '/dashboard/quotes?filter=needs_quote');
     unmountDash();
 
     const { unmount: unmountOrders } = render(<MemoryRouter><InternalOrdersList /></MemoryRouter>);
