@@ -499,7 +499,7 @@ export default function CheckoutPage() {
   // Review before payment: flagged and unpriced parts are priced by our
   // engineers, so the summary is an estimate for the ready parts only.
   const isReview = reviewBeforePayment && Boolean(orderId && fetchedOrder);
-  const inReview = (item: CheckoutDisplayItem) => isReview && (Boolean(item.reviewReason) || !item.totalPrice);
+  const inReview = (item: CheckoutDisplayItem) => isReview && !item.totalPrice;
   const inr = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const reviewCount = displayItems.filter(inReview).length;
   const subtotal = isReview

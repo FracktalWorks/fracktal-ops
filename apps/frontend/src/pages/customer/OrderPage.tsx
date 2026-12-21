@@ -787,6 +787,17 @@ export default function OrderPage() {
                 ₹{(order.totalAmount || 0).toLocaleString()}
               </span>
             </div>
+            {(() => {
+              const unpricedReviewCount = (order.items || []).filter(
+                (i) => i.cannotPrint !== true && !(i.totalPrice > 0)
+              ).length;
+              if (unpricedReviewCount === 0) return null;
+              return (
+                <p className="text-xs text-muted-foreground" data-testid="total-excludes-unpriced-note">
+                  Excludes {unpricedReviewCount} {unpricedReviewCount === 1 ? 'part' : 'parts'} awaiting our quote.
+                </p>
+              );
+            })()}
           </div>
         </div>
 

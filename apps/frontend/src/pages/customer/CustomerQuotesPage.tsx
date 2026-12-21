@@ -28,12 +28,15 @@ interface QuoteLineItem {
   order?: { id: string; orderNumber: string; status: string };
 }
 
-const STATUS_CONFIG = {
+const STATUS_CONFIG: Record<string, { label: string; color: string; icon: typeof Clock }> = {
   sent: { label: 'Pending Review', color: 'bg-amber-500/10 text-amber-700 dark:text-amber-500', icon: Clock },
+  quoted: { label: 'Pending Review', color: 'bg-amber-500/10 text-amber-700 dark:text-amber-500', icon: Clock },
   accepted: { label: 'Approved', color: 'bg-success/10 text-success', icon: CheckCircle },
   rejected: { label: 'Rejected', color: 'bg-destructive/10 text-destructive', icon: XCircle },
+  superseded: { label: 'Superseded', color: 'bg-muted text-muted-foreground', icon: RefreshCw },
+  cancelled: { label: 'Cancelled', color: 'bg-muted text-muted-foreground', icon: XCircle },
   expired: { label: 'Expired', color: 'bg-muted text-muted-foreground', icon: Clock },
-} as const;
+};
 
 export default function CustomerQuotesPage() {
   const [quotes, setQuotes]   = useState<QuoteLineItem[]>([]);
@@ -225,7 +228,11 @@ export default function CustomerQuotesPage() {
               {quotes.map((quote, index) => {
                 const isExpired = quote.expiresAt ? new Date(quote.expiresAt) < new Date() : false;
                 const status = isExpired && quote.status === 'sent' ? 'expired' : quote.status;
-                const statusInfo = STATUS_CONFIG[status];
+                const statusInfo = STATUS_CONFIG[status] ?? {
+                  label: status ? status.charAt(0).toUpperCase() + status.slice(1).replace(/_/g, ' ') : 'Pending',
+                  color: 'bg-muted text-muted-foreground',
+                  icon: Clock,
+                };
                 const StatusIcon = statusInfo.icon;
                 const total = quote.calculatedPrice * quote.quantity + quote.taxAmount + quote.shippingPrice;
                 // folderPath's last segment is a content hash; only show the resolved name.

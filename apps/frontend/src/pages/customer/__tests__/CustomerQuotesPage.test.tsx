@@ -50,4 +50,29 @@ describe('CustomerQuotesPage — card title', () => {
     expect(screen.getByText('Part Model')).toBeInTheDocument();
     expect(screen.queryByText(HASH)).not.toBeInTheDocument();
   });
+
+  it('renders mapped extra statuses and falls back safely for unknown statuses', async () => {
+    window.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        quotes: [
+          { ...baseQuote, id: 'q-sup', status: 'superseded', fileName: 'old.stl' },
+          { ...baseQuote, id: 'q-unk', status: 'some_future_status', fileName: 'future.stl' },
+        ],
+      }),
+    } as any);
+
+    render(
+      <MemoryRouter>
+        <CustomerQuotesPage />
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('old.stl')).toBeInTheDocument();
+    });
+    expect(screen.getByText('Superseded')).toBeInTheDocument();
+    expect(screen.getByText('future.stl')).toBeInTheDocument();
+    expect(screen.getByText('Some future status')).toBeInTheDocument();
+  });
 });

@@ -129,7 +129,7 @@ describe('CheckoutPage — field-level validation errors & disabled submit gate'
       items: [
         { id: 'a', fileName: 'laptop-stand.stl', quantity: 1, totalPrice: 1478.35, reviewReason: null },
         { id: 'b', fileName: 'cassetto.stl', quantity: 1, totalPrice: 1913.53, reviewReason: null },
-        { id: 'c', fileName: 'Stanford_Bunny.stl', quantity: 1, totalPrice: 2341.1, reviewReason: 'DFM consult (score 67)' },
+        { id: 'c', fileName: 'Stanford_Bunny.stl', quantity: 1, totalPrice: 0, reviewReason: 'DFM consult (score 67)' },
         { id: 'd', fileName: 'ratata.stl', quantity: 1, totalPrice: 0, reviewReason: "Couldn't be priced automatically" },
       ],
     } });
@@ -146,6 +146,29 @@ describe('CheckoutPage — field-level validation errors & disabled submit gate'
       expect(screen.getByText('₹3,391.88')).toBeInTheDocument();
       expect(screen.getByText('Estimated total')).toBeInTheDocument();
       expect(screen.getByTestId('review-estimate-note')).toHaveTextContent(/Nothing is charged now/);
+    } finally {
+      (globalThis as any).__reviewBeforePayment = false;
+    }
+  });
+
+  it('review mode: a passing part with only a customer question stays priced in the estimate (#645)', async () => {
+    (globalThis as any).__reviewBeforePayment = true;
+    mockGet.mockResolvedValueOnce({ data: {
+      id: 'o-q', orderNumber: 'FW-Q', status: 'model_confirmed', subtotal: 500, reviewBeforePayment: true,
+      items: [
+        { id: 'p1', fileName: 'bracket.stl', quantity: 1, totalPrice: 500, reviewReason: 'Customer asked: Matte finish?' },
+        { id: 'p2', fileName: 'bad-mesh.stl', quantity: 1, totalPrice: 0, reviewReason: 'DFM block (score 12)' },
+      ],
+    } });
+    try {
+      render(
+        <MemoryRouter initialEntries={['/checkout?orderId=o-q']}>
+          <CheckoutPage />
+        </MemoryRouter>
+      );
+      expect(await screen.findByTestId('review-parts-row')).toHaveTextContent('1 part in manual review');
+      expect(screen.getAllByText('Priced in our quote')).toHaveLength(1);
+      expect(screen.getAllByText('₹500.00').length).toBeGreaterThanOrEqual(1);
     } finally {
       (globalThis as any).__reviewBeforePayment = false;
     }
