@@ -218,7 +218,7 @@ export default function InternalOrderDetail() {
   const order = (data || null) as Order | null;
   const error = queryError ? (queryError as Error).message || 'Failed to load order' : null;
   const [updating, setUpdating] = useState(false);
-  const [sending, setSending]   = useState(false);
+  const [sending, setSending] = useState(false);
   const [isApproveOpen, setIsApproveOpen] = useState(false);
   const [isShipOpen, setIsShipOpen] = useState(false);
   const [trackingDraft, setTrackingDraft] = useState('');
@@ -238,6 +238,50 @@ export default function InternalOrderDetail() {
   };
 
   const [isDownloadingInvoice, setIsDownloadingInvoice] = useState(false);
+  const [deliveryDraft, setDeliveryDraft] = useState('');
+  const [savingDelivery, setSavingDelivery] = useState(false);
+  useEffect(() => {
+    setDeliveryDraft(order?.deliveryCost != null && order.deliveryCost > 0 ? order.deliveryCost.toFixed(2) : '');
+  }, [order?.id, order?.deliveryCost]);
+
+  const handleSaveDeliveryCost = async () => {
+    if (!order) return;
+    const raw = deliveryDraft.trim();
+    const parsed = raw === '' ? 0 : Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      toast({
+        title: 'Invalid delivery charge',
+        description: 'Enter a non-negative amount in rupees.',
+        variant: 'destructive',
+      });
+      return;
+    }
+    setSavingDelivery(true);
+    try {
+      const res = await fetch(`${BACKEND}/api/customers/orders/${order.id}/delivery-cost`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        body: JSON.stringify({ deliveryCost: parsed }),
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => null);
+        throw new Error(errBody?.detail || `HTTP ${res.status}`);
+      }
+      toast({
+        title: 'Delivery charge saved',
+        description: parsed > 0 ? `Updated to ${formatINR(parsed, false)}.` : 'Delivery charge set to ₹0.00.',
+      });
+      refetchOrder();
+    } catch (err: any) {
+      toast({
+        title: 'Could not save delivery charge',
+        description: err?.message || 'Please try again.',
+        variant: 'destructive',
+      });
+    } finally {
+      setSavingDelivery(false);
+    }
+  };
   const invoiceAbortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -306,7 +350,7 @@ export default function InternalOrderDetail() {
     // A delivery order is shipped with its courier tracking number (the
     // server refuses "shipped" without one): ask for it first.
     if (newStatus === 'shipped' && trackingNumber === undefined
-        && order?.deliveryMethod !== 'pickup' && !order?.trackingNumber?.trim()) {
+      && order?.deliveryMethod !== 'pickup' && !order?.trackingNumber?.trim()) {
       setTrackingDraft('');
       setIsShipOpen(true);
       return;
@@ -632,7 +676,7 @@ export default function InternalOrderDetail() {
   // read as cleared for production. Paid is.
   const trackerStatus = order.status === 'paid' ? 'confirmed'
     : order.status === 'quote_approved' || order.status === 'pending_payment' ? 'placed'
-    : order.status;
+      : order.status;
   // Money that arrived outside the gateway is recorded, not ticked as "Paid".
   // Confirmed too: an unpaid order that reached it can only be unblocked
   // this way (#545); the server keeps it at Confirmed. Placed: a bank
@@ -955,7 +999,7 @@ export default function InternalOrderDetail() {
             style={{ width: `${(currentStatusIndex / (ORDER_STATUSES.length - 1)) * 100}%` }}
           />
           {ORDER_STATUSES.map((s, i) => {
-            const isDone    = i <= currentStatusIndex;
+            const isDone = i <= currentStatusIndex;
             const isCurrent = i === currentStatusIndex;
             return (
               <div key={s} className="flex flex-col items-center gap-2 z-10">
@@ -1085,9 +1129,9 @@ export default function InternalOrderDetail() {
                   const isUnprintable = isItemUnprintable(item);
                   const needsQuote = unpricedItems.includes(item) && !isUnprintable;
                   const material = item.materialName || item.jobItem?.material?.name;
-                  const color    = item.color || item.jobItem?.color;
-                  const process   = item.processName || item.jobItem?.processName || 'FDM';
-                  const infill    = item.infillLabel || (item.jobItem?.infillOption?.percent != null ? `${item.jobItem.infillOption.percent}%` : undefined);
+                  const color = item.color || item.jobItem?.color;
+                  const process = item.processName || item.jobItem?.processName || 'FDM';
+                  const infill = item.infillLabel || (item.jobItem?.infillOption?.percent != null ? `${item.jobItem.infillOption.percent}%` : undefined);
                   const precision = item.precisionLabel;
                   // Show the part the way the customer oriented and priced it (#369).
                   const rotationDeg = itemRotationDeg(item);
@@ -1330,7 +1374,7 @@ export default function InternalOrderDetail() {
                 Every part is marked Cannot Print, so there is nothing to quote. Cancel the order from the status menu: the customer is emailed why each part can't be printed.
               </div>
             ) : order.reviewBeforePayment && !order.paidAt && !order.sentToProductionAt
-                && (order.status === 'quote_approved' || order.status === 'pending_payment') ? (
+              && (order.status === 'quote_approved' || order.status === 'pending_payment') ? (
               // Accepted but not paid: staff can take the quote back if the
               // customer abandoned checkout (#577; the server allows it since
               // #509 and refuses while a checkout is still open or paid).
@@ -1427,12 +1471,57 @@ export default function InternalOrderDetail() {
                 <span className="text-muted-foreground">GST (18%)</span>
                 <span className="font-mono">{formatINR(order.taxAmount, false)}</span>
               </div>
-              {order.deliveryCost > 0 && (
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Delivery</span>
-                  <span className="font-mono">{formatINR(order.deliveryCost, false)}</span>
-                </div>
-              )}
+              {(() => {
+                const isDeliveryEditable =
+                  order.deliveryMethod !== 'pickup' &&
+                  !['paid', 'confirmed', 'in_production', 'quality_check', 'ready', 'shipped', 'delivered', 'cancelled', 'refunded', 'quote_approved'].includes(order.status) &&
+                  order.reviewStage !== 'quote_sent';
+                if (isDeliveryEditable) {
+                  return (
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="order-delivery-cost-input" className="text-muted-foreground whitespace-nowrap">
+                        Delivery (₹)
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          id="order-delivery-cost-input"
+                          data-testid="order-delivery-cost-input"
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          inputMode="decimal"
+                          value={deliveryDraft}
+                          onChange={(e) => setDeliveryDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleSaveDeliveryCost();
+                          }}
+                          placeholder="0.00"
+                          disabled={savingDelivery}
+                          className="input-field h-8 w-24 px-2 py-1 text-right font-mono text-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleSaveDeliveryCost}
+                          disabled={savingDelivery}
+                          data-testid="save-delivery-cost-btn"
+                          className="btn-secondary h-8 rounded-md px-2.5 py-1 text-xs whitespace-nowrap"
+                        >
+                          {savingDelivery ? 'Saving…' : 'Save'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+                if (order.deliveryCost > 0) {
+                  return (
+                    <div className="flex justify-between">
+                      <span className="text-muted-foreground">Delivery</span>
+                      <span className="font-mono">{formatINR(order.deliveryCost, false)}</span>
+                    </div>
+                  );
+                }
+                return null;
+              })()}
               <div className="flex justify-between pt-3 border-t border-border">
                 <span className="font-semibold text-foreground">{unpricedItems.length > 0 ? 'Total so far' : 'Total'}</span>
                 <span className="font-mono font-bold text-xl text-foreground">
@@ -1678,7 +1767,7 @@ export default function InternalOrderDetail() {
       </AlertDialog>
 
       {viewingModel && (
-        <Dialog open={!!viewingModel}onOpenChange={(open) => !open && setViewingModel(null)}>
+        <Dialog open={!!viewingModel} onOpenChange={(open) => !open && setViewingModel(null)}>
           <DialogContent className="max-w-4xl bg-card border-border text-foreground p-0 overflow-hidden rounded-2xl shadow-elevated">
             <div className="flex flex-col h-[650px]">
               <div className="flex items-center justify-between p-4 border-b border-border bg-muted/40 pr-12">

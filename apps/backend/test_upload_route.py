@@ -405,6 +405,21 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.status_code, 413)
         self.assertEqual(res.json()["detail"], "File is larger than 50MB. Please upload a smaller file.")
 
+    async def test_multi_file_upload_enforces_limit_per_file_not_combined_content_length(self):
+        """A combined Content-Length header > 50MB must not reject files that are each <= 50MB."""
+        with patch("app.api.routes.upload.storage_service.store_deduped", return_value=(True, "quote/abc.stl", None)):
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.put(
+                    "/api/files/upload",
+                    headers={"content-length": "60000000"},
+                    files=[
+                        ("files", ("part1.stl", b"solid p1\nendsolid p1\n", "application/octet-stream")),
+                        ("files", ("part2.stl", b"solid p2\nendsolid p2\n", "application/octet-stream")),
+                    ],
+                )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(len(res.json()["files"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

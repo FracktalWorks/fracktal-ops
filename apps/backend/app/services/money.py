@@ -100,6 +100,25 @@ def calculate_order_delivery_cost(
     )
 
 
+def preserve_or_calculate_delivery_cost(
+    order: Any,
+    items_or_lines: Optional[Iterable[Any]],
+) -> float:
+    """Keep a staff-quoted delivery charge on review-before-payment orders
+    (never overwriting it back to the minimum shipping floor). Non-review
+    orders continue to compute shipping from printable parts' weight."""
+    if str(getattr(order, "deliveryMethod", "") or "").strip().lower() == "pickup":
+        return 0.0
+    if not items_or_lines:
+        return 0.0
+    if getattr(order, "reviewBeforePayment", False) is True:
+        existing = getattr(order, "deliveryCost", None)
+        if isinstance(existing, (int, float)) and existing > 0:
+            return round(float(existing), 2)
+        return 0.0
+    return calculate_order_delivery_cost(order, items_or_lines)
+
+
 def to_paise(rupees: Optional[float]) -> Optional[int]:
     """Convert INR amount in Rupees to integer minor units (Paise). Rounding half up to nearest integer."""
     if rupees is None:

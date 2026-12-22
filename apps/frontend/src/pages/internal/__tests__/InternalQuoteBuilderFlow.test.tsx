@@ -18,6 +18,7 @@ vi.mock('@/hooks/useReferenceData', () => ({
   useMachinesQuery: () => ({ data: [] }),
   useProcessesQuery: () => ({ data: [] }),
   useMaterialsQuery: () => ({ data: [] }),
+  useInfillOptionsQuery: () => ({ data: [] }),
   usePrecisionOptionsQuery: () => ({ data: [] }),
   QUERY_KEYS: { materials: ['materials'], precisionOptions: ['precision'] },
 }));

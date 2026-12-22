@@ -741,6 +741,12 @@ export default function OrderPage() {
                 <div className="text-right shrink-0">
                   {item.cannotPrint === true ? (
                     <span className="text-xs font-semibold text-destructive">Cannot be printed</span>
+                  ) : Boolean(order.reviewBeforePayment) &&
+                    order.status === 'placed' &&
+                    order.reviewStage !== 'quote_sent' &&
+                    Boolean(item.reviewReason) &&
+                    !/^Customer asked:/i.test(item.reviewReason || '') ? (
+                    <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">Needs a quote</p>
                   ) : item.totalPrice > 0 ? (
                     <p className="font-mono font-semibold">
                       ₹{item.totalPrice.toLocaleString()}
@@ -766,39 +772,63 @@ export default function OrderPage() {
           </div>
 
           {/* Totals */}
-          <div className="pt-4 border-t border-border space-y-2 text-sm">
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">Subtotal</span>
-              <span className="font-mono">₹{(order.subtotal || 0).toLocaleString()}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">Shipping</span>
-              <span className="font-mono">
-                ₹{(order.deliveryCost || 0).toLocaleString()}
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">GST</span>
-              <span className="font-mono">₹{(order.taxAmount || 0).toLocaleString()}</span>
-            </div>
-            <div className="flex justify-between pt-2 border-t border-border">
-              <span className="font-semibold">Total</span>
-              <span className="font-mono font-bold text-lg">
-                ₹{(order.totalAmount || 0).toLocaleString()}
-              </span>
-            </div>
-            {(() => {
-              const unpricedReviewCount = (order.items || []).filter(
-                (i) => i.cannotPrint !== true && !(i.totalPrice > 0)
-              ).length;
-              if (unpricedReviewCount === 0) return null;
-              return (
-                <p className="text-xs text-muted-foreground" data-testid="total-excludes-unpriced-note">
-                  Excludes {unpricedReviewCount} {unpricedReviewCount === 1 ? 'part' : 'parts'} awaiting our quote.
-                </p>
-              );
-            })()}
-          </div>
+          {(() => {
+            const isPreQuoteReview =
+              Boolean(order.reviewBeforePayment) &&
+              order.status === 'placed' &&
+              order.reviewStage !== 'quote_sent';
+            const isItemUnpriced = (i: typeof order.items[number]) =>
+              i.cannotPrint !== true &&
+              (!(i.totalPrice > 0) ||
+                (isPreQuoteReview &&
+                  Boolean(i.reviewReason) &&
+                  !/^Customer asked:/i.test(i.reviewReason || '')));
+            const unpricedReviewCount = (order.items || []).filter(isItemUnpriced).length;
+            const isShippingToBeQuoted = isPreQuoteReview && order.deliveryMethod !== 'pickup';
+            const displaySubtotal = isPreQuoteReview
+              ? Math.round(
+                  (order.items || [])
+                    .filter((i) => i.cannotPrint !== true && !isItemUnpriced(i))
+                    .reduce((sum, i) => sum + (i.totalPrice || 0), 0) * 100
+                ) / 100
+              : (order.subtotal || 0);
+            const displayTax = isPreQuoteReview
+              ? Math.round(displaySubtotal * 0.18 * 100) / 100
+              : (order.taxAmount || 0);
+            const displayShipping = isShippingToBeQuoted ? 0 : (order.deliveryCost || 0);
+            const displayTotal = isPreQuoteReview
+              ? Math.round((displaySubtotal + displayTax + displayShipping) * 100) / 100
+              : (order.totalAmount || 0);
+            return (
+              <div className="pt-4 border-t border-border space-y-2 text-sm">
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Subtotal</span>
+                  <span className="font-mono">₹{displaySubtotal.toLocaleString()}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Shipping</span>
+                  <span className="font-mono" data-testid="order-shipping-cost">
+                    {isShippingToBeQuoted ? 'To be quoted' : `₹${(order.deliveryCost || 0).toLocaleString()}`}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">GST</span>
+                  <span className="font-mono">₹{displayTax.toLocaleString()}</span>
+                </div>
+                <div className="flex justify-between pt-2 border-t border-border">
+                  <span className="font-semibold">Total</span>
+                  <span className="font-mono font-bold text-lg" data-testid="order-total-amount">
+                    ₹{displayTotal.toLocaleString()}
+                  </span>
+                </div>
+                {unpricedReviewCount > 0 && (
+                  <p className="text-xs text-muted-foreground" data-testid="total-excludes-unpriced-note">
+                    Excludes {unpricedReviewCount} {unpricedReviewCount === 1 ? 'part' : 'parts'} awaiting our quote.
+                  </p>
+                )}
+              </div>
+            );
+          })()}
         </div>
 
         {/* Shipping & Customer Info */}

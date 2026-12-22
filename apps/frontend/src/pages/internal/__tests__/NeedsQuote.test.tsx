@@ -249,4 +249,31 @@ describe('canonical needs-a-quote rule across Dashboard, Orders, and All Quotes 
     expect(screen.queryByText('Order FW-CANC-9')).not.toBeInTheDocument();
     expect(screen.queryByText('Order FW-DELIV-10')).not.toBeInTheDocument();
   });
+
+  it('Today: shows needs-quote orders even when zero sent quotes exist', () => {
+    const prevOrders = [...orders];
+    const prevQuotes = [...quotes];
+    try {
+      orders.splice(
+        0,
+        orders.length,
+        { ...base, id: 'nq1', orderNumber: 'FW-NQ-A', status: 'placed', reviewBeforePayment: true, reviewStage: 'needs_quote', totalAmount: 0 },
+        { ...base, id: 'nq2', orderNumber: 'FW-NQ-B', status: 'placed', reviewBeforePayment: true, reviewStage: 'needs_quote', totalAmount: 0 },
+        { ...base, id: 'nq3', orderNumber: 'FW-NQ-C', status: 'placed', reviewBeforePayment: true, reviewStage: 'needs_quote', totalAmount: 0 },
+      );
+      quotes.splice(0, quotes.length);
+
+      render(<MemoryRouter><InternalDashboard /></MemoryRouter>);
+      const block = screen.getByTestId('today-needs-quote');
+      expect(screen.getByTestId('today-needs-quote-count')).toHaveTextContent(/^3$/);
+      expect(within(block).getByRole('link', { name: /view all 3/i })).toHaveAttribute('href', '/dashboard/quotes?filter=needs_quote');
+      expect(screen.getByTestId('dashboard-pipeline-value')).toHaveTextContent(/^₹0\.00$/);
+      expect(within(block).getByText('FW-NQ-A')).toHaveAttribute('href', '/dashboard/orders/nq1');
+      expect(within(block).getByText('FW-NQ-B')).toHaveAttribute('href', '/dashboard/orders/nq2');
+      expect(within(block).getByText('FW-NQ-C')).toHaveAttribute('href', '/dashboard/orders/nq3');
+    } finally {
+      orders.splice(0, orders.length, ...prevOrders);
+      quotes.splice(0, quotes.length, ...prevQuotes);
+    }
+  });
 });

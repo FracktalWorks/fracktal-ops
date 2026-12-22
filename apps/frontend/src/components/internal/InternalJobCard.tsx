@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { cn } from '@/lib/utils';
 import type { InternalQuoteItem, InternalJobItemConfig } from '@/types/internal';
 import type { MachineOption, ProcessOption } from '@/types/internal';
+import type { MaterialOption, InfillOption, PrecisionOption } from '@/types/customer';
 import {
   Package,
   Settings2,
@@ -27,6 +28,9 @@ interface InternalJobCardProps {
   item: InternalQuoteItem;
   machines: MachineOption[];
   processes: ProcessOption[];
+  materials?: MaterialOption[];
+  infillOptions?: InfillOption[];
+  precisionOptions?: PrecisionOption[];
   onRemove: () => void;
   onUpdateConfig: (config: Partial<InternalJobItemConfig>) => void;
   onAnalyze?: () => Promise<void>;
@@ -41,6 +45,9 @@ export function InternalJobCard({
   item,
   machines,
   processes,
+  materials = [],
+  infillOptions = [],
+  precisionOptions = [],
   onRemove,
   onUpdateConfig,
   onAnalyze,
@@ -67,6 +74,11 @@ export function InternalJobCard({
   const modelUrl = item.file.url ? (getCleanModelUrl(item.file.url) || item.file.url) : undefined;
   const volumeCm3 = item.file.volumeMm3 / 1000;
   const selectedMachine = machines.find((m) => m.id === item.config.machineId);
+  const selectedMaterial = materials.find((m) => m.id === item.config.materialId);
+  const activeProcesses = processes.filter((p) => p.isActive !== false || p.id === item.config.processId);
+  const availableColors = selectedMaterial?.colors?.length ? selectedMaterial.colors : [];
+  const hasCurrentInfill = infillOptions.some((o) => o.percent === item.config.infillPercent);
+  const controlsDisabled = Boolean(item.cannotPrint);
 
   return (
     <div
@@ -210,6 +222,161 @@ export function InternalJobCard({
                 )}
               </button>
             )}
+          </div>
+        </div>
+
+        {/* Editable print configuration */}
+        <div className="mt-4 pt-4 border-t border-border grid gap-3 grid-cols-2 sm:grid-cols-3 lg:grid-cols-6">
+          <div>
+            <label className="text-[11px] font-medium text-muted-foreground" htmlFor={`process-${item.id}`}>
+              Process
+            </label>
+            <select
+              id={`process-${item.id}`}
+              value={item.config.processId || activeProcesses[0]?.id || ''}
+              onChange={(e) => onUpdateConfig({ processId: e.target.value })}
+              disabled={controlsDisabled}
+              className="input-field mt-1 h-9 py-1 text-xs"
+              aria-label={`Process for ${item.file.name}`}
+            >
+              {activeProcesses.map((proc) => (
+                <option key={proc.id} value={proc.id}>
+                  {proc.name}
+                </option>
+              ))}
+              {activeProcesses.length === 0 && <option value="">FDM</option>}
+            </select>
+          </div>
+
+          <div>
+            <label className="text-[11px] font-medium text-muted-foreground" htmlFor={`material-${item.id}`}>
+              Material
+            </label>
+            <select
+              id={`material-${item.id}`}
+              value={item.config.materialId || ''}
+              onChange={(e) => {
+                const nextMat = materials.find((m) => m.id === e.target.value);
+                const nextColors = nextMat?.colors || [];
+                const keepColor = nextColors.length === 0 || nextColors.includes(item.config.color);
+                onUpdateConfig({
+                  materialId: e.target.value,
+                  ...(keepColor ? {} : { color: nextColors[0] }),
+                });
+              }}
+              disabled={controlsDisabled || materials.length === 0}
+              className="input-field mt-1 h-9 py-1 text-xs"
+              aria-label={`Material for ${item.file.name}`}
+            >
+              {materials.map((mat) => (
+                <option key={mat.id} value={mat.id}>
+                  {mat.name}
+                </option>
+              ))}
+              {materials.length === 0 && <option value="">Loading...</option>}
+            </select>
+          </div>
+
+          <div>
+            <label className="text-[11px] font-medium text-muted-foreground" htmlFor={`color-${item.id}`}>
+              Color
+            </label>
+            {availableColors.length > 0 ? (
+              <select
+                id={`color-${item.id}`}
+                value={availableColors.includes(item.config.color) ? item.config.color : availableColors[0]}
+                onChange={(e) => onUpdateConfig({ color: e.target.value })}
+                disabled={controlsDisabled}
+                className="input-field mt-1 h-9 py-1 text-xs"
+                aria-label={`Color for ${item.file.name}`}
+              >
+                {availableColors.map((color) => (
+                  <option key={color} value={color}>
+                    {color}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                id={`color-${item.id}`}
+                type="text"
+                value={item.config.color || ''}
+                onChange={(e) => onUpdateConfig({ color: e.target.value })}
+                disabled={controlsDisabled}
+                className="input-field mt-1 h-9 py-1 text-xs"
+                placeholder="White"
+                aria-label={`Color for ${item.file.name}`}
+              />
+            )}
+          </div>
+
+          <div>
+            <label className="text-[11px] font-medium text-muted-foreground" htmlFor={`resolution-${item.id}`}>
+              Resolution
+            </label>
+            <select
+              id={`resolution-${item.id}`}
+              value={item.config.precisionId || precisionOptions[0]?.id || ''}
+              onChange={(e) => onUpdateConfig({ precisionId: e.target.value })}
+              disabled={controlsDisabled || precisionOptions.length === 0}
+              className="input-field mt-1 h-9 py-1 text-xs"
+              aria-label={`Resolution for ${item.file.name}`}
+            >
+              {precisionOptions.map((prec) => (
+                <option key={prec.id} value={prec.id}>
+                  {prec.name} ({prec.layerHeight} mm)
+                </option>
+              ))}
+              {precisionOptions.length === 0 && <option value="">Standard</option>}
+            </select>
+          </div>
+
+          <div>
+            <label className="text-[11px] font-medium text-muted-foreground" htmlFor={`density-${item.id}`}>
+              Density
+            </label>
+            <select
+              id={`density-${item.id}`}
+              value={String(item.config.infillPercent)}
+              onChange={(e) => onUpdateConfig({ infillPercent: Number(e.target.value) })}
+              disabled={controlsDisabled}
+              className="input-field mt-1 h-9 py-1 text-xs"
+              aria-label={`Density for ${item.file.name}`}
+            >
+              {!hasCurrentInfill && (
+                <option value={String(item.config.infillPercent)}>
+                  {item.config.infillPercent}%
+                </option>
+              )}
+              {infillOptions.map((opt) => (
+                <option key={opt.id} value={String(opt.percent)}>
+                  {opt.percent}%{opt.name ? ` · ${opt.name}` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="text-[11px] font-medium text-muted-foreground" htmlFor={`quantity-${item.id}`}>
+              Quantity
+            </label>
+            <input
+              id={`quantity-${item.id}`}
+              type="number"
+              min={1}
+              step={1}
+              inputMode="numeric"
+              value={item.config.quantity}
+              onChange={(e) => {
+                const parsed = parseInt(e.target.value, 10);
+                if (!Number.isNaN(parsed) && parsed >= 1) {
+                  onUpdateConfig({ quantity: parsed });
+                }
+              }}
+              disabled={controlsDisabled}
+              className="input-field mt-1 h-9 py-1 text-xs font-mono"
+              aria-label={`Quantity for ${item.file.name}`}
+            />
           </div>
         </div>
 

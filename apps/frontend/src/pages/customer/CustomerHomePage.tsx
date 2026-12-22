@@ -799,18 +799,6 @@ export default function CustomerHomePage() {
     else setSelectedForBulk(new Set());
   };
 
-  const handleBulkApplyMaterial = (materialId: string) => {
-    selectedForBulk.forEach(id => {
-      handleConfigChange(id, { materialId });
-    });
-  };
-
-  const handleBulkApplyInfill = (infillPercent: number) => {
-    selectedForBulk.forEach(id => {
-      handleConfigChange(id, { infillPercent });
-    });
-  };
-
   const handleBulkDelete = () => {
     selectedForBulk.forEach(id => {
       handleRemoveFile(id);
@@ -1788,49 +1776,32 @@ export default function CustomerHomePage() {
                     </h2>
 
                     {selectedForBulk.size > 0 && (
-                      <div className="flex items-center gap-3 bg-primary/10 px-4 py-2 rounded-xl border border-primary/20">
-                        <span className="text-sm font-medium text-primary">{selectedForBulk.size} selected</span>
+                      <div className="inline-flex items-center gap-2 rounded-md border border-primary/25 bg-primary/5 px-2.5 py-1">
+                        <span className="text-xs font-medium text-primary tabular-nums whitespace-nowrap">
+                          {selectedForBulk.size} selected
+                        </span>
 
-                        <div className="h-4 w-px bg-primary/20" />
+                        <div className="h-3.5 w-px bg-primary/20" />
 
-                        <select
-                          className="bg-transparent text-sm text-foreground outline-none border-b border-primary/30 pb-0.5 cursor-pointer sm:w-auto"
-                          onChange={(e) => handleBulkApplyMaterial(e.target.value)}
-                          value=""
+                        <button
+                          type="button"
+                          onClick={handleBulkDelete}
+                          className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-destructive hover:bg-destructive/10 transition-colors whitespace-nowrap"
+                          title="Delete selected parts"
                         >
-                          <option className="bg-white dark:bg-slate-900 text-black dark:text-white" value="" disabled>Apply Material...</option>
-                          {materials.map(m => (
-                            <option className="bg-white dark:bg-slate-900 text-black dark:text-white" key={m.id} value={m.id}>{m.name}</option>
-                          ))}
-                        </select>
+                          <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                          Delete
+                        </button>
 
-                        <select
-                          className="bg-transparent text-sm text-foreground outline-none border-b border-primary/30 pb-0.5 cursor-pointer sm:w-auto"
-                          onChange={(e) => handleBulkApplyInfill(Number(e.target.value))}
-                          value=""
+                        <button
+                          type="button"
+                          onClick={() => setSelectedForBulk(new Set())}
+                          className="inline-flex items-center justify-center rounded-md p-1 text-muted-foreground hover:bg-primary/15 hover:text-foreground transition-colors"
+                          aria-label="Clear selection"
+                          title="Clear selection"
                         >
-                          <option className="bg-white dark:bg-slate-900 text-black dark:text-white" value="" disabled>Apply Infill...</option>
-                          {infillOptions.map(o => (
-                            <option className="bg-white dark:bg-slate-900 text-black dark:text-white" key={o.id} value={o.percent}>{o.percent}%</option>
-                          ))}
-                        </select>
-
-                        <div className="flex items-center gap-1 border-l border-primary/20 pl-2">
-                          <button
-                            onClick={handleBulkDelete}
-                            className="p-1.5 hover:bg-destructive/10 text-muted-foreground hover:text-destructive rounded-md transition-colors"
-                            title="Delete Selected"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                          <button
-                            onClick={() => setSelectedForBulk(new Set())}
-                            className="p-1.5 hover:bg-primary/20 text-muted-foreground hover:text-primary rounded-md transition-colors"
-                            title="Clear Selection"
-                          >
-                            <X className="w-4 h-4" />
-                          </button>
-                        </div>
+                          <X className="h-3.5 w-3.5" />
+                        </button>
                       </div>
                     )}
                   </div>
