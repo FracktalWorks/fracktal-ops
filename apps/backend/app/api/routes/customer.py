@@ -3022,24 +3022,25 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate, current_us
                     detail=f"Order '{order_id}' not found.",
                 )
 
-            # Audit log for status change preserving customer notes
-            try:
-                log_details = {"newStatus": body.status, "oldStatus": existing.status}
-                if status_note:
-                    log_details["note"] = status_note
-                if body.trackingNumber and body.trackingNumber.strip():
-                    log_details["trackingNumber"] = body.trackingNumber.strip()
+            # Audit log for the status change, preserving the note. Part of
+            # the same transaction on purpose: in Postgres a failed statement
+            # aborts the transaction, so catching an error here could never
+            # keep the status change anyway (#466 review). The status, its
+            # audit row and its notification commit together or not at all.
+            log_details = {"newStatus": body.status, "oldStatus": existing.status}
+            if status_note:
+                log_details["note"] = status_note
+            if body.trackingNumber and body.trackingNumber.strip():
+                log_details["trackingNumber"] = body.trackingNumber.strip()
 
-                await tx.activitylog.create(
-                    data=typing.cast(typing.Any, {
-                        "orderId": order_id,
-                        "action": "status_updated",
-                        "userId": current_user.get("id"),
-                        "details": Json(log_details),
-                    })
-                )
-            except Exception as log_err:
-                logger.warning(f"Failed to record activity log for status update: {log_err}")
+            await tx.activitylog.create(
+                data=typing.cast(typing.Any, {
+                    "orderId": order_id,
+                    "action": "status_updated",
+                    "userId": current_user.get("id"),
+                    "details": Json(log_details),
+                })
+            )
 
             event_payload: typing.Dict[str, typing.Any] = {
                 "orderId": order.id,

@@ -14,11 +14,13 @@ _STAFF_USER = {"id": "staff-1", "role": "internal"}
 
 
 @contextlib.contextmanager
-def status_change_tx(db_order, publish=None):
+def status_change_tx(db_order, publish=None, log_error=None):
     """The status change runs in db.tx() with its notification event (#307):
-    point the transaction at the same mocked db.order, and catch the event."""
+    point the transaction at the same mocked db.order, and catch the event.
+    The audit row is written in the same transaction (log_error makes it fail)."""
     tx = MagicMock()
     tx.order = db_order
+    tx.activitylog.create = AsyncMock(side_effect=log_error)
     cm = MagicMock()
     cm.__aenter__ = AsyncMock(return_value=tx)
     cm.__aexit__ = AsyncMock(return_value=False)
@@ -55,6 +57,24 @@ class DummyOrder:
         self.notes = notes
 
 class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
+    @patch("app.api.routes.customer.db.order")
+    @patch("app.api.routes.customer.publish_order_event", new_callable=AsyncMock)
+    async def test_a_failed_audit_row_stops_the_status_change(self, mock_publish_event, mock_db_order):
+        # #466 review: the audit row is part of the status change's
+        # transaction. In Postgres a failed insert aborts the transaction, so
+        # carrying on as if it were optional only hid the failure.
+        customer = DummyCustomer(email="test@example.com", name="Test User")
+        existing_order = DummyOrder(id="ord_9", status="placed", orderNumber="ORD-009", customer=customer)
+        mock_db_order.find_unique = AsyncMock(return_value=existing_order)
+        mock_db_order.update = AsyncMock(return_value=DummyOrder(
+            id="ord_9", status="in_production", orderNumber="ORD-009", customer=customer))
+        with status_change_tx(mock_db_order, mock_publish_event, log_error=RuntimeError("insert failed")):
+            with self.assertRaises(HTTPException) as e:
+                await update_order_status(order_id="ord_9", body=OrderStatusUpdate(status="in_production"),
+                                          current_user=_STAFF_USER)
+        self.assertEqual(e.exception.status_code, 500)
+        mock_publish_event.assert_not_called()
+
     def _no_payment_by_default(self):
         # The payment lookup reads its own db handle: no payment unless a test
         # says so (an error there now stops the request instead of passing).
