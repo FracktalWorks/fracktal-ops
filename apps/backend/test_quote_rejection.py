@@ -52,6 +52,10 @@ class Recording(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(log["details"].data["reasonCode"], "price_too_high")
         mock_publish.assert_called_once()
         self.assertEqual(mock_publish.call_args.kwargs["event_type"], "quote.rejected")
+        # Keyed by group and by this rejection, so a re-sent quote rejected
+        # again is a new event rather than a deduplicated repeat.
+        self.assertEqual(mock_publish.call_args.kwargs["group_id"], "g1")
+        self.assertTrue(mock_publish.call_args.kwargs["transition_id"])
         self.assertEqual(mock_publish.call_args.kwargs["payload"]["reasonCode"], "price_too_high")
 
     async def test_a_recording_failure_never_raises(self):
@@ -100,6 +104,35 @@ class GroupEndpoint(unittest.IsolatedAsyncioTestCase):
         kw = record.await_args.kwargs
         self.assertEqual((kw["reason_code"], kw["text"], kw["by_customer"], kw["group_id"]),
                          ("lead_time_too_long", "need it Friday", True, "g1"))
+
+    async def test_a_group_rejection_sends_staff_one_alert_with_the_reason(self):
+        # #466 review: record_rejection and the block after it both published
+        # quote.rejected under different keys, so staff got two alerts.
+        from app.api.routes import quotes
+        db = MagicMock()
+        db.quotelineitem.find_many = AsyncMock(side_effect=[self._items(), []])
+        tx = MagicMock()
+        tx.quotelineitem.update = AsyncMock()
+        ctx = MagicMock()
+        ctx.__aenter__ = AsyncMock(return_value=tx)
+        ctx.__aexit__ = AsyncMock(return_value=False)
+        db.tx = MagicMock(return_value=ctx)
+        rec_db = MagicMock()
+        rec_db.quotelineitem.update = AsyncMock()
+        rec_db.activitylog.create = AsyncMock()
+        publish = AsyncMock(return_value=SimpleNamespace(id="ev1"))
+        with patch.object(quotes, "db", db), patch.object(quotes, "_assert_quote_owner", AsyncMock()), \
+             patch.object(quote_rejection, "db", rec_db), \
+             patch("app.services.notifications.publish_quote_event", publish), \
+             patch("app.services.notifications.process_event", AsyncMock()):
+            await quotes.update_quote_group_status(
+                "g1", quotes.QuoteLineItemStatusUpdate(status="rejected", reasonCode="price_too_high"),
+                current_user={"id": "c1", "role": "customer"})
+        rejected = [c.kwargs for c in publish.await_args_list if c.kwargs["event_type"] == "quote.rejected"]
+        self.assertEqual(len(rejected), 1, publish.await_args_list)
+        self.assertEqual(rejected[0]["payload"]["reasonCode"], "price_too_high")
+        self.assertEqual(rejected[0]["group_id"], "g1")
+        self.assertTrue(rejected[0]["transition_id"])
 
 
 class OrderEndpoint(unittest.IsolatedAsyncioTestCase):

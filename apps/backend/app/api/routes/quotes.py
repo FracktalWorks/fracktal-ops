@@ -1854,16 +1854,18 @@ async def update_quote_group_status(
         if rejection:
             code, label, text = rejection
             await record_rejection(items, reason_code=code, label=label, text=text, actor_id=actor_id,
-                                   by_customer=(user_role == "customer"), group_id=group_id)
+                                   by_customer=(user_role == "customer"), group_id=group_id,
+                                   transition_id=now.isoformat())
 
         try:
             from app.services.notifications import (
                 EVENT_QUOTE_ACCEPTED,
-                EVENT_QUOTE_REJECTED,
                 process_event,
                 publish_quote_event,
             )
-            ev_type = EVENT_QUOTE_ACCEPTED if target_status == "accepted" else (EVENT_QUOTE_REJECTED if target_status == "rejected" else None)
+            # A rejection's event comes from record_rejection (with the reason);
+            # publishing a second one here sent staff two alerts (#466 review).
+            ev_type = EVENT_QUOTE_ACCEPTED if target_status == "accepted" else None
             if ev_type and items:
                 first_item = items[0]
                 q_event = await publish_quote_event(
@@ -1990,10 +1992,11 @@ async def update_quote_status(
                     data=typing.cast(typing.Any, {"statusActorId": actor_id, "statusUpdatedAt": datetime.utcnow()}),
                 )
         else:
+            status_time = datetime.utcnow()
             update_data = {
                 "status": target_status,
                 "statusActorId": actor_id,
-                "statusUpdatedAt": datetime.utcnow()
+                "statusUpdatedAt": status_time
             }
             await db.quotelineitem.update(
                 where={"id": item_id},
@@ -2002,7 +2005,8 @@ async def update_quote_status(
             if rejection:
                 code, label, text = rejection
                 await record_rejection([item], reason_code=code, label=label, text=text, actor_id=actor_id,
-                                       by_customer=(user_role == "customer"))
+                                       by_customer=(user_role == "customer"),
+                                       transition_id=status_time.isoformat())
 
         updated = await db.quotelineitem.find_unique(
             where={"id": item_id},
@@ -2015,11 +2019,12 @@ async def update_quote_status(
         try:
             from app.services.notifications import (
                 EVENT_QUOTE_ACCEPTED,
-                EVENT_QUOTE_REJECTED,
                 process_event,
                 publish_quote_event,
             )
-            ev_type = EVENT_QUOTE_ACCEPTED if target_status == "accepted" else (EVENT_QUOTE_REJECTED if target_status == "rejected" else None)
+            # A rejection's event comes from record_rejection (with the reason);
+            # publishing a second one here sent staff two alerts (#466 review).
+            ev_type = EVENT_QUOTE_ACCEPTED if target_status == "accepted" else None
             if ev_type and updated:
                 q_evt = await publish_quote_event(
                     quote_id=updated.id,
