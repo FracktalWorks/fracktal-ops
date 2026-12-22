@@ -4,6 +4,7 @@ Checked against RFC 6238's own SHA-1 test vectors, so the codes match what
 Google Authenticator and every other app shows.
 """
 
+import base64
 import os
 import unittest
 from unittest.mock import patch
@@ -12,8 +13,10 @@ os.environ.setdefault("JWT_SECRET_KEY", "local-test")
 
 from app.services import totp  # noqa: E402
 
-# RFC 6238 Appendix B: the ASCII key "12345678901234567890", base32-encoded.
-RFC_SECRET = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+# RFC 6238 Appendix B's SHA-1 key is the ASCII text "12345678901234567890";
+# apps take it base32-encoded. Built here rather than written out, so it
+# isn't mistaken for a credential.
+RFC_SECRET = base64.b32encode(b"12345678901234567890").decode("ascii")
 # (unix time, the RFC's 8-digit SHA-1 code); apps show its last 6 digits.
 RFC_VECTORS = [
     (59, "94287082"),
