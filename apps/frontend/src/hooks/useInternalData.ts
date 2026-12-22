@@ -33,6 +33,8 @@ export const INTERNAL_QUERY_KEYS = {
   orders: ['internal', 'orders'] as const,
   needsQuoteOrders: ['internal', 'orders', 'needs-quote'] as const,
   awaitingCheckoutOrders: ['internal', 'orders', 'awaiting-checkout'] as const,
+  // Under 'orders', so invalidateOrders refreshes it too.
+  workQueueOrders: ['internal', 'orders', 'work-queue'] as const,
   order: (id: string) => ['internal', 'order', id] as const,
   followUps: ['internal', 'follow-ups'] as const,
   changeHistory: ['internal', 'change-history'] as const,
@@ -68,6 +70,28 @@ export function useOrdersQuery(): UseQueryResult<any[]> {
     queryFn: async () => {
       const data = await fetchJson('/api/customers/orders/all?limit=200');
       return data.orders || [];
+    },
+    staleTime: STALE_TIME,
+  });
+}
+
+// Every open order (placed through shipped), for the Today page. Asking by
+// status keeps delivered and cancelled orders from crowding open ones out of
+// the row limit; `total` says whether even this was cut short.
+export const OPEN_ORDER_STATUSES = [
+  'placed', 'confirmed', 'quote_approved', 'pending_payment', 'paid',
+  'in_production', 'quality_check', 'ready', 'shipped',
+] as const;
+export const WORK_QUEUE_LIMIT = 500;
+
+export function useWorkQueueOrdersQuery(): UseQueryResult<{ orders: any[]; total: number }> {
+  return useQuery({
+    queryKey: INTERNAL_QUERY_KEYS.workQueueOrders,
+    queryFn: async () => {
+      const data = await fetchJson(
+        `/api/customers/orders/all?status_filter=${OPEN_ORDER_STATUSES.join(',')}&limit=${WORK_QUEUE_LIMIT}`,
+      );
+      return { orders: data.orders || [], total: typeof data.total === 'number' ? data.total : (data.orders || []).length };
     },
     staleTime: STALE_TIME,
   });

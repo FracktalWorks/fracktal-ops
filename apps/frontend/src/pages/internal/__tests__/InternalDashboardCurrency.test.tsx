@@ -39,14 +39,35 @@ vi.mock('@/hooks/useInternalData', () => ({
       {
         id: 'ord-1',
         orderNumber: 'FW-1001',
-        status: 'in_production',
+        // Paid and not sent yet: on Today's "Ready for production" list,
+        // which shows each order's total.
+        status: 'confirmed',
         reviewStage: null,
+        productionBlockedReason: null,
         totalAmount: 100000,
         placedAt: new Date().toISOString(),
         customer: { name: 'Ravi' },
         items: [{ id: 'oi-1', quantity: 1, unitPrice: 100000, totalPrice: 100000 }],
       },
     ],
+  }),
+  useWorkQueueOrdersQuery: () => ({
+    isLoading: false,
+    data: { orders: [
+      {
+        id: 'ord-1',
+        orderNumber: 'FW-1001',
+        // Paid and not sent yet: on Today's "Ready for production" list,
+        // which shows each order's total.
+        status: 'confirmed',
+        reviewStage: null,
+        productionBlockedReason: null,
+        totalAmount: 100000,
+        placedAt: new Date().toISOString(),
+        customer: { name: 'Ravi' },
+        items: [{ id: 'oi-1', quantity: 1, unitPrice: 100000, totalPrice: 100000 }],
+      },
+    ], total: 1 },
   }),
 }));
 
@@ -60,9 +81,7 @@ describe('InternalDashboard currency formatting (#584)', () => {
 
     // 1234.5 x 2 = 2469 rupees, not 24.69 (paise) and not "2,469" (no decimals).
     expect(screen.getByTestId('dashboard-pipeline-value')).toHaveTextContent(/^₹2,469\.00$/);
-    // The pipeline card and the pending-quote row both show it.
-    expect(screen.getAllByText('₹2,469.00')).toHaveLength(2);
-    expect(screen.getByText('₹1,00,000.00')).toBeInTheDocument();
+    expect(screen.getByText(/1 part · ₹1,00,000\.00/)).toBeInTheDocument();
     expect(screen.queryByText(/₹1,000\.00/)).not.toBeInTheDocument();
   });
 });

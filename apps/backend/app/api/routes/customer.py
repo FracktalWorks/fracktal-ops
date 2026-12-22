@@ -1248,6 +1248,14 @@ async def get_customer(customer_id: str):
 # GET /api/customers/orders/all  — list all orders (admin)
 # ──────────────────────────────────────────────────────────────────────────────
 
+# Statuses a multi-status filter may name: every order status except the
+# pre-checkout draft, which has its own single-status view.
+_LISTABLE_ORDER_STATUSES = frozenset({
+    "placed", "confirmed", "quote_approved", "pending_payment", "paid", "in_production",
+    "quality_check", "ready", "shipped", "delivered", "cancelled", "refunded",
+})
+
+
 @router.get("/orders/all")
 async def list_orders(
     status_filter: Optional[str] = None,
@@ -1286,7 +1294,18 @@ async def list_orders(
         is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
 
         where: typing.Any = {}
-        if status_filter:
+        requested: typing.Set[str] = {status_filter} if status_filter else set()
+        if status_filter and "," in status_filter:
+            # Several statuses at once (the staff Today page asks for every
+            # open order, so delivered/cancelled ones can't crowd it out of
+            # the row limit). Pre-checkout drafts keep their own filter.
+            wanted = [s.strip() for s in status_filter.split(",") if s.strip()]
+            unknown = [s for s in wanted if s not in _LISTABLE_ORDER_STATUSES]
+            if unknown or not wanted:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown order status: {', '.join(unknown) or status_filter}")
+            where["status"] = {"in": wanted}
+            requested = set(wanted)
+        elif status_filter:
             where["status"] = status_filter
         else:
             where["status"] = {"not": "model_confirmed"}
@@ -1327,7 +1346,10 @@ async def list_orders(
 
         # A closed draft (#574) was never an order: it stays out of the lists.
         # Staff still find it under the Cancelled filter (owner, 2026-12-14).
-        if status_filter in (None, "", "cancelled") and not (is_staff and status_filter == "cancelled"):
+        # A closed draft is stored as cancelled, so any filter that asks for
+        # cancelled orders (alone or in a comma list) hides it the same way.
+        asks_cancelled = "cancelled" in requested
+        if (not status_filter or asks_cancelled) and not (is_staff and asks_cancelled):
             hidden = await closed_draft_ids(db)
             if hidden:
                 where["AND"] = [*where.get("AND", []), {"id": {"not_in": hidden}}]
@@ -1382,6 +1404,8 @@ async def list_orders(
             for o in orders
         ]
         return {"orders": orders_dicts, "total": total}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to fetch orders: {e}")
         raise server_error(500, "Failed to fetch orders")
@@ -1430,6 +1454,13 @@ def _serialize_order_summary(
     for item_dict in (o_dict.get("items") or []):
         item_dict["cannotPrint"] = is_unprintable(item_dict)
     o_dict["reviewStage"] = review_stage(o, lines_by_order.get(o.id, []))
+    if is_staff:
+        # The order page's own rule (production_gate.py), so the staff Today
+        # page can list orders ready for production without a second copy of
+        # it in the browser. Staff only: it names the payment method.
+        o_dict["productionBlockedReason"] = (
+            None if getattr(o, "sentToProductionAt", None) else production_block_reason(o)
+        )
     if status_filter == "model_confirmed" and expiry_by_order is not None:
         expired = prices_expired_at(expiry_by_order.get(o.id, []))
         o_dict["pricesExpiredAt"] = expired.isoformat() if expired else None
