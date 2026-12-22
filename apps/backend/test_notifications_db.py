@@ -3,15 +3,16 @@ test_notifications_db.py — Integration tests for Durable Notification Workflow
 
 Covers:
 - Foreign-key deletion behavior:
-  - Deleting a user referenced by Notification.recipientUserId sets recipientUserId to NULL (SET NULL).
-  - Deleting a user referenced by NotificationPreference.userId deletes the preference (CASCADE).
+  - Deleting a user referenced by Notification.recipientUserId is rejected (RESTRICT).
+  - Deleting a user referenced by NotificationPreference.userId is rejected (RESTRICT).
   - Deleting a notification deletes its related delivery rows (CASCADE).
   - Deleting a notification event sets Notification.eventId to NULL (SET NULL).
 - Event-to-notification idempotency against database:
+  - Duplicate (eventId, recipientUserId) rows are rejected by the unique constraint.
   - Processing the same event twice for the same recipient creates only one notification.
   - Processing the same event for two different recipients creates two notifications.
   - Processing two different events for the same recipient creates two notifications.
-  - Retrying an event does not create duplicate delivery rows.
+  - Existing unlinked notifications (eventId=NULL) allow multiple rows for the same recipient.
 
 Runs against a local Postgres only (local_db_guard).
 """
@@ -19,6 +20,8 @@ Runs against a local Postgres only (local_db_guard).
 import unittest
 import uuid
 from typing import Any, cast
+
+from prisma.errors import ForeignKeyViolationError, UniqueViolationError
 
 from app.api.core.db import db
 from app.services.notifications.constants import (
@@ -77,7 +80,7 @@ class TestNotificationDatabaseConstraints(unittest.IsolatedAsyncioTestCase):
                 pass
         await db.disconnect()
 
-    async def test_deleting_user_sets_notification_recipient_user_id_to_null(self):
+    async def test_deleting_user_with_notification_is_restricted(self):
         notif = await db.notification.create(
             data=cast(Any, {
                 "recipientUserId": self.user.id,
@@ -90,15 +93,16 @@ class TestNotificationDatabaseConstraints(unittest.IsolatedAsyncioTestCase):
         )
         self.created_notifs.append(notif.id)
 
-        await db.user.delete(where={"id": self.user.id})
+        with self.assertRaises(ForeignKeyViolationError):
+            await db.user.delete(where={"id": self.user.id})
 
         user_db = await db.user.find_unique(where={"id": self.user.id})
-        self.assertIsNone(user_db)
+        self.assertIsNotNone(user_db)
         notif_db = await db.notification.find_unique(where={"id": notif.id})
         self.assertIsNotNone(notif_db)
-        self.assertIsNone(notif_db.recipientUserId)
+        self.assertEqual(notif_db.recipientUserId, self.user.id)
 
-    async def test_deleting_user_cascades_to_notification_preferences(self):
+    async def test_deleting_user_with_notification_preference_is_restricted(self):
         pref = await db.notificationpreference.create(
             data={
                 "userId": self.user.id,
@@ -109,12 +113,123 @@ class TestNotificationDatabaseConstraints(unittest.IsolatedAsyncioTestCase):
         )
         self.created_prefs.append(pref.id)
 
-        await db.user.delete(where={"id": self.user.id})
+        with self.assertRaises(ForeignKeyViolationError):
+            await db.user.delete(where={"id": self.user.id})
 
         user_db = await db.user.find_unique(where={"id": self.user.id})
-        self.assertIsNone(user_db)
+        self.assertIsNotNone(user_db)
         pref_db = await db.notificationpreference.find_unique(where={"id": pref.id})
-        self.assertIsNone(pref_db)
+        self.assertIsNotNone(pref_db)
+        self.assertEqual(pref_db.userId, self.user.id)
+
+    async def test_event_recipient_unique_constraint(self):
+        user2 = await db.user.create(
+            data={"id": str(uuid.uuid4()), "email": f"user2_{self.tag}@example.com", "role": "customer", "name": "Second User"}
+        )
+        self.created_users.append(user2.id)
+
+        event1 = await db.notificationevent.create(
+            data={
+                "eventType": EVENT_ORDER_CREATED,
+                "entityType": "order",
+                "entityId": f"ord_{self.tag}_1",
+                "payloadJson": "{}",
+                "idempotencyKey": f"test_uniq_evt1_{self.tag}",
+            }
+        )
+        event2 = await db.notificationevent.create(
+            data={
+                "eventType": EVENT_ORDER_SHIPPED,
+                "entityType": "order",
+                "entityId": f"ord_{self.tag}_2",
+                "payloadJson": "{}",
+                "idempotencyKey": f"test_uniq_evt2_{self.tag}",
+            }
+        )
+        self.created_events.extend([event1.id, event2.id])
+
+        n1 = await db.notification.create(
+            data=cast(Any, {
+                "eventId": event1.id,
+                "recipientUserId": self.user.id,
+                "recipientEmail": self.user.email,
+                "category": "order",
+                "eventType": EVENT_ORDER_CREATED,
+                "title": "Order Placed",
+                "body": "First notification.",
+            })
+        )
+        self.created_notifs.append(n1.id)
+
+        # Same event + same recipient must raise UniqueViolationError
+        with self.assertRaises(UniqueViolationError):
+            await db.notification.create(
+                data=cast(Any, {
+                    "eventId": event1.id,
+                    "recipientUserId": self.user.id,
+                    "recipientEmail": self.user.email,
+                    "category": "order",
+                    "eventType": EVENT_ORDER_CREATED,
+                    "title": "Order Placed Duplicate",
+                    "body": "Duplicate should fail.",
+                })
+            )
+
+        # Same event + different recipient is allowed
+        n2 = await db.notification.create(
+            data=cast(Any, {
+                "eventId": event1.id,
+                "recipientUserId": user2.id,
+                "recipientEmail": user2.email,
+                "category": "order",
+                "eventType": EVENT_ORDER_CREATED,
+                "title": "Order Placed",
+                "body": "Second recipient notification.",
+            })
+        )
+        self.created_notifs.append(n2.id)
+
+        # Different event + same recipient is allowed
+        n3 = await db.notification.create(
+            data=cast(Any, {
+                "eventId": event2.id,
+                "recipientUserId": self.user.id,
+                "recipientEmail": self.user.email,
+                "category": "order",
+                "eventType": EVENT_ORDER_SHIPPED,
+                "title": "Order Shipped",
+                "body": "Different event notification.",
+            })
+        )
+        self.created_notifs.append(n3.id)
+
+        # Multiple unlinked (eventId=None) notifications for the same recipient remain valid
+        u1 = await db.notification.create(
+            data=cast(Any, {
+                "recipientUserId": self.user.id,
+                "recipientEmail": self.user.email,
+                "category": "order",
+                "eventType": EVENT_ORDER_CREATED,
+                "title": "Legacy 1",
+                "body": "Unlinked notification 1.",
+            })
+        )
+        u2 = await db.notification.create(
+            data=cast(Any, {
+                "recipientUserId": self.user.id,
+                "recipientEmail": self.user.email,
+                "category": "order",
+                "eventType": EVENT_ORDER_CREATED,
+                "title": "Legacy 2",
+                "body": "Unlinked notification 2.",
+            })
+        )
+        self.created_notifs.extend([u1.id, u2.id])
+
+        self.assertNotEqual(n1.id, n2.id)
+        self.assertNotEqual(n1.id, n3.id)
+        self.assertIsNone(u1.eventId)
+        self.assertIsNone(u2.eventId)
 
     async def test_deleting_notification_cascades_to_deliveries(self):
         notif = await db.notification.create(

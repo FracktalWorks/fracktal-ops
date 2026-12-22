@@ -9,11 +9,17 @@ different kind of thing than editing a setting. Still mounted at
 /api/internal/engine (main.py) — no URL moved.
 """
 
-from fastapi import APIRouter, HTTPException, status, Depends
+import uuid
+from datetime import datetime, timezone
+from typing import Optional
+
+from fastapi import APIRouter, HTTPException, status, Depends, Query
 from pydantic import BaseModel
 from app.api.core.db import db
 from app.api.routes.auth import require_role
 from app.services import config as engine_config
+from app.services import reference_cache
+from app.services.machine_selection import material_rate_on_machine
 from app.services.pricing_engine import calculate_price
 from app.api.core.errors import server_error
 
@@ -22,14 +28,134 @@ router = APIRouter(dependencies=[Depends(require_role(["internal", "admin"]))])
 
 # ── Audit trail (read) ────────────────────────────────────────────────────────
 
+# Who made a change, as staff should see it. The audit row's linked User
+# record also carries passwordHash; dumping it whole sent every editor's
+# password hash to any internal account that called this route.
+_AUDIT_USER_FIELDS = ("id", "name", "email", "role")
+
+# App settings (handoff email, sender identity, checkout mode, retention)
+# are admin-only to read and change, so their history is too.
+_ADMIN_ONLY_SCOPES = {"AppSetting"}
+
+
+# Every scope write_audit records (#611). The Change history page offers
+# these as its "Area" filter; anything else is a typo, not an empty result.
+AUDIT_SCOPES = {
+    "Material", "Machine", "MachineMaterial", "Process", "Precision", "Infill",
+    "EngineSetting", "ProcessParameter", "DfmRule", "PostProcessingCharge",
+    "ParameterSet", "AppSetting",
+}
+
+# The scope filter looks inside each row's `changes` JSON array, which
+# prisma-client-py can't filter on (its Json filter is equals/not only), so
+# rows are read in pages and filtered here. Config edits are rare, so a
+# bounded scan is cheap; when it hits the cap the caller gets nextCursor
+# and can keep looking.
+_SCAN_BATCH = 200
+_SCAN_CAP = 2000
+
+
+def _audit_row(row, *, is_admin: bool, scope: Optional[str] = None):
+    changes = row.changes if isinstance(row.changes, list) else []
+    if not is_admin:
+        changes = [c for c in changes
+                   if not (isinstance(c, dict) and c.get("scope") in _ADMIN_ONLY_SCOPES)]
+    if scope is not None:
+        changes = [c for c in changes if isinstance(c, dict) and c.get("scope") == scope]
+    if not changes:
+        return None
+    user = row.user
+    return {
+        "id": row.id,
+        "userId": row.userId,
+        "action": row.action,
+        "reason": row.reason,
+        "changes": changes,
+        "idempotencyKey": row.idempotencyKey,
+        "createdAt": row.createdAt,
+        "user": {f: getattr(user, f, None) for f in _AUDIT_USER_FIELDS} if user else None,
+    }
+
+
 @router.get("/audit")
-async def list_audit_log(limit: int = 100):
-    rows = await db.engineconfigaudit.find_many(
-        order={"createdAt": "desc"},
-        take=min(limit, 500),
-        include={"user": True},
-    )
-    return {"audit": [r.model_dump() for r in rows]}
+async def list_audit_log(
+    limit: int = Query(100, ge=1, le=500),
+    scope: Optional[str] = None,
+    from_: Optional[datetime] = Query(None, alias="from"),
+    to: Optional[datetime] = None,
+    before: Optional[str] = None,
+    current_user: dict = Depends(require_role(["internal", "admin"])),
+):
+    """Config change history, newest first.
+
+    - `scope`: only changes to one area (e.g. Material, DfmRule).
+    - `from` / `to`: createdAt >= from and < to.
+    - `before`: the `nextCursor` of the previous page.
+    Returns `nextCursor: null` once there is nothing older to show.
+    """
+    is_admin = current_user.get("role") == "admin"
+    # A time without a zone is UTC (as Prisma reads it), so a naive and an
+    # aware bound still compare instead of raising.
+    if from_ is not None and from_.tzinfo is None:
+        from_ = from_.replace(tzinfo=timezone.utc)
+    if to is not None and to.tzinfo is None:
+        to = to.replace(tzinfo=timezone.utc)
+    if scope is not None and scope not in AUDIT_SCOPES:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            f"scope must be one of {sorted(AUDIT_SCOPES)}")
+    if scope in _ADMIN_ONLY_SCOPES and not is_admin:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only admins can see this history.")
+    if from_ is not None and to is not None and from_ >= to:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "'from' must be before 'to'")
+    if before is not None:
+        try:
+            uuid.UUID(before)
+        except ValueError:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Invalid 'before' cursor")
+
+    created: dict = {}
+    if from_ is not None:
+        created["gte"] = from_
+    if to is not None:
+        created["lt"] = to
+    where = {"createdAt": created} if created else {}
+
+    out: list = []
+    scanned = 0
+    cursor = before
+    last_id: Optional[str] = None
+    next_cursor: Optional[str] = None
+    while True:
+        if scanned >= _SCAN_CAP:
+            next_cursor = last_id
+            break
+        take = min(_SCAN_BATCH, _SCAN_CAP - scanned)
+        query: dict = {
+            "where": where,
+            "order": [{"createdAt": "desc"}, {"id": "desc"}],
+            "take": take,
+            "include": {"user": True},
+        }
+        if cursor is not None:
+            query.update(cursor={"id": cursor}, skip=1)
+        batch = await db.engineconfigaudit.find_many(**query)
+        filled = False
+        for r in batch:
+            scanned += 1
+            last_id = r.id
+            shaped = _audit_row(r, is_admin=is_admin, scope=scope)
+            if shaped is not None:
+                out.append(shaped)
+                if len(out) >= limit:
+                    filled = True
+                    break
+        if filled:
+            next_cursor = last_id
+            break
+        if len(batch) < take:
+            break  # nothing older left
+        cursor = last_id
+    return {"audit": out, "nextCursor": next_cursor}
 
 
 # ── Back-Test (Task D2) ──────────────────────────────────────────────────────
@@ -128,6 +254,16 @@ async def backtest_price(body: BacktestRequest):
         "name":        machine.name,
         "costPerHour": machine.costPerHour,
     } if machine else {}
+    # The same Material × machine rate a new quote would use.
+    if machine and material:
+        try:
+            pair_rows = await reference_cache.get_active_machine_materials()
+        except Exception:
+            raise server_error(500, "Failed to backtest price")
+        pair_rate = material_rate_on_machine(pair_rows, machine.id, material.id)
+        if pair_rate is not None:
+            resolved_machine["costPerHour"] = pair_rate
+            resolved_machine["materialRateOverride"] = True
 
     resolved_config = await engine_config.get_config()
 

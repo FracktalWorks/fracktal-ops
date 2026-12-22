@@ -168,6 +168,47 @@ class TestQuotesList(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(everything["total"], 3)
         self.assertIn(self.self_serve_draft.id, [q["id"] for q in everything["quotes"]])
 
+    async def test_model_confirmed_draft_order_lines_are_excluded(self):
+        draft_order = await db.order.create(data={
+            "id": str(uuid.uuid4()),
+            "orderNumber": f"FW-DRAFT-{uuid.uuid4().hex[:8]}",
+            "customerId": self.customer.id,
+            "status": "model_confirmed",
+            "reviewBeforePayment": True,
+            "deliveryMethod": "pickup",
+            "deliveryCost": 0.0,
+            "estimatedDays": 3,
+            "paymentMethod": "pay_later",
+            "subtotal": 400.0,
+            "taxAmount": 72.0,
+            "totalAmount": 472.0,
+        })
+        draft_line = await db.quotelineitem.create(data={
+            "id": str(uuid.uuid4()),
+            "customer": {"connect": {"id": self.customer.id}},
+            "order": {"connect": {"id": draft_order.id}},
+            "status": "accepted",
+            "quantity": 1,
+            "calculatedPrice": 400.0,
+            "createdAt": datetime.utcnow(),
+        })
+        try:
+            headers = {"Authorization": f"Bearer {self.staff_token}"}
+            async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as ac:
+                default = (await ac.get("/api/quotes/", headers=headers, params={"customer_id": self.customer.id})).json()
+                with_drafts = (await ac.get(
+                    "/api/quotes/",
+                    headers=headers,
+                    params={"customer_id": self.customer.id, "includeSelfServeDrafts": "true"},
+                )).json()
+            self.assertNotIn(draft_line.id, [q["id"] for q in default["quotes"]])
+            self.assertEqual(default["total"], 2)
+            self.assertNotIn(draft_line.id, [q["id"] for q in with_drafts["quotes"]])
+            self.assertEqual(with_drafts["total"], 3)
+        finally:
+            await db.quotelineitem.delete(where={"id": draft_line.id})
+            await db.order.delete(where={"id": draft_order.id})
+
 
 if __name__ == "__main__":
     unittest.main()

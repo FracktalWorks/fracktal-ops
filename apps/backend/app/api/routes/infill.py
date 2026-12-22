@@ -81,18 +81,19 @@ async def create_infill_option(body: InfillCreate, current_user: dict = Depends(
     - **isActive** (bool, default true)
     """
     try:
-        infill_option = await db.infilloption.create(
-            data={
-                "label": body.label,
-                "description": body.description,
-                "percent": body.percent,
-                "isActive": body.isActive,
-            }
-        )
+        async with db.tx() as tx:
+            infill_option = await tx.infilloption.create(
+                data={
+                    "label": body.label,
+                    "description": body.description,
+                    "percent": body.percent,
+                    "isActive": body.isActive,
+                }
+            )
+            await write_audit(current_user.get("id"), "create", [
+                {"scope": "Infill", "key": infill_option.label, "oldValue": None, "newValue": body.model_dump()}
+            ], client=tx)
         reference_cache.invalidate("infill_options")
-        await write_audit(current_user.get("id"), "create", [
-            {"scope": "Infill", "key": infill_option.label, "oldValue": None, "newValue": body.model_dump()}
-        ])
         return {"message": "Infill option created successfully", "infillOption": infill_option}
     except Exception as e:
         if "Unique constraint" in str(e):
@@ -149,15 +150,16 @@ async def update_infill_option(infill_id: str, body: InfillUpdate, current_user:
             )
 
         import typing
-        infill_option = await db.infilloption.update(
-            where={"id": infill_id},
-            data=typing.cast(typing.Any, update_data),
-        )
+        async with db.tx() as tx:
+            infill_option = await tx.infilloption.update(
+                where={"id": infill_id},
+                data=typing.cast(typing.Any, update_data),
+            )
+            await write_audit(current_user.get("id"), "update", [
+                {"scope": "Infill", "key": f"{existing.label}.{field}", "oldValue": getattr(existing, field, None), "newValue": new_value}
+                for field, new_value in update_data.items()
+            ], client=tx)
         reference_cache.invalidate("infill_options")
-        await write_audit(current_user.get("id"), "update", [
-            {"scope": "Infill", "key": f"{existing.label}.{field}", "oldValue": getattr(existing, field, None), "newValue": new_value}
-            for field, new_value in update_data.items()
-        ])
         return {"message": "Infill option updated successfully", "infillOption": infill_option}
     except HTTPException:
         raise
@@ -185,11 +187,12 @@ async def delete_infill_option(infill_id: str, current_user: dict = Depends(requ
                 detail=f"Infill option with id '{infill_id}' not found.",
             )
 
-        await db.infilloption.delete(where={"id": infill_id})
+        async with db.tx() as tx:
+            await tx.infilloption.delete(where={"id": infill_id})
+            await write_audit(current_user.get("id"), "delete", [
+                {"scope": "Infill", "key": existing.label, "oldValue": {"percent": existing.percent}, "newValue": None}
+            ], client=tx)
         reference_cache.invalidate("infill_options")
-        await write_audit(current_user.get("id"), "delete", [
-            {"scope": "Infill", "key": existing.label, "oldValue": {"percent": existing.percent}, "newValue": None}
-        ])
         return {"message": f"Infill option '{existing.label}' deleted successfully."}
     except HTTPException:
         raise

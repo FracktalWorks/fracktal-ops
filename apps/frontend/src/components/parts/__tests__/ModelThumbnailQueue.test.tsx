@@ -60,4 +60,77 @@ describe('part thumbnails (2026-10-26)', () => {
     expect(renderers).toHaveLength(2);
     vi.unstubAllGlobals();
   });
+
+  it('degrades gracefully on HTTP 404 without console.error and does not refetch the same missing URL (#625)', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fetchSpy = vi.fn(async () => ({ ok: false, status: 404 }));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const { unmount } = render(<ModelThumbnail modelUrl="https://x/api/files/quote/missing-404.stl" />);
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(document.querySelector('.animate-spin')).toBeNull());
+
+    expect(screen.queryByAltText('Model preview')).not.toBeInTheDocument();
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    // Remounting with the same permanently missing URL should not trigger a duplicate fetch.
+    unmount();
+    render(<ModelThumbnail modelUrl="https://x/api/files/quote/missing-404.stl" />);
+    await waitFor(() => expect(document.querySelector('.animate-spin')).toBeNull());
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    errorSpy.mockRestore();
+    vi.unstubAllGlobals();
+  });
+
+  it('handles transient 500 failure with console.warn and preserves an existing rendered thumbnail (#625)', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fetchSpy = vi.fn()
+      .mockResolvedValueOnce({ ok: true, arrayBuffer: async () => stl() })
+      .mockResolvedValueOnce({ ok: false, status: 500 });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const { rerender } = render(<ModelThumbnail modelUrl="https://x/api/files/quote/good-first.stl" />);
+    await waitFor(() => expect(screen.getByAltText('Model preview')).toBeInTheDocument());
+
+    // Subsequent transient 500 failure on URL swap keeps the already-rendered preview and clears spinner
+    rerender(<ModelThumbnail modelUrl="https://x/api/files/quote/transient-500.stl" />);
+    await waitFor(() => expect(warnSpy).toHaveBeenCalledTimes(1));
+    expect(screen.getByAltText('Model preview')).toBeInTheDocument();
+    expect(document.querySelector('.animate-spin')).toBeNull();
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    errorSpy.mockRestore();
+    warnSpy.mockRestore();
+    vi.unstubAllGlobals();
+  });
+
+  it('clears previous thumbnail when switching to a terminal 404 URL (both fresh and remembered) (#625)', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fetchSpy = vi.fn()
+      .mockResolvedValueOnce({ ok: true, arrayBuffer: async () => stl() })
+      .mockResolvedValueOnce({ ok: false, status: 404 })
+      .mockResolvedValueOnce({ ok: true, arrayBuffer: async () => stl() });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const { rerender } = render(<ModelThumbnail modelUrl="https://x/api/files/quote/good-swap-1.stl" />);
+    await waitFor(() => expect(screen.getByAltText('Model preview')).toBeInTheDocument());
+
+    // Switching to a 404 URL clears the previous model's preview
+    rerender(<ModelThumbnail modelUrl="https://x/api/files/quote/terminal-swap-404.stl" />);
+    await waitFor(() => expect(screen.queryByAltText('Model preview')).not.toBeInTheDocument());
+    expect(document.querySelector('.animate-spin')).toBeNull();
+
+    // Switching back to a valid URL then to the remembered 404 URL also clears the preview without refetching
+    rerender(<ModelThumbnail modelUrl="https://x/api/files/quote/good-swap-2.stl" />);
+    await waitFor(() => expect(screen.getByAltText('Model preview')).toBeInTheDocument());
+    rerender(<ModelThumbnail modelUrl="https://x/api/files/quote/terminal-swap-404.stl" />);
+    await waitFor(() => expect(screen.queryByAltText('Model preview')).not.toBeInTheDocument());
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    expect(errorSpy).not.toHaveBeenCalled();
+
+    errorSpy.mockRestore();
+    vi.unstubAllGlobals();
+  });
 });

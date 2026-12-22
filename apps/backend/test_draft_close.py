@@ -198,7 +198,8 @@ def _list_db(orders=(), closed=()):
 
 class ListHidingTests(_Http):
     async def test_closed_drafts_are_left_out_of_the_default_lists(self):
-        for user, query in ((CUSTOMER, ""), (STAFF, ""), (CUSTOMER, "?status_filter=cancelled")):
+        for user, query in ((CUSTOMER, ""), (STAFF, ""), (CUSTOMER, "?status_filter=cancelled"),
+                            (CUSTOMER, "?status_filter=cancelled,refunded")):
             with self.subTest(role=user["role"], query=query):
                 db = _list_db(closed=["c1"])
                 r = await self.call(user, "GET", f"/api/customers/orders/all{query}", db)
@@ -207,11 +208,13 @@ class ListHidingTests(_Http):
                     self.assertIn({"id": {"not_in": ["c1"]}}, call.await_args.kwargs["where"]["AND"])
 
     async def test_staff_find_them_under_cancelled(self):
-        db = _list_db(closed=["c1"])
-        r = await self.call(STAFF, "GET", "/api/customers/orders/all?status_filter=cancelled", db)
-        self.assertEqual(r.status_code, 200, r.text)
-        self.assertNotIn("AND", db.order.find_many.await_args.kwargs["where"])
-        db.activitylog.find_many.assert_not_awaited()
+        for query in ("cancelled", "cancelled,refunded"):
+            with self.subTest(query=query):
+                db = _list_db(closed=["c1"])
+                r = await self.call(STAFF, "GET", f"/api/customers/orders/all?status_filter={query}", db)
+                self.assertEqual(r.status_code, 200, r.text)
+                self.assertNotIn("AND", db.order.find_many.await_args.kwargs["where"])
+                db.activitylog.find_many.assert_not_awaited()
 
     async def test_other_status_filters_skip_the_lookup(self):
         db = _list_db()

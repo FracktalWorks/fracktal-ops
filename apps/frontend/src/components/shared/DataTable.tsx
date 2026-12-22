@@ -62,13 +62,14 @@ export function DataTable<T>({
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
 
+  const normalizedSearch = search.trim().toLowerCase();
+
   const filtered = useMemo(() => {
-    if (!searchKeys || !search.trim()) return data;
-    const needle = search.trim().toLowerCase();
+    if (!searchKeys || !normalizedSearch) return data;
     return data.filter((row) =>
-      searchKeys(row).some((value) => (value ?? '').toString().toLowerCase().includes(needle))
+      searchKeys(row).some((value) => (value ?? '').toString().toLowerCase().includes(normalizedSearch))
     );
-  }, [data, search, searchKeys]);
+  }, [data, normalizedSearch, searchKeys]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const currentPage = Math.min(page, totalPages);
@@ -126,7 +127,7 @@ export function DataTable<T>({
             {pageRows.length === 0 ? (
               <TableRow className="hover:bg-transparent">
                 <TableCell colSpan={columns.length} className="p-8 text-center text-muted-foreground text-sm">
-                  {search ? 'No results match your search' : emptyMessage}
+                  {normalizedSearch ? 'No results match your search' : emptyMessage}
                 </TableCell>
               </TableRow>
             ) : (

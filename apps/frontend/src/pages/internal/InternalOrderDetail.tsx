@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
   Package, ArrowLeft, User, Building2, Mail, Phone,
@@ -238,19 +238,39 @@ export default function InternalOrderDetail() {
   };
 
   const [isDownloadingInvoice, setIsDownloadingInvoice] = useState(false);
+  const invoiceAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      invoiceAbortRef.current?.abort();
+    };
+  }, []);
+
   const handleDownloadInvoice = async () => {
     if (!order || isDownloadingInvoice) return;
+    const controller = new AbortController();
+    invoiceAbortRef.current = controller;
     try {
       setIsDownloadingInvoice(true);
-      await downloadOrderInvoice(order.id, order.orderNumber);
+      await downloadOrderInvoice(order.id, order.orderNumber, { signal: controller.signal });
     } catch (err: any) {
+      if (err?.code === 'ERR_CANCELED' || err?.name === 'AbortError' || err?.name === 'CanceledError') {
+        return;
+      }
       toast({
         title: 'Download failed',
         description: extractErrorMessage(err, 'Failed to download order summary. Please try again.'),
         variant: 'destructive',
       });
     } finally {
-      setIsDownloadingInvoice(false);
+      if (invoiceAbortRef.current === controller) {
+        invoiceAbortRef.current = null;
+      }
+      if (mountedRef.current) {
+        setIsDownloadingInvoice(false);
+      }
     }
   };
 
@@ -634,7 +654,7 @@ export default function InternalOrderDetail() {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex items-center justify-between animate-fade-in">
+      <div className="flex flex-wrap items-start justify-between gap-4 animate-fade-in">
         <div>
           <Link
             to="/dashboard/orders"
@@ -671,104 +691,112 @@ export default function InternalOrderDetail() {
             status dropdown below already does (set status=in_production),
             just as a redundant shortcut with a confusingly similar name to
             the real "Send to Production" handoff. One action, one button. */}
-        <div className="flex items-center gap-3">
-          {order &&
-            [
-              'placed',
-              'quote_approved',
-              'paid',
-              'confirmed',
-              'in_production',
-              'quality_check',
-              'ready',
-              'shipped',
-              'delivered',
-            ].includes(order.status) && (
-            <button
-              type="button"
-              onClick={handleDownloadInvoice}
-              disabled={isDownloadingInvoice}
-              className="btn-secondary flex items-center gap-2 text-sm"
-              data-testid="download-invoice-btn"
-              title="Download Order Summary PDF"
+        <div className="flex flex-col items-end gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2.5">
+            {order &&
+              [
+                'placed',
+                'quote_approved',
+                'paid',
+                'confirmed',
+                'in_production',
+                'quality_check',
+                'ready',
+                'shipped',
+                'delivered',
+              ].includes(order.status) && (
+              <button
+                type="button"
+                onClick={handleDownloadInvoice}
+                disabled={isDownloadingInvoice}
+                className="btn-secondary h-10 shrink-0 whitespace-nowrap px-4 text-sm"
+                data-testid="download-invoice-btn"
+                title="Download Order Summary PDF"
+              >
+                {isDownloadingInvoice ? (
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                ) : (
+                  <Download className="h-4 w-4 shrink-0" />
+                )}
+                {isDownloadingInvoice ? 'Downloading...' : 'Download Order Summary'}
+              </button>
+            )}
+            {/* Nothing goes to production before the customer has accepted
+                the quote and paid (#433): offered here, it skipped both. */}
+            {pastHandoff ? null : !order.sentToProductionAt && order.reviewStage ? null : !order.sentToProductionAt && order.productionBlockedReason ? (
+              // The server's own rule (production_gate.py): it used to offer the
+              // button here, then refuse it with a browser alert.
+              <>
+                {canRecordPayment && (
+                  <button
+                    onClick={() => setIsRecordPaymentOpen(true)}
+                    className="btn-secondary h-10 shrink-0 whitespace-nowrap px-4 text-sm"
+                  >
+                    Record payment
+                  </button>
+                )}
+                {order.productionOverrideAllowed && (
+                  <button
+                    onClick={() => setIsSendUnpaidOpen(true)}
+                    className="btn-secondary h-10 shrink-0 whitespace-nowrap px-4 text-sm"
+                    data-testid="send-unpaid-open"
+                    title="Send it before payment, with a reason that is saved on the order"
+                  >
+                    Send unpaid…
+                  </button>
+                )}
+              </>
+            ) : (
+              <button
+                onClick={handleSendToProduction}
+                disabled={sending || !!order.sentToProductionAt}
+                title={order.sentToProductionAt
+                  ? `Sent ${new Date(order.sentToProductionAt).toLocaleString()}`
+                  : 'Move this order to In Production, where the factory picks it up'}
+                className={cn(
+                  'btn-primary h-10 shrink-0 whitespace-nowrap px-4 text-sm',
+                  order.sentToProductionAt && '!bg-emerald-600 hover:!bg-emerald-700 disabled:!opacity-100 cursor-default'
+                )}
+              >
+                {sending ? <Loader2 className="h-4 w-4 shrink-0 animate-spin" /> : <Factory className="h-4 w-4 shrink-0" />}
+                {order.sentToProductionAt ? 'Sent to Production ✓' : 'Send to Production'}
+              </button>
+            )}
+            <select
+              value={order.status}
+              onChange={(e) => handleStatusUpdate(e.target.value)}
+              disabled={updating}
+              className="input-field h-10 w-auto min-w-[150px] shrink-0 text-sm"
             >
-              {isDownloadingInvoice ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Download className="h-4 w-4" />
-              )}
-              {isDownloadingInvoice ? 'Downloading...' : 'Download Order Summary'}
-            </button>
-          )}
-          {/* Nothing goes to production before the customer has accepted
-              the quote and paid (#433): offered here, it skipped both. */}
-          {pastHandoff ? null : !order.sentToProductionAt && order.reviewStage ? (
-            <p data-testid="quote-loop-note" className="max-w-xs text-right text-xs text-muted-foreground">
+              {/* Only the moves the server allows from here (#377); older
+                  responses without the list fall back to every status. */}
+              {(order.allowedNextStatuses
+                ? [order.status, ...order.allowedNextStatuses]
+                : DROPDOWN_STATUSES
+              ).map((s) => (
+                <option key={s} value={s}>
+                  {statusLabels[s] || s}
+                </option>
+              ))}
+            </select>
+            {updating && <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" />}
+          </div>
+
+          {!pastHandoff && !order.sentToProductionAt && order.reviewStage ? (
+            <p data-testid="quote-loop-note" className="max-w-md text-right text-xs text-muted-foreground">
               {order.reviewStage === 'quote_sent'
                 ? 'Quote sent. Waiting for the customer to accept it.'
                 : 'Waiting for our quote.'}{' '}
               Send to Production opens once the customer accepts and pays.
             </p>
-          ) : !order.sentToProductionAt && order.productionBlockedReason ? (
-            // The server's own rule (production_gate.py): it used to offer the
-            // button here, then refuse it with a browser alert.
-            <div className="flex items-center gap-3">
-              <p data-testid="awaiting-payment-note" className="max-w-xs text-right text-xs text-muted-foreground">
-                Waiting for payment of {formatINR(order.totalAmount, false)}.{' '}
-                {order.productionOverrideAllowed
-                  ? 'Record it when it arrives, or send it unpaid with a reason.'
-                  : "Send to Production opens once it's confirmed."}
-              </p>
-              {canRecordPayment && (
-                <button onClick={() => setIsRecordPaymentOpen(true)} className="btn-secondary text-sm">
-                  Record payment
-                </button>
-              )}
-              {order.productionOverrideAllowed && (
-                <button
-                  onClick={() => setIsSendUnpaidOpen(true)}
-                  className="btn-secondary text-sm"
-                  data-testid="send-unpaid-open"
-                  title="Send it before payment, with a reason that is saved on the order"
-                >
-                  Send unpaid…
-                </button>
-              )}
-            </div>
-          ) : (
-          <button
-            onClick={handleSendToProduction}
-            disabled={sending || !!order.sentToProductionAt}
-            title={order.sentToProductionAt
-              ? `Sent ${new Date(order.sentToProductionAt).toLocaleString()}`
-              : 'Move this order to In Production, where the factory picks it up'}
-            className={cn(
-              'btn-primary flex items-center gap-2',
-              order.sentToProductionAt && '!bg-emerald-600 hover:!bg-emerald-700 disabled:!opacity-100 cursor-default'
-            )}
-          >
-            {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Factory className="h-4 w-4" />}
-            {order.sentToProductionAt ? 'Sent to Production ✓' : 'Send to Production'}
-          </button>
-          )}
-          <select
-            value={order.status}
-            onChange={(e) => handleStatusUpdate(e.target.value)}
-            disabled={updating}
-            className="input-field text-sm"
-          >
-            {/* Only the moves the server allows from here (#377); older
-                responses without the list fall back to every status. */}
-            {(order.allowedNextStatuses
-              ? [order.status, ...order.allowedNextStatuses]
-              : DROPDOWN_STATUSES
-            ).map((s) => (
-              <option key={s} value={s}>
-                {statusLabels[s] || s}
-              </option>
-            ))}
-          </select>
-          {updating && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
+          ) : !pastHandoff && !order.sentToProductionAt && order.productionBlockedReason ? (
+            <p data-testid="awaiting-payment-note" className="max-w-md text-right text-xs text-muted-foreground">
+              Waiting for payment of {formatINR(order.totalAmount, false)}.{' '}
+              {order.productionOverrideAllowed
+                ? 'Record it when it arrives, or send it unpaid with a reason.'
+                : "Send to Production opens once it's confirmed."}
+            </p>
+          ) : null}
         </div>
       </div>
 
@@ -957,66 +985,82 @@ export default function InternalOrderDetail() {
         <div className="lg:col-span-2 space-y-6">
 
           {/* Customer Details */}
-          <div className="card-industrial p-5">
-            <h2 className="font-semibold text-foreground mb-4 flex items-center gap-2">
-              <User className="h-4 w-4 text-primary" />
-              Customer Details
-            </h2>
-            {order.customer ? (
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="flex items-start gap-3">
-                  <User className="h-4 w-4 text-muted-foreground mt-0.5" />
-                  <div>
-                    <p className="text-sm font-medium text-foreground">{order.customer.name}</p>
-                    <p className="text-xs text-muted-foreground">Full Name</p>
-                  </div>
-                </div>
-                {order.customer.company && (
-                  <div className="flex items-start gap-3">
-                    <Building2 className="h-4 w-4 text-muted-foreground mt-0.5" />
-                    <div>
-                      <p className="text-sm font-medium text-foreground">{order.customer.company}</p>
-                      <p className="text-xs text-muted-foreground">Company</p>
+          {(() => {
+            const detailName = order.billingName || order.customer?.name;
+            const detailCompany = order.billingCompany || order.customer?.company;
+            const detailEmail = order.contactEmail || order.customer?.email;
+            const detailPhone = order.contactPhone || order.customer?.phone;
+            const detailAddressParts = [
+              order.deliveryLine1 || order.customer?.address,
+              order.deliveryLine2,
+              order.deliveryCity || order.customer?.city,
+              order.deliveryState || order.customer?.state,
+              order.deliveryPincode || order.customer?.pincode,
+              order.deliveryCountry,
+            ].filter(Boolean);
+            const hasDetailContact = Boolean(
+              order.customer || detailName || detailCompany || detailEmail || detailPhone || detailAddressParts.length > 0
+            );
+            return (
+              <div className="card-industrial p-5">
+                <h2 className="font-semibold text-foreground mb-4 flex items-center gap-2">
+                  <User className="h-4 w-4 text-primary" />
+                  Customer Details
+                </h2>
+                {hasDetailContact ? (
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="flex items-start gap-3">
+                      <User className="h-4 w-4 text-muted-foreground mt-0.5" />
+                      <div>
+                        <p className="text-sm font-medium text-foreground">{detailName || '—'}</p>
+                        <p className="text-xs text-muted-foreground">Full Name</p>
+                      </div>
                     </div>
+                    {detailCompany && (
+                      <div className="flex items-start gap-3">
+                        <Building2 className="h-4 w-4 text-muted-foreground mt-0.5" />
+                        <div>
+                          <p className="text-sm font-medium text-foreground">{detailCompany}</p>
+                          <p className="text-xs text-muted-foreground">Company</p>
+                        </div>
+                      </div>
+                    )}
+                    {detailEmail && (
+                      <div className="flex items-start gap-3">
+                        <Mail className="h-4 w-4 text-muted-foreground mt-0.5" />
+                        <div>
+                          <p className="text-sm font-medium text-foreground">{detailEmail}</p>
+                          <p className="text-xs text-muted-foreground">Email</p>
+                        </div>
+                      </div>
+                    )}
+                    {detailPhone && (
+                      <div className="flex items-start gap-3">
+                        <Phone className="h-4 w-4 text-muted-foreground mt-0.5" />
+                        <div>
+                          <p className="text-sm font-medium text-foreground">{detailPhone}</p>
+                          <p className="text-xs text-muted-foreground">Phone</p>
+                        </div>
+                      </div>
+                    )}
+                    {detailAddressParts.length > 0 && (
+                      <div className="flex items-start gap-3 sm:col-span-2">
+                        <MapPin className="h-4 w-4 text-muted-foreground mt-0.5" />
+                        <div>
+                          <p className="text-sm font-medium text-foreground">
+                            {detailAddressParts.join(', ')}
+                          </p>
+                          <p className="text-xs text-muted-foreground">Delivery Address</p>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                )}
-                <div className="flex items-start gap-3">
-                  <Mail className="h-4 w-4 text-muted-foreground mt-0.5" />
-                  <div>
-                    <p className="text-sm font-medium text-foreground">{order.customer.email}</p>
-                    <p className="text-xs text-muted-foreground">Email</p>
-                  </div>
-                </div>
-                {order.customer.phone && (
-                  <div className="flex items-start gap-3">
-                    <Phone className="h-4 w-4 text-muted-foreground mt-0.5" />
-                    <div>
-                      <p className="text-sm font-medium text-foreground">{order.customer.phone}</p>
-                      <p className="text-xs text-muted-foreground">Phone</p>
-                    </div>
-                  </div>
-                )}
-                {(order.customer.address || order.customer.city) && (
-                  <div className="flex items-start gap-3 sm:col-span-2">
-                    <MapPin className="h-4 w-4 text-muted-foreground mt-0.5" />
-                    <div>
-                      <p className="text-sm font-medium text-foreground">
-                        {[
-                          order.customer.address,
-                          order.customer.city,
-                          order.customer.state,
-                          order.customer.pincode,
-                        ].filter(Boolean).join(', ')}
-                      </p>
-                      <p className="text-xs text-muted-foreground">Delivery Address</p>
-                    </div>
-                  </div>
+                ) : (
+                  <p className="text-sm text-muted-foreground">No customer data</p>
                 )}
               </div>
-            ) : (
-              <p className="text-sm text-muted-foreground">No customer data</p>
-            )}
-          </div>
+            );
+          })()}
 
           {/* Items */}
           <div className="card-industrial overflow-hidden">

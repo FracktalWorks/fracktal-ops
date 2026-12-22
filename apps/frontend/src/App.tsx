@@ -63,6 +63,7 @@ const InternalMachines = lazy(() => import("@/pages/internal/InternalMachines"))
 const InternalInfill = lazy(() => import("@/pages/internal/InternalInfill"));
 const InternalEngine = lazy(() => import("@/pages/internal/InternalEngine"));
 const InternalMachineMaterials = lazy(() => import("@/pages/internal/InternalMachineMaterials"));
+const InternalChangeHistory = lazy(() => import("@/pages/internal/InternalChangeHistory"));
 // Genuinely admin-only page — require_role(["admin"]) only, kept under
 // pages/admin/ since that name is accurate here, unlike the five above.
 const AdminSettings = lazy(() => import("@/pages/admin/AdminSettings"));
@@ -186,6 +187,14 @@ const router = createBrowserRouter(
           element: (
             <ProtectedRoute allowedRoles={["internal", "admin"]}>
               <InternalMachineMaterials />
+            </ProtectedRoute>
+          ),
+        },
+        {
+          path: "change-history",
+          element: (
+            <ProtectedRoute allowedRoles={["internal", "admin"]}>
+              <InternalChangeHistory />
             </ProtectedRoute>
           ),
         },

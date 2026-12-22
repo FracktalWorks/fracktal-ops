@@ -72,6 +72,25 @@ class AwaitingCheckoutFilterTests(unittest.IsolatedAsyncioTestCase):
         db = await self.list_orders(STAFF, "?status_filter=in_production")
         self.assertEqual(self.where_of(db)["status"], "in_production")
 
+    async def test_several_statuses_filter_list_and_total_alike(self):
+        # The staff Today page asks for every open order at once, so delivered
+        # and cancelled orders can't crowd it out of the row limit.
+        db = await self.list_orders(STAFF, "?status_filter=placed,in_production,shipped")
+        self.assertEqual(self.where_of(db)["status"], {"in": ["placed", "in_production", "shipped"]})
+
+    async def test_an_unknown_status_in_the_list_is_a_400_not_a_500(self):
+        for query in ("?status_filter=placed,bogus", "?status_filter=placed,model_confirmed", "?status_filter=,"):
+            with self.subTest(query=query):
+                app.dependency_overrides[get_current_user_optional] = lambda: STAFF
+                db = MagicMock()
+                db.order.find_many = AsyncMock(return_value=[])
+                db.order.count = AsyncMock(return_value=0)
+                with patch("app.api.routes.customer.db", db):
+                    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+                        r = await c.get(f"/api/customers/orders/all{query}")
+                self.assertEqual(r.status_code, 400, r.text)
+                db.order.find_many.assert_not_awaited()
+
 
 if __name__ == "__main__":
     unittest.main()

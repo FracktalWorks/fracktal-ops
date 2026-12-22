@@ -66,8 +66,18 @@ class FakeSliceCacheTable:
         return 0
 
 
-class PricingReusesSlices(unittest.IsolatedAsyncioTestCase):
+class PricingApp(unittest.IsolatedAsyncioTestCase):
+    """/pricing/calculate against a fake slicer and cached reference rows.
+    Subclasses may set `material_rate` (PLA's own ₹/hr) and `pair_rates`
+    (MachineMaterial rows) before calling _app()."""
+    material_rate = None
+    pair_rates: list = []
+
     async def asyncSetUp(self):
+        # Every test starts with a fresh per-IP compute budget, whatever ran
+        # before it in the same process (the limiter has its own tests).
+        from app.api.core import rate_limit
+        rate_limit._request_counts.clear()
         self.table = FakeSliceCacheTable()
         self.slicer_calls = 0
         self.slicer_status = 200
@@ -81,7 +91,7 @@ class PricingReusesSlices(unittest.IsolatedAsyncioTestCase):
     async def _app(self):
         process = MagicMock(id="proc-fdm", family=ProcessFamily.fdm, multiplier=1.0)
         pla = MagicMock(id="mat-pla", family=ProcessFamily.fdm, pricePerGram=8.0, density=1.24, slicerMaterialKey="pla",
-                        marginPercent=None, pricePerArea=None, startupCostBase=None, machineCostPerHour=None,
+                        marginPercent=None, pricePerArea=None, startupCostBase=None, machineCostPerHour=self.material_rate,
                         printTemperatureC=210.0)
         pla.name = "PLA"
         machine = MagicMock(id="m-julia", isAvailable=True, family=ProcessFamily.fdm, costPerHour=100.0,
@@ -127,7 +137,7 @@ class PricingReusesSlices(unittest.IsolatedAsyncioTestCase):
             ref_db.process.find_many = AsyncMock(return_value=[process])
             ref_db.material.find_many = AsyncMock(return_value=[pla])
             ref_db.machine.find_many = AsyncMock(return_value=[machine])
-            ref_db.machinematerial.find_many = AsyncMock(return_value=[])
+            ref_db.machinematerial.find_many = AsyncMock(return_value=list(self.pair_rates))
             ref_db.precisionoption.find_many = AsyncMock(return_value=[])
             ref_db.parameterset.find_many = AsyncMock(return_value=[])
             reference_cache.invalidate()
@@ -147,6 +157,9 @@ class PricingReusesSlices(unittest.IsolatedAsyncioTestCase):
     async def _calculate(self, infill=20.0):
         async with self._app() as client:
             return await self._post(client, infill)
+
+
+class PricingReusesSlices(PricingApp):
 
     async def test_the_same_part_and_settings_reuse_the_slice_and_the_price(self):
         first = await self._calculate()

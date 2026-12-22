@@ -287,6 +287,18 @@ class TestPricingDfm(unittest.IsolatedAsyncioTestCase):
                                         self.assertEqual(created_data["dfmVerdict"], "consult")
                                         self.assertIsNone(created_data["dfmScore"])
 
+                                        # The failure record carries how the run was made (2026-12-15).
+                                        stored = created_data["dfmAnalysisJson"].data
+                                        self.assertEqual(stored["status"], "failed")
+                                        self.assertEqual(stored["code"], "DFM_TRIANGLE_LIMIT")
+                                        prov = stored["_provenance"]
+                                        self.assertEqual(set(prov), {"analyzedAt", "backendRelease", "dfmEngineVersion", "inputs", "dfmMinScore"})
+                                        self.assertEqual(set(prov["inputs"]), {"materialKey", "processFamily", "rotationDeg", "overhangThresholdDeg",
+                                                                              "thinWallLimitMm", "trappedVolumeLimitMm3", "powderEscapeLimitMm"})
+                                        self.assertEqual(prov["inputs"]["rotationDeg"], [0.0, 0.0, 0.0])
+                                        self.assertEqual(prov["inputs"]["trappedVolumeLimitMm3"], 1000.0)
+                                        self.assertIsNotNone(prov["dfmMinScore"])
+
 
 if __name__ == "__main__":
     unittest.main()

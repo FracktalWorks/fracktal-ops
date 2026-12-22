@@ -23,6 +23,7 @@ export interface QuoteLine {
     id: string;
     orderNumber: string;
     status?: string;
+    reviewBeforePayment?: boolean;
     /** needs_quote / quote_sent / quote_rejected while a submitted order is in the quote loop */
     reviewStage?: string | null;
   } | null;
@@ -118,6 +119,8 @@ function summariseStatus(lines: QuoteLine[]): { status: string; mixed: boolean }
 export function groupQuoteLines(lines: QuoteLine[]): QuoteRow[] {
   const groups = new Map<string, { kind: QuoteRowKind; lines: QuoteLine[] }>();
   for (const line of lines) {
+    // Pre-checkout draft orders belong in Awaiting checkout, not All Quotes (#646).
+    if (line.order?.status === 'model_confirmed') continue;
     const { key, kind } = rowKey(line);
     const g = groups.get(key);
     if (g) g.lines.push(line);
@@ -149,7 +152,126 @@ export function awaitingCustomer(rows: QuoteRow[]): QuoteRow[] {
   return rows.filter((r) => ['quote_sent', 'sent', 'viewed'].includes(r.status));
 }
 
+export interface NeedsQuoteOrderLike {
+  id: string;
+  orderNumber?: string;
+  projectName?: string | null;
+  status?: string | null;
+  reviewBeforePayment?: boolean | null;
+  reviewStage?: string | null;
+  subtotal?: number | null;
+  totalAmount?: number | null;
+  createdAt?: string | null;
+  placedAt?: string | null;
+  customer?: { name?: string | null; email?: string | null; company?: string | null } | null;
+  billingName?: string | null;
+  billingCompany?: string | null;
+  items?: Array<{ id?: string; fileName?: string; name?: string; quantity?: number; totalPrice?: number }> | null;
+}
+
+export const NEEDS_QUOTE_REVIEW_STAGES = new Set(['needs_quote', 'quote_rejected']);
+
+/**
+ * Canonical "needs a quote" rule for submitted orders:
+ * - reviewBeforePayment === true
+ * - status === 'placed'
+ * - reviewStage === 'needs_quote' | 'quote_rejected'
+ */
+export function isSubmittedOrderNeedingQuote(order: NeedsQuoteOrderLike | null | undefined): boolean {
+  if (!order) return false;
+  return (
+    order.reviewBeforePayment === true &&
+    order.status === 'placed' &&
+    typeof order.reviewStage === 'string' &&
+    NEEDS_QUOTE_REVIEW_STAGES.has(order.reviewStage)
+  );
+}
+
+/** Deduplicated list of submitted orders matching the canonical needs-a-quote rule. */
+export function filterNeedsQuoteOrders<T extends NeedsQuoteOrderLike>(orders: readonly T[] | undefined | null): T[] {
+  if (!orders || orders.length === 0) return [];
+  const seen = new Set<string>();
+  const result: T[] = [];
+  for (const order of orders) {
+    if (!order?.id || seen.has(order.id)) continue;
+    if (!isSubmittedOrderNeedingQuote(order)) continue;
+    seen.add(order.id);
+    result.push(order);
+  }
+  return result;
+}
+
+/**
+ * Build exactly one QuoteRow per unique submitted order that needs a staff quote.
+ * Preserves grouped quote-line details when present and synthesizes a row when
+ * the submitted order has no quote lines (or fell outside paginated quote lines).
+ */
+export function buildNeedsQuoteRows(
+  orders: readonly NeedsQuoteOrderLike[] | undefined | null,
+  existingRows: readonly QuoteRow[] = []
+): QuoteRow[] {
+  const canonicalOrders = filterNeedsQuoteOrders(orders);
+  const byOrderId = new Map<string, QuoteRow>();
+  for (const row of existingRows) {
+    if (row.kind !== 'order') continue;
+    const orderId =
+      row.lines.find((l) => l.order?.id)?.order?.id ||
+      (row.key.startsWith('order:') ? row.key.slice('order:'.length) : undefined);
+    if (orderId && !byOrderId.has(orderId)) {
+      byOrderId.set(orderId, row);
+    }
+  }
+
+  return canonicalOrders.map((order) => {
+    const existing = byOrderId.get(order.id);
+    const canonicalStatus: QuoteRow['status'] =
+      order.reviewStage === 'quote_rejected' ? 'quote_rejected' : 'needs_quote';
+    if (existing) {
+      return {
+        ...existing,
+        status: canonicalStatus,
+        href: `/dashboard/orders/${order.id}`,
+      };
+    }
+
+    const customerName = order.customer?.name || order.billingName || '';
+    const customerCompany = order.customer?.company ?? order.billingCompany ?? null;
+    const customerEmail = order.customer?.email ?? null;
+    const total = Number(order.totalAmount ?? order.subtotal ?? 0);
+
+    return {
+      key: `order:${order.id}`,
+      kind: 'order',
+      title: order.projectName || (order.orderNumber ? `Order ${order.orderNumber}` : order.id),
+      href: `/dashboard/orders/${order.id}`,
+      orderNumber: order.orderNumber,
+      customer: customerName
+        ? { name: customerName, company: customerCompany, email: customerEmail }
+        : null,
+      lines: [],
+      superseded: 0,
+      total,
+      updatedAt: order.placedAt || order.createdAt || new Date(0).toISOString(),
+      status: canonicalStatus,
+      mixedStatus: false,
+    };
+  });
+}
+
 /** Submitted orders waiting on staff for a (revised) quote. */
 export function needsStaffQuote(rows: QuoteRow[]): QuoteRow[] {
-  return rows.filter((r) => r.status === 'needs_quote' || r.status === 'quote_rejected');
+  const seen = new Set<string>();
+  return rows.filter((r) => {
+    if (r.kind !== 'order') return false;
+    if (r.status !== 'needs_quote' && r.status !== 'quote_rejected') return false;
+    if (seen.has(r.key)) return false;
+    const orderMeta = r.lines.find((l) => l.order)?.order;
+    if (orderMeta) {
+      if (orderMeta.status && orderMeta.status !== 'placed') return false;
+      if (orderMeta.reviewBeforePayment === false) return false;
+      if (orderMeta.reviewStage && !NEEDS_QUOTE_REVIEW_STAGES.has(orderMeta.reviewStage)) return false;
+    }
+    seen.add(r.key);
+    return true;
+  });
 }

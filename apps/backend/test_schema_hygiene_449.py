@@ -21,6 +21,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from fastapi import HTTPException
 from prisma.enums import ProcessFamily
 from prisma.errors import UniqueViolationError
+from tx_stub import same_client_tx
 
 
 def _unique_violation():
@@ -32,6 +33,7 @@ class TestConfigUniqueKeys(unittest.IsolatedAsyncioTestCase):
         from app.api.routes.engine_pricing_rules import _assert_no_duplicate_rule
 
         with patch("app.api.routes.engine_pricing_rules.db") as mock_db:
+            mock_db.tx = same_client_tx(mock_db)
             mock_db.dfmrule.find_many = AsyncMock(return_value=[])
             await _assert_no_duplicate_rule(ProcessFamily.sla, "proc-1", "thin_wall", None)
 
@@ -47,6 +49,7 @@ class TestConfigUniqueKeys(unittest.IsolatedAsyncioTestCase):
         with patch("app.api.routes.engine_pricing_rules.db") as mock_db, \
              patch("app.api.routes.engine_pricing_rules.resolve_process_family", AsyncMock(return_value=ProcessFamily.sla)), \
              patch("app.api.routes.engine_pricing_rules.write_audit", AsyncMock()):
+            mock_db.tx = same_client_tx(mock_db)
             mock_db.processparameter.find_many = AsyncMock(return_value=[])  # passed the check...
             mock_db.processparameter.create = AsyncMock(side_effect=_unique_violation())  # ...then lost the race
             with self.assertRaises(HTTPException) as ctx:
@@ -63,6 +66,7 @@ class TestConfigUniqueKeys(unittest.IsolatedAsyncioTestCase):
         with patch("app.api.routes.engine_pricing_rules.db") as mock_db, \
              patch("app.api.routes.engine_pricing_rules.resolve_process_family", AsyncMock(return_value=ProcessFamily.sla)), \
              patch("app.api.routes.engine_pricing_rules.write_audit", AsyncMock()):
+            mock_db.tx = same_client_tx(mock_db)
             mock_db.dfmrule.find_many = AsyncMock(return_value=[])
             mock_db.dfmrule.create = AsyncMock(side_effect=_unique_violation())
             with self.assertRaises(HTTPException) as ctx:

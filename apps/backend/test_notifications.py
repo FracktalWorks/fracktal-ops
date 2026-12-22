@@ -2474,5 +2474,73 @@ class TestDeliveryFailurePathDbIsolation543(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("persist_delivery_result" in str(c.args[0]) and "at-least-once" in str(c.args[0]) for c in log_exc.call_args_list))
 
 
+class TestNotificationSchemaAndMigration(unittest.TestCase):
+    """Static guards for notification FK delete policies and event/recipient uniqueness."""
+
+    def test_schema_and_migration_constraints(self):
+        from pathlib import Path
+
+        backend_dir = Path(__file__).resolve().parent
+        schema_text = (backend_dir / "prisma" / "schema.prisma").read_text(encoding="utf-8")
+        migration_text = (
+            backend_dir
+            / "prisma"
+            / "migrations"
+            / "20261203120000_durable_notifications"
+            / "migration.sql"
+        ).read_text(encoding="utf-8")
+
+        # Schema relations and uniqueness
+        self.assertIn(
+            'event           NotificationEvent?     @relation(fields: [eventId], references: [id], onDelete: SetNull)',
+            schema_text,
+        )
+        self.assertIn(
+            'user            User?                  @relation(fields: [recipientUserId], references: [id], onDelete: Restrict)',
+            schema_text,
+        )
+        self.assertIn(
+            'user      User     @relation(fields: [userId], references: [id], onDelete: Restrict)',
+            schema_text,
+        )
+        self.assertIn('@@unique([eventId, recipientUserId])', schema_text)
+        self.assertIn('@@index([eventId])', schema_text)
+
+        # Migration SQL FK actions and indexes
+        self.assertIn(
+            'ALTER TABLE "notifications" ADD CONSTRAINT "notifications_eventId_fkey" '
+            'FOREIGN KEY ("eventId") REFERENCES "notification_events"("id") ON DELETE SET NULL ON UPDATE CASCADE;',
+            migration_text,
+        )
+        self.assertIn(
+            'ALTER TABLE "notifications" ADD CONSTRAINT "notifications_recipientUserId_fkey" '
+            'FOREIGN KEY ("recipientUserId") REFERENCES "users"("id") ON DELETE RESTRICT ON UPDATE CASCADE;',
+            migration_text,
+        )
+        self.assertIn(
+            'ALTER TABLE "notification_preferences" ADD CONSTRAINT "notification_preferences_userId_fkey" '
+            'FOREIGN KEY ("userId") REFERENCES "users"("id") ON DELETE RESTRICT ON UPDATE CASCADE;',
+            migration_text,
+        )
+        self.assertIn(
+            'CREATE UNIQUE INDEX "notifications_eventId_recipientUserId_key" '
+            'ON "notifications"("eventId", "recipientUserId");',
+            migration_text,
+        )
+        self.assertIn(
+            'CREATE INDEX "notifications_eventId_idx" ON "notifications"("eventId");',
+            migration_text,
+        )
+        # Ensure neither user FK regresses to CASCADE
+        self.assertNotIn(
+            'notifications_recipientUserId_fkey" FOREIGN KEY ("recipientUserId") REFERENCES "users"("id") ON DELETE CASCADE',
+            migration_text,
+        )
+        self.assertNotIn(
+            'notification_preferences_userId_fkey" FOREIGN KEY ("userId") REFERENCES "users"("id") ON DELETE CASCADE',
+            migration_text,
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
