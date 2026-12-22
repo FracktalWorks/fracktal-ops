@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import typing
 import uuid
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -110,9 +111,11 @@ def compute_quote_group_snapshot(
     custom_subtotal_paise = sum(int(c["totalPricePaise"]) for c in normalized_custom)
 
     gross_subtotal_paise = parts_subtotal_paise + custom_subtotal_paise
-    discount_amount_paise = round(gross_subtotal_paise * (discount_percent / 100.0))
+    # Half a paisa rounds up, as in money.py, so a quote, its order and its
+    # invoice agree; Python's round() sends 100.5 to 100 (#559 review).
+    discount_amount_paise = _paise_half_up(Decimal(gross_subtotal_paise) * Decimal(str(discount_percent)) / 100)
     discounted_subtotal_paise = max(gross_subtotal_paise - discount_amount_paise, 0)
-    tax_amount_paise = round(discounted_subtotal_paise * gst_rate)
+    tax_amount_paise = _paise_half_up(Decimal(discounted_subtotal_paise) * Decimal(str(gst_rate)))
 
     # Delivery is always server-owned, untaxed, and non-discountable.
     shipping_paise = to_paise(max(float(applicable_shipping or 0.0), 0.0)) or 0
@@ -180,6 +183,10 @@ def customer_safe_snapshot(snapshot: typing.Dict[str, typing.Any]) -> typing.Dic
         "shippingPrice": snapshot.get("shippingPrice", 0.0),
         "totalAmount": snapshot.get("totalAmount", 0.0),
     }
+
+
+def _paise_half_up(value: Decimal) -> int:
+    return int(value.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
 def build_order_adjustments_from_snapshot(

@@ -1121,7 +1121,10 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
             d["id"] = gid
             from app.api.routes.quotes import _quote_totals, _totals_view
 
-            group_totals = await _quote_totals([_totals_view(i) for i in group])
+            # include_snapshot: without it _quote_totals returns no "snapshot",
+            # and a quote's discount and Additional Services never reached
+            # My Quotes (#559 review).
+            group_totals = await _quote_totals([_totals_view(i) for i in group], include_snapshot=True)
             revalidated = group_totals.get("snapshot")
             if revalidated is not None:
                 d["calculatedPrice"] = revalidated["discountedSubtotal"]

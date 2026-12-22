@@ -501,7 +501,7 @@ model OrderAdjustment {
   type        String
   description String
   amount      Float
-  amountPaise Int?
+  amountPaise Int
   taxable     Boolean  @default(true)
   createdAt   DateTime @default(now())
 
