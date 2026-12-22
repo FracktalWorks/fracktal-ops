@@ -66,7 +66,15 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
     @patch("app.api.routes.customer.db.order")
     async def test_price_order_item_recalculates_order_totals(self, mock_order, mock_orderitem, mock_activitylog):
         item1 = DummyItem(id="item_1", orderId="ord_1", quantity=2, unitPrice=0.0, totalPrice=0.0, fileName="bracket.stl")
-        order = DummyOrder(id="ord_1", items=[item1], subtotal=0.0, taxAmount=0.0, totalAmount=0.0, deliveryCost=50.0)
+        order = DummyOrder(
+            id="ord_1",
+            items=[item1],
+            subtotal=0.0,
+            taxAmount=0.0,
+            totalAmount=0.0,
+            deliveryCost=50.0,
+            reviewBeforePayment=False,
+        )
 
         # Mock order retrieval
         mock_order.find_unique = AsyncMock(side_effect=[order, DummyOrder(id="ord_1", subtotal=500.0, taxAmount=90.0, totalAmount=640.0)])
@@ -183,7 +191,8 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
             subtotal=1500.0,
             taxAmount=270.0,
             totalAmount=1820.0,
-            deliveryCost=50.0
+            deliveryCost=50.0,
+            reviewBeforePayment=False,
         )
 
         mock_order.find_unique = AsyncMock(return_value=order)
