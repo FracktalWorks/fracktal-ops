@@ -7,7 +7,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 // accessible name on Machines and Settings → Email Identities.
 
 const orderWith = (id: string, n: number) => ({
-  id, orderNumber: `FW-${id}`, status: 'in_production', reviewStage: null, totalAmount: 100,
+  id, orderNumber: `FW-${id}`, status: 'confirmed', reviewStage: null, productionBlockedReason: null, totalAmount: 100,
   placedAt: new Date().toISOString(), customer: { name: `Customer ${id}` },
   items: Array.from({ length: n }, (_, i) => ({ id: `${id}-${i}`, quantity: 1, unitPrice: 100, totalPrice: 100 })),
 });
@@ -19,6 +19,7 @@ vi.mock('@/hooks/useInternalData', () => ({
   useQuotesQuery: () => ({ isLoading: false, data: [] }),
   useNeedsQuoteOrdersQuery: () => ({ isLoading: false, data: [] }),
   useOrdersQuery: () => ({ isLoading: false, data: [orderWith('one', 1), orderWith('two', 2)] }),
+  useWorkQueueOrdersQuery: () => ({ isLoading: false, data: { orders: [orderWith('one', 1), orderWith('two', 2)], total: 2 } }),
 }));
 
 vi.mock('@/hooks/useReferenceData', () => ({
@@ -45,11 +46,11 @@ import InternalMachines from '../InternalMachines';
 import { EmailIdentitySettings } from '@/components/admin/EmailIdentitySettings';
 
 describe('internal portal grammar and labels (#629)', () => {
-  it('Active Orders says "1 item" for one item and "2 items" for two', () => {
+  it('Today says "1 part" for one part and "2 parts" for two', () => {
     render(<MemoryRouter><InternalDashboard /></MemoryRouter>);
-    expect(screen.getByText(/Customer one • 1 item$/)).toBeInTheDocument();
-    expect(screen.getByText(/Customer two • 2 items$/)).toBeInTheDocument();
-    expect(screen.queryByText(/\b1 items\b/)).not.toBeInTheDocument();
+    expect(screen.getByText(/^1 part · /)).toBeInTheDocument();
+    expect(screen.getByText(/^2 parts · /)).toBeInTheDocument();
+    expect(screen.queryByText(/\b1 parts\b/)).not.toBeInTheDocument();
   });
 
   it('Machines row icon buttons are named after the machine', () => {

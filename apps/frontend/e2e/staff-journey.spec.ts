@@ -104,11 +104,10 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ emailSent: false }) });
     });
 
-    // Dashboard tells staff a submitted order is waiting on them.
+    // Today tells staff a submitted order is waiting on them.
     await page.goto('/dashboard');
-    const banner = page.getByTestId('needs-quote-banner');
-    await expect(banner).toContainText('1 submitted order needs a quote');
-    await banner.click();
+    await expect(page.getByTestId('today-needs-quote-count')).toHaveText('1');
+    await page.getByTestId('today-needs-quote').getByRole('link', { name: /view all 1/i }).click();
     await expect(page).toHaveURL(/\/dashboard\/quotes\?filter=needs_quote/);
     await expect(page.getByTestId('review-stage-needs_quote')).toBeVisible();
     await page.getByRole('link', { name: 'Order FW-REVIEW', exact: true }).click();
