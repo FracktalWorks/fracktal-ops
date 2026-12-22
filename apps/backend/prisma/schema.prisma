@@ -309,6 +309,13 @@ model User {
   phone        String?
   company      String?
   role         UserRole  @default(user)
+  // Two-factor login for staff (#527 step 4). The secret is encrypted
+  // (app/services/totp.py); totpEnabledAt is set once a code from the app
+  // was checked; totpLastStep is the last 30-second step used, so a code
+  // can't be used twice. Moves to internal_users with the #396 split.
+  totpSecret    String?
+  totpEnabledAt DateTime?
+  totpLastStep  Int?
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
   orders             Order[]

@@ -54,8 +54,10 @@ async def _call(method, path, *, db, token=None, json=None):
 
 async def _login(user, password="old-password-1"):
     auth._login_attempts.clear()
-    r = await _call("POST", "/api/auth/login", db=_db(user),
-                    json={"email": user.email, "password": password})
+    # Two-factor login has its own tests (test_totp_login.py).
+    with patch.object(auth, "ADMIN_TOTP_REQUIRED", False):
+        r = await _call("POST", "/api/auth/login", db=_db(user),
+                        json={"email": user.email, "password": password})
     assert r.status_code == 200, r.text
     return r.json()["access_token"]
 
