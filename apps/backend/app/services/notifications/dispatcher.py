@@ -771,7 +771,8 @@ async def get_dead_letter_deliveries(limit: int = 50, offset: int = 0) -> Dict[s
             failed_events_total = await cnt_res
         find_res = db.notificationevent.find_many(
             where=ev_where,
-            order={"updatedAt": "desc"},
+            # NotificationEvent has no updatedAt; newest first by creation.
+            order={"createdAt": "desc"},
             take=limit,
             skip=offset,
         )

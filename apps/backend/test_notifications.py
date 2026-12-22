@@ -676,6 +676,21 @@ class TestDispatcher(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(res["items"]), 1)
             self.assertEqual(res["items"][0]["status"], "dead_letter")
 
+    async def test_dead_letter_queries_sort_by_real_columns(self):
+        # Mocks accept any sort field, so check them against the real models:
+        # ordering by a column the table lacks is a 500 on Postgres.
+        from prisma.models import NotificationDelivery, NotificationEvent
+        with patch("app.services.notifications.dispatcher.db") as mock_db:
+            mock_db.notificationdelivery.count = AsyncMock(return_value=0)
+            mock_db.notificationdelivery.find_many = AsyncMock(return_value=[])
+            mock_db.notificationevent.count = AsyncMock(return_value=0)
+            mock_db.notificationevent.find_many = AsyncMock(return_value=[])
+            await get_dead_letter_deliveries(limit=10, offset=0)
+        for call, model in ((mock_db.notificationdelivery.find_many, NotificationDelivery),
+                            (mock_db.notificationevent.find_many, NotificationEvent)):
+            for field in call.await_args.kwargs["order"]:
+                self.assertIn(field, model.model_fields, f"{model.__name__} has no {field}")
+
     async def test_process_event_same_event_same_recipient_reuses_notification(self):
         mock_event = MagicMock(
             id="evt-100",
