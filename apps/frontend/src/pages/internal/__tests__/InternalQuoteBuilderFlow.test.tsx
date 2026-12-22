@@ -3,10 +3,15 @@ import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
+const { searchCustomersMock } = vi.hoisted(() => ({
+  searchCustomersMock: vi.fn().mockResolvedValue({ customers: [], total: 0 }),
+}));
+
 vi.mock('@/lib/api', () => ({
   calculatePrice: vi.fn(),
   uploadFiles: vi.fn(),
   analyzeFile: vi.fn(),
+  searchCustomers: searchCustomersMock,
   getAuthHeaders: () => ({ Authorization: 'Bearer t' }),
 }));
 vi.mock('@/hooks/useReferenceData', () => ({
@@ -569,5 +574,226 @@ describe('quote builder: cache invalidation & send ordering (#554)', () => {
     expect(screen.queryByText('quotes list')).not.toBeInTheDocument();
     expect(saveDraftBtn).not.toBeDisabled();
     alertSpy.mockRestore();
+  });
+});
+
+describe('InternalQuoteBuilder existing-customer search & selection (#627)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    searchCustomersMock.mockReset().mockResolvedValue({ customers: [], total: 0 });
+  });
+
+  it('renders customer search on offline quotes and hides it on portal-order quotes', async () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    const { unmount } = renderBuilder();
+    expect(screen.getByPlaceholderText('Search existing customers...')).toBeInTheDocument();
+    expect(screen.getByTestId('customer-assignment-mode')).toHaveTextContent('Manual entry');
+    unmount();
+
+    // Portal order quote hides selector and keeps customer fields read-only
+    window.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => orderB,
+    }) as any;
+    renderBuilder('?orderId=order-B');
+    await waitFor(() => expect(screen.getByDisplayValue('Pavan')).toBeInTheDocument());
+    expect(screen.queryByPlaceholderText('Search existing customers...')).not.toBeInTheDocument();
+    expect(screen.getByPlaceholderText('John Doe')).toHaveAttribute('readonly');
+    expect(screen.getByPlaceholderText('ACME Corp')).toHaveAttribute('readonly');
+    expect(screen.getByPlaceholderText('customer@example.com')).toHaveAttribute('readonly');
+  });
+
+  it('debounces search after >=2 chars, selects existing customer, clears existingCustomerId on edit, and clears all fields on Clear selection', async () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    searchCustomersMock.mockResolvedValue({
+      customers: [
+        { id: 'cust-99', name: 'Asha Rao', company: 'Fracktal Works', email: 'asha@fracktal.in', phone: '+91 9876543210' },
+      ],
+      total: 1,
+    });
+
+    renderBuilder();
+    const searchInput = screen.getByPlaceholderText('Search existing customers...');
+
+    // Single char must not trigger search
+    fireEvent.change(searchInput, { target: { value: 'a' } });
+    await new Promise((r) => setTimeout(r, 350));
+    expect(searchCustomersMock).not.toHaveBeenCalled();
+
+    // >= 2 chars triggers debounced search and renders results
+    fireEvent.change(searchInput, { target: { value: 'as' } });
+    await waitFor(() => expect(searchCustomersMock).toHaveBeenCalledWith('as', expect.objectContaining({ limit: 10 })));
+    expect(await screen.findByText('Asha Rao')).toBeInTheDocument();
+    expect(screen.getByText(/Fracktal Works · asha@fracktal\.in/)).toBeInTheDocument();
+
+    // Selecting populates fields and sets existingCustomerId
+    fireEvent.click(screen.getByRole('option', { name: /Asha Rao/i }));
+    expect(useInternalQuoteStore.getState().currentInternalQuote?.customer).toMatchObject({
+      existingCustomerId: 'cust-99',
+      name: 'Asha Rao',
+      company: 'Fracktal Works',
+      email: 'asha@fracktal.in',
+    });
+    expect(screen.getByTestId('customer-assignment-mode')).toHaveTextContent('Selected existing customer');
+    expect(screen.getByPlaceholderText('John Doe')).toHaveValue('Asha Rao');
+    expect(screen.getByPlaceholderText('ACME Corp')).toHaveValue('Fracktal Works');
+    expect(screen.getByPlaceholderText('customer@example.com')).toHaveValue('asha@fracktal.in');
+
+    // Editing any customer field clears existingCustomerId and switches back to Manual entry
+    fireEvent.change(screen.getByPlaceholderText('John Doe'), { target: { value: 'Asha Updated' } });
+    expect(useInternalQuoteStore.getState().currentInternalQuote?.customer.existingCustomerId).toBeUndefined();
+    expect(screen.getByTestId('customer-assignment-mode')).toHaveTextContent('Manual entry');
+
+    // Re-select then click Clear selection restores blank manual-entry fields
+    fireEvent.change(searchInput, { target: { value: 'as' } });
+    await waitFor(() => expect(screen.getByRole('option', { name: /Asha Rao/i })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('option', { name: /Asha Rao/i }));
+    expect(useInternalQuoteStore.getState().currentInternalQuote?.customer.existingCustomerId).toBe('cust-99');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear selection' }));
+    expect(useInternalQuoteStore.getState().currentInternalQuote?.customer).toMatchObject({
+      existingCustomerId: undefined,
+      name: '',
+      company: '',
+      email: '',
+    });
+    expect(screen.getByPlaceholderText('John Doe')).toHaveValue('');
+    expect(screen.getByPlaceholderText('customer@example.com')).toHaveValue('');
+  });
+
+  it('shows empty state when search returns no results', async () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    renderBuilder();
+    const searchInput = screen.getByPlaceholderText('Search existing customers...');
+
+    searchCustomersMock.mockResolvedValueOnce({ customers: [], total: 0 });
+    fireEvent.change(searchInput, { target: { value: 'zzz' } });
+    expect(await screen.findByText('No customers found', {}, { timeout: 3000 })).toBeInTheDocument();
+  });
+
+  it('shows error state when search fails', async () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    renderBuilder();
+    const searchInput = screen.getByPlaceholderText('Search existing customers...');
+
+    searchCustomersMock.mockRejectedValueOnce(new Error('Network down'));
+    fireEvent.change(searchInput, { target: { value: 'err' } });
+    expect(await screen.findByRole('alert', {}, { timeout: 3000 })).toHaveTextContent(
+      'Failed to search customers. Please try again.',
+    );
+  });
+
+  it('ignores stale out-of-order search responses', async () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    renderBuilder();
+    const searchInput = screen.getByPlaceholderText('Search existing customers...');
+
+    let resolveSlow!: (v: any) => void;
+    const slowPromise = new Promise((r) => { resolveSlow = r; });
+    searchCustomersMock.mockReturnValueOnce(slowPromise);
+    fireEvent.change(searchInput, { target: { value: 'aa' } });
+    await waitFor(() => expect(searchCustomersMock).toHaveBeenCalledWith('aa', expect.any(Object)), { timeout: 3000 });
+
+    searchCustomersMock.mockResolvedValueOnce({
+      customers: [{ id: 'c-new', name: 'Newer Match', company: 'NewCo', email: 'new@co.in' }],
+      total: 1,
+    });
+    fireEvent.change(searchInput, { target: { value: 'bb' } });
+    expect(await screen.findByText('Newer Match', {}, { timeout: 3000 })).toBeInTheDocument();
+
+    await act(async () => {
+      resolveSlow({ customers: [{ id: 'c-old', name: 'Stale Match', company: 'OldCo', email: 'old@co.in' }], total: 1 });
+    });
+    expect(screen.getByText('Newer Match')).toBeInTheDocument();
+    expect(screen.queryByText('Stale Match')).not.toBeInTheDocument();
+  });
+
+  it('sends customerId without customerContact when an existing customer is selected, and customerContact without customerId when manual', async () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    store.addItemsToQuote([file('p1', 'part.stl', 1000)], { price: false });
+    store.overrideItemPrice('p1', 500);
+
+    searchCustomersMock.mockResolvedValue({
+      customers: [{ id: 'cust-77', name: 'Existing Cust', company: 'ExCo', email: 'ex@co.in' }],
+      total: 1,
+    });
+
+    const postedBodies: any[] = [];
+    window.fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(url);
+      if (u.endsWith('/api/quotes/') && init?.method === 'POST') {
+        postedBodies.push(JSON.parse(String(init.body)));
+        return { ok: true, json: async () => ({ items: [{ id: 'ql-77', quoteGroupId: 'g-77' }] }) };
+      }
+      return { ok: true, json: async () => ({}) };
+    }) as any;
+
+    const { unmount } = renderBuilder();
+    const searchInput = screen.getByPlaceholderText('Search existing customers...');
+    fireEvent.change(searchInput, { target: { value: 'ex' } });
+    fireEvent.click(await screen.findByRole('option', { name: /Existing Cust/i }, { timeout: 3000 }));
+
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole('button', { name: /save as draft|save draft/i })[0]);
+    });
+    await waitFor(() => expect(postedBodies).toHaveLength(1));
+    expect(postedBodies[0][0].customerId).toBe('cust-77');
+    expect(postedBodies[0][0].customerContact).toBeUndefined();
+    unmount();
+
+    // Now manual quote sends customerContact and no customerId
+    store.createQuote();
+    store.addItemsToQuote([file('p2', 'part2.stl', 1000)], { price: false });
+    store.overrideItemPrice('p2', 500);
+    renderBuilder();
+    fireEvent.change(screen.getByPlaceholderText('John Doe'), { target: { value: 'Manual Cust' } });
+    fireEvent.change(screen.getByPlaceholderText('ACME Corp'), { target: { value: 'ManCo' } });
+    fireEvent.change(screen.getByPlaceholderText('customer@example.com'), { target: { value: 'manual@co.in' } });
+
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole('button', { name: /save as draft|save draft/i })[0]);
+    });
+    await waitFor(() => expect(postedBodies).toHaveLength(2));
+    expect(postedBodies[1][0].customerId).toBeUndefined();
+    expect(postedBodies[1][0].customerContact).toEqual({
+      name: 'Manual Cust',
+      email: 'manual@co.in',
+      company: 'ManCo',
+    });
+  });
+});
+
+describe('quote builder: field labels (#629)', () => {
+  it('customer fields and the Add a charge form have accessible names', () => {
+    useInternalQuoteStore.getState().createQuote();
+    renderBuilder();
+    expect(screen.getByLabelText(/Customer Name/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Company')).toBeInTheDocument();
+    expect(screen.getByLabelText(/Email/)).toBeInTheDocument();
+    expect(screen.getByLabelText('Internal notes')).toBeInTheDocument();
+    expect(screen.getByLabelText('Customer notes')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /add a charge/i }));
+    expect(screen.getByLabelText('Charge description')).toBeInTheDocument();
+    expect(screen.getByLabelText('Charge quantity')).toBeInTheDocument();
+    expect(screen.getByLabelText('Charge unit price')).toBeInTheDocument();
+    expect(screen.getByLabelText('Charge type')).toBeInTheDocument();
+  });
+
+  it("each part's Machine, Supports and notes fields have labels", () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    store.addItemsToQuote([file('a1', 'a.stl', 1000), file('a2', 'b.stl', 1000)], { price: false });
+    renderBuilder();
+    for (const btn of screen.getAllByRole('button', { name: /show details/i })) fireEvent.click(btn);
+    expect(screen.getAllByLabelText('Machine')).toHaveLength(2);
+    expect(screen.getAllByLabelText('Supports')).toHaveLength(2);
+    expect(screen.getAllByLabelText('Internal Notes')).toHaveLength(2);
   });
 });

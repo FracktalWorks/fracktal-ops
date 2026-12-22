@@ -510,8 +510,10 @@ export function InternalJobCard({
         <div className="p-4 bg-muted/30 border-t border-border space-y-4">
           {/* Machine selection */}
           <div>
-            <label className="text-xs font-medium text-foreground">Machine</label>
+            <label htmlFor={`machine-${item.id}`} className="text-xs font-medium text-foreground">Machine</label>
             <select
+              id={`machine-${item.id}`}
+              name="machineId"
               value={item.config.machineId || ''}
               onChange={(e) => onUpdateConfig({ machineId: e.target.value })}
               className="input-field mt-1 text-sm"
@@ -538,8 +540,10 @@ export function InternalJobCard({
           {/* Support settings */}
           <div className="grid gap-4 sm:grid-cols-2">
             <div>
-              <label className="text-xs font-medium text-foreground">Supports</label>
+              <label htmlFor={`supports-${item.id}`} className="text-xs font-medium text-foreground">Supports</label>
               <select
+                id={`supports-${item.id}`}
+                name="supportMode"
                 value={item.config.supportMode ?? (item.config.supportType === 'none' ? 'off' : 'auto')}
                 onChange={(e) => {
                   const mode = e.target.value as 'auto' | 'off';
@@ -564,8 +568,10 @@ export function InternalJobCard({
 
           {/* Internal notes */}
           <div>
-            <label className="text-xs font-medium text-foreground">Internal Notes</label>
+            <label htmlFor={`part-notes-${item.id}`} className="text-xs font-medium text-foreground">Internal Notes</label>
             <textarea
+              id={`part-notes-${item.id}`}
+              name="partInternalNotes"
               value={item.config.internalNotes || ''}
               onChange={(e) => onUpdateConfig({ internalNotes: e.target.value })}
               className="input-field mt-1 text-sm min-h-[60px] resize-none"

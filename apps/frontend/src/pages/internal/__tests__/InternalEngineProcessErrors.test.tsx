@@ -6,8 +6,9 @@ import InternalEngine from '../InternalEngine';
 // failed request (#583). The page must catch that and tell staff, not leave an
 // unhandled rejection behind a control that silently snaps back.
 
-const { toastMock, updateProcessMock, deleteProcessMock, invalidateProcessesMock } = vi.hoisted(() => ({
+const { toastMock, addProcessMock, updateProcessMock, deleteProcessMock, invalidateProcessesMock } = vi.hoisted(() => ({
   toastMock: vi.fn(),
+  addProcessMock: vi.fn(),
   updateProcessMock: vi.fn(),
   deleteProcessMock: vi.fn(),
   invalidateProcessesMock: vi.fn(),
@@ -40,7 +41,7 @@ vi.mock('@/store/authStore', () => ({
 // The page reads the store through selectors: apply them.
 vi.mock('@/store/adminStore', () => ({
   useAdminStore: (sel: (s: any) => unknown) =>
-    sel({ addProcess: vi.fn(), updateProcess: updateProcessMock, deleteProcess: deleteProcessMock }),
+    sel({ addProcess: addProcessMock, updateProcess: updateProcessMock, deleteProcess: deleteProcessMock }),
 }));
 
 vi.mock('@/hooks/useReferenceData', () => ({
@@ -56,6 +57,7 @@ const apiError = { isAxiosError: true, response: { status: 409, data: { detail: 
 describe('InternalEngine process controls error handling (#583)', () => {
   beforeEach(() => {
     toastMock.mockReset();
+    addProcessMock.mockReset();
     updateProcessMock.mockReset();
     deleteProcessMock.mockReset();
     invalidateProcessesMock.mockReset();
@@ -110,5 +112,21 @@ describe('InternalEngine process controls error handling (#583)', () => {
     fireEvent.click(active);
     await waitFor(() => expect(invalidateProcessesMock).toHaveBeenCalledTimes(1));
     expect(toastMock).not.toHaveBeenCalled();
+  });
+
+  it('surfaces the server error message when addProcess rejects (#596)', async () => {
+    addProcessMock.mockRejectedValue({
+      isAxiosError: true,
+      response: { status: 409, data: { detail: 'Process name already exists' } },
+    });
+    render(<InternalEngine />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add Process' }));
+    fireEvent.change(screen.getByPlaceholderText('Process name (e.g. SLA Standard)'), { target: { value: 'FDM' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create process' }));
+
+    await waitFor(() => expect(screen.getByText('Process name already exists')).toBeInTheDocument());
+    expect(invalidateProcessesMock).not.toHaveBeenCalled();
+    expect(screen.getByPlaceholderText('Process name (e.g. SLA Standard)')).toBeInTheDocument();
   });
 });

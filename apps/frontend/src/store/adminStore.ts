@@ -76,32 +76,32 @@ interface AdminState {
 
 interface AdminActions {
   // Fracktal Materials
-  addMaterial: (material: MaterialOption) => void;
-  updateMaterial: (id: string, updates: Partial<MaterialOption>) => void;
-  deleteMaterial: (id: string) => void;
+  addMaterial: (material: MaterialOption) => Promise<void>;
+  updateMaterial: (id: string, updates: Partial<MaterialOption>) => Promise<void>;
+  deleteMaterial: (id: string) => Promise<void>;
 
 
 
   // Infill
-  addInfillOption: (option: InfillOption) => void;
-  updateInfillOption: (id: string, updates: Partial<InfillOption>) => void;
-  deleteInfillOption: (id: string) => void;
+  addInfillOption: (option: InfillOption) => Promise<void>;
+  updateInfillOption: (id: string, updates: Partial<InfillOption>) => Promise<void>;
+  deleteInfillOption: (id: string) => Promise<void>;
 
 
   // Precision
-  addPrecisionOption: (option: PrecisionOption) => void;
-  updatePrecisionOption: (id: string, updates: Partial<PrecisionOption>) => void;
-  deletePrecisionOption: (id: string) => void;
+  addPrecisionOption: (option: PrecisionOption) => Promise<void>;
+  updatePrecisionOption: (id: string, updates: Partial<PrecisionOption>) => Promise<void>;
+  deletePrecisionOption: (id: string) => Promise<void>;
 
 
   // Machines
-  addMachine: (machine: MachineOption) => void;
-  updateMachine: (id: string, updates: Partial<MachineOption>) => void;
-  deleteMachine: (id: string) => void;
+  addMachine: (machine: MachineOption) => Promise<void>;
+  updateMachine: (id: string, updates: Partial<MachineOption>) => Promise<void>;
+  deleteMachine: (id: string) => Promise<void>;
 
 
   // Processes
-  addProcess: (process: Omit<ProcessOption, 'id'>) => Promise<ProcessOption | null>;
+  addProcess: (process: Omit<ProcessOption, 'id'>) => Promise<ProcessOption>;
   // Both reject on a failed request (and leave local state untouched), so
   // callers must handle the error (#583).
   updateProcess: (id: string, updates: Partial<ProcessOption>) => Promise<void>;
@@ -408,7 +408,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
           return created;
         } catch (err) {
           console.error("Failed to add process in backend:", err);
-          return null;
+          throw err;
         }
       },
       updateProcess: async (id, updates) => {

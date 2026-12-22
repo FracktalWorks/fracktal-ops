@@ -749,22 +749,22 @@ export default function InternalOrderDetail() {
                 'shipped',
                 'delivered',
               ].includes(order.status) && (
-                <button
-                  type="button"
-                  onClick={handleDownloadInvoice}
-                  disabled={isDownloadingInvoice}
-                  className="btn-secondary h-10 shrink-0 whitespace-nowrap px-4 text-sm"
-                  data-testid="download-invoice-btn"
-                  title="Download Order Summary PDF"
-                >
-                  {isDownloadingInvoice ? (
-                    <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
-                  ) : (
-                    <Download className="h-4 w-4 shrink-0" />
-                  )}
-                  {isDownloadingInvoice ? 'Downloading...' : 'Download Order Summary'}
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={handleDownloadInvoice}
+                disabled={isDownloadingInvoice}
+                className="btn-secondary h-10 shrink-0 whitespace-nowrap px-4 text-sm"
+                data-testid="download-invoice-btn"
+                title="Download Order Summary PDF"
+              >
+                {isDownloadingInvoice ? (
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                ) : (
+                  <Download className="h-4 w-4 shrink-0" />
+                )}
+                {isDownloadingInvoice ? 'Downloading...' : 'Download Order Summary'}
+              </button>
+            )}
             {/* Nothing goes to production before the customer has accepted
                 the quote and paid (#433): offered here, it skipped both. */}
             {pastHandoff ? null : !order.sentToProductionAt && order.reviewStage ? null : !order.sentToProductionAt && order.productionBlockedReason ? (

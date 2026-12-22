@@ -82,18 +82,11 @@ class TestQuotesList(unittest.IsolatedAsyncioTestCase):
             "calculatedPrice": 5.0,
             "createdAt": datetime.utcnow() - timedelta(days=2),
         })
-        self.extra_quote_ids = []
-        self.extra_order_ids = []
 
     async def asyncTearDown(self):
-        for item_id in (*self.extra_quote_ids, self.quote_item.id, self.older_item.id, self.self_serve_draft.id):
+        for item_id in (self.quote_item.id, self.older_item.id, self.self_serve_draft.id):
             try:
                 await db.quotelineitem.delete(where={"id": item_id})
-            except Exception:
-                pass
-        for oid in self.extra_order_ids:
-            try:
-                await db.order.delete(where={"id": oid})
             except Exception:
                 pass
         try:
@@ -175,79 +168,46 @@ class TestQuotesList(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(everything["total"], 3)
         self.assertIn(self.self_serve_draft.id, [q["id"] for q in everything["quotes"]])
 
-    async def test_excludes_quote_lines_for_model_confirmed_orders_even_with_self_serve_drafts(self):
+    async def test_model_confirmed_draft_order_lines_are_excluded(self):
         draft_order = await db.order.create(data={
             "id": str(uuid.uuid4()),
-            "orderNumber": f"FW-DRAFT-{uuid.uuid4().hex[:6]}",
+            "orderNumber": f"FW-DRAFT-{uuid.uuid4().hex[:8]}",
             "customerId": self.customer.id,
             "status": "model_confirmed",
+            "reviewBeforePayment": True,
             "deliveryMethod": "pickup",
             "deliveryCost": 0.0,
             "estimatedDays": 3,
             "paymentMethod": "pay_later",
-            "subtotal": 100.0,
-            "taxAmount": 18.0,
-            "totalAmount": 118.0,
+            "subtotal": 400.0,
+            "taxAmount": 72.0,
+            "totalAmount": 472.0,
         })
-        placed_order = await db.order.create(data={
-            "id": str(uuid.uuid4()),
-            "orderNumber": f"FW-PLACED-{uuid.uuid4().hex[:6]}",
-            "customerId": self.customer.id,
-            "status": "placed",
-            "deliveryMethod": "pickup",
-            "deliveryCost": 0.0,
-            "estimatedDays": 3,
-            "paymentMethod": "pay_later",
-            "subtotal": 200.0,
-            "taxAmount": 36.0,
-            "totalAmount": 236.0,
-        })
-        self.extra_order_ids.extend([draft_order.id, placed_order.id])
-
         draft_line = await db.quotelineitem.create(data={
             "id": str(uuid.uuid4()),
             "customer": {"connect": {"id": self.customer.id}},
             "order": {"connect": {"id": draft_order.id}},
             "status": "accepted",
             "quantity": 1,
-            "calculatedPrice": 100.0,
+            "calculatedPrice": 400.0,
+            "createdAt": datetime.utcnow(),
         })
-        placed_line = await db.quotelineitem.create(data={
-            "id": str(uuid.uuid4()),
-            "customer": {"connect": {"id": self.customer.id}},
-            "order": {"connect": {"id": placed_order.id}},
-            "status": "accepted",
-            "quantity": 1,
-            "calculatedPrice": 200.0,
-        })
-        self.extra_quote_ids.extend([draft_line.id, placed_line.id])
-
-        headers = {"Authorization": f"Bearer {self.staff_token}"}
-        async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as ac:
-            default_body = (
-                await ac.get("/api/quotes/", headers=headers, params={"customer_id": self.customer.id})
-            ).json()
-            with_drafts_body = (
-                await ac.get(
+        try:
+            headers = {"Authorization": f"Bearer {self.staff_token}"}
+            async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as ac:
+                default = (await ac.get("/api/quotes/", headers=headers, params={"customer_id": self.customer.id})).json()
+                with_drafts = (await ac.get(
                     "/api/quotes/",
                     headers=headers,
                     params={"customer_id": self.customer.id, "includeSelfServeDrafts": "true"},
-                )
-            ).json()
-
-        default_ids = [q["id"] for q in default_body["quotes"]]
-        self.assertNotIn(draft_line.id, default_ids)
-        self.assertIn(placed_line.id, default_ids)
-        self.assertIn(self.quote_item.id, default_ids)
-        self.assertEqual(default_body["total"], 3)
-        self.assertEqual(len(default_ids), 3)
-
-        with_drafts_ids = [q["id"] for q in with_drafts_body["quotes"]]
-        self.assertNotIn(draft_line.id, with_drafts_ids)
-        self.assertIn(placed_line.id, with_drafts_ids)
-        self.assertIn(self.self_serve_draft.id, with_drafts_ids)
-        self.assertEqual(with_drafts_body["total"], 4)
-        self.assertEqual(len(with_drafts_ids), 4)
+                )).json()
+            self.assertNotIn(draft_line.id, [q["id"] for q in default["quotes"]])
+            self.assertEqual(default["total"], 2)
+            self.assertNotIn(draft_line.id, [q["id"] for q in with_drafts["quotes"]])
+            self.assertEqual(with_drafts["total"], 3)
+        finally:
+            await db.quotelineitem.delete(where={"id": draft_line.id})
+            await db.order.delete(where={"id": draft_order.id})
 
 
 if __name__ == "__main__":

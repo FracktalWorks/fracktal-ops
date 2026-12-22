@@ -119,6 +119,8 @@ function summariseStatus(lines: QuoteLine[]): { status: string; mixed: boolean }
 export function groupQuoteLines(lines: QuoteLine[]): QuoteRow[] {
   const groups = new Map<string, { kind: QuoteRowKind; lines: QuoteLine[] }>();
   for (const line of lines) {
+    // Pre-checkout draft orders belong in Awaiting checkout, not All Quotes (#646).
+    if (line.order?.status === 'model_confirmed') continue;
     const { key, kind } = rowKey(line);
     const g = groups.get(key);
     if (g) g.lines.push(line);

@@ -123,4 +123,16 @@ describe('groupQuoteLines (staff Quotes list)', () => {
     expect(needsStaffQuote(rows)).toHaveLength(1);
     expect(awaitingCustomer(rows)).toHaveLength(0);
   });
+
+  it('excludes lines on unsubmitted pre-checkout orders (model_confirmed) (#646)', () => {
+    const draftOrder = { id: 'o-draft', orderNumber: 'FW-1A287C278F7', status: 'model_confirmed', reviewBeforePayment: true, reviewStage: null };
+    const placedOrder = { id: 'o-placed', orderNumber: 'FW-PLACED', status: 'placed', reviewBeforePayment: true, reviewStage: 'needs_quote' };
+    const rows = groupQuoteLines([
+      line({ id: 'draft-line', order: draftOrder, status: 'accepted', calculatedPrice: 1108.61 }),
+      line({ id: 'placed-line', order: placedOrder, status: 'accepted', calculatedPrice: 500 }),
+      line({ id: 'standalone', order: null, quoteGroupId: 'g-standalone', status: 'sent', sentAt: '2026-12-18T05:00:00Z' }),
+    ]);
+    expect(rows.map((r) => r.orderNumber ?? r.key)).toEqual(['FW-PLACED', 'quote:g-standalone']);
+    expect(rows.some((r) => r.orderNumber === 'FW-1A287C278F7')).toBe(false);
+  });
 });

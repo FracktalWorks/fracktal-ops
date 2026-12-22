@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useInternalQuoteStore, pricingConfigKey, rotationOf, isPriceStale } from '@/store/internalQuoteStore';
 import { useStaffAuthStore } from '@/store/authStore';
 import { InternalJobCard } from '@/components/internal/InternalJobCard';
+import { CustomerSelector } from '@/components/internal/CustomerSelector';
 import { LeaveOutPartDialog, type ExcludedPart } from '@/components/internal/LeaveOutPartDialog';
 import {
   useMachinesQuery,
@@ -973,17 +974,50 @@ export default function InternalQuoteBuilder() {
                 From the customer's own {orderId ? 'order' : 'request'}; they keep these details up to date in their account.
               </p>
             )}
+            {!isPortalQuote && (
+              <CustomerSelector
+                selectedCustomerId={currentInternalQuote.customer.existingCustomerId}
+                onSelect={(customer) =>
+                  updateQuote({
+                    customer: {
+                      existingCustomerId: customer.id,
+                      name: customer.name,
+                      company: customer.company || '',
+                      email: customer.email,
+                      phone: customer.phone || '',
+                    },
+                  })
+                }
+                onClear={() =>
+                  updateQuote({
+                    customer: {
+                      existingCustomerId: undefined,
+                      name: '',
+                      company: '',
+                      email: '',
+                      phone: '',
+                    },
+                  })
+                }
+              />
+            )}
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
-                <label className="text-sm font-medium text-foreground">
+                <label htmlFor="quote-customer-name" className="text-sm font-medium text-foreground">
                   Customer Name *
                 </label>
                 <input
+                  id="quote-customer-name"
+                  name="customerName"
                   type="text"
                   value={currentInternalQuote.customer.name}
                   onChange={(e) =>
                     updateQuote({
-                      customer: { ...currentInternalQuote.customer, name: e.target.value },
+                      customer: {
+                        ...currentInternalQuote.customer,
+                        name: e.target.value,
+                        existingCustomerId: undefined,
+                      },
                     })
                   }
                   readOnly={isPortalQuote}
@@ -992,13 +1026,19 @@ export default function InternalQuoteBuilder() {
                 />
               </div>
               <div>
-                <label className="text-sm font-medium text-foreground">Company</label>
+                <label htmlFor="quote-customer-company" className="text-sm font-medium text-foreground">Company</label>
                 <input
+                  id="quote-customer-company"
+                  name="customerCompany"
                   type="text"
                   value={currentInternalQuote.customer.company || ''}
                   onChange={(e) =>
                     updateQuote({
-                      customer: { ...currentInternalQuote.customer, company: e.target.value },
+                      customer: {
+                        ...currentInternalQuote.customer,
+                        company: e.target.value,
+                        existingCustomerId: undefined,
+                      },
                     })
                   }
                   readOnly={isPortalQuote}
@@ -1007,13 +1047,19 @@ export default function InternalQuoteBuilder() {
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="text-sm font-medium text-foreground">Email *</label>
+                <label htmlFor="quote-customer-email" className="text-sm font-medium text-foreground">Email *</label>
                 <input
+                  id="quote-customer-email"
+                  name="customerEmail"
                   type="email"
                   value={currentInternalQuote.customer.email}
                   onChange={(e) =>
                     updateQuote({
-                      customer: { ...currentInternalQuote.customer, email: e.target.value },
+                      customer: {
+                        ...currentInternalQuote.customer,
+                        email: e.target.value,
+                        existingCustomerId: undefined,
+                      },
                     })
                   }
                   readOnly={isPortalQuote}
@@ -1168,6 +1214,8 @@ export default function InternalQuoteBuilder() {
                       }
                       className="input-field"
                       placeholder="Description"
+                      aria-label="Charge description"
+                      name="chargeDescription"
                     />
                   </div>
                   <div>
@@ -1182,6 +1230,8 @@ export default function InternalQuoteBuilder() {
                       }
                       className="input-field"
                       placeholder="Qty"
+                      aria-label="Charge quantity"
+                      name="chargeQuantity"
                       min={1}
                     />
                   </div>
@@ -1197,6 +1247,8 @@ export default function InternalQuoteBuilder() {
                       }
                       className="input-field"
                       placeholder="Price"
+                      aria-label="Charge unit price"
+                      name="chargeUnitPrice"
                     />
                   </div>
                 </div>
@@ -1207,6 +1259,8 @@ export default function InternalQuoteBuilder() {
                       setNewLineItem({ ...newLineItem, category: e.target.value as any })
                     }
                     className="input-field"
+                    aria-label="Charge type"
+                    name="chargeCategory"
                   >
                     <option value="design">Design Fee</option>
                     <option value="assembly">Assembly</option>
@@ -1252,6 +1306,8 @@ export default function InternalQuoteBuilder() {
               </h3>
               <textarea
                 value={currentInternalQuote.internalNotes || ''}
+                aria-label="Internal notes"
+                name="internalNotes"
                 onChange={(e) => updateQuote({ internalNotes: e.target.value })}
                 className="input-field min-h-[100px] resize-none"
                 placeholder="Notes visible only to team..."
@@ -1264,6 +1320,8 @@ export default function InternalQuoteBuilder() {
               </h3>
               <textarea
                 value={currentInternalQuote.customerNotes || ''}
+                aria-label="Customer notes"
+                name="customerNotes"
                 onChange={(e) => updateQuote({ customerNotes: e.target.value })}
                 className="input-field min-h-[100px] resize-none"
                 placeholder="Notes visible to customer..."
