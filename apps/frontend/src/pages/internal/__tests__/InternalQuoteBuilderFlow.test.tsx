@@ -872,8 +872,8 @@ describe('InternalQuoteBuilder existing-customer search & selection (#627)', () 
       fireEvent.click(screen.getAllByRole('button', { name: /save as draft|save draft/i })[0]);
     });
     await waitFor(() => expect(postedBodies).toHaveLength(1));
-    expect(postedBodies[0][0].customerId).toBe('cust-77');
-    expect(postedBodies[0][0].customerContact).toBeUndefined();
+    expect(postedBodies[0].items[0].customerId).toBe('cust-77');
+    expect(postedBodies[0].items[0].customerContact).toBeUndefined();
     unmount();
 
     // Now manual quote sends customerContact and no customerId
@@ -889,8 +889,8 @@ describe('InternalQuoteBuilder existing-customer search & selection (#627)', () 
       fireEvent.click(screen.getAllByRole('button', { name: /save as draft|save draft/i })[0]);
     });
     await waitFor(() => expect(postedBodies).toHaveLength(2));
-    expect(postedBodies[1][0].customerId).toBeUndefined();
-    expect(postedBodies[1][0].customerContact).toEqual({
+    expect(postedBodies[1].items[0].customerId).toBeUndefined();
+    expect(postedBodies[1].items[0].customerContact).toEqual({
       name: 'Manual Cust',
       email: 'manual@co.in',
       company: 'ManCo',
