@@ -246,8 +246,11 @@ async def resolve_recipients(
     if needs_staff:
         staff_list = await get_internal_staff_recipients(include_in_app=True)
 
-        # For production handoff, also check production_handoff_email
-        if event_type in (EVENT_PRODUCTION_HANDOFF_SENT, EVENT_PRODUCTION_HANDOFF_FAILED):
+        # A failed handoff also alerts the production address. A successful
+        # one doesn't: send_order_to_production already mails that address
+        # the full handoff (specs, file links, PDF), and the generic alert
+        # on top was a second, emptier email (#466 review).
+        if event_type == EVENT_PRODUCTION_HANDOFF_FAILED:
             from app.api.routes.app_settings import get_app_setting
             prod_email = await get_app_setting("production_handoff_email", default="")
             if prod_email and prod_email.strip():

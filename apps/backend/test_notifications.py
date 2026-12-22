@@ -236,6 +236,20 @@ class TestNotificationEvents(unittest.IsolatedAsyncioTestCase):
 # ──────────────────────────────────────────────────────────────────────────────
 
 class TestRecipientResolution(unittest.IsolatedAsyncioTestCase):
+    async def test_production_address_gets_one_email_per_handoff(self):
+        # #466 review: send_order_to_production mails the production address
+        # the full handoff itself; the generic "sent" alert must not add a
+        # second email there. A failed handoff still alerts it.
+        from app.services.notifications.constants import (
+            EVENT_PRODUCTION_HANDOFF_SENT as SENT, EVENT_PRODUCTION_HANDOFF_FAILED as FAILED,
+        )
+        with patch("app.services.notifications.recipients.get_internal_staff_recipients", AsyncMock(return_value=[])), \
+             patch("app.api.routes.app_settings.get_app_setting", AsyncMock(return_value="floor@fracktal.in")):
+            sent = await resolve_recipients(SENT, "order", "o1", {})
+            failed = await resolve_recipients(FAILED, "order", "o1", {})
+        self.assertNotIn("floor@fracktal.in", [r.email for r in sent])
+        self.assertIn("floor@fracktal.in", [r.email for r in failed])
+
     async def test_order_recipient_prefers_immutable_snapshot(self):
         mock_order = MagicMock()
         mock_order.id = "ord-snap"
