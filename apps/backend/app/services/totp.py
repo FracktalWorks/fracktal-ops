@@ -8,9 +8,10 @@ test vectors are in test_totp.py.
 The shared secret is stored encrypted (Fernet). The key comes from
 TOTP_ENCRYPTION_KEY, or is derived from JWT_SECRET_KEY when that is unset, so
 a database copy alone (a backup, a TablePlus session) can't produce codes.
-Changing whichever key is in use makes every stored secret unreadable:
-everyone with two-factor login then has to set it up again (an admin resets
-them, see auth.py's reset route).
+Changing whichever key is in use makes every stored secret unreadable; auth.py
+then clears each one at that person's next login and they set two-factor login
+up again (_clear_unreadable_secret). Set TOTP_ENCRYPTION_KEY in production so a
+JWT_SECRET_KEY rotation doesn't cause that.
 """
 from __future__ import annotations
 

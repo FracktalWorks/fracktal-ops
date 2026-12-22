@@ -5,6 +5,7 @@ import { MemoryRouter, Routes, Route } from 'react-router-dom';
 
 // Real error helpers, fake network calls.
 const loginStaffUser = vi.fn();
+const loginUser = vi.fn();
 const startTotpSetup = vi.fn();
 const enableTotp = vi.fn();
 vi.mock('@/lib/api', async (importOriginal) => {
@@ -12,6 +13,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
   return {
     ...actual,
     loginStaffUser: (...a: unknown[]) => loginStaffUser(...a),
+    loginUser: (...a: unknown[]) => loginUser(...a),
     startTotpSetup: (...a: unknown[]) => startTotpSetup(...a),
     enableTotp: (...a: unknown[]) => enableTotp(...a),
   };
@@ -19,6 +21,7 @@ vi.mock('@/lib/api', async (importOriginal) => {
 vi.mock('qrcode', () => ({ default: { toDataURL: vi.fn(async () => 'data:image/png;base64,QR') } }));
 
 import StaffLoginPage from '../StaffLoginPage';
+import LoginPage from '../LoginPage';
 import { useStaffAuthStore } from '@/store/authStore';
 
 const ADMIN = { id: 'u1', name: 'Asha', email: 'asha@fracktal.in', role: 'admin' };
@@ -47,6 +50,7 @@ async function submitPassword(user: ReturnType<typeof userEvent.setup>) {
 describe('Staff login two-factor steps (#527)', { timeout: 20000 }, () => {
   beforeEach(() => {
     loginStaffUser.mockReset();
+    loginUser.mockReset();
     startTotpSetup.mockReset();
     enableTotp.mockReset();
     useStaffAuthStore.getState().logout?.();
@@ -121,6 +125,35 @@ describe('Staff login two-factor steps (#527)', { timeout: 20000 }, () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Enter the 6 digits your app shows.');
     expect(loginStaffUser).toHaveBeenCalledTimes(1);
+  });
+
+  it('a pasted code with a space keeps all 6 digits', async () => {
+    const user = userEvent.setup();
+    loginStaffUser.mockRejectedValueOnce(apiError(401, { code: 'totp_required', message: 'Enter the code.' }));
+    renderPage();
+
+    await submitPassword(user);
+    const field = await screen.findByLabelText('6-digit code');
+    await user.click(field);
+    await user.paste('123 456');
+    expect(field).toHaveValue('123456');
+  });
+
+  it('an admin on the customer login page is sent to Team Login', async () => {
+    const user = userEvent.setup();
+    loginUser.mockRejectedValueOnce(apiError(401, { code: 'totp_setup_required', message: 'Set it up.', setupToken: 't' }));
+    render(
+      <MemoryRouter initialEntries={['/login']}>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/staff/login" element={<p>Team Login page</p>} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    await user.type(screen.getByPlaceholderText(/@/), ADMIN.email);
+    await user.type(screen.getByPlaceholderText('••••••••'), 'a-long-password-1');
+    await user.click(screen.getByRole('button', { name: /sign in/i }));
+    expect(await screen.findByText('Team Login page')).toBeInTheDocument();
   });
 
   it('a wrong password is still a plain error and no code step', async () => {

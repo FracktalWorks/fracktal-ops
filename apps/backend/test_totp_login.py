@@ -36,7 +36,7 @@ def _user(uid, role, email, *, secret=None, enabled=False):
         passwordHash=HASH, createdAt=datetime(2026, 1, 1),
         totpSecret=totp.encrypt_secret(secret) if secret else None,
         totpEnabledAt=datetime(2026, 12, 1) if enabled else None,
-        totpLastStep=None,
+        totpLastStep=None, totpFailedCount=0, totpLockedUntil=None,
     )
 
 
@@ -57,6 +57,8 @@ class FakeUsers:
     async def update(self, where, data):
         user = self._get(where)
         for k, v in data.items():
+            if isinstance(v, dict) and "increment" in v:
+                v = (getattr(user, k) or 0) + v["increment"]
             setattr(user, k, v)
         return user
 
@@ -145,11 +147,42 @@ class AdminWithTwoFactor(unittest.IsolatedAsyncioTestCase):
             r = await _login(self.db, "admin@example.com")
         self.assertEqual(_detail(r)["code"], "totp_required")
 
-    async def test_an_unreadable_secret_says_to_ask_for_a_reset(self):
+    async def test_an_unreadable_secret_is_cleared_and_set_up_again(self):
+        # The key changed: nobody could ever pass, so the admin re-enrolls.
         self.db.user.rows[ADMIN_ID].totpSecret = "garbage"
         r = await _login(self.db, "admin@example.com", "123456")
         self.assertEqual(r.status_code, 401)
-        self.assertEqual(_detail(r)["code"], "totp_unreadable")
+        self.assertEqual(_detail(r)["code"], "totp_setup_required")
+        admin = self.db.user.rows[ADMIN_ID]
+        self.assertIsNone(admin.totpSecret)
+        self.assertIsNone(admin.totpEnabledAt)
+        self.assertEqual(self.db.activitylog.create.await_args.kwargs["data"]["action"], "totp_cleared_unreadable")
+
+    async def test_five_wrong_codes_lock_the_account_even_for_the_right_code(self):
+        good = _now_code(self.secret)
+        wrong = str((int(good) + 500_000) % 1_000_000).zfill(6)
+        for _ in range(auth.TOTP_FAILURES_PER_LOCK):
+            r = await _login(self.db, "admin@example.com", wrong)
+            self.assertEqual(_detail(r)["code"], "totp_invalid")
+        admin = self.db.user.rows[ADMIN_ID]
+        self.assertEqual(admin.totpFailedCount, auth.TOTP_FAILURES_PER_LOCK)
+        self.assertIsNotNone(admin.totpLockedUntil)
+        locked = await _login(self.db, "admin@example.com", good)
+        self.assertEqual(locked.status_code, 429)
+        self.assertEqual(_detail(locked)["code"], "totp_locked")
+        self.assertIn("15 minutes", _detail(locked)["message"])
+
+    async def test_a_right_code_after_the_lock_ends_clears_the_count(self):
+        admin = self.db.user.rows[ADMIN_ID]
+        admin.totpFailedCount = 7
+        r = await _login(self.db, "admin@example.com", _now_code(self.secret))
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(admin.totpFailedCount, 0)
+        self.assertIsNone(admin.totpLockedUntil)
+
+    def test_each_further_lock_lasts_twice_as_long_up_to_a_day(self):
+        self.assertEqual([auth.totp_lock_minutes(n) for n in (5, 10, 15, 20)], [15, 30, 60, 120])
+        self.assertEqual(auth.totp_lock_minutes(500), 24 * 60)
 
 
 class AdminSetup(unittest.IsolatedAsyncioTestCase):
@@ -202,7 +235,7 @@ class AdminSetup(unittest.IsolatedAsyncioTestCase):
         again = await _login(self.db, "admin@example.com", code)
         self.assertEqual(_detail(again)["code"], "totp_invalid")
         # And setting it up again is refused while it's on.
-        twice = await _call(self.db, "POST", "/api/auth/totp/setup", token=session)
+        twice = await _call(self.db, "POST", "/api/auth/totp/setup", token=session, json={"password": PASSWORD})
         self.assertEqual(twice.status_code, 409)
 
     async def test_the_switch_off_lets_an_admin_in_without_it(self):
@@ -216,8 +249,19 @@ class OtherRoles(unittest.IsolatedAsyncioTestCase):
         db = _db(_user(STAFF_ID, "internal", "staff@example.com"))
         r = await _login(db, "staff@example.com")
         self.assertEqual(r.status_code, 200, r.text)
-        setup = await _call(db, "POST", "/api/auth/totp/setup", token=r.json()["access_token"])
+        setup = await _call(db, "POST", "/api/auth/totp/setup", token=r.json()["access_token"],
+                            json={"password": PASSWORD})
         self.assertEqual(setup.status_code, 200, setup.text)
+
+    async def test_a_normal_session_needs_the_password_to_set_it_up(self):
+        # A stolen session must not be able to put the attacker's phone on the account.
+        db = _db(_user(STAFF_ID, "internal", "staff@example.com"))
+        token = (await _login(db, "staff@example.com")).json()["access_token"]
+        for body in (None, {"password": "wrong-password-9"}):
+            with self.subTest(body=body):
+                r = await _call(db, "POST", "/api/auth/totp/setup", token=token, json=body)
+                self.assertEqual(r.status_code, 401, r.text)
+        self.assertIsNone(db.user.rows[STAFF_ID].totpSecret)
 
     async def test_customers_never_get_a_second_factor(self):
         db = _db(_user(CUSTOMER_ID, "customer", "c@example.com"))

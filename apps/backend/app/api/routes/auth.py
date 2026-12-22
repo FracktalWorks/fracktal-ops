@@ -5,7 +5,7 @@ import hashlib
 import hmac
 import time
 from collections import defaultdict, deque
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from threading import Lock
 import jwt
 import logging
@@ -118,6 +118,20 @@ ADMIN_TOTP_REQUIRED = os.getenv("ADMIN_TOTP_REQUIRED", "1").strip() != "0"
 # login and nothing else, and only for a short while.
 TOTP_SETUP_PURPOSE = "totp_setup"
 TOTP_SETUP_TOKEN_MINUTES = 15
+# Wrong codes lock the account, counted in the database so every server sees
+# them: 5 wrong codes lock it for 15 minutes, each further 5 for twice as long,
+# up to a day. The per-IP login limit alone let someone holding the password
+# guess from many addresses (review of #527 step 4).
+TOTP_FAILURES_PER_LOCK = 5
+TOTP_FIRST_LOCK_MINUTES = 15
+TOTP_MAX_LOCK_MINUTES = 24 * 60
+
+
+def totp_lock_minutes(failures: int) -> int:
+    """How long the account locks once it reaches `failures` wrong codes in a
+    row (a multiple of TOTP_FAILURES_PER_LOCK)."""
+    rounds = max(failures // TOTP_FAILURES_PER_LOCK, 1)
+    return min(TOTP_FIRST_LOCK_MINUTES * 2 ** (rounds - 1), TOTP_MAX_LOCK_MINUTES)
 
 
 def access_token_lifetime(role: Optional[str]) -> timedelta:
@@ -600,14 +614,61 @@ def _second_factor_error(code: str, message: str, **extra: Any) -> HTTPException
 
 
 async def _claim_step(user_id: str, step: int) -> bool:
-    """Record `step` as used, unless it (or a later one) already was. One
-    conditional write, so two logins racing with the same code can't both
-    win."""
+    """Record `step` as used, unless it (or a later one) already was, and clear
+    the wrong-code count. One conditional write, so two logins racing with the
+    same code can't both win."""
     claimed = await db.user.update_many(
         where={"id": user_id, "OR": [{"totpLastStep": None}, {"totpLastStep": {"lt": step}}]},
-        data={"totpLastStep": step},
+        data={"totpLastStep": step, "totpFailedCount": 0, "totpLockedUntil": None},
     )
     return bool(claimed)
+
+
+def _as_utc(value: Optional[datetime]) -> Optional[datetime]:
+    if value is None:
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _locked_out(minutes_left: int) -> HTTPException:
+    return HTTPException(
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        {
+            "code": "totp_locked",
+            "message": f"Too many wrong codes. Try again in {minutes_left} minute{'s' if minutes_left != 1 else ''}.",
+        },
+    )
+
+
+async def _record_wrong_code(user: Any) -> None:
+    """Count a wrong code; every TOTP_FAILURES_PER_LOCK-th locks the account.
+    The increment is atomic, so parallel guesses each get their own count."""
+    updated = await db.user.update(where={"id": user.id}, data={"totpFailedCount": {"increment": 1}})
+    failures = int(getattr(updated, "totpFailedCount", 0) or 0)
+    if failures and failures % TOTP_FAILURES_PER_LOCK == 0:
+        minutes = totp_lock_minutes(failures)
+        await db.user.update(
+            where={"id": user.id},
+            data={"totpLockedUntil": datetime.now(timezone.utc) + timedelta(minutes=minutes)},
+        )
+        logger.warning(f"Staff user {user.id} locked for {minutes} min after {failures} wrong two-factor codes")
+        await _log_security_event("totp_locked", user.id, {"userId": user.id, "failures": failures, "minutes": minutes})
+
+
+async def _clear_unreadable_secret(user: Any) -> None:
+    """The stored secret can't be decrypted (the key changed). Nobody can ever
+    pass with it, so clear it: the person sets two-factor login up again at
+    this login (admins) or signs in with the password (internal). Only a key
+    change or a database write can cause this, never a login attempt."""
+    logger.error(f"Two-factor secret for staff user {user.id} can't be read (key changed?); clearing it")
+    await db.user.update(
+        where={"id": user.id},
+        data={"totpSecret": None, "totpEnabledAt": None, "totpLastStep": None,
+              "totpFailedCount": 0, "totpLockedUntil": None},
+    )
+    await _log_security_event("totp_cleared_unreadable", user.id, {"userId": user.id, "email": user.email})
+    user.totpSecret = user.totpEnabledAt = user.totpLastStep = user.totpLockedUntil = None
+    user.totpFailedCount = 0
 
 
 async def _check_second_factor(user: Any, code: Optional[str]) -> None:
@@ -618,17 +679,19 @@ async def _check_second_factor(user: Any, code: Optional[str]) -> None:
     if getattr(user, "totpEnabledAt", None):
         secret = totp.decrypt_secret(getattr(user, "totpSecret", None))
         if secret is None:
-            logger.error(f"Two-factor secret for staff user {user.id} can't be read (key changed?)")
-            raise _second_factor_error(
-                "totp_unreadable",
-                "Two-factor login can't be checked for this account. Ask an admin to reset it.",
-            )
-        if not (code or "").strip():
-            raise _second_factor_error("totp_required", "Enter the 6-digit code from your authenticator app.")
-        step = totp.matching_step(secret, code)
-        if step is None or not await _claim_step(user.id, step):
-            raise _second_factor_error("totp_invalid", "That code didn't work. Enter the newest code from your app.")
-        return
+            await _clear_unreadable_secret(user)
+        else:
+            locked_until = _as_utc(getattr(user, "totpLockedUntil", None))
+            now = datetime.now(timezone.utc)
+            if locked_until and locked_until > now:
+                raise _locked_out(max(1, -(-int((locked_until - now).total_seconds()) // 60)))
+            if not (code or "").strip():
+                raise _second_factor_error("totp_required", "Enter the 6-digit code from your authenticator app.")
+            step = totp.matching_step(secret, code)
+            if step is None or not await _claim_step(user.id, step):
+                await _record_wrong_code(user)
+                raise _second_factor_error("totp_invalid", "That code didn't work. Enter the newest code from your app.")
+            return
     if user.role == "admin" and ADMIN_TOTP_REQUIRED:
         raise _second_factor_error(
             "totp_setup_required",
@@ -719,6 +782,12 @@ class TotpSetupResponse(BaseModel):
     otpauthUri: str
 
 
+class TotpSetupRequest(BaseModel):
+    # Required when setting up from a normal session (not the setup token from
+    # login), so a stolen session can't put the attacker's phone on the account.
+    password: Optional[str] = None
+
+
 class TotpEnableRequest(BaseModel):
     code: str
 
@@ -736,6 +805,16 @@ async def get_totp_enrolling_user(request: Request) -> Any:
     return user
 
 
+def _came_with_setup_token(request: Request) -> bool:
+    """Whether the (already checked) token is login's setup token, which
+    proves the password was just entered."""
+    token = request.headers.get("Authorization", "")[7:]
+    try:
+        return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM]).get("purpose") == TOTP_SETUP_PURPOSE
+    except jwt.InvalidTokenError:
+        return False
+
+
 def _already_on() -> HTTPException:
     return HTTPException(status.HTTP_409_CONFLICT, "Two-factor login is already on for this account.")
 
@@ -750,7 +829,12 @@ async def _log_security_event(action: str, actor_id: Optional[str], details: dic
 
 
 @router.post("/totp/setup", response_model=TotpSetupResponse)
-async def totp_setup(user: Any = Depends(get_totp_enrolling_user)):
+async def totp_setup(request: Request, body: Optional[TotpSetupRequest] = None, user: Any = Depends(get_totp_enrolling_user)):
+    if not _came_with_setup_token(request):
+        _check_login_rate_limit(request, user.email)
+        password = body.password if body else None
+        if not password or not user.passwordHash or not verify_password(password, user.passwordHash):
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Enter your current password to set up two-factor login.")
     if getattr(user, "totpEnabledAt", None):
         raise _already_on()
     secret = totp.generate_secret()
@@ -800,7 +884,8 @@ async def totp_reset(user_id: str, current_user: dict = Depends(require_role(["a
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Staff member not found.")
     await db.user.update(
         where={"id": user_id},
-        data={"totpSecret": None, "totpEnabledAt": None, "totpLastStep": None},
+        data={"totpSecret": None, "totpEnabledAt": None, "totpLastStep": None,
+              "totpFailedCount": 0, "totpLockedUntil": None},
     )
     await _log_security_event(
         "totp_reset", current_user.get("id"), {"userId": target.id, "email": target.email, "by": current_user.get("email")}

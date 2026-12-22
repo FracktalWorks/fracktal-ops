@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useCustomerAuthStore, useStaffAuthStore } from '@/store/authStore';
-import { loginUser, extractErrorMessage } from '@/lib/api';
+import { loginUser, extractErrorMessage, secondFactorStep } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import { Mail, Lock, ArrowRight, Loader2, Eye, EyeOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -43,6 +43,13 @@ export default function LoginPage() {
         navigate('/');
       }
     } catch (err: any) {
+      // A staff account with two-factor login (#527) finishes on Team Login,
+      // which has the code and setup steps this page doesn't.
+      if (secondFactorStep(err)) {
+        toast({ title: 'Use Team Login', description: 'Staff accounts sign in on the Team Login page.' });
+        navigate('/staff/login');
+        return;
+      }
       toast({
         title: 'Login Failed',
         description: extractErrorMessage(err, 'Invalid email or password.'),

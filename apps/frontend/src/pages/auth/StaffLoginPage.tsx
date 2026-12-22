@@ -160,10 +160,9 @@ export default function StaffLoginPage() {
         inputMode="numeric"
         autoComplete="one-time-code"
         autoFocus
-        maxLength={6}
         required
         value={code}
-        onChange={(e) => { setCode(e.target.value.replace(/\D/g, '')); setCodeError(null); }}
+        onChange={(e) => { setCode(e.target.value.replace(/\D/g, '').slice(0, 6)); setCodeError(null); }}
         aria-invalid={codeError ? true : undefined}
         aria-describedby={codeError ? 'staff-login-code-error' : undefined}
         className="mt-2 block w-full rounded-md border border-border/70 bg-background/70 px-4 py-3 text-center font-mono text-lg tracking-[0.4em] text-foreground shadow-sm focus:border-primary focus:ring-1 focus:ring-primary outline-none"
