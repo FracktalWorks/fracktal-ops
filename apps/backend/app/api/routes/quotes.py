@@ -15,7 +15,7 @@ from app.services.customer_snapshot import resolve_order_customer_identity
 from app.services.file_links import StoredFileUrl, canonical_file_url
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
-from app.services.money import to_paise, with_paise, DEFAULT_GST_RATE, calculate_order_delivery_cost
+from app.services.money import to_paise, with_paise, DEFAULT_GST_RATE, calculate_order_delivery_cost, preserve_or_calculate_delivery_cost
 from app.services.production_gate import is_paid
 from starlette.concurrency import run_in_threadpool
 from app.services.storage_service import key_from_file_url, storage_service
@@ -222,8 +222,9 @@ async def _sync_order_pricing_from_quotes(
         subtotal += (ql.calculatedPrice or 0.0) * (ql.quantity or 1)
 
     tax = round(subtotal * DEFAULT_GST_RATE, 2)
-    # Shipping follows the accepted parts' weight, like checkout (#480).
-    delivery_cost = calculate_order_delivery_cost(order, active_quote_lines)
+    # Preserve any staff-quoted/existing delivery charge; never overwrite a
+    # custom delivery price (e.g. Rs.450) back to the Rs.40 weight floor.
+    delivery_cost = preserve_or_calculate_delivery_cost(order, active_quote_lines)
     total = round(subtotal + tax + delivery_cost, 2)
 
     order_update_data: typing.Dict[str, typing.Any] = {

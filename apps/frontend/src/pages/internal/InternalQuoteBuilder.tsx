@@ -9,6 +9,7 @@ import {
   useMachinesQuery,
   useProcessesQuery,
   useMaterialsQuery,
+  useInfillOptionsQuery,
   usePrecisionOptionsQuery,
   QUERY_KEYS,
 } from '@/hooks/useReferenceData';
@@ -29,7 +30,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { uploadFiles, analyzeFile, calculatePrice, getAuthHeaders } from '@/lib/api';
+import { uploadFiles, analyzeFile, calculatePrice, getAuthHeaders, extractErrorMessage } from '@/lib/api';
 import { useInvalidateInternalData } from '@/hooks/useInternalData';
 import { useSearchParams} from 'react-router-dom';
 import { defaultMaterial } from '@/lib/defaultMaterial';
@@ -81,8 +82,9 @@ export default function InternalQuoteBuilder() {
   // page is the first one visited in a session. Mirrors the "always live"
   // semantics useAdminStore.getState() gave these call sites before this
   // migration.
-  useMaterialsQuery();
-  usePrecisionOptionsQuery();
+  const { data: materials = [] } = useMaterialsQuery();
+  const { data: infillOptions = [] } = useInfillOptionsQuery();
+  const { data: precisionOptions = [] } = usePrecisionOptionsQuery();
   const queryClient = useQueryClient();
   const { invalidateQuotes, invalidateOrders, invalidateOrder } = useInvalidateInternalData();
 
@@ -373,7 +375,7 @@ export default function InternalQuoteBuilder() {
         handleAnalyzeItem(f.id, f.url, f.name);
       }
     } catch (err: any) {
-      alert(`Upload failed: ${err?.message || 'Unknown error'}`);
+      alert(`Upload failed: ${extractErrorMessage(err, 'Unknown error')}`);
     } finally {
       setIsUploading(false);
     }
@@ -393,7 +395,8 @@ export default function InternalQuoteBuilder() {
 
   const handleAnalyzeItem = async (itemId: string, url: string, filename: string) => {
     try {
-      const item = currentInternalQuote?.items.find((i) => i.id === itemId);
+      const latestQuote = useInternalQuoteStore.getState().currentInternalQuote;
+      const item = latestQuote?.items.find((i) => i.id === itemId);
       if (!item) throw new Error('Item not found in the current quote.');
 
       // Strip query params and extract the stored filename from the Supabase URL
@@ -1058,6 +1061,9 @@ export default function InternalQuoteBuilder() {
                     item={item}
                     machines={machines}
                     processes={processes}
+                    materials={materials}
+                    infillOptions={infillOptions}
+                    precisionOptions={precisionOptions}
                     onRemove={() =>
                       isPortalQuote
                         ? setLeavingOut({ id: item.id, fileName: item.file.name, folderPath: item.file.url || '' })

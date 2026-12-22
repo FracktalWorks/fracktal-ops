@@ -34,7 +34,7 @@ from pydantic import BaseModel, EmailStr, Field
 from fastapi import APIRouter, HTTPException, status, Depends, Response
 from app.api.core.db import db
 from app.api.routes.auth import get_current_user_optional, require_role, get_current_user
-from app.services.money import to_paise, rupees_of, DEFAULT_GST_RATE, compute_shipping_price, calculate_order_delivery_cost
+from app.services.money import to_paise, rupees_of, DEFAULT_GST_RATE, compute_shipping_price, calculate_order_delivery_cost, preserve_or_calculate_delivery_cost
 from app.services.workflow_service import allowed_next_order_statuses
 from app.services.production_gate import (
     can_override_unpaid,
@@ -439,21 +439,26 @@ async def place_order(
         # /checkout/shipping-estimate showed. Checked before anything is
         # written (#571): a stale estimate returns 409 with no side effects
         # (it used to create or update the Customer row first).
-        delivery_cost = await _resolve_checkout_shipping(
-            body.delivery.method,
-            existing_order=existing_order,
-            cart_items=body.cart,
-        )
-        if body.expectedDeliveryCostPaise is not None and to_paise(delivery_cost) != body.expectedDeliveryCostPaise:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Shipping charge changed to ₹{delivery_cost:.2f}. Please review the updated total and try again.",
-            )
-
         is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
-        # Read once: the Pay Later check below and the payment mapping in
-        # step 3 must agree even if an admin flips the setting mid-request.
+        # Read once: the shipping rule, Pay Later check below, and payment
+        # mapping in step 3 must agree even if an admin flips the setting mid-request.
         submit_for_review = await _submits_for_review(body, existing_order)
+
+        # In review-before-payment mode, courier delivery charges are quoted by
+        # the internal team in the final quote rather than charged at submission.
+        if submit_for_review and str(body.delivery.method).strip().lower() != "pickup":
+            delivery_cost = 0.0
+        else:
+            delivery_cost = await _resolve_checkout_shipping(
+                body.delivery.method,
+                existing_order=existing_order,
+                cart_items=body.cart,
+            )
+            if body.expectedDeliveryCostPaise is not None and to_paise(delivery_cost) != body.expectedDeliveryCostPaise:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Shipping charge changed to ₹{delivery_cost:.2f}. Please review the updated total and try again.",
+                )
 
         # Pay Later is credit, and credit is a staff decision per order (#479,
         # owner decision 2026-12-14): staff send such an order to production
@@ -613,7 +618,15 @@ async def place_order(
             # allows null); multiplying None by DEFAULT_GST_RATE raises a TypeError
             # that crashes the whole checkout before `order` is ever assigned, making
             # every subsequent order.id / order.orderNumber reference blow up too.
-            subtotal     = existing_order.subtotal or 0.0
+            existing_items = getattr(existing_order, "items", None)
+            if (
+                isinstance(existing_items, list)
+                and len(existing_items) > 0
+                and all(isinstance(getattr(it, "totalPrice", None), (int, float)) for it in existing_items)
+            ):
+                subtotal = round(sum(float(getattr(it, "totalPrice", 0.0)) for it in existing_items), 2)
+            else:
+                subtotal = round(float(existing_order.subtotal or 0.0), 2)
             tax_amount   = round(subtotal * DEFAULT_GST_RATE, 2)
             total_amount = round(subtotal + tax_amount + delivery_cost, 2)
 
@@ -1132,6 +1145,12 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
                 d["taxAmount"] = sum(getattr(i, "taxAmount", 0) or 0 for i in group)
                 d["shippingPrice"] = max((getattr(i, "shippingPrice", 0) or 0 for i in group), default=0.0)
                 d["fileName"] = f"Project ({len(group)} files)"
+
+            # Linked orders carry the authoritative delivery charge on Order.deliveryCost
+            # (QuoteLineItem.shippingPrice is 0), matching /quote/:id (_quote_charges).
+            order_delivery = getattr(getattr(first_item, "order", None), "deliveryCost", None)
+            if isinstance(order_delivery, (int, float)) and order_delivery > 0:
+                d["shippingPrice"] = round(float(order_delivery), 2)
                 
             quotes_out.append(d)
 
@@ -1845,7 +1864,7 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
             )
             printable_items = [it for it in remaining_items if not is_unprintable(it)]
             new_subtotal = round(sum((item.totalPrice or 0.0) for item in printable_items), 2)
-            new_delivery_cost = calculate_order_delivery_cost(order, printable_items)
+            new_delivery_cost = preserve_or_calculate_delivery_cost(order, printable_items)
             new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
             new_total = round(new_subtotal + new_delivery_cost + new_tax, 2)
 
@@ -1881,6 +1900,78 @@ class OrderItemReviewUpdate(BaseModel):
     unitPrice: Optional[float] = Field(default=None, ge=0)
     cannotPrint: Optional[bool] = None
     note: Optional[str] = Field(default=None, max_length=2000)
+
+
+class OrderDeliveryCostUpdate(BaseModel):
+    deliveryCost: float = Field(ge=0)
+
+
+@router.patch("/orders/{order_id}/delivery-cost", dependencies=[Depends(require_role(["admin", "internal"]))])
+async def update_order_delivery_cost(
+    order_id: str,
+    body: OrderDeliveryCostUpdate,
+):
+    """Internal staff action to set the delivery charge on an order before it is sent/paid."""
+    import math
+    if not math.isfinite(body.deliveryCost) or body.deliveryCost < 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Delivery charge must be a non-negative number.",
+        )
+    try:
+        order = await db.order.find_unique(where={"id": order_id}, include={"quoteLineItems": True})
+        if not order:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
+
+        PAID_OR_LOCKED_STATUSES = {
+            "paid", "confirmed", "in_production", "quality_check", "ready", "shipped", "delivered", "cancelled", "refunded"
+        }
+        order_status = str(getattr(order, "status", "") or "placed")
+        order_number = getattr(order, "orderNumber", None) or order_id
+        if order_status in PAID_OR_LOCKED_STATUSES or is_paid(order):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Cannot change delivery charge on order {order_number}: order is already {order_status}.",
+            )
+
+        quote_lines = getattr(order, "quoteLineItems", None) or []
+        current_stage = review_stage(order, quote_lines)
+        if current_stage == "quote_sent" or order_status == "quote_approved":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot change delivery charge: quote has already been declared to the customer. Recall the quote to revise.",
+            )
+
+        delivery_cost = round(float(body.deliveryCost), 2)
+        subtotal = round(float(getattr(order, "subtotal", 0.0) or 0.0), 2)
+        tax_amount = round(float(getattr(order, "taxAmount", 0.0) or 0.0), 2)
+        total_amount = round(subtotal + tax_amount + delivery_cost, 2)
+
+        updated = await db.order.update(
+            where={"id": order_id},
+            data=typing.cast(typing.Any, {
+                "deliveryCost": delivery_cost,
+                "deliveryCostPaise": to_paise(delivery_cost),
+                "totalAmount": total_amount,
+                "totalAmountPaise": to_paise(total_amount),
+            }),
+        )
+        return {
+            "success": True,
+            "order": {
+                "id": updated.id,
+                "deliveryCost": updated.deliveryCost,
+                "deliveryCostPaise": updated.deliveryCostPaise,
+                "subtotal": updated.subtotal,
+                "taxAmount": updated.taxAmount,
+                "totalAmount": updated.totalAmount,
+                "totalAmountPaise": updated.totalAmountPaise,
+            },
+        }
+    except HTTPException:
+        raise
+    except Exception:
+        raise server_error(500, "Failed to update delivery charge")
 
 
 @router.patch("/orders/{order_id}/items/{item_id}", dependencies=[Depends(require_role(["admin", "internal"]))])
@@ -1966,7 +2057,7 @@ async def update_order_item_review(
             printable = [it for it in all_items if not is_unprintable(it)]
             new_subtotal = round(sum((it.totalPrice or 0.0) for it in printable), 2)
             new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
-            delivery_cost = calculate_order_delivery_cost(order, printable)
+            delivery_cost = preserve_or_calculate_delivery_cost(order, printable)
             new_total = round(new_subtotal + delivery_cost + new_tax, 2)
 
             await db.order.update(

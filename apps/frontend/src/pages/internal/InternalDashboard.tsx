@@ -14,9 +14,18 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { FollowUpsPanel } from '@/components/internal/FollowUpsPanel';
+import { ReviewStageBadge } from '@/components/internal/ReviewStageBadge';
 import { useQuotesQuery, useOrdersQuery, useNeedsQuoteOrdersQuery } from '@/hooks/useInternalData';
 import type { OrderItem } from '@/types/internal';
-import { awaitingCustomer, filterNeedsQuoteOrders, groupQuoteLines, type QuoteLine } from '@/lib/quoteRows';
+import {
+  awaitingCustomer,
+  buildNeedsQuoteRows,
+  filterNeedsQuoteOrders,
+  groupQuoteLines,
+  REVIEW_STAGES,
+  type QuoteLine,
+  type QuoteRow,
+} from '@/lib/quoteRows';
 import { formatINR } from '@/lib/money';
 
 interface Order {
@@ -53,18 +62,17 @@ export default function InternalDashboard() {
   // either list page no longer re-fetches the identical 200-row list.
   const { data: quotesData, isLoading: quotesLoading } = useQuotesQuery();
   const { data: ordersData, isLoading: ordersLoading } = useOrdersQuery();
-  const { data: needsQuoteOrdersData } = useNeedsQuoteOrdersQuery();
+  const { data: needsQuoteOrdersData, isLoading: needsQuoteLoading } = useNeedsQuoteOrdersQuery();
   const quoteLines = (quotesData || []) as QuoteLine[];
   const orders = (ordersData || []) as Order[];
-  const loading = quotesLoading || ordersLoading;
+  const loading = quotesLoading || ordersLoading || needsQuoteLoading;
 
   // Requests, the same rows as All Quotes (lib/quoteRows.ts).
   const requests = useMemo(() => groupQuoteLines(quoteLines), [quoteLines]);
-  // Pending sales work = quotes with the customer, including the quote for
-  // a submitted order. Counting only lines without an order missed every
-  // one of those: "0 pending, ₹0 pipeline" while a quote waited (#433).
-  const pendingQuotes = awaitingCustomer(requests);
-  const pipelineValue = pendingQuotes.reduce((sum, r) => sum + r.total, 0);
+  // Quotes already sent and waiting on the customer. Pipeline value sums only
+  // these because unquoted orders do not have a staff-sent quote total yet.
+  const awaitingCustomerQuotes = useMemo(() => awaitingCustomer(requests), [requests]);
+  const pipelineValue = awaitingCustomerQuotes.reduce((sum, r) => sum + r.total, 0);
   // model_confirmed (pre-checkout) is already excluded server-side from the
   // default orders list; filtered here too so it never counts as active.
   // Finished or abandoned orders (delivered, cancelled, refunded) aren't active either.
@@ -73,11 +81,27 @@ export default function InternalDashboard() {
   const activeOrders = orders.filter(
     (o) => !o.reviewStage && !['delivered', 'cancelled', 'refunded', 'model_confirmed'].includes(o.status)
   );
-  // Submitted orders waiting on us (no email yet, #395: this is how staff find out).
+  // Submitted orders waiting on us (same canonical helpers as All Quotes).
   const needsQuote = useMemo(
     () => filterNeedsQuoteOrders(needsQuoteOrdersData ?? orders),
     [needsQuoteOrdersData, orders]
   );
+  const needsQuoteRows = useMemo(
+    () => buildNeedsQuoteRows(needsQuoteOrdersData ?? orders, requests),
+    [needsQuoteOrdersData, orders, requests]
+  );
+  // Combined pending quotes = orders needing our quote + quotes awaiting customer reply.
+  // Deduplicated by row.key so an order can never be counted twice.
+  const pendingQuotes = useMemo(() => {
+    const seen = new Set<string>();
+    const combined: QuoteRow[] = [];
+    for (const row of [...needsQuoteRows, ...awaitingCustomerQuotes]) {
+      if (seen.has(row.key)) continue;
+      seen.add(row.key);
+      combined.push(row);
+    }
+    return combined;
+  }, [needsQuoteRows, awaitingCustomerQuotes]);
   const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
   // Quotes sent this week: one per request, not one per part.
   const quotesThisWeek = requests.filter(
@@ -128,7 +152,11 @@ export default function InternalDashboard() {
           <>
             {/* Stats */}
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <div className="card-industrial p-5 animate-fade-in bg-gradient-to-br from-card via-card to-amber-500/5 relative overflow-hidden">
+              <Link
+                to={needsQuoteRows.length > 0 ? '/dashboard/quotes?filter=needs_quote' : '/dashboard/quotes'}
+                data-testid="dashboard-pending-quotes-card"
+                className="card-industrial p-5 animate-fade-in bg-gradient-to-br from-card via-card to-amber-500/5 relative overflow-hidden hover:border-amber-500/40 transition-colors"
+              >
                 <div className="absolute -right-4 -top-4 w-24 h-24 bg-amber-500/10 rounded-full blur-2xl pointer-events-none"></div>
                 <div className="flex items-start justify-between">
                   <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-500">
@@ -136,10 +164,17 @@ export default function InternalDashboard() {
                   </div>
                 </div>
                 <div className="mt-4">
-                  <p className="text-3xl font-bold text-foreground">{pendingQuotes.length}</p>
+                  <p className="text-3xl font-bold text-foreground" data-testid="dashboard-pending-quotes-count">
+                    {pendingQuotes.length}
+                  </p>
                   <p className="text-sm text-muted-foreground mt-1">Pending Quotes</p>
+                  {pendingQuotes.length > 0 && (
+                    <p className="text-xs text-muted-foreground mt-1">
+                      {needsQuoteRows.length} need a quote · {awaitingCustomerQuotes.length} awaiting reply
+                    </p>
+                  )}
                 </div>
-              </div>
+              </Link>
 
               <div className="card-industrial p-5 animate-fade-in bg-gradient-to-br from-card via-card to-success/5 relative overflow-hidden" style={{ animationDelay: '50ms' }}>
                 <div className="absolute -right-4 -top-4 w-24 h-24 bg-success/10 rounded-full blur-2xl pointer-events-none"></div>
@@ -203,18 +238,33 @@ export default function InternalDashboard() {
                       to={request.href}
                       className="flex items-center gap-4 p-4 hover:bg-muted/30 transition-colors"
                     >
-                      <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-muted">
+                      <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-muted shrink-0">
                         <FileText className="h-5 w-5 text-muted-foreground" />
                       </div>
                       <div className="flex-1 min-w-0">
-                        <p className="text-sm font-medium text-foreground truncate">{request.title}</p>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className="text-sm font-medium text-foreground truncate">{request.title}</p>
+                          {REVIEW_STAGES.includes(request.status) && (
+                            <ReviewStageBadge stage={request.status} className="px-2 py-0.5 text-[10px]" />
+                          )}
+                        </div>
                         <p className="text-xs text-muted-foreground mt-0.5">
-                          {request.customer?.name || 'Unknown customer'} • {request.lines.length}{' '}
-                          {request.lines.length === 1 ? 'part' : 'parts'}
+                          {request.customer?.name || 'Unknown customer'}
+                          {request.lines.length > 0
+                            ? ` • ${request.lines.length} ${request.lines.length === 1 ? 'part' : 'parts'}`
+                            : ''}
                           {request.orderNumber ? ` • ${request.orderNumber}` : ''}
                         </p>
                       </div>
-                      <p className="font-mono font-semibold text-foreground">{formatINR(request.total, false)}</p>
+                      {(request.status === 'needs_quote' || request.status === 'quote_rejected') && request.total === 0 ? (
+                        <span className="text-xs font-medium text-amber-700 dark:text-amber-400 whitespace-nowrap">
+                          Awaiting quote
+                        </span>
+                      ) : (
+                        <p className="font-mono font-semibold text-foreground whitespace-nowrap">
+                          {formatINR(request.total, false)}
+                        </p>
+                      )}
                     </Link>
                   ))}
                   {pendingQuotes.length === 0 && (

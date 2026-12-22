@@ -144,8 +144,8 @@ class Resubmission(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["orderId"], "o1")
         tx.orderitem.delete_many.assert_awaited_once_with(where={"orderId": "o1"})
         tx.quotelineitem.update.assert_awaited_once()
-        # Counted once, not on top of the first submission's total.
-        self.assertEqual(subtotal["v"], 300.0)
+        # Flagged DFM part contributes 0.0, clearing any stale subtotal.
+        self.assertEqual(subtotal["v"], 0.0)
         db.order.create.assert_not_awaited()
 
     async def test_another_users_draft_is_left_alone(self):

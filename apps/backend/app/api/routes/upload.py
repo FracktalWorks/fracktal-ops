@@ -149,7 +149,10 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
 
 
 
-    content = await read_upload_capped(file, MAX_FILE_SIZE, "File is larger than 50MB. Please upload a smaller file.", request.headers.get("content-length"))
+    # Check the 50MB cap per file, not against the combined multipart
+    # Content-Length header (multiple valid files or a single ~50MB file with
+    # multipart headers can push total Content-Length past MAX_FILE_SIZE).
+    content = await read_upload_capped(file, MAX_FILE_SIZE, "File is larger than 50MB. Please upload a smaller file.")
 
     content_type = file.content_type or "application/octet-stream"
 

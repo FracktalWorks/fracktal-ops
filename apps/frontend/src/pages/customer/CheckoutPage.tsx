@@ -65,7 +65,7 @@ const deliveryOptions = [
   {
     method: 'courier' as const,
     label: 'Standard Courier',
-    description: '5-7 business days',
+    description: '',
     days: 7,
     icon: Truck,
   },
@@ -294,6 +294,14 @@ export default function CheckoutPage() {
   const [isEstimatingShipping, setIsEstimatingShipping] = useState(false);
   const [shippingEstimateError, setShippingEstimateError] = useState<string | null>(null);
   const [estimateRetryNonce, setEstimateRetryNonce] = useState(0);
+  const [showCourierQuoteNotice, setShowCourierQuoteNotice] = useState(false);
+
+  const handleDeliveryMethodChange = (method: DeliveryInfo['method']) => {
+    setDelivery({ ...delivery, method });
+    if (method === 'courier' && delivery.method !== 'courier') {
+      setShowCourierQuoteNotice(true);
+    }
+  };
 
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -507,8 +515,13 @@ export default function CheckoutPage() {
     : orderId && fetchedOrder ? fetchedOrder.subtotal : getCartTotal();
   const isShippingConfirmed =
     delivery.method === 'pickup' ||
+    reviewBeforePayment ||
     (courierEstimate !== null && !isEstimatingShipping && !shippingEstimateError);
-  const shippingCost = delivery.method === 'pickup' ? 0 : (courierEstimate?.deliveryCost ?? null);
+  const shippingCost = delivery.method === 'pickup'
+    ? 0
+    : reviewBeforePayment
+      ? 0
+      : (courierEstimate?.deliveryCost ?? null);
   const tax = subtotal * GST_RATE;
   const total = shippingCost !== null ? subtotal + shippingCost + tax : null;
 
@@ -742,8 +755,11 @@ export default function CheckoutPage() {
             quoteLineId: item.jobItem.pricing?.quoteLineId,
             quantity: item.quantity,
           })),
-          expectedDeliveryCostPaise:
-            delivery.method === 'pickup' ? 0 : courierEstimate!.deliveryCostPaise,
+          ...(delivery.method === 'pickup'
+            ? { expectedDeliveryCostPaise: 0 }
+            : reviewBeforePayment
+              ? {}
+              : { expectedDeliveryCostPaise: courierEstimate!.deliveryCostPaise }),
         };
 
         if (!orderId) {
@@ -1256,7 +1272,7 @@ export default function CheckoutPage() {
                     <span className={labelClass}>Method</span>
                     <select
                       value={delivery.method}
-                      onChange={(e) => setDelivery({ ...delivery, method: e.target.value as DeliveryInfo['method'] })}
+                      onChange={(e) => handleDeliveryMethodChange(e.target.value as DeliveryInfo['method'])}
                       className={inputShellClass}
                     >
                       <option value="pickup">Pickup</option>
@@ -1274,40 +1290,71 @@ export default function CheckoutPage() {
                   <h2 className="mt-1 text-lg font-semibold text-foreground">Delivery option</h2>
                 </div>
               </div>
-              <div className="grid gap-3 md:grid-cols-2">
-                {deliveryOptions.map((option) => (
-                  <button
-                    key={option.method}
-                    onClick={() => setDelivery({ ...delivery, method: option.method })}
-                    className={cn(
-                      'flex items-center justify-between rounded-2xl border px-4 py-4 text-left transition-all',
-                      delivery.method === option.method
-                        ? 'border-primary/40 bg-primary/10 shadow-sm'
-                        : 'border-border bg-background/40 hover:border-primary/50 hover:bg-background'
-                    )}
-                  >
-                    <div className="flex items-center gap-3">
-                      <div className={cn('flex h-10 w-10 items-center justify-center rounded-xl', delivery.method === option.method ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground')}>
-                        <option.icon className="h-5 w-5" />
+              <div className="grid gap-3 sm:grid-cols-2">
+                {deliveryOptions.map((option) => {
+                  const selected = delivery.method === option.method;
+                  return (
+                    <button
+                      key={option.method}
+                      type="button"
+                      onClick={() => handleDeliveryMethodChange(option.method)}
+                      className={cn(
+                        'flex h-full flex-col justify-between gap-3 rounded-md border p-4 text-left transition-all',
+                        selected
+                          ? 'border-primary/50 bg-primary/10 shadow-sm'
+                          : 'border-border bg-background/40 hover:border-primary/40 hover:bg-background'
+                      )}
+                    >
+                      <div className="flex w-full items-start justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div
+                            className={cn(
+                              'flex h-9 w-9 shrink-0 items-center justify-center rounded-md',
+                              selected ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
+                            )}
+                          >
+                            <option.icon className="h-4 w-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold text-foreground leading-tight">{option.label}</p>
+                            {option.description && (
+                              <p className="mt-0.5 text-xs text-muted-foreground">{option.description}</p>
+                            )}
+                          </div>
+                        </div>
+                        <span
+                          className={cn(
+                            'mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors',
+                            selected ? 'border-primary bg-primary' : 'border-muted-foreground/40'
+                          )}
+                          aria-hidden="true"
+                        >
+                          {selected && <span className="h-1.5 w-1.5 rounded-full bg-primary-foreground" />}
+                        </span>
                       </div>
-                      <div>
-                        <p className="font-medium text-foreground">{option.label}</p>
-                        <p className="text-xs text-muted-foreground">{option.description}</p>
+
+                      <div className="flex w-full items-center justify-between border-t border-border/60 pt-2.5">
+                        <span className="text-[11px] uppercase tracking-wider text-muted-foreground">
+                          Charge
+                        </span>
+                        <span
+                          className="font-mono text-xs font-medium text-foreground"
+                          data-testid={`delivery-option-cost-${option.method}`}
+                        >
+                          {option.method === 'pickup'
+                            ? 'Free'
+                            : reviewBeforePayment
+                              ? 'To be quoted'
+                              : isEstimatingShipping
+                                ? 'Calculating...'
+                                : shippingEstimateError || courierEstimate === null
+                                  ? 'Unavailable'
+                                  : `₹${inr(courierEstimate.deliveryCost)}`}
+                        </span>
                       </div>
-                    </div>
-                    <div className="text-right">
-                      <p className="font-mono text-sm text-foreground" data-testid={`delivery-option-cost-${option.method}`}>
-                        {option.method === 'pickup'
-                          ? 'Free'
-                          : isEstimatingShipping
-                            ? 'Calculating...'
-                            : shippingEstimateError || courierEstimate === null
-                              ? 'Unavailable'
-                              : `₹${inr(courierEstimate.deliveryCost)}`}
-                      </p>
-                    </div>
-                  </button>
-                ))}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -1346,14 +1393,16 @@ export default function CheckoutPage() {
                   <span className="font-mono text-foreground" data-testid="checkout-shipping-cost">
                     {delivery.method === 'pickup'
                       ? 'Free'
-                      : isEstimatingShipping
-                        ? 'Calculating...'
-                        : shippingCost === null
-                          ? 'Unavailable'
-                          : `₹${inr(shippingCost)}`}
+                      : reviewBeforePayment
+                        ? 'To be quoted'
+                        : isEstimatingShipping
+                          ? 'Calculating...'
+                          : shippingCost === null
+                            ? 'Unavailable'
+                            : `₹${inr(shippingCost)}`}
                   </span>
                 </div>
-                {delivery.method === 'courier' && shippingEstimateError && (
+                {delivery.method === 'courier' && !reviewBeforePayment && shippingEstimateError && (
                   <div
                     className="flex items-center justify-between gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
                     data-testid="shipping-estimate-error"
@@ -1423,6 +1472,33 @@ export default function CheckoutPage() {
           </div>
         </div>
       </div>
+
+      <Dialog open={showCourierQuoteNotice} onOpenChange={setShowCourierQuoteNotice}>
+        <DialogContent className="sm:max-w-md rounded-md" data-testid="courier-quote-notice-dialog">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
+              <Truck className="h-5 w-5" />
+            </div>
+            <div className="space-y-2">
+              <DialogTitle className="text-base font-semibold text-foreground">
+                Standard Courier Delivery Charges
+              </DialogTitle>
+              <p className="text-sm text-muted-foreground leading-relaxed">
+                Delivery charges will be quoted by our internal team. You can review, approve, or decline the full final quote before paying.
+              </p>
+            </div>
+          </div>
+          <div className="mt-4 flex justify-end">
+            <button
+              type="button"
+              onClick={() => setShowCourierQuoteNotice(false)}
+              className="btn-primary rounded-md px-5 py-2 text-sm"
+            >
+              Got it
+            </button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
