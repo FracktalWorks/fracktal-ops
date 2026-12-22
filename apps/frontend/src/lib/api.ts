@@ -25,8 +25,14 @@ type ApiSchemas = components['schemas'];
 // `staff` covers the /staff/* pages (the login page; /staff/register now
 // redirects to /dashboard/staff/new, #497). Without it, adding a teammate once
 // sent the (empty) customer token and failed "Not authenticated".
+/** Whether `pathname` belongs to the staff portal, whose requests carry the
+ * staff session (every other page carries the customer session). */
+export function isStaffPath(pathname: string = window.location.pathname): boolean {
+  return /^\/(dashboard|internal|admin|staff)(\/|$)/.test(pathname);
+}
+
 function _activeAuthToken(): string | null {
-  const isStaffRoute = /^\/(dashboard|internal|admin|staff)(\/|$)/.test(window.location.pathname);
+  const isStaffRoute = isStaffPath();
   // An expired token would be rejected anyway; end that session first so
   // the UI stops showing the user as logged in.
   expireStaleSessions();

@@ -11,9 +11,12 @@ interface NotificationBellProps {
 }
 
 export function NotificationBell({ className }: NotificationBellProps) {
-  const { unreadCount } = useNotifications();
+  const { unreadCount, isAuthenticated } = useNotifications();
   const isOpen = useUIStore((s) => s.notificationPopoverOpen);
   const setIsOpen = useUIStore((s) => s.setNotificationPopoverOpen);
+
+  // Nobody is signed in to this page's portal: nothing to show.
+  if (!isAuthenticated) return null;
 
   return (
     <Popover open={isOpen} onOpenChange={setIsOpen}>

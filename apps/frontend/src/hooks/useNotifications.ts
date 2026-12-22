@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query';
-import { apiClient } from '@/lib/api';
+import { apiClient, isStaffPath } from '@/lib/api';
 import { useCustomerAuthStore, useStaffAuthStore } from '@/store/authStore';
 
 export interface NotificationItem {
@@ -35,7 +35,11 @@ export function useNotifications(params?: { unreadOnly?: boolean; category?: str
   // Check auth from either portal
   const isCustomerAuth = useCustomerAuthStore((s) => s.isAuthenticated);
   const isStaffAuth = useStaffAuthStore((s) => s.isAuthenticated);
-  const isAuthenticated = isCustomerAuth || isStaffAuth;
+  // apiClient sends the session of the portal this page belongs to, so poll
+  // only when that portal is signed in. Checking either portal sent a staff
+  // member on a customer page unauthenticated requests: 401s every 30 s and
+  // a bell that said "Failed to load notifications" (#466 review).
+  const isAuthenticated = isStaffPath() ? isStaffAuth : isCustomerAuth;
 
   // 1. Unread count query (polls every 30 seconds)
   const unreadCountQuery = useQuery<{ count: number }>({
@@ -130,6 +134,7 @@ export function useNotifications(params?: { unreadOnly?: boolean; category?: str
   });
 
   return {
+    isAuthenticated,
     notifications,
     unreadCount: unreadCountQuery.data?.count || 0,
     nextCursor,

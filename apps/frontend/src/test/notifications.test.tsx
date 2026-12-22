@@ -39,6 +39,7 @@ function baseHookResult(overrides: Partial<ReturnType<typeof useNotificationsHoo
     isError: false,
     error: null,
     refetch: vi.fn(),
+    isAuthenticated: true,
     markAsRead: vi.fn(),
     markAllAsRead: vi.fn(),
     isMarkingRead: false,
