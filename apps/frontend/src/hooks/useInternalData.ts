@@ -31,7 +31,10 @@ export const INTERNAL_QUERY_KEYS = {
   quotes: ['internal', 'quotes'] as const,
   quote: (id: string) => ['internal', 'quote', id] as const,
   orders: ['internal', 'orders'] as const,
+  needsQuoteOrders: ['internal', 'orders', 'needs-quote'] as const,
   awaitingCheckoutOrders: ['internal', 'orders', 'awaiting-checkout'] as const,
+  // Under 'orders', so invalidateOrders refreshes it too.
+  workQueueOrders: ['internal', 'orders', 'work-queue'] as const,
   order: (id: string) => ['internal', 'order', id] as const,
   followUps: ['internal', 'follow-ups'] as const,
   changeHistory: ['internal', 'change-history'] as const,
@@ -68,6 +71,40 @@ export function useOrdersQuery(): UseQueryResult<any[]> {
       const data = await fetchJson('/api/customers/orders/all?limit=200');
       return data.orders || [];
     },
+    staleTime: STALE_TIME,
+  });
+}
+
+// Every open order (placed through shipped), for the Today page. Asking by
+// status keeps delivered and cancelled orders from crowding open ones out of
+// the row limit; `total` says whether even this was cut short.
+export const OPEN_ORDER_STATUSES = [
+  'placed', 'confirmed', 'quote_approved', 'pending_payment', 'paid',
+  'in_production', 'quality_check', 'ready', 'shipped',
+] as const;
+export const WORK_QUEUE_LIMIT = 500;
+
+export function useWorkQueueOrdersQuery(): UseQueryResult<{ orders: any[]; total: number }> {
+  return useQuery({
+    queryKey: INTERNAL_QUERY_KEYS.workQueueOrders,
+    queryFn: async () => {
+      const data = await fetchJson(
+        `/api/customers/orders/all?status_filter=${OPEN_ORDER_STATUSES.join(',')}&limit=${WORK_QUEUE_LIMIT}`,
+      );
+      return { orders: data.orders || [], total: typeof data.total === 'number' ? data.total : (data.orders || []).length };
+    },
+    staleTime: STALE_TIME,
+  });
+}
+
+export function useNeedsQuoteOrdersQuery(enabled = true): UseQueryResult<any[]> {
+  return useQuery({
+    queryKey: INTERNAL_QUERY_KEYS.needsQuoteOrders,
+    queryFn: async () => {
+      const data = await fetchJson('/api/customers/orders/needs-quote');
+      return data.orders || [];
+    },
+    enabled,
     staleTime: STALE_TIME,
   });
 }
@@ -140,18 +177,22 @@ export function useInvalidateInternalData() {
   // any change to either refreshes it too (#603): a recorded payment or a
   // sent quote must leave "Waiting on customer" at once, not after 30 s.
   const invalidateFollowUps = () => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.followUps });
+  const invalidateNeedsQuoteOrders = () => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.needsQuoteOrders });
   return {
     invalidateQuotes: () => Promise.all([
       queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.quotes }),
+      invalidateNeedsQuoteOrders(),
       invalidateFollowUps(),
     ]),
     invalidateQuote: (id: string) => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.quote(id) }),
     invalidateOrders: () => Promise.all([
       queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.orders }),
+      invalidateNeedsQuoteOrders(),
       invalidateFollowUps(),
     ]),
     invalidateOrder: (id: string) => queryClient.invalidateQueries({ queryKey: INTERNAL_QUERY_KEYS.order(id) }),
     invalidateFollowUps,
+    invalidateNeedsQuoteOrders,
   };
 }
 

@@ -35,7 +35,7 @@ export const AREAS: Area[] = [
   { scope: 'Precision', label: 'Precision' },
   { scope: 'Infill', label: 'Infill' },
   { scope: 'Machine', label: 'Machines' },
-  { scope: 'MachineMaterial', label: 'Machine rates' },
+  { scope: 'MachineMaterial', label: 'Material × machine rates' },
   { scope: 'Process', label: 'Processes' },
   { scope: 'EngineSetting', label: 'Engine settings' },
   { scope: 'ProcessParameter', label: 'Process parameters' },

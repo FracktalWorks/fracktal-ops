@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useInternalQuoteStore, pricingConfigKey, rotationOf, isPriceStale } from '@/store/internalQuoteStore';
 import { useStaffAuthStore } from '@/store/authStore';
 import { InternalJobCard } from '@/components/internal/InternalJobCard';
+import { CustomerSelector } from '@/components/internal/CustomerSelector';
 import { LeaveOutPartDialog, type ExcludedPart } from '@/components/internal/LeaveOutPartDialog';
 import {
   useMachinesQuery,
@@ -34,6 +35,7 @@ import { useInvalidateInternalData } from '@/hooks/useInternalData';
 import { useSearchParams} from 'react-router-dom';
 import { defaultMaterial } from '@/lib/defaultMaterial';
 import { formatINR } from '@/lib/money';
+import { toast } from '@/hooks/use-toast';
 import { priceSourceFor } from '@/lib/priceSource';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
@@ -731,7 +733,11 @@ export default function InternalQuoteBuilder() {
       setIsSavingDraft(true);
       await saveQuoteToBackend('draft');
     } catch (err: any) {
-      alert(`Error saving draft: ${err.message}`);
+      toast({
+        title: "Couldn't save the draft",
+        description: err?.message || 'Something went wrong. Try again.',
+        variant: 'destructive',
+      });
     } finally {
       setIsSavingDraft(false);
     }
@@ -742,7 +748,11 @@ export default function InternalQuoteBuilder() {
       setIsSending(true);
       await saveQuoteToBackend('sent');
     } catch (err: any) {
-      alert(`Error sending quote: ${err.message}`);
+      toast({
+        title: "Couldn't send the quote",
+        description: err?.message || 'Something went wrong. Try again.',
+        variant: 'destructive',
+      });
     } finally {
       setIsSending(false);
     }
@@ -963,17 +973,50 @@ export default function InternalQuoteBuilder() {
                 From the customer's own {orderId ? 'order' : 'request'}; they keep these details up to date in their account.
               </p>
             )}
+            {!isPortalQuote && (
+              <CustomerSelector
+                selectedCustomerId={currentInternalQuote.customer.existingCustomerId}
+                onSelect={(customer) =>
+                  updateQuote({
+                    customer: {
+                      existingCustomerId: customer.id,
+                      name: customer.name,
+                      company: customer.company || '',
+                      email: customer.email,
+                      phone: customer.phone || '',
+                    },
+                  })
+                }
+                onClear={() =>
+                  updateQuote({
+                    customer: {
+                      existingCustomerId: undefined,
+                      name: '',
+                      company: '',
+                      email: '',
+                      phone: '',
+                    },
+                  })
+                }
+              />
+            )}
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
-                <label className="text-sm font-medium text-foreground">
+                <label htmlFor="quote-customer-name" className="text-sm font-medium text-foreground">
                   Customer Name *
                 </label>
                 <input
+                  id="quote-customer-name"
+                  name="customerName"
                   type="text"
                   value={currentInternalQuote.customer.name}
                   onChange={(e) =>
                     updateQuote({
-                      customer: { ...currentInternalQuote.customer, name: e.target.value },
+                      customer: {
+                        ...currentInternalQuote.customer,
+                        name: e.target.value,
+                        existingCustomerId: undefined,
+                      },
                     })
                   }
                   readOnly={isPortalQuote}
@@ -982,13 +1025,19 @@ export default function InternalQuoteBuilder() {
                 />
               </div>
               <div>
-                <label className="text-sm font-medium text-foreground">Company</label>
+                <label htmlFor="quote-customer-company" className="text-sm font-medium text-foreground">Company</label>
                 <input
+                  id="quote-customer-company"
+                  name="customerCompany"
                   type="text"
                   value={currentInternalQuote.customer.company || ''}
                   onChange={(e) =>
                     updateQuote({
-                      customer: { ...currentInternalQuote.customer, company: e.target.value },
+                      customer: {
+                        ...currentInternalQuote.customer,
+                        company: e.target.value,
+                        existingCustomerId: undefined,
+                      },
                     })
                   }
                   readOnly={isPortalQuote}
@@ -997,13 +1046,19 @@ export default function InternalQuoteBuilder() {
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="text-sm font-medium text-foreground">Email *</label>
+                <label htmlFor="quote-customer-email" className="text-sm font-medium text-foreground">Email *</label>
                 <input
+                  id="quote-customer-email"
+                  name="customerEmail"
                   type="email"
                   value={currentInternalQuote.customer.email}
                   onChange={(e) =>
                     updateQuote({
-                      customer: { ...currentInternalQuote.customer, email: e.target.value },
+                      customer: {
+                        ...currentInternalQuote.customer,
+                        email: e.target.value,
+                        existingCustomerId: undefined,
+                      },
                     })
                   }
                   readOnly={isPortalQuote}
@@ -1155,6 +1210,8 @@ export default function InternalQuoteBuilder() {
                       }
                       className="input-field"
                       placeholder="Description"
+                      aria-label="Charge description"
+                      name="chargeDescription"
                     />
                   </div>
                   <div>
@@ -1169,6 +1226,8 @@ export default function InternalQuoteBuilder() {
                       }
                       className="input-field"
                       placeholder="Qty"
+                      aria-label="Charge quantity"
+                      name="chargeQuantity"
                       min={1}
                     />
                   </div>
@@ -1184,6 +1243,8 @@ export default function InternalQuoteBuilder() {
                       }
                       className="input-field"
                       placeholder="Price"
+                      aria-label="Charge unit price"
+                      name="chargeUnitPrice"
                     />
                   </div>
                 </div>
@@ -1194,6 +1255,8 @@ export default function InternalQuoteBuilder() {
                       setNewLineItem({ ...newLineItem, category: e.target.value as any })
                     }
                     className="input-field"
+                    aria-label="Charge type"
+                    name="chargeCategory"
                   >
                     <option value="design">Design Fee</option>
                     <option value="assembly">Assembly</option>
@@ -1241,6 +1304,8 @@ export default function InternalQuoteBuilder() {
               </h3>
               <textarea
                 value={currentInternalQuote.internalNotes || ''}
+                aria-label="Internal notes"
+                name="internalNotes"
                 onChange={(e) => updateQuote({ internalNotes: e.target.value })}
                 className="input-field min-h-[100px] resize-none"
                 placeholder="Notes visible only to team..."
@@ -1253,6 +1318,8 @@ export default function InternalQuoteBuilder() {
               </h3>
               <textarea
                 value={currentInternalQuote.customerNotes || ''}
+                aria-label="Customer notes"
+                name="customerNotes"
                 onChange={(e) => updateQuote({ customerNotes: e.target.value })}
                 className="input-field min-h-[100px] resize-none"
                 placeholder="Notes visible to customer..."
@@ -1269,17 +1336,19 @@ export default function InternalQuoteBuilder() {
             {/* Check if parts need analysis */}
             {/* A part priced by hand has no geometry (it couldn't be sliced),
                 so "no geometry" kept this up after every part had a price. */}
-            {!everyPartPriced ? (
+            {printableQuoteItems.length === 0 ? (
+              <div className="p-4 text-center text-muted-foreground bg-muted/50 rounded-lg text-sm flex flex-col items-center">
+                <IndianRupee className="h-6 w-6 mb-2 opacity-50" />
+                <p>Add a part to see the quote summary.</p>
+                {(currentInternalQuote?.items.length ?? 0) > 0 && (
+                  <p className="text-xs opacity-80 mt-1">Parts marked as can't print are left out of the quote.</p>
+                )}
+              </div>
+            ) : !everyPartPriced ? (
               <div className="p-4 text-center text-amber-800 dark:text-amber-500 bg-amber-500/10 rounded-lg text-sm flex flex-col items-center">
                 <AlertCircle className="h-6 w-6 mb-2 text-amber-700 dark:text-amber-500" />
                 <p>Some parts don't have a price yet.</p>
                 <p className="text-xs opacity-80 mt-1">Price every part to see the full summary.</p>
-              </div>
-            ) : printableQuoteItems.length === 0 ? (
-              <div className="p-4 text-center text-muted-foreground bg-muted/50 rounded-lg text-sm flex flex-col items-center">
-                <IndianRupee className="h-6 w-6 mb-2 opacity-50" />
-                <p>Ready to quote.</p>
-                <p className="text-xs opacity-80 mt-1">Click Calculate to generate pricing breakdown.</p>
               </div>
             ) : (
               <>

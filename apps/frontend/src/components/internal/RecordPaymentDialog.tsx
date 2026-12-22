@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { formatINR } from '@/lib/money';
+import { formatCurrencyInput, formatINR } from '@/lib/money';
 
 const METHODS = [
   { value: 'bank_transfer', label: 'Bank transfer (NEFT/RTGS/IMPS)' },
@@ -30,9 +30,16 @@ export function RecordPaymentDialog({
 }) {
   const [method, setMethod] = useState('bank_transfer');
   const [reference, setReference] = useState('');
-  const [amount, setAmount] = useState(total.toFixed(2));
+  const [amount, setAmount] = useState(() => formatCurrencyInput(total));
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setAmount(formatCurrencyInput(total));
+      setError(null);
+    }
+  }, [open, total]);
 
   const submit = async () => {
     setSaving(true);

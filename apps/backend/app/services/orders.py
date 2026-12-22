@@ -393,6 +393,7 @@ async def create_order_from_quote_lines(
 
     subtotal = 0.0
     validated: typing.List[typing.Tuple[typing.Any, int, float]] = []
+    unpriced_review_quotes: typing.Set[str] = set()
     review_reasons_by_quote: typing.Dict[str, typing.Optional[str]] = {}
     for quote_id in quote_ids:
         quote = await db.quotelineitem.find_unique(
@@ -503,15 +504,14 @@ async def create_order_from_quote_lines(
                     )
 
         quantity = quote.quantity or 1
-        # Derive the exact value from the pricing-engine output that produced the quote,
-        # to prevent rounding drift from multiplying an already-rounded unit price.
-        # This snapshot is only used if valid; if the quote was manually edited by staff,
-        # engineSnapshotJson is cleared and we fallback to calculatedPrice.
-        # An accepted staff quote charges what its page showed instead (#566):
-        # unit price x quantity, the rule _quote_totals and the order re-pricing
-        # (_sync_order_pricing_from_quotes) use. The snapshot total can differ by
-        # rounding, or more if staff changed the quantity.
-        if price_as_quoted:
+        # Any part held for DFM or provisional review is unpriced on the
+        # customer-facing OrderItem until staff quote it (#645). Customer
+        # questions alone (customerNotes) must not zero a passing part.
+        is_unpriced_review_part = for_review and bool(line_review_reasons)
+        if is_unpriced_review_part:
+            line_total = 0.0
+            unpriced_review_quotes.add(quote.id)
+        elif price_as_quoted:
             line_total = round((quote.calculatedPrice or 0.0) * quantity, 2)
         elif quote.engineSnapshotJson and isinstance(quote.engineSnapshotJson, dict):
             if "total_price" in quote.engineSnapshotJson:
@@ -522,7 +522,7 @@ async def create_order_from_quote_lines(
                 line_total = quote.calculatedPrice * quantity
         else:
             line_total = quote.calculatedPrice * quantity
-            
+
         subtotal += line_total
         validated.append((quote, quantity, line_total))
         # The customer's own question comes first: it is why they asked us (#379).
@@ -613,7 +613,7 @@ async def create_order_from_quote_lines(
                     f"Order {existing_order.id} was not found during subtotal increment — "
                     "it may have been deleted concurrently."
                 )
-            new_subtotal = bumped.subtotal
+            new_subtotal = round(bumped.subtotal, 2)
             new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
             new_total = round(new_subtotal + new_tax + (existing_order.deliveryCost or 0), 2)
             update_fields: typing.Dict[str, typing.Any] = {
@@ -735,11 +735,15 @@ async def create_order_from_quote_lines(
         if safe_name:
             resolved_file_name = safe_name
 
+        is_unpriced_review_part = quote.id in unpriced_review_quotes
+        unit_price = 0.0 if is_unpriced_review_part else quote.calculatedPrice
+        unit_price_paise = 0 if is_unpriced_review_part else (quote.calculatedPricePaise or to_paise(quote.calculatedPrice))
+
         order_items_data.append(
             {
                 "quantity": qty,
-                "unitPrice": quote.calculatedPrice,
-                "unitPricePaise": quote.calculatedPricePaise or to_paise(quote.calculatedPrice),
+                "unitPrice": unit_price,
+                "unitPricePaise": unit_price_paise,
                 "totalPrice": line_total,
                 "totalPricePaise": to_paise(line_total),
                 "fileName": resolved_file_name,

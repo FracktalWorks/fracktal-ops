@@ -951,6 +951,11 @@ async def list_quote_line_items(
             conditions.append('(q.status != \'draft\' OR q."orderId" IS NOT NULL OR q."projectId" IS NOT NULL OR q."sentAt" IS NOT NULL)')
         # A staff draft replaced by a later save: never sent, never a quote.
         conditions.append('NOT (q.status = \'cancelled\' AND q."sentAt" IS NULL AND q."quoteGroupId" IS NOT NULL)')
+        # Pre-checkout draft orders (status = 'model_confirmed') have not been
+        # submitted by the customer yet (#646): their lines are marked 'accepted'
+        # on the draft order, so exclude them from All Quotes; staff find them
+        # under Orders -> Awaiting checkout.
+        conditions.append('(o.status IS NULL OR o.status != \'model_confirmed\')')
 
         where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
@@ -1025,6 +1030,7 @@ async def list_quote_line_items(
                 "customer": {"name": r["customerName"], "company": r["customerCompany"], "email": r["customerEmail"]} if r["customerName"] else None,
                 "order": {
                     "id": r["orderIdJoined"], "orderNumber": r["orderNumber"], "status": r["orderStatus"],
+                    "reviewBeforePayment": bool(r["orderReviewBeforePayment"]),
                     "reviewStage": stages.get(r["orderIdJoined"]),
                 } if r["orderIdJoined"] else None,
                 "project": {
@@ -1036,7 +1042,7 @@ async def list_quote_line_items(
             })
 
         count_rows = await db.query_raw(
-            f'SELECT count(*) as c FROM "quote_line_items" q {where_sql}',
+            f'SELECT count(*) as c FROM "quote_line_items" q LEFT JOIN "orders" o ON o.id = q."orderId" {where_sql}',
             *params[:-2],
         )
         total = count_rows[0]["c"]
@@ -1633,22 +1639,9 @@ async def send_quote_line_item(
         # error surfaced anywhere. Found live 2026-08-19 as "no sender
         # destination" -- try customer, then the linked order's own
         # customer, then the project, in that order.
-        recipient_email = None
-        recipient_name = "there"
-        recipient_company = None
-        if updated.customer and updated.customer.email:
-            recipient_email = updated.customer.email
-            recipient_name = updated.customer.name or recipient_name
-            recipient_company = getattr(updated.customer, "company", None)
-        elif updated.order and resolve_order_customer_identity(updated.order)["email"]:
-            # The order's own contact copy (#448), not today's profile.
-            order_contact = resolve_order_customer_identity(updated.order)
-            recipient_email = order_contact["email"]
-            recipient_name = order_contact["name"] or recipient_name
-            recipient_company = order_contact["company"]
-        elif updated.project and updated.project.customerEmail:
-            recipient_email = updated.project.customerEmail
-            recipient_name = updated.project.customerName or recipient_name
+        recipient_email, recipient_name, recipient_company = _resolve_quote_recipient(
+            updated.customer, updated.order, updated.project
+        )
         email_sent = False
         if recipient_email:
             try:
@@ -1853,22 +1846,9 @@ async def send_quote_group(
             (u.project for u in updated_items if getattr(u, "project", None) and getattr(u.project, "customerEmail", None)),
             None,
         )
-        recipient_email = None
-        recipient_name = "there"
-        recipient_company = None
-        if linked_customer:
-            recipient_email = linked_customer.email
-            recipient_name = linked_customer.name or recipient_name
-            recipient_company = getattr(linked_customer, "company", None)
-        elif linked_order and resolve_order_customer_identity(linked_order)["email"]:
-            # The order's own contact copy (#448), not today's profile.
-            order_contact = resolve_order_customer_identity(linked_order)
-            recipient_email = order_contact["email"]
-            recipient_name = order_contact["name"] or recipient_name
-            recipient_company = order_contact["company"]
-        elif linked_project:
-            recipient_email = linked_project.customerEmail
-            recipient_name = linked_project.customerName or recipient_name
+        recipient_email, recipient_name, recipient_company = _resolve_quote_recipient(
+            linked_customer, linked_order, linked_project
+        )
             
         email_sent = False
         if recipient_email:
@@ -2213,6 +2193,45 @@ def _serialize_line_item_required(item, for_customer: bool = False) -> typing.Di
         raise ValueError("item is required")
     return result
 
+def _normalize_email(value: Optional[str]) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    trimmed = value.strip()
+    return trimmed or None
+
+
+def _resolve_quote_recipient(
+    customer: Any = None,
+    order: Any = None,
+    project: Any = None,
+) -> tuple[Optional[str], str, Optional[str]]:
+    """Resolve (email, name, company) from customer -> linked order contact -> project."""
+    customer_email = _normalize_email(getattr(customer, "email", None)) if customer else None
+    if customer_email:
+        return (
+            customer_email,
+            getattr(customer, "name", None) or "there",
+            getattr(customer, "company", None),
+        )
+    if order:
+        order_contact = resolve_order_customer_identity(order)
+        order_email = _normalize_email(order_contact.get("email"))
+        if order_email:
+            return (
+                order_email,
+                order_contact.get("name") or "there",
+                order_contact.get("company"),
+            )
+    project_email = _normalize_email(getattr(project, "customerEmail", None)) if project else None
+    if project_email:
+        return (
+            project_email,
+            getattr(project, "customerName", None) or "there",
+            None,
+        )
+    return (None, "there", None)
+
+
 def _serialize_line_item(item, for_customer: bool = False) -> typing.Optional[typing.Dict[str, typing.Any]]:
     if not item:
         return None
@@ -2230,7 +2249,7 @@ def _serialize_line_item(item, for_customer: bool = False) -> typing.Optional[ty
         d["customer"] = {
             "id": item.customer.id,
             "name": item.customer.name,
-            "email": item.customer.email,
+            "email": _normalize_email(item.customer.email),
             # Was missing, so every quote view showed no company (#375).
             "company": getattr(item.customer, "company", None),
             # Their saved address fills the delivery form when they accept a
@@ -2242,7 +2261,7 @@ def _serialize_line_item(item, for_customer: bool = False) -> typing.Optional[ty
             "pincode": getattr(item.customer, "pincode", None),
         }
     if getattr(item, "order", None):
-        d["order"] = {
+        order_dict = {
             "id": item.order.id,
             "orderNumber": item.order.orderNumber,
             "status": item.order.status,
@@ -2254,12 +2273,20 @@ def _serialize_line_item(item, for_customer: bool = False) -> typing.Optional[ty
             "deliveryCost": getattr(item.order, "deliveryCost", None),
             "totalAmount": getattr(item.order, "totalAmount", None),
         }
+        order_contact_email = _normalize_email(resolve_order_customer_identity(item.order).get("email"))
+        if order_contact_email:
+            order_dict["contactEmail"] = order_contact_email
+        d["order"] = order_dict
     if getattr(item, "project", None):
-        d["project"] = {
+        project_dict = {
             "id": item.project.id,
             "name": item.project.name,
             "status": item.project.status,
         }
+        project_email = _normalize_email(getattr(item.project, "customerEmail", None))
+        if project_email:
+            project_dict["customerEmail"] = project_email
+        d["project"] = project_dict
     if getattr(item, "material", None):
         d["material"] = {
             "id": item.material.id,
