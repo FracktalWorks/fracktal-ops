@@ -178,6 +178,9 @@ model DfmRule {
   severity      String // "info" | "warning" | "critical"
   action        String // "pass" | "warn" | "surcharge" | "consult" | "block"
   surchargeId   String?        @db.Uuid // → PostProcessingCharge when action = "surcharge"
+  // Restrict (#449 M4): deleting a charge that a rule uses fails instead of
+  // the rule silently charging nothing.
+  surcharge     PostProcessingCharge? @relation(fields: [surchargeId], references: [id], onDelete: Restrict)
   // Optional material-specific override — null means "applies to every material
   // in this processFamily" (the pre-existing behavior). Resolution precedence
   // (material-specific row wins over the material-agnostic row) lives in
@@ -211,6 +214,7 @@ model PostProcessingCharge {
   amount        Float // INR per unit of chargeType
   description   String?
   isActive      Boolean        @default(true)
+  dfmRules      DfmRule[]
 
   @@map("post_processing_charges")
 }
@@ -327,6 +331,8 @@ model User {
   engineConfigAudits EngineConfigAudit[]
   assignedProjects   Project[]           @relation("ProjectAssignee")
   activityLogs       ActivityLog[]
+  sentQuoteLines     QuoteLineItem[]     @relation("QuoteLineSentBy")
+  capturedActuals    OrderItem[]         @relation("OrderItemActualsCapturedBy")
 
   @@map("users")
 }
@@ -476,6 +482,7 @@ model Order {
   // Submitted for engineer review: staff quote it, the customer pays, then production.
   reviewBeforePayment Boolean   @default(false)
   payments          Payment[]
+  activityLogs      ActivityLog[]
 
   // Immutable customer and delivery snapshot captured at checkout (Issue #448).
   billingName      String?
@@ -536,6 +543,9 @@ model OrderItem {
   color             String?
   processName       String?
   infillLabel       String?
+  // infillOptionId / precisionOptionId: no foreign key on purpose (#449 M4).
+  // Nothing writes them (the labels above are the snapshot); they are dropped
+  // in the schema prune rather than linked.
   infillOptionId    String? @db.Uuid
   precisionLabel    String?
   precisionOptionId String? @db.Uuid
@@ -558,6 +568,9 @@ model OrderItem {
   operatorNotes            String?
   actualsCapturedAt        DateTime?
   actualsCapturedBy        String?   @db.Uuid
+  // Staff only (PATCH /orders/items/{id}/actuals). SetNull keeps the actuals if
+  // the account is ever deleted.
+  actualsCapturedByUser    User?     @relation("OrderItemActualsCapturedBy", fields: [actualsCapturedBy], references: [id], onDelete: SetNull)
 
   // orderId is the single most heavily traversed FK in this schema --
   // include={"items": True} on an Order fetch happens on nearly every
@@ -614,6 +627,9 @@ model QuoteLineItem {
   // draft | sent | accepted | rejected
   status           QuoteStatus @default(draft)
   statusUpdatedAt  DateTime?
+  // No foreign key yet (#449 M4): customers set it too (approve / reject a
+  // quote), and after the staff/customer split (#396) an actor can be in
+  // either table. It gets an actor kind, or two columns, with the split.
   statusActorId    String?     @db.Uuid
   // Set once by POST /api/quotes/{id}/send — never cleared or overwritten.
   // A null sentAt means staff never formally sent this line to the customer;
@@ -623,6 +639,8 @@ model QuoteLineItem {
   // line it consumes, regardless of origin).
   sentAt           DateTime?
   sentById         String?     @db.Uuid
+  // Staff only (send quote). SetNull keeps the sent quote if the account goes.
+  sentBy           User?       @relation("QuoteLineSentBy", fields: [sentById], references: [id], onDelete: SetNull)
 
   // Server-Authoritative snapshot fields
   geometryHash       String?
@@ -643,11 +661,15 @@ model QuoteLineItem {
   dfmAnalysisJson    Json?
 
   orderItems       OrderItem[]
+  projectItems     ProjectItem[]
+  activityLogs     ActivityLog[]
 
   // customerId/orderId/projectId are all real, grep-confirmed filter
   // params on GET /api/quotes/ (quotes.py's list_quote_line_items) —
   // an admin/internal filter that was doing a full table scan on every
   // one of the three.
+  // No foreign key yet (#449 M4): there is no quote-group table to point at.
+  // It gets one with the quotes header (the remodel's quotes step).
   quoteGroupId     String?     @db.Uuid
   @@index([customerId])
   @@index([orderId])
@@ -812,6 +834,9 @@ model ProjectItem {
   dfmCheckedAt        DateTime?
 
   // Issue #343 workflow fields
+  // fileId: no foreign key on purpose (#449 M4). It is the browser's id for the
+  // file (made when the file is added), not an uploaded_files id, except after
+  // "Optimise Model". Use fileUrl to find the stored file.
   fileId              String?   @db.Uuid
   quoteLineId         String?   @db.Uuid
   helpRequested       Boolean   @default(false)
@@ -823,6 +848,8 @@ model ProjectItem {
   staffDecisionReason String?
 
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  // SetNull (#449 M4): a part outlives the quote line it was priced on.
+  quoteLine QuoteLineItem? @relation(fields: [quoteLineId], references: [id], onDelete: SetNull)
 
   // projectId: real, grep-confirmed usage — projects.py deletes/reads a
   // project's items via delete_many/find_many(where={"projectId": ...}).
@@ -1033,8 +1060,11 @@ model ActivityLog {
   details      Json?    // Optional metadata
   createdAt    DateTime @default(now())
 
-  // SetNull, not Cascade: deleting a project keeps its audit trail.
+  // SetNull, not Cascade: deleting a project, order or quote line keeps its
+  // audit trail (orderId / quoteLineId got their keys in #449 M4).
   project      Project?       @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  order        Order?         @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  quoteLine    QuoteLineItem? @relation(fields: [quoteLineId], references: [id], onDelete: SetNull)
   user         User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([projectId])
