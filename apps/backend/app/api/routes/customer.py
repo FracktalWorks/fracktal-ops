@@ -35,6 +35,7 @@ from fastapi import APIRouter, HTTPException, Query, status, Depends, Response
 from app.api.core.db import db
 from app.api.routes.auth import get_current_user_optional, require_role, get_current_user
 from app.services.money import to_paise, rupees_of, DEFAULT_GST_RATE, compute_shipping_price, calculate_order_delivery_cost
+from app.services.shipping import shipping_rates
 from app.services.workflow_service import allowed_next_order_statuses
 from app.services.production_gate import (
     can_override_unpaid,
@@ -233,7 +234,7 @@ async def _resolve_checkout_shipping(
         total_weight_grams = _sum_cart_weight_grams(cart_items, cart_quote_lines)
     else:
         total_weight_grams = 0.0
-    return compute_shipping_price(total_weight_grams)
+    return compute_shipping_price(total_weight_grams, **await shipping_rates())
 
 
 def _not_a_draft(order: typing.Any) -> HTTPException:
@@ -1975,7 +1976,7 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
             )
             printable_items = [it for it in remaining_items if not is_unprintable(it)]
             new_subtotal = round(sum((item.totalPrice or 0.0) for item in printable_items), 2)
-            new_delivery_cost = calculate_order_delivery_cost(order, printable_items)
+            new_delivery_cost = calculate_order_delivery_cost(order, printable_items, **await shipping_rates())
             new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
             new_total = round(new_subtotal + new_delivery_cost + new_tax, 2)
 
@@ -2096,7 +2097,7 @@ async def update_order_item_review(
             printable = [it for it in all_items if not is_unprintable(it)]
             new_subtotal = round(sum((it.totalPrice or 0.0) for it in printable), 2)
             new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
-            delivery_cost = calculate_order_delivery_cost(order, printable)
+            delivery_cost = calculate_order_delivery_cost(order, printable, **await shipping_rates())
             new_total = round(new_subtotal + delivery_cost + new_tax, 2)
 
             await db.order.update(

@@ -265,7 +265,8 @@ class OwnOrderTests(unittest.IsolatedAsyncioTestCase):
         checkout = SimpleNamespace(id="ord-checkout", subtotal=1000.0, deliveryCost=80.0, deliveryMethod="standard",
                                    billingName="Jane", contactEmail="j@example.com")
         db, written = _order_db(existing_order=checkout)
-        kwargs = quotes._delivery_for_accept(quotes.QuoteAcceptDelivery(method="pickup"), LINES)
+        kwargs = quotes._delivery_for_accept(quotes.QuoteAcceptDelivery(method="pickup"), LINES,
+                                              {"minimum": 40.0, "rate_per_kg": 80.0, "weight_buffer": 1.2})
         await _create_order(db, {"project_id": "p1", "initial_status": "pending_payment", **kwargs})
         db.order.find_first.assert_not_awaited()
         db.tx.assert_not_called()
