@@ -54,7 +54,7 @@ describe('Waiting on customer (#592)', () => {
     expect(first.getByText('₹2,360.00')).toBeInTheDocument();
 
     const second = within(rows[1]);
-    expect(second.getByText('Finish paying (checkout started)')).toBeInTheDocument();
+    expect(second.getAllByText('Collect payment for the accepted quote').length).toBeGreaterThan(0);
     expect(second.getByTestId('follow-up-wait')).toHaveTextContent(/^1 business day$/);
 
     const third = within(rows[2]);

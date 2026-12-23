@@ -123,15 +123,19 @@ _BEFORE_PRODUCTION_STATES = {
 _NEEDS_PAYMENT_FIRST = {OrderStatus.confirmed, OrderStatus.in_production}
 
 
-def allowed_next_order_statuses(current, *, production_blocked: bool = False) -> list:
+def allowed_next_order_statuses(current, *, production_blocked: bool = False, pickup: bool = False) -> list:
     """The statuses staff may move an order to from `current` (#377), in the
     lifecycle order of the OrderStatus enum. Unknown states allow nothing.
-    `production_blocked`: production_block_reason(order) is not None."""
+    `production_blocked`: production_block_reason(order) is not None.
+    `pickup`: the customer collects it, so a ready order can go straight to
+    delivered (it was forced through "shipped", and the customer was told so)."""
     try:
         state = OrderStatus(str(getattr(current, "value", current)))
     except ValueError:
         return []
     allowed = set(VALID_ORDER_TRANSITIONS.get(state, set()))
+    if pickup and state == OrderStatus.ready:
+        allowed.add(OrderStatus.delivered)
     if production_blocked and state in _BEFORE_PRODUCTION_STATES:
         allowed -= _NEEDS_PAYMENT_FIRST
     # "Paid" comes from the gateway webhook or from recording a payment

@@ -8,7 +8,8 @@ import { useFollowUpsQuery, type FollowUp } from '@/hooks/useInternalData';
 function nextStep(f: FollowUp): string {
   if (f.kind === 'quote_sent') return 'Accept or reject our quote';
   if (f.kind === 'standalone_quote') return 'Reply to our quote';
-  return f.orderStatus === 'pending_payment' ? 'Finish paying (checkout started)' : 'Pay for the accepted quote';
+  // Online payment is paused: staff collect it and record it on the order page.
+  return 'Collect payment for the accepted quote';
 }
 
 function shortDate(iso: string): string {

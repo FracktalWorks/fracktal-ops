@@ -34,6 +34,16 @@ _HEADLINES = {
 }
 
 
+# How each payment method reads to the team: with online payment paused,
+# most orders are paid by hand and recorded on the order page.
+_PAYMENT_LABELS = {
+    "pay_later": "not paid yet (record it on the order page when it arrives)",
+    "bank_transfer": "bank transfer (record it on the order page when it arrives)",
+    "upi": "UPI",
+    "card": "card",
+}
+
+
 def _recipients(value: Optional[str]) -> List[str]:
     return [a.strip() for a in (value or "").replace(";", ",").split(",") if "@" in a.strip()]
 
@@ -42,8 +52,9 @@ def _money(rupees: Optional[float]) -> str:
     return f"Rs.{float(rupees or 0.0):.2f}"
 
 
-async def alert_team(order_id: str, event: AlertEvent) -> bool:
-    """Email the team inbox about this order. True if an email was sent."""
+async def alert_team(order_id: str, event: AlertEvent, *, by_staff: bool = False) -> bool:
+    """Email the team inbox about this order. True if an email was sent.
+    by_staff: a staff member accepted the quote for the customer."""
     try:
         from app.api.routes.app_settings import get_app_setting
         from app.services.email import send_email_async
@@ -62,6 +73,8 @@ async def alert_team(order_id: str, event: AlertEvent) -> bool:
             return False
 
         title, what, next_step = _HEADLINES[event]
+        if event == "accepted" and by_staff:
+            what = "A staff member accepted the quote for the customer."
         customer = getattr(order, "customer", None)
         name = getattr(order, "billingName", None) or getattr(customer, "name", None) or "—"
         company = getattr(customer, "company", None)
@@ -69,7 +82,8 @@ async def alert_team(order_id: str, event: AlertEvent) -> bool:
         phone = getattr(order, "contactPhone", None) or getattr(customer, "phone", None) or "—"
         parts = len(getattr(order, "items", None) or [])
         delivery = str(getattr(order, "deliveryMethod", "") or "—")
-        payment = str(getattr(order, "paymentMethod", "") or "—")
+        method = str(getattr(getattr(order, "paymentMethod", None), "value", getattr(order, "paymentMethod", "")) or "")
+        payment = _PAYMENT_LABELS.get(method, method or "—")
         total = "to be quoted" if event == "review" else _money(getattr(order, "totalAmount", 0.0))
         frontend_url = os.environ.get("FRONTEND_URL", "http://localhost:5173").rstrip("/")
 

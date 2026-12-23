@@ -65,6 +65,18 @@ class AlertTeam(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(send.await_args.kwargs["subject"].startswith("Quote accepted"))
         self.assertIn("Follow up for payment", send.await_args.kwargs["body"])
 
+    async def test_staff_accepting_for_the_customer_says_so(self):
+        ps, send = _patches("sales@fracktal.in")
+        with ps[0], ps[1], ps[2], ps[3]:
+            await team_alerts.alert_team("o1", "accepted", by_staff=True)
+        self.assertIn("A staff member accepted the quote for the customer.", send.await_args.kwargs["body"])
+
+    async def test_payment_method_reads_as_what_to_do(self):
+        order = SimpleNamespace(**{**vars(ORDER), "paymentMethod": "pay_later"})
+        _, send = await self._run("sales@fracktal.in", order=order)
+        self.assertIn("Payment: not paid yet (record it on the order page when it arrives)",
+                      send.await_args.kwargs["body"])
+
     async def test_no_inbox_set_sends_nothing(self):
         for setting in ("", "   ", "not-an-address"):
             with self.subTest(setting=setting):

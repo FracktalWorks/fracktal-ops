@@ -1984,7 +1984,7 @@ async def update_quote_group_status(
                     await _sync_order_pricing_from_quotes(
                         order_id, new_status="quote_approved", accepted_lines=items, client=tx,
                     )
-                await alert_team(order_id, "accepted")
+                await alert_team(order_id, "accepted", by_staff=user_role in ("internal", "admin"))
             else:
                 from app.services.orders import create_order_from_quote_lines
                 
@@ -2015,7 +2015,7 @@ async def update_quote_group_status(
                             where={"id": item.id},
                             data=typing.cast(typing.Any, {"statusActorId": actor_id, "statusUpdatedAt": now}),
                         )
-                await alert_team(created["orderId"], "accepted")
+                await alert_team(created["orderId"], "accepted", by_staff=user_role in ("internal", "admin"))
         else:
             async with db.tx() as tx:
                 for item in items:
@@ -2105,7 +2105,7 @@ async def update_quote_status(
                 async with db.tx() as tx:
                     await _accept_lines(tx, [item], actor_id, datetime.utcnow())
                     await _sync_order_pricing_from_quotes(item.orderId, new_status="quote_approved", client=tx)
-                await alert_team(item.orderId, "accepted")
+                await alert_team(item.orderId, "accepted", by_staff=user_role in ("internal", "admin"))
             else:
                 from app.services.orders import create_order_from_quote_lines
 
@@ -2144,7 +2144,7 @@ async def update_quote_status(
                     where={"id": item_id},
                     data=typing.cast(typing.Any, {"statusActorId": actor_id, "statusUpdatedAt": datetime.utcnow()}),
                 )
-                await alert_team(created["orderId"], "accepted")
+                await alert_team(created["orderId"], "accepted", by_staff=user_role in ("internal", "admin"))
         else:
             update_data = {
                 "status": target_status,
