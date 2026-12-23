@@ -147,7 +147,7 @@ export default function RegisterPage() {
                   type={showPassword ? 'text' : 'password'}
                   name="password"
                   required
-                  minLength={6}
+                  minLength={8}
                   value={formData.password}
                   onChange={handleChange}
                   className="block w-full rounded-xl border border-border/70 bg-background/70 pl-10 pr-10 py-3 text-sm text-foreground shadow-sm transition-all focus:border-primary focus:bg-background focus:ring-1 focus:ring-primary outline-none"
@@ -175,7 +175,7 @@ export default function RegisterPage() {
                   type={showConfirmPassword ? 'text' : 'password'}
                   name="confirm_password"
                   required
-                  minLength={6}
+                  minLength={8}
                   value={formData.confirm_password}
                   onChange={handleChange}
                   className="block w-full rounded-xl border border-border/70 bg-background/70 pl-10 pr-10 py-3 text-sm text-foreground shadow-sm transition-all focus:border-primary focus:bg-background focus:ring-1 focus:ring-primary outline-none"

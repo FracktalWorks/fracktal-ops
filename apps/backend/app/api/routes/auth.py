@@ -238,6 +238,17 @@ def token_issued_at(payload: dict) -> Optional[datetime]:
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     return bcrypt.checkpw(plain_password.encode('utf-8'), hashed_password.encode('utf-8'))
 
+# One rule for every password a person chooses: registration, Add staff and
+# change password (launch, 2026-12-23; registration used to accept any length).
+MIN_PASSWORD_LENGTH = 8
+
+
+def check_new_password(password: str) -> None:
+    if len(password or "") < MIN_PASSWORD_LENGTH:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            f"Use at least {MIN_PASSWORD_LENGTH} characters for the password.")
+
+
 def get_password_hash(password: str) -> str:
     salt = bcrypt.gensalt()
     return bcrypt.hashpw(password.encode('utf-8'), salt).decode('utf-8')
@@ -608,6 +619,7 @@ async def register(body: RegisterRequest, request: Request):
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Passwords do not match."
         )
+    check_new_password(body.password)
 
     existing_user = await db.user.find_unique(where={"email": str(body.email)})
     if existing_user:
@@ -793,6 +805,7 @@ async def staff_register(body: StaffRegisterRequest):
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Passwords do not match."
         )
+    check_new_password(body.password)
 
     existing_user = await db.user.find_unique(where={"email": str(body.email)})
     if existing_user:
@@ -978,9 +991,6 @@ async def totp_reset(user_id: str, current_user: dict = Depends(require_role(["a
 # once (the token fingerprint, #527), so the response is a fresh login for
 # the person who made the change.
 
-MIN_PASSWORD_LENGTH = 8
-
-
 class ChangePasswordRequest(BaseModel):
     currentPassword: str
     newPassword: str
@@ -996,9 +1006,7 @@ async def change_password(
     if not user or not user.passwordHash or not verify_password(body.currentPassword, user.passwordHash):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Your current password is not right.")
     new = body.newPassword
-    if len(new) < MIN_PASSWORD_LENGTH:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST,
-                            f"Use at least {MIN_PASSWORD_LENGTH} characters for the new password.")
+    check_new_password(new)
     if new == body.currentPassword:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "The new password is the same as the current one.")
     updated = await db.user.update(where={"id": user.id}, data={"passwordHash": get_password_hash(new)})

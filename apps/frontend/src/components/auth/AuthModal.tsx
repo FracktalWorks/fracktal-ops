@@ -318,7 +318,7 @@ export function AuthModal({
                 <input
                   type={showRegPassword ? 'text' : 'password'}
                   required
-                  minLength={6}
+                  minLength={8}
                   value={registerData.password}
                   onChange={(e) => setRegisterData({ ...registerData, password: e.target.value })}
                   className="w-full pl-9 pr-10 py-2 bg-secondary/80 border border-border rounded-xl text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent font-medium"
@@ -345,7 +345,7 @@ export function AuthModal({
                 <input
                   type={showRegConfirmPassword ? 'text' : 'password'}
                   required
-                  minLength={6}
+                  minLength={8}
                   value={registerData.confirm_password}
                   onChange={(e) => setRegisterData({ ...registerData, confirm_password: e.target.value })}
                   className="w-full pl-9 pr-10 py-2 bg-secondary/80 border border-border rounded-xl text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent font-medium"
