@@ -335,6 +335,7 @@ async def create_order_from_quote_lines(
     review_items: typing.Optional[typing.List[dict]] = None,
     customer_notes: typing.Optional[typing.Dict[str, str]] = None,
     customer_snapshot: typing.Optional[dict] = None,
+    quote_group_snapshot: typing.Optional[dict] = None,
     price_as_quoted: bool = False,
     delivery_address: typing.Optional[dict] = None,
 ) -> dict:
@@ -534,10 +535,26 @@ async def create_order_from_quote_lines(
     if replaced_draft is not None:
         await _release_open_review_draft(replaced_draft, initial_status)
 
-    if price_as_quoted:
-        subtotal = round(subtotal, 2)  # as _quote_totals rounds it
-    tax_amount = round(subtotal * DEFAULT_GST_RATE, 2)
-    total_amount = round(subtotal + tax_amount + delivery_cost, 2)
+    revalidated: typing.Optional[dict] = None
+    if quote_group_snapshot is not None:
+        from app.services.quote_totals import compute_quote_group_snapshot
+
+        revalidated = compute_quote_group_snapshot(
+            [quote for quote, _, _ in validated],
+            custom_line_items=quote_group_snapshot.get("customLineItems"),
+            discount_percent=float(quote_group_snapshot.get("discountPercent") or 0.0),
+            discount_reason=quote_group_snapshot.get("discountReason"),
+            applicable_shipping=delivery_cost,
+        )
+        subtotal = revalidated["discountedSubtotal"]
+        tax_amount = revalidated["taxAmount"]
+        delivery_cost = revalidated["shippingPrice"]
+        total_amount = revalidated["totalAmount"]
+    else:
+        if price_as_quoted:
+            subtotal = round(subtotal, 2)  # as _quote_totals rounds it
+        tax_amount = round(subtotal * DEFAULT_GST_RATE, 2)
+        total_amount = round(subtotal + tax_amount + delivery_cost, 2)
 
     # A single Project (all its files/parts, confirmed together in the UI
     # as one customer session) was silently fragmenting into multiple
@@ -674,6 +691,16 @@ async def create_order_from_quote_lines(
         order = await db.order.create(data=order_data)
     if not order:
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "Failed to create order")
+
+    if revalidated is not None and hasattr(db, "orderadjustment"):
+        from app.services.quote_totals import build_order_adjustments_from_snapshot
+        # The re-validated snapshot priced this order; the rows must add up to it.
+        for adj in build_order_adjustments_from_snapshot(revalidated):
+            create_adj = getattr(db.orderadjustment, "create", None)
+            if callable(create_adj):
+                res = create_adj(data=typing.cast(typing.Any, {"orderId": order.id, **adj}))
+                if hasattr(res, "__await__"):
+                    await res
 
     order_items_data = []
     for quote, qty, line_total in validated:

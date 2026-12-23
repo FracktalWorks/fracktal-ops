@@ -293,18 +293,6 @@ export default function InternalQuoteBuilder() {
             });
           }
           
-          // The order's own delivery cost, never a flat ₹150 (see money.py's
-          // compute_shipping_price, the one shipping formula).
-          if ((order.deliveryCost || 0) > 0) {
-            addCustomLineItem({
-              description: 'Delivery',
-              quantity: 1,
-              unitPrice: order.deliveryCost,
-              totalPrice: order.deliveryCost,
-              category: 'shipping'
-            });
-          }
-          
         } catch (err) {
           console.error("Error fetching order for quote:", err);
         } finally {
@@ -631,10 +619,24 @@ export default function InternalQuoteBuilder() {
       },
     }));
 
+    const customLineItemsPayload = (currentInternalQuote.customLineItems || []).map((c) => ({
+      id: c.id,
+      description: (c.description || '').trim(),
+      category: c.category,
+      quantity: c.quantity || 1,
+      unitPrice: Number(c.unitPrice) || 0,
+      totalPrice: Math.round((c.quantity || 1) * (Number(c.unitPrice) || 0) * 100) / 100,
+    }));
+
     const res = await fetch(`${BACKEND}/api/quotes/`, {
       method: 'POST',
       headers: getAuthHeaders(),
-      body: JSON.stringify(payload),
+      body: JSON.stringify({
+        items: payload,
+        customLineItems: customLineItemsPayload,
+        discountPercent: currentInternalQuote.discountPercent || 0,
+        discountReason: currentInternalQuote.discountReason?.trim() || undefined,
+      }),
     });
 
     if (!res.ok) {
@@ -1259,7 +1261,7 @@ export default function InternalQuoteBuilder() {
                     <option value="design">Design Fee</option>
                     <option value="assembly">Assembly</option>
                     <option value="finishing">Finishing</option>
-                    <option value="shipping">Shipping</option>
+                    <option value="shipping">Packing / freight extras</option>
                     <option value="rush">Rush Fee</option>
                     <option value="other">Other</option>
                   </select>
@@ -1283,7 +1285,9 @@ export default function InternalQuoteBuilder() {
               >
                 <div className="flex-1">
                   <p className="text-sm font-medium text-foreground">{item.description}</p>
-                  <p className="text-xs text-muted-foreground capitalize">{item.category}</p>
+                  <p className="text-xs text-muted-foreground capitalize">
+                    {item.category === 'shipping' ? 'Packing / freight extras' : item.category}
+                  </p>
                 </div>
                 <span className="text-xs text-muted-foreground">×{item.quantity}</span>
                 <span className="font-mono text-sm">{formatINR(item.totalPrice, false)}</span>

@@ -94,7 +94,8 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
     let savedQuote: any = null;
     await page.route('**/api/quotes/', async (route) => {
       if (route.request().method() !== 'POST') return route.fallback();
-      savedQuote = route.request().postDataJSON();
+      const raw = route.request().postDataJSON();
+      savedQuote = Array.isArray(raw) ? raw : raw.items;
       await route.fulfill({ status: 201, contentType: 'application/json',
         body: JSON.stringify({ items: savedQuote.map((q: any, i: number) => ({ id: `q-${i}`, quoteGroupId: GROUP_ID, ...q })) }) });
     });
@@ -167,7 +168,8 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
     let savedQuote: any = null;
     await page.route('**/api/quotes/', async (route) => {
       if (route.request().method() !== 'POST') return route.fallback();
-      savedQuote = route.request().postDataJSON();
+      const raw = route.request().postDataJSON();
+      savedQuote = Array.isArray(raw) ? raw : raw.items;
       await route.fulfill({ status: 201, contentType: 'application/json',
         body: JSON.stringify({ items: savedQuote.map((q: any, i: number) => ({ id: `q-${i}`, quoteGroupId: GROUP_ID, ...q })) }) });
     });
