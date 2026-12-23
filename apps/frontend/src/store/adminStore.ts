@@ -52,9 +52,6 @@ interface AdminState {
   // Fracktal Materials (DB-backed)
   materials: MaterialOption[];
 
-  // Generic Materials (manually entered, local store)
-  genericMaterials: MaterialOption[];
-
 
   // Infill options
   infillOptions: InfillOption[];
@@ -75,53 +72,40 @@ interface AdminState {
   // Machine Materials (Overrides)
   machineMaterials: MachineMaterial[];
 
-
-  // Settings
-  settings: {
-    companyName: string;
-    companyEmail: string;
-    defaultTaxRate: number;
-    defaultMargin: number;
-    maxFileSize: number;
-    maxFilesPerUpload: number;
-    quoteValidityDays: number;
-  };
 }
 
 interface AdminActions {
   // Fracktal Materials
-  addMaterial: (material: MaterialOption) => void;
-  updateMaterial: (id: string, updates: Partial<MaterialOption>) => void;
-  deleteMaterial: (id: string) => void;
+  addMaterial: (material: MaterialOption) => Promise<void>;
+  updateMaterial: (id: string, updates: Partial<MaterialOption>) => Promise<void>;
+  deleteMaterial: (id: string) => Promise<void>;
 
-  // Generic Materials
-  addGenericMaterial: (material: MaterialOption) => void;
-  updateGenericMaterial: (id: string, updates: Partial<MaterialOption>) => void;
-  deleteGenericMaterial: (id: string) => void;
 
 
   // Infill
-  addInfillOption: (option: InfillOption) => void;
-  updateInfillOption: (id: string, updates: Partial<InfillOption>) => void;
-  deleteInfillOption: (id: string) => void;
+  addInfillOption: (option: InfillOption) => Promise<void>;
+  updateInfillOption: (id: string, updates: Partial<InfillOption>) => Promise<void>;
+  deleteInfillOption: (id: string) => Promise<void>;
 
 
   // Precision
-  addPrecisionOption: (option: PrecisionOption) => void;
-  updatePrecisionOption: (id: string, updates: Partial<PrecisionOption>) => void;
-  deletePrecisionOption: (id: string) => void;
+  addPrecisionOption: (option: PrecisionOption) => Promise<void>;
+  updatePrecisionOption: (id: string, updates: Partial<PrecisionOption>) => Promise<void>;
+  deletePrecisionOption: (id: string) => Promise<void>;
 
 
   // Machines
-  addMachine: (machine: MachineOption) => void;
-  updateMachine: (id: string, updates: Partial<MachineOption>) => void;
-  deleteMachine: (id: string) => void;
+  addMachine: (machine: MachineOption) => Promise<void>;
+  updateMachine: (id: string, updates: Partial<MachineOption>) => Promise<void>;
+  deleteMachine: (id: string) => Promise<void>;
 
 
   // Processes
-  addProcess: (process: Omit<ProcessOption, 'id'>) => Promise<ProcessOption | null>;
-  updateProcess: (id: string, updates: Partial<ProcessOption>) => void;
-  deleteProcess: (id: string) => void;
+  addProcess: (process: Omit<ProcessOption, 'id'>) => Promise<ProcessOption>;
+  // Both reject on a failed request (and leave local state untouched), so
+  // callers must handle the error (#583).
+  updateProcess: (id: string, updates: Partial<ProcessOption>) => Promise<void>;
+  deleteProcess: (id: string) => Promise<void>;
 
 
   // Machine Materials
@@ -129,9 +113,6 @@ interface AdminActions {
   updateMachineMaterial: (id: string, updates: Partial<MachineMaterial>) => Promise<void>;
   deleteMachineMaterial: (id: string) => Promise<void>;
 
-
-  // Settings
-  updateSettings: (updates: Partial<AdminState['settings']>) => void;
 
   // Sync Configurations
   fetchConfigurations: () => Promise<void>;
@@ -143,7 +124,6 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       // Initial state with defaults
       configsLoaded: false,
       materials: [],
-      genericMaterials: [],
       infillOptions: [],
       precisionOptions: [
         { id: 'opt-ultra', name: 'Ultra', layerHeight: 0.1 },
@@ -154,15 +134,6 @@ export const useAdminStore = create<AdminState & AdminActions>()(
       machines: [],
       processes: [],
       machineMaterials: [],
-      settings: {
-        companyName: 'Fracktal Works',
-        companyEmail: 'quotes@fracktal.in',
-        defaultTaxRate: 18,
-        defaultMargin: 35,
-        maxFileSize: 50 * 1000 * 1000, // 50MB (decimal) — display default only, see note below; not read by any real upload enforcement path
-        maxFilesPerUpload: 50,
-        quoteValidityDays: 30,
-      },
 
       // Materials
       addMaterial: async (material) => {
@@ -180,11 +151,12 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             startupCostBase: material.startupCostBase,
             machineCostPerHour: material.machineCostPerHour,
           });
+          set((state) => ({ materials: [...state.materials, material] }));
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.materials });
         } catch (err) {
           console.error("Failed to add material in backend:", err);
+          throw err;
         }
-        set((state) => ({ materials: [...state.materials, material] }));
-        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.materials });
       },
       updateMaterial: async (id, updates) => {
         try {
@@ -200,15 +172,16 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             startupCostBase: updates.startupCostBase,
             machineCostPerHour: updates.machineCostPerHour,
           });
+          set((state) => ({
+            materials: state.materials.map((m) =>
+              m.id === id ? { ...m, ...updates } : m
+            ),
+          }));
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.materials });
         } catch (err) {
           console.error("Failed to update material in backend:", err);
+          throw err;
         }
-        set((state) => ({
-          materials: state.materials.map((m) =>
-            m.id === id ? { ...m, ...updates } : m
-          ),
-        }));
-        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.materials });
       },
       deleteMaterial: async (id) => {
         try {
@@ -222,20 +195,6 @@ export const useAdminStore = create<AdminState & AdminActions>()(
           throw err;
         }
       },
-
-      // Generic Materials
-      addGenericMaterial: (material) =>
-        set((state) => ({ genericMaterials: [...state.genericMaterials, material] })),
-      updateGenericMaterial: (id, updates) =>
-        set((state) => ({
-          genericMaterials: state.genericMaterials.map((m) =>
-            m.id === id ? { ...m, ...updates } : m
-          ),
-        })),
-      deleteGenericMaterial: (id) =>
-        set((state) => ({
-          genericMaterials: state.genericMaterials.filter((m) => m.id !== id),
-        })),
 
       // Infill
       addInfillOption: async (option) => {
@@ -259,6 +218,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
           queryClient.invalidateQueries({ queryKey: QUERY_KEYS.infillOptions });
         } catch (err) {
           console.error("Failed to add infill option in backend:", err);
+          throw err;
         }
       },
       updateInfillOption: async (id, updates) => {
@@ -268,26 +228,28 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             percent: updates.percent,
             description: updates.description,
           });
+          set((state) => ({
+            infillOptions: state.infillOptions.map((o) =>
+              o.id === id ? { ...o, ...updates } : o
+            ),
+          }));
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.infillOptions });
         } catch (err) {
           console.error("Failed to update infill option in backend:", err);
+          throw err;
         }
-        set((state) => ({
-          infillOptions: state.infillOptions.map((o) =>
-            o.id === id ? { ...o, ...updates } : o
-          ),
-        }));
-        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.infillOptions });
       },
       deleteInfillOption: async (id) => {
         try {
           await adminApi.delete(`/internal/infill/${id}`);
+          set((state) => ({
+            infillOptions: state.infillOptions.filter((o) => o.id !== id),
+          }));
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.infillOptions });
         } catch (err) {
           console.error("Failed to delete infill option in backend:", err);
+          throw err;
         }
-        set((state) => ({
-          infillOptions: state.infillOptions.filter((o) => o.id !== id),
-        }));
-        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.infillOptions });
       },
 
       // Precision
@@ -312,6 +274,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
           queryClient.invalidateQueries({ queryKey: QUERY_KEYS.precisionOptions });
         } catch (err) {
           console.error("Failed to add precision option in backend:", err);
+          throw err;
         }
       },
       updatePrecisionOption: async (id, updates) => {
@@ -321,26 +284,28 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             sizeInMm: updates.layerHeight,
             description: updates.description,
           });
+          set((state) => ({
+            precisionOptions: state.precisionOptions.map((o) =>
+              o.id === id ? { ...o, ...updates } : o
+            ),
+          }));
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.precisionOptions });
         } catch (err) {
           console.error("Failed to update precision option in backend:", err);
+          throw err;
         }
-        set((state) => ({
-          precisionOptions: state.precisionOptions.map((o) =>
-            o.id === id ? { ...o, ...updates } : o
-          ),
-        }));
-        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.precisionOptions });
       },
       deletePrecisionOption: async (id) => {
         try {
           await adminApi.delete(`/internal/precision/${id}`);
+          set((state) => ({
+            precisionOptions: state.precisionOptions.filter((o) => o.id !== id),
+          }));
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.precisionOptions });
         } catch (err) {
           console.error("Failed to delete precision option in backend:", err);
+          throw err;
         }
-        set((state) => ({
-          precisionOptions: state.precisionOptions.filter((o) => o.id !== id),
-        }));
-        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.precisionOptions });
       },
 
       // Machines
@@ -367,11 +332,12 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             // vanished on the initial create, an input-dependent bug.
             maxNozzleTempC: machine.maxNozzleTempC ?? undefined,
           });
+          set((state) => ({ machines: [...state.machines, machine] }));
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.machines });
         } catch (err) {
           console.error("Failed to add machine in backend:", err);
+          throw err;
         }
-        set((state) => ({ machines: [...state.machines, machine] }));
-        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.machines });
       },
       updateMachine: async (id, updates) => {
         try {
@@ -391,26 +357,28 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             heatedChamber: updates.heatedChamber,
             maxNozzleTempC: updates.maxNozzleTempC,
           });
+          set((state) => ({
+            machines: state.machines.map((m) =>
+              m.id === id ? { ...m, ...updates } : m
+            ),
+          }));
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.machines });
         } catch (err) {
           console.error("Failed to update machine in backend:", err);
+          throw err;
         }
-        set((state) => ({
-          machines: state.machines.map((m) =>
-            m.id === id ? { ...m, ...updates } : m
-          ),
-        }));
-        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.machines });
       },
       deleteMachine: async (id) => {
         try {
           await adminApi.delete(`/internal/machines/${id}`);
+          set((state) => ({
+            machines: state.machines.filter((m) => m.id !== id),
+          }));
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.machines });
         } catch (err) {
           console.error("Failed to delete machine in backend:", err);
+          throw err;
         }
-        set((state) => ({
-          machines: state.machines.filter((m) => m.id !== id),
-        }));
-        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.machines });
       },
 
       // Processes
@@ -440,7 +408,7 @@ export const useAdminStore = create<AdminState & AdminActions>()(
           return created;
         } catch (err) {
           console.error("Failed to add process in backend:", err);
-          return null;
+          throw err;
         }
       },
       updateProcess: async (id, updates) => {
@@ -452,26 +420,28 @@ export const useAdminStore = create<AdminState & AdminActions>()(
             multiplier: updates.baseMultiplier,
             isActive: updates.isActive,
           });
+          set((state) => ({
+            processes: state.processes.map((p) =>
+              p.id === id ? { ...p, ...updates } : p
+            ),
+          }));
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.processes });
         } catch (err) {
           console.error("Failed to update process in backend:", err);
+          throw err;
         }
-        set((state) => ({
-          processes: state.processes.map((p) =>
-            p.id === id ? { ...p, ...updates } : p
-          ),
-        }));
-        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.processes });
       },
       deleteProcess: async (id) => {
         try {
           await adminApi.delete(`/internal/processes/${id}`);
+          set((state) => ({
+            processes: state.processes.filter((p) => p.id !== id),
+          }));
+          queryClient.invalidateQueries({ queryKey: QUERY_KEYS.processes });
         } catch (err) {
           console.error("Failed to delete process in backend:", err);
+          throw err;
         }
-        set((state) => ({
-          processes: state.processes.filter((p) => p.id !== id),
-        }));
-        queryClient.invalidateQueries({ queryKey: QUERY_KEYS.processes });
       },
 
       // Machine Materials
@@ -519,12 +489,6 @@ export const useAdminStore = create<AdminState & AdminActions>()(
           throw err;
         }
       },
-
-      // Settings
-      updateSettings: (updates) =>
-        set((state) => ({
-          settings: { ...state.settings, ...updates },
-        })),
 
       // Sync Configurations
       fetchConfigurations: async () => {
@@ -661,6 +625,15 @@ export const useAdminStore = create<AdminState & AdminActions>()(
     }),
     {
       name: 'fracktal-admin-store',
+      // v1 (#585, #602): the local-only `settings` and `genericMaterials`
+      // were removed. Drop them from any browser that saved them, so a stale
+      // copy never comes back.
+      version: 1,
+      migrate: (persisted) => {
+        const { settings: _settings, genericMaterials: _generic, ...rest } =
+          (persisted ?? {}) as Record<string, unknown>;
+        return rest as unknown as AdminState & AdminActions;
+      },
       // configsLoaded must NOT survive a page reload via the persisted
       // snapshot — it exists specifically to distinguish "fresh fetch
       // resolved this session" from "materials array happens to be

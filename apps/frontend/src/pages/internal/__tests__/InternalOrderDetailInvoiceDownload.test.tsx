@@ -55,6 +55,7 @@ vi.mock('@/hooks/useInternalData', () => ({
   useInvalidateInternalData: () => ({
     invalidateOrder: mockInvalidateOrder,
     invalidateOrders: mockInvalidateOrders,
+    invalidateQuotes: vi.fn(),
   }),
 }));
 
@@ -109,7 +110,11 @@ describe('InternalOrderDetail Invoice Download', () => {
     const btn = screen.getByTestId('download-invoice-btn');
     fireEvent.click(btn);
 
-    expect(downloadSpy).toHaveBeenCalledWith('ord_123', 'ORD-2026-001');
+    expect(downloadSpy).toHaveBeenCalledWith(
+      'ord_123',
+      'ORD-2026-001',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
   });
 
   it('shows loading state and prevents duplicate clicks', async () => {

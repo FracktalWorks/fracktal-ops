@@ -48,12 +48,13 @@ async def create_machine_material(body: MachineMaterialCreate, current_user: dic
     if existing:
         raise HTTPException(status.HTTP_409_CONFLICT, "Mapping already exists for this machine and material.")
     data = body.model_dump(exclude_none=True)
-    created = await db.machinematerial.create(data=cast(Any, data), include={"machine": True, "material": True})
+    async with db.tx() as tx:
+        created = await tx.machinematerial.create(data=cast(Any, data), include={"machine": True, "material": True})
+        await write_audit(current_user.get("id"), "create", [
+            {"scope": "MachineMaterial", "key": f"{body.machineId}.{body.materialId}", "oldValue": None, "newValue": body.costPerHourOverride},
+        ], client=tx)
     engine_config.invalidate()
     reference_cache.invalidate("machine_materials")
-    await write_audit(current_user.get("id"), "create", [
-        {"scope": "MachineMaterial", "key": f"{body.machineId}.{body.materialId}", "oldValue": None, "newValue": body.costPerHourOverride},
-    ])
     return {"machineMaterial": created.model_dump()}
 
 
@@ -65,15 +66,16 @@ async def update_machine_material(id: str, body: MachineMaterialUpdate, current_
     data = body.model_dump(exclude_unset=True)
     if not data:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No fields to update")
-    updated = await db.machinematerial.update(where={"id": id}, data=cast(Any, data), include={"machine": True, "material": True})
-    if not updated:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "MachineMaterial not found during update")
+    async with db.tx() as tx:
+        updated = await tx.machinematerial.update(where={"id": id}, data=cast(Any, data), include={"machine": True, "material": True})
+        if not updated:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "MachineMaterial not found during update")
+        await write_audit(current_user.get("id"), "update", [
+            {"scope": "MachineMaterial", "key": f"{row.machineId}.{row.materialId}.{field}", "oldValue": getattr(row, field, None), "newValue": new_value}
+            for field, new_value in data.items()
+        ], client=tx)
     engine_config.invalidate()
     reference_cache.invalidate("machine_materials")
-    await write_audit(current_user.get("id"), "update", [
-        {"scope": "MachineMaterial", "key": f"{row.machineId}.{row.materialId}.{field}", "oldValue": getattr(row, field, None), "newValue": new_value}
-        for field, new_value in data.items()
-    ])
     return {"machineMaterial": updated.model_dump()}
 
 
@@ -82,10 +84,11 @@ async def delete_machine_material(id: str, current_user: dict = Depends(require_
     row = await db.machinematerial.find_unique(where={"id": id})
     if not row:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "MachineMaterial not found")
-    await db.machinematerial.delete(where={"id": id})
+    async with db.tx() as tx:
+        await tx.machinematerial.delete(where={"id": id})
+        await write_audit(current_user.get("id"), "delete", [
+            {"scope": "MachineMaterial", "key": f"{row.machineId}.{row.materialId}", "oldValue": row.costPerHourOverride, "newValue": None},
+        ], client=tx)
     engine_config.invalidate()
     reference_cache.invalidate("machine_materials")
-    await write_audit(current_user.get("id"), "delete", [
-        {"scope": "MachineMaterial", "key": f"{row.machineId}.{row.materialId}", "oldValue": row.costPerHourOverride, "newValue": None},
-    ])
     return None

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import InternalOrderDetail from '../InternalOrderDetail';
 import * as useInternalDataModule from '@/hooks/useInternalData';
@@ -43,12 +43,14 @@ const mockOrder = {
 
 const mockInvalidateOrder = vi.fn();
 const mockInvalidateOrders = vi.fn();
+const mockInvalidateQuotes = vi.fn();
 
 vi.mock('@/hooks/useInternalData', () => ({
   useOrderDetailQuery: vi.fn(),
   useInvalidateInternalData: () => ({
     invalidateOrder: mockInvalidateOrder,
     invalidateOrders: mockInvalidateOrders,
+    invalidateQuotes: mockInvalidateQuotes,
   }),
 }));
 
@@ -92,6 +94,49 @@ describe('InternalOrderDetail — Issue #338', () => {
       </MemoryRouter>
     );
   };
+
+  it('uses the order contact snapshot consistently across both cards when it differs from customer profile', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: {
+        ...mockOrder,
+        billingName: 'Order Contact Name',
+        billingCompany: 'Billing Company',
+        contactEmail: 'order-contact@example.com',
+        contactPhone: '+91 90000 00001',
+        deliveryLine1: '42 Order Street',
+        deliveryCity: 'Pune',
+        deliveryState: 'Maharashtra',
+        deliveryPincode: '411001',
+        customer: {
+          ...mockOrder.customer,
+          name: 'Profile Name',
+          company: 'Customer Company',
+          email: 'profile@example.com',
+          phone: '+91 99999 99999',
+          address: '10 Profile Road',
+          city: 'Delhi',
+          state: 'Delhi',
+          pincode: '110001',
+        },
+      },
+      isLoading: false,
+      error: null,
+    } as any);
+
+    renderPage();
+
+    expect(screen.getAllByText('Order Contact Name')).toHaveLength(2);
+    expect(screen.getAllByText('Billing Company')).toHaveLength(2);
+    expect(screen.getAllByText('order-contact@example.com')).toHaveLength(2);
+    expect(screen.getAllByText('+91 90000 00001')).toHaveLength(2);
+    expect(screen.getByText('42 Order Street, Pune, Maharashtra, 411001')).toBeInTheDocument();
+
+    expect(screen.queryByText('Profile Name')).not.toBeInTheDocument();
+    expect(screen.queryByText('Customer Company')).not.toBeInTheDocument();
+    expect(screen.queryByText('profile@example.com')).not.toBeInTheDocument();
+    expect(screen.queryByText('+91 99999 99999')).not.toBeInTheDocument();
+    expect(screen.queryByText(/10 Profile Road/)).not.toBeInTheDocument();
+  });
 
   it('does NOT render "Confirm Order" button or "Not yet reviewed" label when order is placed and unreviewed', () => {
     renderPage();
@@ -177,6 +222,29 @@ describe('InternalOrderDetail — Issue #338', () => {
 
     expect(mockInvalidateOrder).toHaveBeenCalledWith('ord_123');
     expect(mockInvalidateOrders).toHaveBeenCalled();
+    // A status change moves the order out of 'placed', which changes its
+    // row in All Quotes (review stage, needs-quote filter): refresh it (#538).
+    expect(mockInvalidateQuotes).toHaveBeenCalled();
+  });
+
+  it('refreshes All Quotes when a quote-rejected order is cancelled from the status menu (#538)', async () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: { ...mockOrder, reviewBeforePayment: true, reviewStage: 'quote_rejected', allowedNextStatuses: ['cancelled'] },
+      isLoading: false,
+      error: null,
+    } as any);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    renderPage();
+
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'cancelled' } });
+
+    await waitFor(() => {
+      expect(window.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/customers/orders/ord_123/status'),
+        expect.objectContaining({ body: JSON.stringify({ status: 'cancelled' }) }),
+      );
+    });
+    await waitFor(() => expect(mockInvalidateQuotes).toHaveBeenCalled());
   });
 
   // The portal is the handoff (2026-10-24): the factory needs each part's
@@ -206,6 +274,99 @@ describe('InternalOrderDetail — Issue #338', () => {
     expect(screen.getByRole('button', { name: /sent to production/i })).toBeDisabled();
   });
 
+  it('offers Record payment for an unpaid order stuck at Confirmed (#545)', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: {
+        ...mockOrder, status: 'confirmed', reviewStage: null, sentToProductionAt: null,
+        productionBlockedReason: 'Order FW-1 is paid by card: it goes to production once the payment is confirmed.',
+      },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+    expect(screen.getByTestId('awaiting-payment-note')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Record payment' })).toBeInTheDocument();
+    // Card: the gateway confirms it, so there is no "send unpaid" (#479).
+    expect(screen.queryByTestId('send-unpaid-open')).not.toBeInTheDocument();
+  });
+
+  const unpaidBankTransfer = {
+    ...mockOrder, status: 'placed', paymentMethod: 'bank_transfer', reviewStage: null, sentToProductionAt: null,
+    totalAmount: 1770,
+    productionBlockedReason:
+      'Order FW-1 is paid by bank transfer and no payment is recorded yet: record the payment, or send it to production with a reason.',
+    productionOverrideAllowed: true,
+  };
+
+  it('an unpaid bank transfer at Placed waits for payment, with Record payment and Send unpaid (#479)', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: unpaidBankTransfer, isLoading: false, error: null,
+    } as any);
+    renderPage();
+    expect(screen.getByTestId('awaiting-payment-note')).toHaveTextContent('send it unpaid with a reason');
+    expect(screen.getByRole('button', { name: 'Record payment' })).toBeInTheDocument();
+    expect(screen.getByTestId('send-unpaid-open')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^send to production$/i })).not.toBeInTheDocument();
+  });
+
+  it('sends an unpaid bank transfer with the reason typed (#479)', async () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: unpaidBankTransfer, isLoading: false, error: null,
+    } as any);
+    renderPage();
+    fireEvent.click(screen.getByTestId('send-unpaid-open'));
+    const submit = screen.getByTestId('send-unpaid-submit');
+    fireEvent.change(screen.getByTestId('send-unpaid-reason'), { target: { value: 'too short' } });
+    expect(submit).toBeDisabled(); // 10 characters, like the server
+    fireEvent.change(screen.getByTestId('send-unpaid-reason'), {
+      target: { value: '  Acme Ltd, net-30 terms agreed by Pavan ' },
+    });
+    fireEvent.click(submit);
+
+    await waitFor(() => expect(mockInvalidateOrder).toHaveBeenCalledWith('ord_123'));
+    expect(window.fetch).toHaveBeenCalledWith(
+      expect.stringContaining('/api/customers/orders/ord_123/send-to-production'),
+      expect.objectContaining({
+        method: 'POST', body: JSON.stringify({ overrideReason: 'Acme Ltd, net-30 terms agreed by Pavan' }),
+      }),
+    );
+  });
+
+  it('shows the server refusal in the Send unpaid dialog (#479)', async () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: unpaidBankTransfer, isLoading: false, error: null,
+    } as any);
+    window.fetch = vi.fn().mockResolvedValue({
+      ok: false, status: 400, json: async () => ({ detail: 'Order FW-1 was submitted for review: ...' }),
+    } as any);
+    renderPage();
+    fireEvent.click(screen.getByTestId('send-unpaid-open'));
+    fireEvent.change(screen.getByTestId('send-unpaid-reason'), { target: { value: 'Acme Ltd, net-30 agreed' } });
+    fireEvent.click(screen.getByTestId('send-unpaid-submit'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('submitted for review');
+    expect(mockInvalidateOrder).not.toHaveBeenCalled();
+  });
+
+  it('shows who sent an order before payment and why, until it is paid (#479)', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: {
+        ...mockOrder, status: 'in_production', paymentMethod: 'pay_later', sentToProductionAt: '2026-12-12T09:00:00Z',
+        paidAt: null, productionBlockedReason: null,
+        productionOverride: { reason: 'Acme Ltd, net-30 terms agreed by Pavan', by: 'Ravi', at: '2026-12-12T09:00:00Z' },
+      },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+    const note = screen.getByTestId('production-override');
+    expect(note).toHaveTextContent('Sent to production before payment');
+    expect(note).toHaveTextContent('Acme Ltd, net-30 terms agreed by Pavan');
+    expect(note).toHaveTextContent('Ravi');
+    // The money arrives after the order moved on: it can still be recorded.
+    fireEvent.click(screen.getByTestId('record-payment-after-override'));
+    expect(screen.getByTestId('payment-reference')).toBeInTheDocument();
+  });
+
   it('offers no Send to Production for an order already past it', () => {
     vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
       data: { ...mockOrder, status: 'shipped', sentToProductionAt: null },
@@ -214,6 +375,23 @@ describe('InternalOrderDetail — Issue #338', () => {
     } as any);
     renderPage();
     expect(screen.queryByRole('button', { name: /send to production/i })).not.toBeInTheDocument();
+  });
+
+  it('says to cancel, and offers no Send or Approve, when every part is Cannot Print (#574)', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: {
+        ...mockOrder,
+        status: 'placed',
+        items: [{ ...mockOrder.items[0], cannotPrint: true, cannotPrintNote: 'Walls too thin' }],
+      },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+    expect(screen.getByTestId('all-cannot-print')).toHaveTextContent(/cancel the order/i);
+    expect(screen.queryByRole('button', { name: /send quote to customer/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /mark approved/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/ready to send to customer/i)).not.toBeInTheDocument();
   });
 
   it('shows a sent order as sent, and does not send it again', () => {
@@ -413,11 +591,11 @@ describe('InternalOrderDetail — Issue #338', () => {
 
     // Issue 7: Unprintable part is NOT counted in unpriced items!
     expect(screen.queryByTestId('unpriced-parts-note')).not.toBeInTheDocument();
-    expect(screen.getByTestId('unprintable-parts-note')).toHaveTextContent(
-      '1 part marked as cannot print (excluded from total).'
-    );
-    expect(screen.getByText(/All parts reviewed! Ready to send to customer/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Send Quote to Customer/i })).toBeInTheDocument();
+    // #574: with every part Cannot Print there is nothing to quote (the server
+    // refuses to send a Rs 0 quote), so the page says to cancel instead of
+    // offering Send.
+    expect(screen.getByTestId('all-cannot-print')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Send Quote to Customer/i })).not.toBeInTheDocument();
   });
 
   it('correctly distinguishes unpriced printable parts from unprintable parts in summary', () => {
@@ -472,5 +650,330 @@ describe('InternalOrderDetail — Issue #338', () => {
     );
 
     expect(screen.getByText(/1 unpriced part\(s\) remaining\. Price all parts to send the quote\./i)).toBeInTheDocument();
+  });
+
+  it('renders payment reconciliation banner when late capture or amount mismatch requires manual refund', () => {
+    const flaggedOrder = {
+      ...mockOrder,
+      paymentReconciliation: [
+        {
+          id: 'log_1',
+          reason: 'late_capture_amount_mismatch',
+          paymentId: 'pay_old_1',
+          intentId: 'rzp_old_1',
+          gateway: 'razorpay',
+          amountPaise: 100000,
+          expectedOrderTotalPaise: 200000,
+          refundRequired: true,
+          instructions: 'Issue a manual refund in razorpay or reconcile with the customer.',
+        },
+      ],
+    };
+
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: flaggedOrder,
+      isLoading: false,
+      error: null,
+    } as any);
+
+    renderPage();
+
+    const banner = screen.getByTestId('payment-reconciliation');
+    expect(banner).toHaveTextContent(/Payment Reconciliation \/ Manual Refund Required/i);
+    expect(banner).toHaveTextContent(/late capture amount mismatch/i);
+    expect(banner).toHaveTextContent(/Issue a manual refund in razorpay/i);
+    expect(banner).toHaveTextContent(/pay_old_1/);
+    // The amounts are paise (#556): 100000 paise is Rs 1,000, not Rs 10.
+    expect(banner).toHaveTextContent('Captured ₹1,000.00');
+    expect(banner).toHaveTextContent('vs Expected ₹2,000.00');
+  });
+
+  const flag = (over: Record<string, unknown> = {}) => ({
+    id: 'log_1',
+    reason: 'late_capture_after_recall',
+    paymentId: 'pay_1',
+    gateway: 'razorpay',
+    amountPaise: 181000,
+    refundRequired: true,
+    instructions: 'Refund it in razorpay.',
+    resolvedAt: null,
+    resolvedBy: null,
+    resolutionNote: null,
+    ...over,
+  });
+
+  it('marks a reconciliation flag resolved with a note (#550)', async () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: { ...mockOrder, paymentReconciliation: [flag()] },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('resolve-reconciliation-log_1'));
+    const submit = screen.getByTestId('resolve-reconciliation-submit');
+    expect(submit).toBeDisabled(); // a note is required
+    fireEvent.change(screen.getByTestId('resolve-reconciliation-note'), {
+      target: { value: '  Refunded ₹1,810 in Razorpay, rfnd_9  ' },
+    });
+    fireEvent.click(submit);
+
+    await waitFor(() => expect(mockInvalidateOrder).toHaveBeenCalledWith('ord_123'));
+    expect(window.fetch).toHaveBeenCalledWith(
+      expect.stringContaining('/api/customers/orders/ord_123/payment-reconciliation/log_1/resolve'),
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ note: 'Refunded ₹1,810 in Razorpay, rfnd_9' }) }),
+    );
+  });
+
+  it('shows the server error and keeps the dialog open when resolving fails', async () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: { ...mockOrder, paymentReconciliation: [flag()] },
+      isLoading: false,
+      error: null,
+    } as any);
+    window.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => ({ detail: 'This payment issue is already marked resolved.' }),
+    } as any);
+    renderPage();
+
+    fireEvent.click(screen.getByTestId('resolve-reconciliation-log_1'));
+    fireEvent.change(screen.getByTestId('resolve-reconciliation-note'), { target: { value: 'refunded' } });
+    fireEvent.click(screen.getByTestId('resolve-reconciliation-submit'));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('already marked resolved');
+    expect(mockInvalidateOrder).not.toHaveBeenCalled();
+  });
+
+  it('moves a resolved flag out of the red banner into the resolved list (#550)', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: {
+        ...mockOrder,
+        paymentReconciliation: [
+          flag({ id: 'log_open', paymentId: 'pay_open' }),
+          flag({
+            id: 'log_done', paymentId: 'pay_done', resolvedAt: '2026-12-12T09:30:00Z',
+            resolvedBy: 'Ravi', resolutionNote: 'Refunded in Razorpay, rfnd_9',
+          }),
+        ],
+      },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+
+    const banner = screen.getByTestId('payment-reconciliation');
+    expect(banner).toHaveTextContent('pay_open');
+    expect(banner).not.toHaveTextContent('pay_done');
+    expect(screen.queryByTestId('resolve-reconciliation-log_done')).not.toBeInTheDocument();
+
+    const resolved = screen.getByTestId('payment-reconciliation-resolved');
+    expect(resolved).toHaveTextContent('Refunded in Razorpay, rfnd_9');
+    expect(resolved).toHaveTextContent('Resolved by Ravi');
+  });
+
+  it('shows no red banner once every flag is resolved', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: {
+        ...mockOrder,
+        paymentReconciliation: [flag({ resolvedAt: '2026-12-12T09:30:00Z', resolvedBy: 'Ravi', resolutionNote: 'done' })],
+      },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+
+    expect(screen.queryByTestId('payment-reconciliation')).not.toBeInTheDocument();
+    expect(screen.getByTestId('payment-reconciliation-resolved')).toBeInTheDocument();
+  });
+});
+
+describe('InternalOrderDetail — quotes cache invalidation (#538)', () => {
+  const quoteReadyOrder = {
+    ...mockOrder,
+    reviewBeforePayment: true,
+    reviewStage: 'needs_quote',
+    items: [
+      {
+        id: 'item_1',
+        quantity: 1,
+        unitPrice: 500,
+        totalPrice: 500,
+        fileName: 'bracket.stl',
+        reviewReason: null,
+      },
+    ],
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: quoteReadyOrder,
+      isLoading: false,
+      error: null,
+    } as any);
+    window.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ success: true }),
+    } as any);
+    vi.spyOn(window, 'alert').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const renderPage = () =>
+    render(
+      <MemoryRouter initialEntries={['/dashboard/orders/ord_123']}>
+        <Routes>
+          <Route path="/dashboard/orders/:id" element={<InternalOrderDetail />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+  it('invalidates quotes, order, and orders caches after sending a quote', async () => {
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: /Send Quote to Customer/i }));
+
+    await waitFor(() => {
+      expect(window.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/customers/orders/ord_123/send-quote'),
+        expect.objectContaining({ method: 'POST' })
+      );
+      expect(mockInvalidateOrder).toHaveBeenCalledWith('ord_123');
+      expect(mockInvalidateOrders).toHaveBeenCalledTimes(1);
+      expect(mockInvalidateQuotes).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('invalidates quotes, order, and orders caches after direct quote approval', async () => {
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: /mark approved \(customer agreed\)/i }));
+
+    fireEvent.change(screen.getByTestId('agreed-via'), { target: { value: 'phone' } });
+    fireEvent.click(screen.getByTestId('confirm-agreed'));
+
+    await waitFor(() => {
+      expect(window.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/customers/orders/ord_123/approve-quote'),
+        expect.objectContaining({ method: 'POST' })
+      );
+      expect(mockInvalidateOrder).toHaveBeenCalledWith('ord_123');
+      expect(mockInvalidateOrders).toHaveBeenCalledTimes(1);
+      expect(mockInvalidateQuotes).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('invalidates quotes, order, and orders caches after recalling a quote', async () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: { ...quoteReadyOrder, reviewStage: 'quote_sent' },
+      isLoading: false,
+      error: null,
+    } as any);
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: /Recall Quote/i }));
+
+    await waitFor(() => {
+      expect(window.fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/customers/orders/ord_123/recall-quote'),
+        expect.objectContaining({ method: 'POST' })
+      );
+      expect(mockInvalidateOrder).toHaveBeenCalledWith('ord_123');
+      expect(mockInvalidateOrders).toHaveBeenCalledTimes(1);
+      expect(mockInvalidateQuotes).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // #577: an accepted-but-unpaid review order (abandoned checkout) can be
+  // recalled from the page; before, only the API could do it.
+  it('offers Recall for an accepted, unpaid review order and shows why the server refuses', async () => {
+    for (const status of ['quote_approved', 'pending_payment']) {
+      vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+        data: { ...quoteReadyOrder, status, reviewBeforePayment: true, reviewStage: null, paidAt: null, sentToProductionAt: null },
+        isLoading: false,
+        error: null,
+      } as any);
+      vi.spyOn(window, 'confirm').mockReturnValue(true);
+      const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {});
+      window.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 409,
+        json: async () => ({ detail: 'Cannot recall quote for order FW-1: a payment is currently pending or checkout is in flight.' }),
+      }) as any;
+
+      renderPage();
+      expect(screen.getByTestId('quote-accepted-awaiting-payment')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /Recall Quote to Revise/i }));
+
+      await waitFor(() => {
+        expect(window.fetch).toHaveBeenCalledWith(
+          expect.stringContaining('/api/customers/orders/ord_123/recall-quote'),
+          expect.objectContaining({ method: 'POST' })
+        );
+        expect(alertSpy).toHaveBeenCalledWith(expect.stringContaining('checkout is in flight'));
+      });
+      alertSpy.mockRestore();
+      cleanup();
+    }
+  });
+
+  it('offers no Recall for an accepted order once it is paid (#577)', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: { ...quoteReadyOrder, status: 'pending_payment', reviewBeforePayment: true, reviewStage: null, paidAt: '2026-12-09T06:00:00Z' },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+    expect(screen.queryByTestId('quote-accepted-awaiting-payment')).not.toBeInTheDocument();
+  });
+
+  it('offers no Recall for an order that never went through review (#577)', () => {
+    // A Quote Builder order the customer accepted has no review loop to go back to.
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: { ...quoteReadyOrder, status: 'pending_payment', reviewBeforePayment: false, reviewStage: null, paidAt: null },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+    expect(screen.queryByTestId('quote-accepted-awaiting-payment')).not.toBeInTheDocument();
+  });
+
+  it('does not invalidate quotes or order caches when a quote action fails', async () => {
+    window.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 500,
+      json: async () => ({ detail: 'Server error' }),
+    } as any);
+
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: /Send Quote to Customer/i }));
+
+    await waitFor(() => {
+      expect(window.alert).toHaveBeenCalledWith('Server error');
+    });
+    expect(mockInvalidateQuotes).not.toHaveBeenCalled();
+    expect(mockInvalidateOrder).not.toHaveBeenCalled();
+    expect(mockInvalidateOrders).not.toHaveBeenCalled();
+  });
+
+  it('does not call recall API or invalidate quotes when recall confirmation is cancelled', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: { ...quoteReadyOrder, reviewStage: 'quote_sent' },
+      isLoading: false,
+      error: null,
+    } as any);
+    vi.spyOn(window, 'confirm').mockReturnValue(false);
+
+    renderPage();
+    fireEvent.click(screen.getByRole('button', { name: /Recall Quote/i }));
+
+    expect(window.fetch).not.toHaveBeenCalled();
+    expect(mockInvalidateQuotes).not.toHaveBeenCalled();
+    expect(mockInvalidateOrder).not.toHaveBeenCalled();
+    expect(mockInvalidateOrders).not.toHaveBeenCalled();
   });
 });

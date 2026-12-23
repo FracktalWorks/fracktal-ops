@@ -1,317 +1,325 @@
-import { useMemo } from 'react';
+import { useMemo, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import {
-  LayoutDashboard,
-  FileText,
-  Clock,
-  Package,
-  Plus,
-  ArrowRight,
-  IndianRupee,
-  Loader2,
-  TrendingUp,
-  CheckCircle,
-} from 'lucide-react';
+import { ArrowRight, Plus, RotateCw } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { useQuotesQuery, useOrdersQuery } from '@/hooks/useInternalData';
-import type { OrderItem } from '@/types/internal';
-import { awaitingCustomer, groupQuoteLines, type QuoteLine } from '@/lib/quoteRows';
+import { FollowUpsPanel } from '@/components/internal/FollowUpsPanel';
+import { useQuotesQuery, useWorkQueueOrdersQuery, useNeedsQuoteOrdersQuery, WORK_QUEUE_LIMIT } from '@/hooks/useInternalData';
+import { awaitingCustomer, filterNeedsQuoteOrders, groupQuoteLines, type QuoteLine } from '@/lib/quoteRows';
+import { formatINR } from '@/lib/money';
+import {
+  customerName,
+  dueDate,
+  floorColumns,
+  isAwaitingRecordedPayment,
+  isLate,
+  isReadyForProduction,
+  oldestFirst,
+  partsNeedingPrice,
+  waitedFor,
+  type TodayOrder,
+} from '@/lib/todayQueue';
 
-interface Order {
-  id: string;
-  orderNumber: string;
-  status: string;
-  reviewStage?: string | null;
-  totalAmount: number;
-  placedAt: string;
-  customer: { name: string; company?: string } | null;
-  billingName?: string | null;
-  items: OrderItem[];
+const ROWS_PER_BLOCK = 5;
+
+// ── One block of the work queue ─────────────────────────────────────────────
+// A count that couldn't be loaded shows "?", never 0: a failed request must
+// not read as "nothing to do" (the #433 bug class).
+function QueueBlock({
+  title,
+  count,
+  note,
+  isLoading,
+  isError,
+  onRetry,
+  empty,
+  footer,
+  children,
+  testId,
+}: {
+  title: string;
+  count: number;
+  note?: ReactNode;
+  isLoading: boolean;
+  isError: boolean;
+  onRetry: () => void;
+  empty: string;
+  footer?: ReactNode;
+  children?: ReactNode;
+  testId: string;
+}) {
+  const headingId = `${testId}-heading`;
+  return (
+    <section className="card-industrial overflow-hidden" aria-labelledby={headingId} data-testid={testId}>
+      <div className="p-4 border-b border-border flex flex-wrap items-center gap-x-3 gap-y-1">
+        <h2 id={headingId} className="font-semibold text-foreground">{title}</h2>
+        <span className="font-mono text-xl font-bold text-foreground tabular-nums" data-testid={`${testId}-count`}>
+          {isError ? '?' : isLoading ? '–' : count}
+        </span>
+        {!isLoading && !isError && note && <span className="text-xs text-muted-foreground">{note}</span>}
+      </div>
+      {isError ? (
+        <div className="p-4 flex items-center justify-between gap-4" role="alert">
+          <p className="text-sm text-foreground">Couldn't load this list, so the count is unknown.</p>
+          <button type="button" onClick={onRetry} className="btn-secondary px-3 py-1.5 text-sm inline-flex items-center gap-1">
+            <RotateCw className="h-3.5 w-3.5" aria-hidden /> Try again
+          </button>
+        </div>
+      ) : isLoading ? (
+        <div className="p-4 space-y-2" role="status" aria-busy="true" aria-label={`Loading ${title}`}>
+          {[90, 70, 80].map((w) => (
+            <div key={w} className="h-3 rounded bg-muted animate-pulse" style={{ width: `${w}%` }} />
+          ))}
+        </div>
+      ) : count === 0 ? (
+        <p className="px-4 py-3 text-sm text-muted-foreground">{empty}</p>
+      ) : (
+        <>
+          {children}
+          {footer && <div className="px-4 py-2 border-t border-border text-xs flex justify-between text-muted-foreground">{footer}</div>}
+        </>
+      )}
+    </section>
+  );
 }
 
-const orderStatusColors: Record<string, string> = {
-  model_confirmed: 'bg-muted text-muted-foreground',
-  placed: 'bg-amber-500/10 text-amber-700 dark:text-amber-500',
-  quote_approved: 'bg-teal-500/10 text-teal-500',
-  confirmed: 'bg-blue-500/10 text-blue-500',
-  in_production: 'bg-cyan-500/10 text-cyan-500',
-  quality_check: 'bg-purple-500/10 text-purple-500',
-  ready: 'bg-success/10 text-success',
-  shipped: 'bg-indigo-500/10 text-indigo-500',
-  delivered: 'bg-success/10 text-success',
-  pending_payment: 'bg-amber-500/10 text-amber-700 dark:text-amber-500',
-  paid: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-500',
-  cancelled: 'bg-muted text-muted-foreground',
-  refunded: 'bg-muted text-muted-foreground',
-};
+function OrderRow({
+  order,
+  detail,
+  age,
+  action,
+  late,
+}: {
+  order: TodayOrder;
+  detail: ReactNode;
+  age: string;
+  action: string;
+  late?: boolean;
+}) {
+  return (
+    <li className="px-4 py-3 flex flex-wrap items-center gap-x-4 gap-y-1">
+      <Link to={`/dashboard/orders/${order.id}`} className="font-mono text-sm font-semibold text-foreground hover:underline w-40 shrink-0">
+        {order.orderNumber}
+      </Link>
+      <div className="flex-1 min-w-[12rem]">
+        <p className="text-sm text-foreground">{customerName(order)}</p>
+        <p className="text-xs text-muted-foreground">{detail}</p>
+      </div>
+      <span className={cn('text-xs tabular-nums w-24', late ? 'font-semibold text-destructive' : 'text-muted-foreground')}>{age}</span>
+      <Link
+        to={`/dashboard/orders/${order.id}`}
+        className="btn-secondary px-3 py-1.5 text-xs inline-flex items-center gap-1"
+        aria-label={`${action} for ${order.orderNumber}`}
+      >
+        {action} <ArrowRight className="h-3 w-3" aria-hidden />
+      </Link>
+    </li>
+  );
+}
+
+function Kpi({ value, label, rule, testId }: { value: ReactNode; label: string; rule: string; testId?: string }) {
+  return (
+    <div className="card-industrial p-4">
+      <p className="font-mono text-xl font-bold text-foreground tabular-nums" data-testid={testId}>{value}</p>
+      <p className="text-sm text-foreground mt-0.5">{label}</p>
+      <p className="text-[11px] text-muted-foreground mt-1">{rule}</p>
+    </div>
+  );
+}
 
 export default function InternalDashboard() {
-  // Shares its cache with InternalQuotesList/InternalOrdersList (same
-  // query keys, see useInternalData.ts) — navigating between Dashboard and
-  // either list page no longer re-fetches the identical 200-row list.
-  const { data: quotesData, isLoading: quotesLoading } = useQuotesQuery();
-  const { data: ordersData, isLoading: ordersLoading } = useOrdersQuery();
-  const quoteLines = (quotesData || []) as QuoteLine[];
-  const orders = (ordersData || []) as Order[];
-  const loading = quotesLoading || ordersLoading;
+  // Shares its cache with the list pages (same query keys, useInternalData.ts).
+  const quotesQuery = useQuotesQuery();
+  // Every open order, by status (useInternalData.ts): delivered and cancelled
+  // orders can't crowd open ones out of the row limit.
+  const ordersQuery = useWorkQueueOrdersQuery();
+  const needsQuoteQuery = useNeedsQuoteOrdersQuery();
 
-  // Requests, the same rows as All Quotes (lib/quoteRows.ts).
+  const quoteLines = (quotesQuery.data || []) as QuoteLine[];
+  const orders = (ordersQuery.data?.orders || []) as TodayOrder[];
+  const ordersTruncated = !!ordersQuery.data && ordersQuery.data.total > ordersQuery.data.orders.length;
+
+  // ── 1. Needs a quote: the server's canonical list (#630). If that request
+  // fails but the orders list loaded, the same rule over the orders list.
+  const needsQuote = useMemo(() => {
+    const source = needsQuoteQuery.data ?? (needsQuoteQuery.isError ? ordersQuery.data?.orders : undefined);
+    return oldestFirst(filterNeedsQuoteOrders((source ?? []) as any[]) as TodayOrder[]);
+  }, [needsQuoteQuery.data, needsQuoteQuery.isError, ordersQuery.data]);
+  const needsQuoteLoading = needsQuoteQuery.isLoading || (needsQuoteQuery.isError && ordersQuery.isLoading);
+  const needsQuoteError = needsQuoteQuery.isError && ordersQuery.isError;
+
+  // ── Record a payment, ready for production, on the floor (open orders).
+  const awaitingPayment = useMemo(() => oldestFirst(orders.filter(isAwaitingRecordedPayment)), [orders]);
+  const ready = useMemo(() => oldestFirst(orders.filter(isReadyForProduction)), [orders]);
+  const floor = useMemo(() => floorColumns(orders), [orders]);
+  const onFloor = floor.reduce((n, c) => n + c.orders.length, 0);
+  const lateCount = floor.reduce((n, c) => n + c.orders.filter((o) => isLate(o)).length, 0);
+
+  // ── Numbers (below the work).
   const requests = useMemo(() => groupQuoteLines(quoteLines), [quoteLines]);
-  // Pending sales work = quotes with the customer, including the quote for
-  // a submitted order. Counting only lines without an order missed every
-  // one of those: "0 pending, ₹0 pipeline" while a quote waited (#433).
   const pendingQuotes = awaitingCustomer(requests);
   const pipelineValue = pendingQuotes.reduce((sum, r) => sum + r.total, 0);
-  // model_confirmed (pre-checkout) is already excluded server-side from the
-  // default orders list; filtered here too so it never counts as active.
-  // Finished or abandoned orders (delivered, cancelled, refunded) aren't active either.
-  // Nor is a submitted order still in the quote loop: it's a quote, in All
-  // Quotes, until the customer accepts (#433).
-  const activeOrders = orders.filter(
-    (o) => !o.reviewStage && !['delivered', 'cancelled', 'refunded', 'model_confirmed'].includes(o.status)
-  );
-  // Submitted orders waiting on us (no email yet, #395: this is how staff find out).
-  const needsQuote = orders.filter((o) => o.reviewStage === 'needs_quote' || o.reviewStage === 'quote_rejected');
   const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
-  // Quotes sent this week: one per request, not one per part.
-  const quotesThisWeek = requests.filter(
-    (r) => r.lines.some((l) => l.sentAt && new Date(l.sentAt).getTime() >= weekAgo)
-  ).length;
+  const quotesThisWeek = requests.filter((r) => r.lines.some((l) => l.sentAt && new Date(l.sentAt).getTime() >= weekAgo)).length;
+  const today = new Date().toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' });
+  const quotesUnknown = quotesQuery.isError ? '?' : quotesQuery.isLoading ? '–' : null;
+  const ordersUnknown = ordersQuery.isError ? '?' : ordersQuery.isLoading ? '–' : null;
 
   return (
-    <>
-      <div className="space-y-6">
-        {/* Header */}
-        <div className="flex items-center justify-between">
-          <div className="animate-fade-in">
-            <div className="flex items-center gap-3 mb-1">
-              <div className="flex h-10 w-10 items-center justify-center rounded-xl gradient-primary shadow-glow">
-                <LayoutDashboard className="h-5 w-5 text-primary-foreground" />
-              </div>
-              <h1 className="text-3xl font-bold text-foreground">Internal Dashboard</h1>
-            </div>
-            <p className="text-muted-foreground ml-[52px]">
-              Sales & BD workflow management
-            </p>
-          </div>
-          <Link to="/dashboard/quote/new" className="btn-primary group">
-            <Plus className="h-4 w-4" />
-            New Quote
-            <ArrowRight className="h-4 w-4 opacity-0 -ml-2 group-hover:opacity-100 group-hover:ml-0 transition-all" />
-          </Link>
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-3xl font-bold text-foreground">Today</h1>
+          <p className="text-sm text-muted-foreground mt-1">{today} · what needs us, in the order to do it</p>
         </div>
-
-        {!loading && needsQuote.length > 0 && (
-          <Link
-            to="/dashboard/quotes?filter=needs_quote"
-            data-testid="needs-quote-banner"
-            className="card-industrial flex items-center justify-between gap-4 border-amber-500/30 bg-amber-500/5 p-4 hover:bg-amber-500/10 transition-colors"
-          >
-            <span className="text-sm font-semibold text-foreground">
-              {needsQuote.length} submitted order{needsQuote.length === 1 ? '' : 's'} need{needsQuote.length === 1 ? 's' : ''} a quote
-            </span>
-            <span className="text-sm text-primary flex items-center gap-1">Open <ArrowRight className="h-4 w-4" /></span>
-          </Link>
-        )}
-
-        {loading ? (
-          <div className="flex items-center justify-center py-16">
-            <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-          </div>
-        ) : (
-          <>
-            {/* Stats */}
-            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              <div className="card-industrial p-5 animate-fade-in bg-gradient-to-br from-card via-card to-amber-500/5 relative overflow-hidden">
-                <div className="absolute -right-4 -top-4 w-24 h-24 bg-amber-500/10 rounded-full blur-2xl pointer-events-none"></div>
-                <div className="flex items-start justify-between">
-                  <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-amber-500/10 text-amber-700 dark:text-amber-500">
-                    <Clock className="h-5 w-5" />
-                  </div>
-                </div>
-                <div className="mt-4">
-                  <p className="text-3xl font-bold text-foreground">{pendingQuotes.length}</p>
-                  <p className="text-sm text-muted-foreground mt-1">Pending Quotes</p>
-                </div>
-              </div>
-
-              <div className="card-industrial p-5 animate-fade-in bg-gradient-to-br from-card via-card to-success/5 relative overflow-hidden" style={{ animationDelay: '50ms' }}>
-                <div className="absolute -right-4 -top-4 w-24 h-24 bg-success/10 rounded-full blur-2xl pointer-events-none"></div>
-                <div className="flex items-start justify-between">
-                  <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-success/10 text-success">
-                    <CheckCircle className="h-5 w-5" />
-                  </div>
-                </div>
-                <div className="mt-4">
-                  <p className="text-3xl font-bold text-foreground">{quotesThisWeek}</p>
-                  <p className="text-sm text-muted-foreground mt-1">Quotes This Week</p>
-                </div>
-              </div>
-
-              <div className="card-industrial p-5 animate-fade-in bg-gradient-to-br from-card via-card to-primary/5 relative overflow-hidden" style={{ animationDelay: '100ms' }}>
-                <div className="absolute -right-4 -top-4 w-24 h-24 bg-primary/10 rounded-full blur-2xl pointer-events-none"></div>
-                <div className="flex items-start justify-between">
-                  <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary">
-                    <IndianRupee className="h-5 w-5" />
-                  </div>
-                </div>
-                <div className="mt-4">
-                  <p className="text-3xl font-bold text-foreground">
-                    ₹{pipelineValue.toLocaleString(undefined, { maximumFractionDigits: 0 })}
-                  </p>
-                  <p className="text-sm text-muted-foreground mt-1">Pipeline Value</p>
-                </div>
-              </div>
-
-              <div className="card-industrial p-5 animate-fade-in bg-gradient-to-br from-card via-card to-blue-500/5 relative overflow-hidden" style={{ animationDelay: '150ms' }}>
-                <div className="absolute -right-4 -top-4 w-24 h-24 bg-blue-500/10 rounded-full blur-2xl pointer-events-none"></div>
-                <div className="flex items-start justify-between">
-                  <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-blue-500/10 text-blue-500">
-                    <Package className="h-5 w-5" />
-                  </div>
-                </div>
-                <div className="mt-4">
-                  <p className="text-3xl font-bold text-foreground">{activeOrders.length}</p>
-                  <p className="text-sm text-muted-foreground mt-1">Active Orders</p>
-                </div>
-              </div>
-            </div>
-
-            <div className="grid gap-6 lg:grid-cols-2">
-              {/* Pending Quotes */}
-              <div className="card-industrial overflow-hidden animate-fade-in" style={{ animationDelay: '200ms' }}>
-                <div className="p-4 border-b border-border flex items-center justify-between">
-                  <h2 className="font-semibold text-foreground">Pending Quotes</h2>
-                  <Link to="/dashboard/quotes" className="text-sm text-primary hover:underline flex items-center gap-1">
-                    View All
-                    <ArrowRight className="h-3 w-3" />
-                  </Link>
-                </div>
-                <div className="divide-y divide-border">
-                  {pendingQuotes.slice(0, 5).map((request) => (
-                    <Link
-                      key={request.key}
-                      to={request.href}
-                      className="flex items-center gap-4 p-4 hover:bg-muted/30 transition-colors"
-                    >
-                      <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-muted">
-                        <FileText className="h-5 w-5 text-muted-foreground" />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <p className="text-sm font-medium text-foreground truncate">{request.title}</p>
-                        <p className="text-xs text-muted-foreground mt-0.5">
-                          {request.customer?.name || 'Unknown customer'} • {request.lines.length}{' '}
-                          {request.lines.length === 1 ? 'part' : 'parts'}
-                          {request.orderNumber ? ` • ${request.orderNumber}` : ''}
-                        </p>
-                      </div>
-                      <p className="font-mono font-semibold text-foreground">₹{request.total.toLocaleString()}</p>
-                    </Link>
-                  ))}
-                  {pendingQuotes.length === 0 && (
-                    <div className="p-8 text-center">
-                      <p className="text-sm text-muted-foreground">No pending quotes</p>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* Active Orders */}
-              <div className="card-industrial overflow-hidden animate-fade-in" style={{ animationDelay: '250ms' }}>
-                <div className="p-4 border-b border-border flex items-center justify-between">
-                  <h2 className="font-semibold text-foreground">Active Orders</h2>
-                  <Link to="/dashboard/orders" className="text-sm text-primary hover:underline flex items-center gap-1">
-                    View All
-                    <ArrowRight className="h-3 w-3" />
-                  </Link>
-                </div>
-                <div className="divide-y divide-border">
-                  {activeOrders.slice(0, 5).map((order) => (
-                    <Link
-                      key={order.id}
-                      to={`/dashboard/orders/${order.id}`}
-                      className="flex items-center gap-4 p-4 hover:bg-muted/30 transition-colors"
-                    >
-                      <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-muted">
-                        <Package className="h-5 w-5 text-muted-foreground" />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <p className="font-mono text-sm font-medium text-foreground">{order.orderNumber}</p>
-                          <span className={cn(
-                            "px-2 py-0.5 rounded-full text-[10px] font-medium capitalize",
-                            orderStatusColors[order.status] || "bg-muted text-muted-foreground"
-                          )}>
-                            {order.status.replace("_", " ")}
-                          </span>
-                        </div>
-                        <p className="text-xs text-muted-foreground mt-0.5">
-                          {order.billingName || order.customer?.name || 'Unknown customer'} • {order.items?.length ?? 0} items
-                        </p>
-                      </div>
-                      <p className="font-mono font-semibold text-foreground">₹{order.totalAmount.toLocaleString()}</p>
-                    </Link>
-                  ))}
-
-                  {activeOrders.length === 0 && (
-                    <div className="p-8 text-center">
-                      <p className="text-sm text-muted-foreground">No active orders</p>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          </>
-        )}
-
-        {/* Quick Actions */}
-        <div className="grid gap-4 sm:grid-cols-3 animate-fade-in" style={{ animationDelay: '300ms' }}>
-          <Link
-            to="/dashboard/quote/new"
-            className="card-industrial p-6 group hover:border-primary/50 hover:shadow-glow transition-all duration-300"
-          >
-            <div className="flex items-center gap-4">
-              <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary/10 text-primary group-hover:bg-primary group-hover:text-primary-foreground transition-all duration-300">
-                <Plus className="h-6 w-6" />
-              </div>
-              <div>
-                <p className="font-semibold text-foreground">New Quote</p>
-                <p className="text-xs text-muted-foreground">Start a new customer quote</p>
-              </div>
-            </div>
-          </Link>
-
-          <Link
-            to="/dashboard/quotes"
-            className="card-industrial p-6 group hover:border-primary/50 hover:shadow-glow transition-all duration-300"
-          >
-            <div className="flex items-center gap-4">
-              <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-blue-500/10 text-blue-500 group-hover:bg-blue-500 group-hover:text-white transition-all duration-300">
-                <FileText className="h-6 w-6" />
-              </div>
-              <div>
-                <p className="font-semibold text-foreground">All Quotes</p>
-                <p className="text-xs text-muted-foreground">Browse and manage quotes</p>
-              </div>
-            </div>
-          </Link>
-
-          <Link
-            to="/dashboard/orders"
-            className="card-industrial p-6 group hover:border-primary/50 hover:shadow-glow transition-all duration-300"
-          >
-            <div className="flex items-center gap-4">
-              <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-success/10 text-success group-hover:bg-success group-hover:text-white transition-all duration-300">
-                <Package className="h-6 w-6" />
-              </div>
-              <div>
-                <p className="font-semibold text-foreground">Orders</p>
-                <p className="text-xs text-muted-foreground">Track production orders</p>
-              </div>
-            </div>
-          </Link>
-        </div>
+        <Link to="/dashboard/quote/new" className="btn-primary">
+          <Plus className="h-4 w-4" aria-hidden /> New quote
+        </Link>
       </div>
-    </>
+
+      <QueueBlock
+        title="Needs a quote"
+        testId="today-needs-quote"
+        count={needsQuote.length}
+        note={needsQuote[0]?.placedAt ? `Oldest waiting ${waitedFor(needsQuote[0].placedAt)}. The customer can't pay until we quote.` : undefined}
+        isLoading={needsQuoteLoading}
+        isError={needsQuoteError}
+        onRetry={() => { needsQuoteQuery.refetch(); ordersQuery.refetch(); }}
+        empty="No submitted orders are waiting for a quote."
+        footer={<><span>Oldest first</span><Link to="/dashboard/quotes?filter=needs_quote" className="text-primary hover:underline">View all {needsQuote.length} →</Link></>}
+      >
+        <ul className="divide-y divide-border">
+          {needsQuote.slice(0, ROWS_PER_BLOCK).map((o) => {
+            const rejected = o.reviewStage === 'quote_rejected';
+            const unpriced = partsNeedingPrice(o);
+            const total = o.items?.length ?? 0;
+            return (
+              <OrderRow
+                key={o.id}
+                order={o}
+                detail={rejected
+                  ? 'The customer rejected our quote: revise it or cancel the order'
+                  : unpriced > 0
+                    ? `${unpriced} of ${total} part${total === 1 ? '' : 's'} need${unpriced === 1 ? 's' : ''} a price`
+                    : `${total} part${total === 1 ? '' : 's'}, all priced: check and send the quote`}
+                age={waitedFor(o.placedAt)}
+                action={rejected ? 'Revise quote' : 'Build quote'}
+              />
+            );
+          })}
+        </ul>
+      </QueueBlock>
+
+      {/* Whom to chase (#592): the server's follow-up list and threshold. */}
+      <FollowUpsPanel />
+
+      <QueueBlock
+        title="Record a payment"
+        testId="today-payment"
+        count={awaitingPayment.length}
+        note="Bank transfer or Pay Later, no payment recorded. Record it, or send to production with a reason."
+        isLoading={ordersQuery.isLoading}
+        isError={ordersQuery.isError}
+        onRetry={() => ordersQuery.refetch()}
+        empty="No placed order is waiting for a payment to be recorded."
+        footer={<><span>Oldest first</span><Link to="/dashboard/orders" className="text-primary hover:underline">All orders →</Link></>}
+      >
+        <ul className="divide-y divide-border">
+          {awaitingPayment.slice(0, ROWS_PER_BLOCK).map((o) => {
+            const parts = o.items?.length ?? 0;
+            return (
+              <OrderRow
+                key={o.id}
+                order={o}
+                detail={`${parts} part${parts === 1 ? '' : 's'} · ${formatINR(o.totalAmount ?? 0, false)} due`}
+                age={waitedFor(o.placedAt)}
+                action="Record payment"
+              />
+            );
+          })}
+        </ul>
+      </QueueBlock>
+
+      <QueueBlock
+        title="Ready for production"
+        testId="today-ready"
+        count={ready.length}
+        note="Paid or payment recorded, not sent yet."
+        isLoading={ordersQuery.isLoading}
+        isError={ordersQuery.isError}
+        onRetry={() => ordersQuery.refetch()}
+        empty="Nothing paid is waiting to be sent to production."
+        footer={<><span>Oldest first</span><Link to="/dashboard/orders" className="text-primary hover:underline">All orders →</Link></>}
+      >
+        <ul className="divide-y divide-border">
+          {ready.slice(0, ROWS_PER_BLOCK).map((o) => {
+            const parts = o.items?.length ?? 0;
+            return (
+              <OrderRow
+                key={o.id}
+                order={o}
+                detail={`${parts} part${parts === 1 ? '' : 's'} · ${formatINR(o.totalAmount ?? 0, false)}`}
+                age={waitedFor(o.paidAt ?? o.updatedAt ?? o.placedAt)}
+                action="Send to production"
+              />
+            );
+          })}
+        </ul>
+      </QueueBlock>
+
+      <QueueBlock
+        title="On the floor"
+        testId="today-floor"
+        count={onFloor}
+        note={lateCount > 0
+          ? <span className="font-semibold text-destructive">{lateCount} past the promised date</span>
+          : 'All on time.'}
+        isLoading={ordersQuery.isLoading}
+        isError={ordersQuery.isError}
+        onRetry={() => ordersQuery.refetch()}
+        empty="Nothing is in production or with the courier."
+        footer={<><span>Due = estimated business days from the start of production</span><Link to="/dashboard/orders" className="text-primary hover:underline">All orders →</Link></>}
+      >
+        <div className="p-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {floor.map((col) => (
+            <div key={col.status} className="rounded-lg border border-border" data-testid={`floor-${col.status}`}>
+              <div className="px-3 py-2 border-b border-border flex justify-between text-sm font-semibold text-foreground">
+                <span>{col.label}</span>
+                <span className="font-mono tabular-nums">{col.orders.length}</span>
+              </div>
+              <ul className="divide-y divide-border">
+                {col.orders.slice(0, 3).map((o) => {
+                  const due = dueDate(o);
+                  const late = isLate(o);
+                  return (
+                    <li key={o.id} className="px-3 py-2 text-xs">
+                      <Link to={`/dashboard/orders/${o.id}`} className="font-mono font-semibold text-foreground hover:underline">{o.orderNumber}</Link>
+                      <p className={cn(late ? 'font-semibold text-destructive' : 'text-muted-foreground')}>
+                        {customerName(o)}
+                        {due ? ` · ${late ? 'was due' : 'due'} ${due.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}` : ''}
+                      </p>
+                    </li>
+                  );
+                })}
+                {col.orders.length > 3 && <li className="px-3 py-2 text-xs text-muted-foreground">+{col.orders.length - 3} more</li>}
+                {col.orders.length === 0 && <li className="px-3 py-2 text-xs text-muted-foreground">None</li>}
+              </ul>
+            </div>
+          ))}
+        </div>
+      </QueueBlock>
+
+      {ordersTruncated && (
+        <p role="alert" className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-400" data-testid="today-truncated">
+          More than {WORK_QUEUE_LIMIT} open orders: the oldest aren't shown above. Use the Orders list to see them all.
+        </p>
+      )}
+
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <Kpi value={quotesUnknown ?? pendingQuotes.length} label="Quotes with customers" rule="Sent, waiting for the customer's answer" />
+        <Kpi value={quotesUnknown ?? formatINR(pipelineValue, false)} label="Value with customers" rule="Total of those quotes" testId="dashboard-pipeline-value" />
+        <Kpi value={quotesUnknown ?? quotesThisWeek} label="Quotes sent, last 7 days" rule="Requests with a part sent in the last 7 days" />
+        <Kpi value={ordersUnknown ?? awaitingPayment.length + ready.length + onFloor} label="Orders in work" rule="Awaiting payment + ready for production + on the floor" />
+      </div>
+    </div>
   );
 }

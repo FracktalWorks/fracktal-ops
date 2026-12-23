@@ -13,7 +13,6 @@ from app.services.file_links import StoredFileUrl
 from app.services.money import with_paise
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role, get_current_user_optional
-from app.services import config as engine_config
 import typing
 import os
 import jwt
@@ -24,26 +23,21 @@ logger = logging.getLogger("uvicorn")
 
 router = APIRouter()
 
-# A part this weak isn't auto-quotable — force the project into the same
-# "needs_help" review path the customer's own "Get Help" button already
-# uses, regardless of what status the client requested. This is the
-# server-side enforcement half of the DFM<min-score rule (the client-side
-# half is InlinePartCard.tsx disabling "Confirm").
-#
-# Was a hardcoded module constant (`DFM_LEAD_THRESHOLD = 30`) — fixed
-# 2026-08-20 to read EngineSetting.DFM_MIN_SCORE the same way
-# orders.py/customer.py's checkout gate and pricing.py's own /calculate gate
-# already do, via _dfm_lead_threshold() below. Before this fix, all four
-# call sites only agreed by coincidence (the seeded default happens to be
-# 30) — editing DFM_MIN_SCORE in the fully-supported admin console would
-# silently leave this route's lead-routing decision on the old value while
-# quote calculation and checkout picked up the new one.
-_DFM_LEAD_THRESHOLD_FALLBACK = 30.0
+# DFM on a project item (2026-12-15). A part that has been priced carries the
+# server's DFM result from its quote line: score, verdict and when it was
+# checked, whatever the browser sent. A part not priced yet keeps the
+# browser's upload-time values; they are shown back to the customer only, and
+# nothing decides anything on them (the order gate reads the quote line).
+# The old "DFM below the minimum forces needs_help" rule here was removed on
+# purpose in d03b545f9 (Get Help decoupled from checkout).
 
 
-async def _dfm_lead_threshold() -> float:
-    db_config = await engine_config.get_config()
-    return float(db_config.get("settings", {}).get("DFM_MIN_SCORE", _DFM_LEAD_THRESHOLD_FALLBACK))
+def _server_dfm(quote_line: typing.Any) -> dict:
+    return {
+        "dfmScore": quote_line.dfmScore,
+        "dfmVerdict": quote_line.dfmVerdict,
+        "dfmCheckedAt": getattr(quote_line, "createdAt", None),
+    }
 
 
 # ──────────────────────────────────────────────
@@ -161,7 +155,6 @@ async def create_project(
 ):
     """Save a new project snapshot (called when user clicks Calculate)."""
     try:
-        dfm_threshold = await _dfm_lead_threshold()
         project_status = body.status
         # Never linked to the logged-in customer's account at all -- this
         # route took no current_user dependency, only trusted the
@@ -178,8 +171,7 @@ async def create_project(
             if item.quoteLineId:
                 quote_line = await db.quotelineitem.find_unique(where={"id": item.quoteLineId})
                 if quote_line:
-                    item_dict["dfmVerdict"] = quote_line.dfmVerdict
-                    item_dict["dfmScore"] = quote_line.dfmScore
+                    item_dict.update(_server_dfm(quote_line))
                     if quote_line.calculatedPrice is not None:
                         item_dict["unitPrice"] = quote_line.calculatedPrice
                         item_dict["totalPrice"] = quote_line.calculatedPrice * item.quantity
@@ -494,8 +486,7 @@ async def update_project(
                 if quote_line_id:
                     quote_line = await db.quotelineitem.find_unique(where={"id": quote_line_id})
                     if quote_line:
-                        item_dict["dfmVerdict"] = quote_line.dfmVerdict
-                        item_dict["dfmScore"] = quote_line.dfmScore
+                        item_dict.update(_server_dfm(quote_line))
                         if quote_line.calculatedPrice is not None:
                             qty = item_dict.get("quantity", 1)
                             item_dict["unitPrice"] = quote_line.calculatedPrice

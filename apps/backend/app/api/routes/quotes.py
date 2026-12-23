@@ -16,7 +16,7 @@ from app.services.file_links import StoredFileUrl, canonical_file_url
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
 from app.services.money import to_paise, with_paise, DEFAULT_GST_RATE, calculate_order_delivery_cost
-from app.services.production_gate import has_succeeded_payment
+from app.services.production_gate import is_paid
 from starlette.concurrency import run_in_threadpool
 from app.services.storage_service import key_from_file_url, storage_service
 from app.services.file_names import resolve_file_names, snapshot_file_name
@@ -170,6 +170,14 @@ async def _sync_order_pricing_from_quotes(
     if not order:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
 
+    # A plain re-price (a staff PATCH or send) is only for an unpaid order
+    # still awaiting its quote (#581). An accept passes new_status and is
+    # gated by _order_ready_for_accept and the transition check below: it
+    # may legitimately move a 'model_confirmed' order, or re-accept on one
+    # already 'quote_approved', so it must not hit the 'placed'-only check.
+    if new_status is None and not accepted_lines:
+        _assert_order_open_for_quote(order, action="re-priced")
+
     quote_lines = accepted_lines or await client.quotelineitem.find_many(
         where={"orderId": order_id, "status": {"not_in": list(_NOT_PRICING_THE_ORDER)}},
         order={"createdAt": "desc"},
@@ -294,10 +302,28 @@ async def _drop_excluded_order_items(order_items: list, accepted_lines: list, cl
         return order_items
     client = client or db
     kept = {canonical_file_url(getattr(line, "folderPath", None)) for line in accepted_lines}
+    to_drop = [oi for oi in order_items
+               if canonical_file_url(oi.folderPath) in excluded
+               and canonical_file_url(oi.folderPath) not in kept]
+    if order_items and len(to_drop) == len(order_items):
+        # Never empty the order (#574). A sent quote always prices at least
+        # one part, so this means its lines no longer match the order's
+        # files. Refuse the accept: both callers run in a transaction, so
+        # nothing is accepted, re-priced or removed, and the order is not
+        # left payable for parts it no longer matches.
+        logger.error(
+            f"Order {order_items[0].orderId}: the accepted quote excludes every part on the order; "
+            "accept refused. Check the quote against the order's files."
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This quote no longer matches the parts on the order, so it can't be accepted. "
+                   "Please contact us and we'll send an updated quote.",
+        )
+    drop_ids = {oi.id for oi in to_drop}
     remaining = []
     for oi in order_items:
-        path = canonical_file_url(oi.folderPath)
-        if path in excluded and path not in kept:
+        if oi.id in drop_ids:
             await client.orderitem.delete(where={"id": oi.id})
             logger.info(f"Order {oi.orderId}: removed {oi.fileName or oi.id}, not included in the accepted quote")
         else:
@@ -462,8 +488,29 @@ class QuoteLineItemCreate(BaseModel):
     statusUpdatedAt: Optional[datetime] = None
     statusActorId: Optional[str] = None
 
+class QuoteAcceptAddress(BaseModel):
+    line1: str = Field(default="", max_length=200)
+    line2: Optional[str] = Field(default=None, max_length=200)
+    city: str = Field(default="", max_length=100)
+    state: str = Field(default="", max_length=100)
+    postalCode: str = Field(default="", max_length=20)
+    country: str = Field(default="India", max_length=100)
+
+
+class QuoteAcceptDelivery(BaseModel):
+    """How the customer gets the parts of a quote that has no order yet (#566)."""
+    method: Literal["pickup", "courier"]
+    address: Optional[QuoteAcceptAddress] = None
+    # The shipping figure the customer was shown. A different server figure
+    # is a 409, like checkout's expectedDeliveryCostPaise.
+    expectedDeliveryCostPaise: Optional[int] = None
+
+
 class QuoteLineItemStatusUpdate(BaseModel):
     status: str # "accepted" | "rejected"
+    # Required to accept a quote that has no order (#566): accepting creates
+    # the order, and this is the only point that knows its delivery.
+    delivery: Optional[QuoteAcceptDelivery] = None
     # Only meaningful when status="accepted" and the quote's snapshotted
     # dfmScore is below EngineSetting's DFM_MIN_SCORE — mirrors
     # confirm_order's own ignoreDfm/overrideReason pattern. Internal/admin
@@ -585,18 +632,17 @@ async def get_quote_group(
         line_ids = [r.id for r in rows] or [group_id]
         items = [await get_quote_line_item(line_id, current_user) for line_id in line_ids]
 
-        # Line total = unit price x quantity, the same total
-        # create_order_from_quote_lines charges -- the page must never show
-        # less than the order will cost.
-        subtotal = round(sum((i.get("calculatedPrice") or 0.0) * (i.get("quantity") or 1) for i in items), 2)
-        tax, shipping = await _quote_charges(items, subtotal)
+        totals = await _quote_totals(items)
         return {
             "id": group_id,
             "items": items,
             "status": items[0].get("status"),
-            "subtotal": subtotal,
-            "taxAmount": tax,
-            "shippingPrice": shipping,
+            "subtotal": totals["subtotal"],
+            "taxAmount": totals["taxAmount"],
+            "shippingPrice": totals["shippingPrice"],
+            "total": totals["total"],
+            "shippingIfDelivered": totals["shippingIfDelivered"],
+            "pickupTotal": totals["pickupTotal"],
             "createdAt": items[0].get("createdAt"),
         }
     except HTTPException:
@@ -605,24 +651,137 @@ async def get_quote_group(
         raise server_error(500, "Failed to load quote")
 
 
-async def _quote_charges(items: list, subtotal: float) -> typing.Tuple[float, float]:
-    """(tax, shipping) for one quote; shipping is charged once, not per file.
+async def _quote_totals(items: list) -> typing.Dict[str, float]:
+    """What the customer pays for one quote: unit price x quantity (the total
+    create_order_from_quote_lines charges), then _quote_charges' tax and
+    shipping. The customer's quote page and both quote-ready emails use
+    this, so they always show the same figure (#563). `items` are serialized
+    lines, or _totals_view() of rows."""
+    subtotal = round(sum((i.get("calculatedPrice") or 0.0) * (i.get("quantity") or 1) for i in items), 2)
+    tax, shipping, if_delivered = await _quote_charges(items, subtotal)
+    return {
+        "subtotal": subtotal,
+        "taxAmount": tax,
+        "shippingPrice": shipping,
+        "total": round(subtotal + tax + shipping, 2),
+        # No order yet (#566): the customer picks Courier or Pickup when they
+        # accept, so the shipping is the courier figure, shown "if delivered",
+        # and pickupTotal is what they pay if they collect it instead.
+        "shippingIfDelivered": if_delivered,
+        "pickupTotal": round(subtotal + tax, 2),
+    }
+
+
+def _totals_view(line: typing.Any) -> typing.Dict[str, typing.Any]:
+    """The fields _quote_totals reads, from a QuoteLineItem row."""
+    order_id = getattr(line, "orderId", None)
+    return {
+        "calculatedPrice": getattr(line, "calculatedPrice", None),
+        "quantity": getattr(line, "quantity", None),
+        "taxAmount": getattr(line, "taxAmount", None),
+        "shippingPrice": getattr(line, "shippingPrice", None),
+        "filamentGrams": getattr(line, "filamentGrams", None),
+        "order": {"id": order_id} if isinstance(order_id, str) and order_id else None,
+    }
+
+
+def _quote_price_text(totals: typing.Dict[str, typing.Any]) -> str:
+    """The price line of a quote-ready email, the figures the quote page shows.
+    With no order yet the customer still chooses delivery, so it gives both."""
+    if totals.get("shippingIfDelivered"):
+        return (
+            f"Rs.{totals['total']:.2f} delivered, including Rs.{totals['shippingPrice']:.2f} shipping, "
+            f"or Rs.{totals['pickupTotal']:.2f} if you collect it from us"
+        )
+    return f"Rs.{totals['total']:.2f}"
+
+
+def _quote_courier_cost(lines: typing.Iterable[typing.Any]) -> float:
+    """Courier cost for every part of one quote shipped in one box (#566).
+
+    The same rule checkout and the order use (money.calculate_order_delivery_cost:
+    the parts' combined weight x quantity). The quote used to show the
+    heaviest single part's figure, which is too low for a multi-part quote.
+    `lines` are QuoteLineItem rows or the dicts the API builds from them.
+    """
+    def weight(line: typing.Any) -> SimpleNamespace:
+        get = line.get if isinstance(line, dict) else (lambda k: getattr(line, k, None))
+        return SimpleNamespace(filamentGrams=get("filamentGrams"), quantity=get("quantity"))
+
+    courier = SimpleNamespace(deliveryMethod="standard")
+    return round(calculate_order_delivery_cost(courier, [weight(line) for line in lines]), 2)
+
+
+_COURIER_ADDRESS_FIELDS = (("line1", "address"), ("city", "city"), ("state", "state"), ("postalCode", "PIN code"))
+
+
+def _delivery_for_accept(
+    delivery: Optional[QuoteAcceptDelivery], lines: typing.List[typing.Any],
+) -> typing.Dict[str, typing.Any]:
+    """create_order_from_quote_lines' delivery arguments for accepting a
+    quote that has no order (#566). Checked before anything is written.
+
+    Courier is charged on the parts' combined weight, the figure the quote
+    page shows; pickup is free. Courier needs the address the order ships to
+    (the same four fields checkout requires).
+    """
+    if delivery is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Choose Courier or Pickup to accept this quote.")
+    address_fields: typing.Optional[typing.Dict[str, typing.Any]] = None
+    if delivery.method == "courier":
+        address = delivery.address
+        missing = [label for field, label in _COURIER_ADDRESS_FIELDS
+                   if not (getattr(address, field, "") or "").strip()]
+        if missing:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                f"Enter the delivery {', '.join(missing)} for Courier, or choose Pickup.",
+            )
+        from app.services.customer_snapshot import build_order_customer_snapshot
+        snapshot = build_order_customer_snapshot(delivery_input=delivery)
+        address_fields = {k: v for k, v in snapshot.items() if k.startswith("delivery")}
+        cost, method, days = _quote_courier_cost(lines), "standard", 7
+    else:
+        cost, method, days = 0.0, "pickup", 3
+    if delivery.expectedDeliveryCostPaise is not None and to_paise(cost) != delivery.expectedDeliveryCostPaise:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Shipping changed to ₹{cost:.2f}. Please review the updated total and try again.",
+        )
+    return {
+        "delivery_method": method,
+        "delivery_cost": cost,
+        "estimated_days": days,
+        "delivery_address": address_fields,
+        # Charge exactly what the quote page showed for this choice: the
+        # quote's own prices, in an order of its own. Merging into the
+        # project's open pending_payment order (which can be a card checkout)
+        # would charge a different total and change that order's delivery.
+        "price_as_quoted": True,
+        "reuse_confirmed_order_for_project": False,
+    }
+
+
+async def _quote_charges(items: list, subtotal: float) -> typing.Tuple[float, float, bool]:
+    """(tax, shipping, shipping_if_delivered) for one quote; shipping is
+    charged once, not per file.
 
     A quote for a submitted order is paid as that order, so it shows the
     order's own sums (_sync_order_pricing_from_quotes): GST on the subtotal, rounded
     once, and the delivery the customer chose at checkout. The lines' own
     shipping (0) quoted less than the payment charges (#433), and adding up
     per-line rounded tax can differ from the order's by a paisa.
+
+    A quote with no order is charged by the order created when the customer
+    accepts it (#566): GST on the subtotal, rounded once, and courier
+    shipping on the combined weight if they choose delivery.
     """
     order_ids = {(i.get("order") or {}).get("id") for i in items} - {None}
     if len(order_ids) == 1:
         order = await db.order.find_unique(where={"id": next(iter(order_ids))})
         if order:
-            return round(subtotal * DEFAULT_GST_RATE, 2), order.deliveryCost or 0.0
-    return (
-        round(sum(i.get("taxAmount") or 0.0 for i in items), 2),
-        max((i.get("shippingPrice") or 0.0 for i in items), default=0.0),
-    )
+            return round(subtotal * DEFAULT_GST_RATE, 2), order.deliveryCost or 0.0, False
+    return round(subtotal * DEFAULT_GST_RATE, 2), _quote_courier_cost(items), True
 
 # ──────────────────────────────────────────────────────────────────────────────
 # GET /api/quotes/  — list all quote line items
@@ -669,6 +828,11 @@ async def list_quote_line_items(
             conditions.append('(q.status != \'draft\' OR q."orderId" IS NOT NULL OR q."projectId" IS NOT NULL OR q."sentAt" IS NOT NULL)')
         # A staff draft replaced by a later save: never sent, never a quote.
         conditions.append('NOT (q.status = \'cancelled\' AND q."sentAt" IS NULL AND q."quoteGroupId" IS NOT NULL)')
+        # Pre-checkout draft orders (status = 'model_confirmed') have not been
+        # submitted by the customer yet (#646): their lines are marked 'accepted'
+        # on the draft order, so exclude them from All Quotes; staff find them
+        # under Orders -> Awaiting checkout.
+        conditions.append('(o.status IS NULL OR o.status != \'model_confirmed\')')
 
         where_sql = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
@@ -742,6 +906,7 @@ async def list_quote_line_items(
                 "customer": {"name": r["customerName"], "company": r["customerCompany"], "email": r["customerEmail"]} if r["customerName"] else None,
                 "order": {
                     "id": r["orderIdJoined"], "orderNumber": r["orderNumber"], "status": r["orderStatus"],
+                    "reviewBeforePayment": bool(r["orderReviewBeforePayment"]),
                     "reviewStage": stages.get(r["orderIdJoined"]),
                 } if r["orderIdJoined"] else None,
                 "project": {
@@ -752,7 +917,7 @@ async def list_quote_line_items(
             })
 
         count_rows = await db.query_raw(
-            f'SELECT count(*) as c FROM "quote_line_items" q {where_sql}',
+            f'SELECT count(*) as c FROM "quote_line_items" q LEFT JOIN "orders" o ON o.id = q."orderId" {where_sql}',
             *params[:-2],
         )
         total = count_rows[0]["c"]
@@ -957,6 +1122,20 @@ async def _customer_id_for(order_id: Optional[str], project_id: Optional[str]) -
     return None
 
 
+def _assert_order_open_for_quote(order: typing.Any, *, action: str) -> None:
+    """Only an unpaid order still in 'placed' status may have quotes created,
+    edited, or sent (#539, #581)."""
+    if order is None:
+        raise HTTPException(status_code=404, detail="Order not found")
+    raw_status = getattr(order, "status", None)
+    order_status = str(getattr(raw_status, "value", raw_status) if raw_status is not None else "")
+    if order_status != "placed" or is_paid(order):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"A quote can't be {action} for an order in '{order_status}' status.",
+        )
+
+
 @router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["internal", "admin"]))])
 async def create_quote_line_items(body: List[QuoteLineItemCreate], current_user: dict = Depends(get_current_user)):
     try:
@@ -988,6 +1167,10 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate], current_user:
         tax_remaining = group_tax
 
         order_ids = {item.orderId for item in body if item.orderId and is_valid_uuid(item.orderId)}
+        for oid in sorted(order_ids):
+            linked_order = await db.order.find_unique(where={"id": oid})
+            _assert_order_open_for_quote(linked_order, action="created")
+
         async with db.tx() as tx:
             # One open staff draft per order: saving again replaces the last
             # unsent one. Save as Draft twice, or a draft then Save & Send,
@@ -1078,6 +1261,8 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate], current_user:
         # item prices at once (2026-10-26). The order follows a quote once it
         # is sent or accepted.
         return {"items": created}
+    except HTTPException:
+        raise
     except Exception:
         raise server_error(500, "Failed to create quote")
 
@@ -1107,18 +1292,28 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
             return _serialize_line_item_required(current, for_customer=False)
 
         touches_price = bool(_PRICE_AFFECTING_FIELDS & update_data.keys())
+        touches_order = "orderId" in update_data
+        current = await db.quotelineitem.find_unique(where={"id": item_id}, include={"order": True})
+        if not current:
+            raise HTTPException(status_code=404, detail="Item not found")
+        if touches_price and current.status == "accepted":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "This quote has already been accepted and converted to an order -- "
+                    "price fields are locked. Edit the order directly if it needs correcting."
+                ),
+            )
+        existing_order_id = getattr(current, "orderId", None)
+        if existing_order_id:
+            existing_order = getattr(current, "order", None) or await db.order.find_unique(where={"id": existing_order_id})
+            _assert_order_open_for_quote(existing_order, action="updated")
+        if touches_order:
+            new_order_id = update_data.get("orderId")
+            if new_order_id and is_valid_uuid(new_order_id) and new_order_id != existing_order_id:
+                new_order = await db.order.find_unique(where={"id": new_order_id})
+                _assert_order_open_for_quote(new_order, action="updated")
         if touches_price:
-            current = await db.quotelineitem.find_unique(where={"id": item_id})
-            if not current:
-                raise HTTPException(status_code=404, detail="Item not found")
-            if current.status == "accepted":
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=(
-                        "This quote has already been accepted and converted to an order -- "
-                        "price fields are locked. Edit the order directly if it needs correcting."
-                    ),
-                )
             if current.status == "sent" and "status" not in update_data:
                 # The customer has already been emailed this quote at its
                 # current price. Revising a price-affecting field now must
@@ -1194,6 +1389,37 @@ async def send_quote_line_item(
             if item.status == "sent":
                 return _serialize_line_item(item)
             raise HTTPException(status_code=400, detail=f"Cannot send quote in status: {item.status}")
+
+        # #539: an order-backed quote line must not send a partial single-item
+        # quote when it belongs to a quote group or a multi-part order.
+        order_id = getattr(item, "orderId", None)
+        group_id = getattr(item, "quoteGroupId", None)
+        if order_id:
+            if group_id:
+                group_result = await send_quote_group(group_id, current_user)
+                matched = next(
+                    (it for it in group_result.get("items", []) if isinstance(it, dict) and it.get("id") == item_id),
+                    None,
+                )
+                return {**(matched or {}), **group_result}
+            linked_order = await db.order.find_unique(where={"id": order_id}, include={"items": True})
+            _assert_order_open_for_quote(linked_order, action="sent")
+            order_items = getattr(linked_order, "items", None) or []
+            other_active_quotes = await db.quotelineitem.find_many(
+                where={
+                    "orderId": order_id,
+                    "id": {"not": item_id},
+                    "status": {"in": [QuoteStatus.draft, QuoteStatus.sent, QuoteStatus.viewed]},
+                }
+            )
+            if len(order_items) > 1 or len(other_active_quotes) > 0:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        "This order has other parts or another active quote. "
+                        "Send the complete quote from the order page."
+                    ),
+                )
             
         actor_id = current_user.get("id") or current_user.get("sub") if current_user else None
         send_time = datetime.utcnow()
@@ -1252,22 +1478,9 @@ async def send_quote_line_item(
         # error surfaced anywhere. Found live 2026-08-19 as "no sender
         # destination" -- try customer, then the linked order's own
         # customer, then the project, in that order.
-        recipient_email = None
-        recipient_name = "there"
-        recipient_company = None
-        if updated.customer and updated.customer.email:
-            recipient_email = updated.customer.email
-            recipient_name = updated.customer.name or recipient_name
-            recipient_company = getattr(updated.customer, "company", None)
-        elif updated.order and resolve_order_customer_identity(updated.order)["email"]:
-            # The order's own contact copy (#448), not today's profile.
-            order_contact = resolve_order_customer_identity(updated.order)
-            recipient_email = order_contact["email"]
-            recipient_name = order_contact["name"] or recipient_name
-            recipient_company = order_contact["company"]
-        elif updated.project and updated.project.customerEmail:
-            recipient_email = updated.project.customerEmail
-            recipient_name = updated.project.customerName or recipient_name
+        recipient_email, recipient_name, recipient_company = _resolve_quote_recipient(
+            updated.customer, updated.order, updated.project
+        )
         email_sent = False
         if recipient_email:
             try:
@@ -1276,14 +1489,20 @@ async def send_quote_line_item(
                 from app.services.email_identity import support_identity
                 frontend_url = os.environ.get("FRONTEND_URL", "http://localhost:5173")
                 _from_addr, _from_name, _reply_to = await support_identity()
+                # What the customer will pay, the figure the quote page shows:
+                # unit price x quantity, plus GST and shipping (#563). It
+                # used to say the price of one unit.
+                # With no order yet, both the delivered and the pickup
+                # figure: the customer chooses when they accept (#566).
+                price_text = _quote_price_text(await _quote_totals([_totals_view(updated)]))
                 await send_email_async(
                     to=recipient_email,
                     subject="Your Fracktal Works quote is ready",
                     body=(
                         f"Hi {recipient_name},\n\n"
                         f"{'Quote for ' + recipient_company + '.' + chr(10) + chr(10) if recipient_company else ''}"
-                        f"A new quote is ready for you: Rs.{updated.calculatedPrice:.2f}"
-                        f"{' for ' + updated.material.name if updated.material else ''}.\n\n"
+                        f"A new quote is ready for you"
+                        f"{' (' + updated.material.name + ')' if updated.material else ''}: {price_text}.\n\n"
                         f"View it here: {frontend_url}/quote/{updated.id}\n\n"
                         "— Fracktal Works"
                     ),
@@ -1340,13 +1559,7 @@ async def send_quote_group(
         linked_order = None
         if order_ids:
             linked_order = await db.order.find_unique(where={"id": order_ids[0]})
-            if linked_order is None:
-                raise HTTPException(status_code=404, detail="Order not found")
-            if linked_order.status != "placed" or await has_succeeded_payment(linked_order.id):
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"A quote can't be sent for an order in '{linked_order.status}' status.",
-                )
+            _assert_order_open_for_quote(linked_order, action="sent")
 
         actor_id = current_user.get("id") or current_user.get("sub") if current_user else None
         now = datetime.utcnow()
@@ -1449,22 +1662,9 @@ async def send_quote_group(
             (u.project for u in updated_items if getattr(u, "project", None) and getattr(u.project, "customerEmail", None)),
             None,
         )
-        recipient_email = None
-        recipient_name = "there"
-        recipient_company = None
-        if linked_customer:
-            recipient_email = linked_customer.email
-            recipient_name = linked_customer.name or recipient_name
-            recipient_company = getattr(linked_customer, "company", None)
-        elif linked_order and resolve_order_customer_identity(linked_order)["email"]:
-            # The order's own contact copy (#448), not today's profile.
-            order_contact = resolve_order_customer_identity(linked_order)
-            recipient_email = order_contact["email"]
-            recipient_name = order_contact["name"] or recipient_name
-            recipient_company = order_contact["company"]
-        elif linked_project:
-            recipient_email = linked_project.customerEmail
-            recipient_name = linked_project.customerName or recipient_name
+        recipient_email, recipient_name, recipient_company = _resolve_quote_recipient(
+            linked_customer, linked_order, linked_project
+        )
             
         email_sent = False
         if recipient_email:
@@ -1477,20 +1677,18 @@ async def send_quote_group(
                 
                 # We link the group ID in the email so the frontend can load the whole group
                 # If they visit /quote/<group_id>, the frontend will fetch it.
-                # What the customer will actually pay: unit price x quantity,
-                # plus GST, plus shipping once for the whole quote.
-                group_total = (
-                    sum((i.calculatedPrice or 0.0) * (i.quantity or 1) for i in updated_items)
-                    + sum(i.taxAmount or 0.0 for i in updated_items)
-                    + max((i.shippingPrice or 0.0 for i in updated_items), default=0.0)
-                )
+                # What the customer will actually pay, the figure the quote
+                # page shows (#563): for an order, its delivery cost and GST
+                # on the subtotal, which the lines' own shipping (0) left out.
+                # With no order yet, both the delivered and the pickup figure (#566).
+                price_text = _quote_price_text(await _quote_totals([_totals_view(i) for i in updated_items]))
                 await send_email_async(
                     to=recipient_email,
                     subject="Your Fracktal Works quote is ready",
                     body=(
                         f"Hi {recipient_name},\n\n"
                         f"{'Quote for ' + recipient_company + '.' + chr(10) + chr(10) if recipient_company else ''}"
-                        f"A new quote is ready for you: Rs.{group_total:.2f}.\n\n"
+                        f"A new quote is ready for you: {price_text}.\n\n"
                         f"View it here: {frontend_url}/quote/{group_id}\n\n"
                         "— Fracktal Works"
                     ),
@@ -1604,7 +1802,10 @@ async def update_quote_group_status(
                     raise HTTPException(status_code=403, detail="Only internal staff can override DFM checks.")
 
                 item_ids = [item.id for item in items]
-                
+                # Courier or Pickup, chosen now: the order charges what the
+                # quote page showed for that choice (#566).
+                delivery_kwargs = _delivery_for_accept(payload.delivery, items)
+
                 await create_order_from_quote_lines(
                     item_ids,
                     project_id=items[0].projectId,
@@ -1613,6 +1814,7 @@ async def update_quote_group_status(
                     dfm_override_reason=payload.overrideReason,
                     payment_method="card",
                     initial_status="pending_payment",
+                    **delivery_kwargs,
                 )
                 async with db.tx() as tx:
                     for item in items:
@@ -1731,6 +1933,8 @@ async def update_quote_status(
                 # "model_confirmed" default, so the order lands in pending_payment
                 # and the customer-facing quote page can offer a real Pay
                 # button instead of a dead "our team will contact you" message.
+                # Delivery is chosen now, as on the group endpoint (#566).
+                delivery_kwargs = _delivery_for_accept(payload.delivery, [item])
                 await create_order_from_quote_lines(
                     [item_id],
                     project_id=item.projectId,
@@ -1739,6 +1943,7 @@ async def update_quote_status(
                     dfm_override_reason=payload.overrideReason,
                     payment_method="card",
                     initial_status="pending_payment",
+                    **delivery_kwargs,
                 )
                 await db.quotelineitem.update(
                     where={"id": item_id},
@@ -1800,6 +2005,45 @@ def _serialize_line_item_required(item, for_customer: bool = False) -> typing.Di
         raise ValueError("item is required")
     return result
 
+def _normalize_email(value: Optional[str]) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    trimmed = value.strip()
+    return trimmed or None
+
+
+def _resolve_quote_recipient(
+    customer: Any = None,
+    order: Any = None,
+    project: Any = None,
+) -> tuple[Optional[str], str, Optional[str]]:
+    """Resolve (email, name, company) from customer -> linked order contact -> project."""
+    customer_email = _normalize_email(getattr(customer, "email", None)) if customer else None
+    if customer_email:
+        return (
+            customer_email,
+            getattr(customer, "name", None) or "there",
+            getattr(customer, "company", None),
+        )
+    if order:
+        order_contact = resolve_order_customer_identity(order)
+        order_email = _normalize_email(order_contact.get("email"))
+        if order_email:
+            return (
+                order_email,
+                order_contact.get("name") or "there",
+                order_contact.get("company"),
+            )
+    project_email = _normalize_email(getattr(project, "customerEmail", None)) if project else None
+    if project_email:
+        return (
+            project_email,
+            getattr(project, "customerName", None) or "there",
+            None,
+        )
+    return (None, "there", None)
+
+
 def _serialize_line_item(item, for_customer: bool = False) -> typing.Optional[typing.Dict[str, typing.Any]]:
     if not item:
         return None
@@ -1817,22 +2061,44 @@ def _serialize_line_item(item, for_customer: bool = False) -> typing.Optional[ty
         d["customer"] = {
             "id": item.customer.id,
             "name": item.customer.name,
-            "email": item.customer.email,
+            "email": _normalize_email(item.customer.email),
             # Was missing, so every quote view showed no company (#375).
             "company": getattr(item.customer, "company", None),
+            # Their saved address fills the delivery form when they accept a
+            # quote with no order (#566). Only the quote's owner and staff
+            # can read a quote (_assert_quote_owner).
+            "address": getattr(item.customer, "address", None),
+            "city": getattr(item.customer, "city", None),
+            "state": getattr(item.customer, "state", None),
+            "pincode": getattr(item.customer, "pincode", None),
         }
     if getattr(item, "order", None):
-        d["order"] = {
+        order_dict = {
             "id": item.order.id,
             "orderNumber": item.order.orderNumber,
             "status": item.order.status,
+            # What the customer pays for the whole order: every part, GST
+            # and its delivery cost (#564, #567). Their own order, so customers
+            # may see it too.
+            "subtotal": getattr(item.order, "subtotal", None),
+            "taxAmount": getattr(item.order, "taxAmount", None),
+            "deliveryCost": getattr(item.order, "deliveryCost", None),
+            "totalAmount": getattr(item.order, "totalAmount", None),
         }
+        order_contact_email = _normalize_email(resolve_order_customer_identity(item.order).get("email"))
+        if order_contact_email:
+            order_dict["contactEmail"] = order_contact_email
+        d["order"] = order_dict
     if getattr(item, "project", None):
-        d["project"] = {
+        project_dict = {
             "id": item.project.id,
             "name": item.project.name,
             "status": item.project.status,
         }
+        project_email = _normalize_email(getattr(item.project, "customerEmail", None))
+        if project_email:
+            project_dict["customerEmail"] = project_email
+        d["project"] = project_dict
     if getattr(item, "material", None):
         d["material"] = {
             "id": item.material.id,

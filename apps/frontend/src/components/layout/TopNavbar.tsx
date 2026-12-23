@@ -1,5 +1,5 @@
 import { ThemeToggle } from "@/components/ui/theme-toggle";
-import { Bell, ChevronRight, Home, Menu } from "lucide-react";
+import { ChevronRight, Home, Menu } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useLocation, Link } from "react-router-dom";
 import { dashboardRouteLabels } from "@/config/navigation";
@@ -21,8 +21,24 @@ const routeLabels: Record<string, string> = {
   "/checkout": "Checkout",
   "/login": "Login",
   "/register": "Register",
+  "/resume": "Resume session",
   ...dashboardRouteLabels,
 };
+
+// Detail pages (<section>/<id>), customer and staff: the id in the URL is a
+// raw UUID, so the crumb names the kind of record under its list instead
+// (#628). The page's own heading shows the readable quote ID / order number.
+const detailRoutes: Record<string, { label: string; parent: { label: string; path: string } }> = {
+  "/dashboard/quote": { label: "Quote", parent: { label: "All Quotes", path: "/dashboard/quotes" } },
+  "/dashboard/orders": { label: "Order", parent: { label: "Orders", path: "/dashboard/orders" } },
+  "/order": { label: "Order", parent: { label: "My Orders", path: "/orders" } },
+  "/quote": { label: "Quote", parent: { label: "My Quotes", path: "/quotes" } },
+};
+
+// A URL segment that is a record id, never something to show a person.
+const looksLikeId = (segment: string) =>
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(segment) ||
+  (segment.length >= 16 && /\d/.test(segment) && /^[0-9a-z_-]+$/i.test(segment) && (segment.match(/[0-9a-f]/gi)?.length ?? 0) / segment.length > 0.75);
 
 export function getBreadcrumbs(pathname: string) {
   const isDashboard = pathname.startsWith("/dashboard");
@@ -34,14 +50,22 @@ export function getBreadcrumbs(pathname: string) {
 
   if (pathname !== rootPath) {
     const segments = pathname.split("/").filter(Boolean);
+    const parentPath = "/" + segments.slice(0, -1).join("/");
+    const detail = !routeLabels[pathname] && segments.length > 1 ? detailRoutes[parentPath] : undefined;
+    if (detail) {
+      crumbs.push(detail.parent, { label: detail.label, path: pathname });
+      return crumbs;
+    }
+
     if (isDashboard && segments.length > 2) {
-      const parentPath = `/${segments[0]}/${segments[1]}`;
-      if (parentPath !== pathname && routeLabels[parentPath]) {
-        crumbs.push({ label: routeLabels[parentPath], path: parentPath });
+      const sectionPath = `/${segments[0]}/${segments[1]}`;
+      if (sectionPath !== pathname && routeLabels[sectionPath]) {
+        crumbs.push({ label: routeLabels[sectionPath], path: sectionPath });
       }
     }
 
-    const label = routeLabels[pathname] || pathname.split("/").filter(Boolean).pop() || "";
+    const last = segments[segments.length - 1] || "";
+    const label = routeLabels[pathname] || (looksLikeId(last) ? "Details" : last);
     crumbs.push({ label, path: pathname });
   }
 
@@ -117,19 +141,6 @@ export function TopNavbar({ className, onMenuClick }: TopNavbarProps) {
             <div className="h-5 w-px bg-border/60 mx-1 hidden sm:block" />
           </>
         )}
-        {/* Notification bell */}
-        <button
-          className="relative flex h-8 w-8 items-center justify-center rounded-lg border border-border/60 bg-secondary/50 hover:bg-secondary/80 hover:border-primary/30 text-muted-foreground hover:text-foreground transition-all duration-200"
-          title="Notifications"
-        >
-          <Bell className="h-3.5 w-3.5" />
-          {/* Notification dot — hidden by default, show when there are unread */}
-          {/* <span className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-primary animate-pulse" /> */}
-        </button>
-
-        {/* Divider */}
-        <div className="h-5 w-px bg-border/60" />
-
         {/* Theme Toggle */}
         <ThemeToggle />
       </div>

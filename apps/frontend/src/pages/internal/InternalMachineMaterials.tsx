@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { useAdminStore } from '@/store/adminStore';
 import { useMachinesQuery, useMaterialsQuery, useMachineMaterialsQuery, useInvalidateReferenceData } from '@/hooks/useReferenceData';
-import { Plus, Pencil, Trash2, Settings } from 'lucide-react';
+import { Plus, Pencil, Trash2, IndianRupee } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog';
 import { PageHeader } from '@/components/shared/PageHeader';
 import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 import type { MachineMaterial } from '@/types/internal';
 import { extractErrorMessage } from '@/lib/api';
+import { toast } from '@/hooks/use-toast';
 
 export default function InternalMachineMaterials() {
   // Reads migrated to useReferenceData.ts's useMachineMaterialsQuery —
@@ -51,8 +52,19 @@ export default function InternalMachineMaterials() {
   };
 
   const handleSave = async () => {
+    // Blank means no override. Anything else must be a real, non-negative
+    // rate: a negative machine cost would lower prices (#606).
+    const overrideText = costPerHourOverride.trim();
+    const overrideVal = overrideText ? Number(overrideText) : null;
+    if (overrideVal !== null && (!Number.isFinite(overrideVal) || overrideVal < 0)) {
+      toast({
+        title: 'Check the cost per hour',
+        description: 'Enter a cost of ₹0 or more, or leave it blank for no override.',
+        variant: 'destructive',
+      });
+      return;
+    }
     try {
-      const overrideVal = costPerHourOverride.trim() ? parseFloat(costPerHourOverride) : null;
       if (modalMode === 'add') {
         await addMachineMaterial({
           machineId,
@@ -69,14 +81,26 @@ export default function InternalMachineMaterials() {
       invalidateMachineMaterials();
       setIsModalOpen(false);
     } catch (err: any) {
-      alert("Failed to save mapping: " + extractErrorMessage(err));
+      toast({
+        title: 'Could not save the override',
+        description: extractErrorMessage(err, 'Failed to save the machine-material override.'),
+        variant: 'destructive',
+      });
     }
   };
 
   const handleDelete = async (id: string) => {
     if (confirm("Are you sure you want to delete this override?")) {
-      await deleteMachineMaterial(id);
-      invalidateMachineMaterials();
+      try {
+        await deleteMachineMaterial(id);
+        invalidateMachineMaterials();
+      } catch (err) {
+        toast({
+          title: 'Cannot delete override',
+          description: extractErrorMessage(err, 'Failed to delete machine-material override.'),
+          variant: 'destructive',
+        });
+      }
     }
   };
 
@@ -124,23 +148,23 @@ export default function InternalMachineMaterials() {
   return (
     <div className="space-y-6 max-w-[1200px] mx-auto animate-in">
       <PageHeader
-        icon={Settings}
-        title="Machine rates"
-        subtitle="Configure specific cost per hour overrides when a material is run on a specific machine."
+        icon={IndianRupee}
+        title="Material × machine rates"
+        subtitle="Charge a different hourly rate when one material runs on one machine. It replaces both the machine's cost per hour and the material's own machine cost, for that pair only."
         actions={
           <button onClick={openAddModal} className="btn-primary">
             <Plus className="h-4 w-4" />
-            Add Override
+            Add rate
           </button>
         }
       />
 
-      <DataTable data={machineMaterials} columns={columns} emptyMessage="No machine-material overrides configured." getRowKey={(row) => row.id} />
+      <DataTable data={machineMaterials} columns={columns} emptyMessage="No rates yet. Quotes use the material's own machine cost if it has one, otherwise the machine's cost per hour." getRowKey={(row) => row.id} />
 
       <Dialog open={isModalOpen} onOpenChange={setIsModalOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>{modalMode === 'add' ? 'Add Machine-Material Override' : 'Edit Override'}</DialogTitle>
+            <DialogTitle>{modalMode === 'add' ? 'Add a material × machine rate' : 'Edit material × machine rate'}</DialogTitle>
           </DialogHeader>
 
           <div className="grid gap-4 py-4">
@@ -179,6 +203,7 @@ export default function InternalMachineMaterials() {
               <input
                 type="number"
                 step="0.01"
+                min={0}
                 value={costPerHourOverride}
                 onChange={(e) => setCostPerHourOverride(e.target.value)}
                 className="input-field"

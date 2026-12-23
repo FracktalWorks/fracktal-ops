@@ -260,6 +260,23 @@ class TestOrderInvoiceDownload(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 500)
         self.assertIn("failed to generate order summary", response.json()["detail"].lower())
 
+    async def test_pdf_generation_runs_in_threadpool_with_customer_and_items_included(self):
+        mock_order = make_mock_order(order_id="order-pool", user_id=CUSTOMER_OWNER["id"])
+        db_mock = MagicMock()
+        db_mock.order.find_unique = AsyncMock(return_value=mock_order)
+
+        with patch("app.api.routes.customer.db", db_mock), \
+             patch("app.api.routes.customer.run_in_threadpool", new=AsyncMock(return_value=b"%PDF-1.4 ok")) as pool_mock:
+            response = await self._get_invoice("order-pool", user=CUSTOMER_OWNER)
+
+        self.assertEqual(response.status_code, 200)
+        db_mock.order.find_unique.assert_awaited_once_with(
+            where={"id": "order-pool"},
+            include={"customer": True, "items": True},
+        )
+        pool_mock.assert_awaited_once()
+        self.assertEqual(pool_mock.await_args.args[1], mock_order)
+
 
 class OrderSummaryFilename(unittest.TestCase):
     """The download and every email attachment share one file name."""

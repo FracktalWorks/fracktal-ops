@@ -37,7 +37,7 @@ class TestManualPayment(unittest.IsolatedAsyncioTestCase):
         await db.connect()
         tag = uuid.uuid4().hex[:10]
         self.staff = await db.user.create(data={"id": str(uuid.uuid4()), "email": f"staff_{tag}@example.com",
-                                                "role": "internal", "name": "Ravi"})
+                                                "role": "internal", "passwordHash": "test-hash-not-a-real-password", "name": "Ravi"})
         self.h = {"Authorization": f"Bearer {create_access_token(data={'sub': self.staff.id, 'role': 'internal'})}"}
         self.order_id = str(uuid.uuid4())
         # A placed order always has its customer (checkout attaches one).
@@ -124,6 +124,47 @@ class TestManualPayment(unittest.IsolatedAsyncioTestCase):
             self.assertIn("payment is confirmed", detail["productionBlockedReason"])
             r = await c.post(f"/api/customers/orders/{self.order_id}/send-to-production", headers=self.h)
             self.assertEqual(r.status_code, 400, r.text)
+
+    async def test_recording_a_payment_sets_paid_at(self):
+        async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as c:
+            r = await c.post(f"/api/customers/orders/{self.order_id}/payments/manual", headers=self.h,
+                             json={"method": "bank_transfer", "reference": "UTR555000111", "amount": 618.94})
+            self.assertEqual(r.status_code, 200, r.text)
+            await c.patch(f"/api/customers/orders/{self.order_id}/status", headers=self.h, json={"status": "confirmed"})
+            detail = (await c.get(f"/api/customers/orders/{self.order_id}", headers=self.h)).json()
+        # Moved on from "paid", still paid (#449 H2).
+        self.assertEqual(detail["status"], "confirmed")
+        self.assertIsNotNone(detail["paidAt"])
+        self.assertIsNone(detail["productionBlockedReason"])
+
+    async def test_one_reference_cannot_pay_two_orders(self):
+        # #449 M5: the same UTR on a second order, whatever method or case.
+        other_id = str(uuid.uuid4())
+        await db.order.create(data=cast(Any, {
+            "customer": {"connect": {"id": self.customer.id}},
+            "id": other_id, "orderNumber": f"FW-Q-{other_id[:8]}", "status": OrderStatus.quote_approved,
+            "reviewBeforePayment": True, "deliveryMethod": "standard", "deliveryCost": 40.0, "estimatedDays": 7,
+            "paymentMethod": "pay_later", "subtotal": 490.63, "taxAmount": 88.31, "totalAmount": 618.94,
+        }))
+        try:
+            await self._pay_the_other_order_with_a_used_reference(other_id)
+        finally:  # before asyncTearDown removes the customer this order points at
+            await db.payment.delete_many(where={"orderId": other_id})
+            await db.order.delete(where={"id": other_id})
+
+    async def _pay_the_other_order_with_a_used_reference(self, other_id):
+        async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as c:
+            r = await c.post(f"/api/customers/orders/{self.order_id}/payments/manual", headers=self.h,
+                             json={"method": "bank_transfer", "reference": "UTR777000222", "amount": 618.94})
+            self.assertEqual(r.status_code, 200, r.text)
+            for method, ref in (("bank_transfer", "UTR777000222"), ("upi", "utr777000222")):
+                r = await c.post(f"/api/customers/orders/{other_id}/payments/manual", headers=self.h,
+                                 json={"method": method, "reference": ref, "amount": 618.94})
+                self.assertEqual(r.status_code, 409, r.text)
+                self.assertIn("on order FW-P-", r.json()["detail"])
+        other = await db.order.find_unique(where={"id": other_id})
+        self.assertIsNone(other.paidAt)
+        self.assertEqual(str(other.status), "quote_approved")
 
 
 if __name__ == "__main__":

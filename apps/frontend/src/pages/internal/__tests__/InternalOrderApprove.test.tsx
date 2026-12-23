@@ -16,7 +16,7 @@ let currentOrder: any = {
 
 vi.mock('@/hooks/useInternalData', () => ({
   useOrderDetailQuery: () => ({ data: currentOrder, isLoading: false, error: null }),
-  useInvalidateInternalData: () => ({ invalidateOrder: mockInvalidateOrder, invalidateOrders: mockInvalidateOrders }),
+  useInvalidateInternalData: () => ({ invalidateOrder: mockInvalidateOrder, invalidateOrders: mockInvalidateOrders, invalidateQuotes: vi.fn() }),
 }));
 vi.mock('@/components/parts/ModelThumbnail', () => ({ ModelThumbnail: () => null }));
 vi.mock('@/components/quote/ModelViewer', () => ({ ModelViewer: () => null }));
@@ -100,6 +100,7 @@ describe('Approve & Create Quote (#370) and Mark Approved (#487)', () => {
     });
     await waitFor(() => expect(mockInvalidateOrder).toHaveBeenCalledWith('o1'));
     expect(mockInvalidateOrders).toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByTestId('confirm-agreed')).not.toBeInTheDocument());
   });
 
   it('"Other" needs a note before staff can confirm', () => {
@@ -144,5 +145,6 @@ describe('Approve & Create Quote (#370) and Mark Approved (#487)', () => {
       expect(alertSpy).toHaveBeenCalledWith('Order has 1 unpriced printable part(s).');
     });
     expect(markApprovedBtn).toBeEnabled();
+    expect(screen.getByTestId('confirm-agreed')).toBeInTheDocument();
   });
 });

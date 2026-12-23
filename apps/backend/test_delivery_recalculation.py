@@ -5,6 +5,8 @@ rejected from a revised quote, or marked unprintable.
 
 import os
 import unittest
+from types import SimpleNamespace
+from fastapi import HTTPException
 from unittest.mock import patch, AsyncMock
 
 os.environ.setdefault("JWT_SECRET_KEY", "ci-test-secret-not-for-production-use")
@@ -169,7 +171,8 @@ class TestDeliveryRecalculationRoutes(unittest.IsolatedAsyncioTestCase):
             id="i1", orderId="ord-1", unitPrice=300.0, totalPrice=300.0, quantity=1, filamentGrams=500.0
         )
         heavy_item = DummyOrderItem(
-            id="i2", orderId="ord-1", unitPrice=700.0, totalPrice=700.0, quantity=1, filamentGrams=2500.0
+            id="i2", orderId="ord-1", unitPrice=700.0, totalPrice=700.0, quantity=1, filamentGrams=2500.0,
+            quoteLineId="ql-heavy",
         )
         order = DummyOrder(
             id="ord-1",
@@ -186,9 +189,21 @@ class TestDeliveryRecalculationRoutes(unittest.IsolatedAsyncioTestCase):
         mock_db.orderitem.delete = AsyncMock()
         mock_db.orderitem.find_many = AsyncMock(return_value=[light_item])
         mock_db.order.update = AsyncMock()
+        # The delete runs under the order lock in a transaction (#402).
+        mock_db.tx.return_value.__aenter__ = AsyncMock(return_value=mock_db)
+        mock_db.tx.return_value.__aexit__ = AsyncMock(return_value=False)
+        mock_db.query_raw = AsyncMock(return_value=[])
+        mock_db.orderitem.count = AsyncMock(return_value=2)
+        mock_db.quotelineitem.find_unique = AsyncMock(return_value=SimpleNamespace(id="ql-heavy", orderId="ord-1"))
+        mock_db.quotelineitem.update = AsyncMock()
 
         res = await remove_item_from_order("ord-1", "i2", current_user=None)
         self.assertTrue(res["success"])
+        # #574: the removed part's quote line goes back to draft and off the order.
+        mock_db.quotelineitem.update.assert_awaited_once()
+        line_kwargs = mock_db.quotelineitem.update.await_args.kwargs
+        self.assertEqual(line_kwargs["where"], {"id": "ql-heavy"})
+        self.assertEqual(line_kwargs["data"], {"status": "draft", "order": {"disconnect": True}})
 
         update_data = mock_db.order.update.call_args[1]["data"]
         # 500g * 1.2 / 1000 * 80 = 48.0
@@ -202,7 +217,32 @@ class TestDeliveryRecalculationRoutes(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(update_data["totalAmountPaise"], 40200)
 
     @patch("app.api.routes.customer.db")
-    async def test_remove_all_items_sets_delivery_cost_to_zero(self, mock_db):
+    async def test_a_quote_line_on_another_order_is_not_touched_574(self, mock_db):
+        """Only a line still linked to this order is released."""
+        a = DummyOrderItem(id="i1", orderId="ord-1", quoteLineId="ql-a")
+        b = DummyOrderItem(id="i2", orderId="ord-1", quoteLineId="ql-b")
+        order = DummyOrder(id="ord-1", status="model_confirmed", deliveryMethod="pickup", items=[a, b])
+        mock_db.order.find_unique = AsyncMock(return_value=order)
+        mock_db.orderitem.delete = AsyncMock()
+        mock_db.orderitem.find_many = AsyncMock(return_value=[a])
+        mock_db.order.update = AsyncMock()
+        mock_db.tx.return_value.__aenter__ = AsyncMock(return_value=mock_db)
+        mock_db.tx.return_value.__aexit__ = AsyncMock(return_value=False)
+        mock_db.query_raw = AsyncMock(return_value=[])
+        mock_db.orderitem.count = AsyncMock(return_value=2)
+        mock_db.quotelineitem.find_unique = AsyncMock(return_value=SimpleNamespace(id="ql-b", orderId="other-order"))
+        mock_db.quotelineitem.update = AsyncMock()
+
+        res = await remove_item_from_order("ord-1", "i2", current_user=None)
+        self.assertTrue(res["success"])
+        mock_db.quotelineitem.update.assert_not_awaited()
+
+    @patch("app.api.routes.customer.db")
+    async def test_the_only_item_cannot_be_removed(self, mock_db):
+        """#402: removing the last part used to leave an empty Rs 0 order
+        (subtotal 0, delivery 0). It is now refused and nothing changes.
+        An empty order's delivery is still 0: see
+        test_all_parts_removed_or_unprintable_returns_zero."""
         only_item = DummyOrderItem(
             id="i1", orderId="ord-1", unitPrice=300.0, totalPrice=300.0, quantity=1, filamentGrams=500.0
         )
@@ -218,14 +258,11 @@ class TestDeliveryRecalculationRoutes(unittest.IsolatedAsyncioTestCase):
         mock_db.orderitem.find_many = AsyncMock(return_value=[])
         mock_db.order.update = AsyncMock()
 
-        res = await remove_item_from_order("ord-1", "i1", current_user=None)
-        self.assertTrue(res["success"])
-
-        update_data = mock_db.order.update.call_args[1]["data"]
-        self.assertEqual(update_data["subtotal"], 0.0)
-        self.assertEqual(update_data["deliveryCost"], 0.0)
-        self.assertEqual(update_data["deliveryCostPaise"], 0)
-        self.assertEqual(update_data["totalAmount"], 0.0)
+        with self.assertRaises(HTTPException) as ctx:
+            await remove_item_from_order("ord-1", "i1", current_user=None)
+        self.assertEqual(ctx.exception.status_code, 409)
+        mock_db.orderitem.delete.assert_not_awaited()
+        mock_db.order.update.assert_not_awaited()
 
     @patch("app.api.routes.quotes.db")
     async def test_sync_order_pricing_from_quotes_recalculates_delivery_on_partial_accept(self, mock_db):
