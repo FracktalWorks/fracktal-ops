@@ -72,6 +72,9 @@ const slicerClient = axios.create({ baseURL: SLICER_BASE_URL });
 
 // ── Interceptors ───────────────────────────────────────────────────────────
 apiClient.interceptors.request.use((config) => {
+  // A request that names its own token (the two-factor setup token, #527)
+  // keeps it; everything else gets the session for the current portal.
+  if (config.headers.Authorization) return config;
   const token = _activeAuthToken();
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
@@ -162,6 +165,33 @@ export const loginStaffUser = async (data: ApiSchemas['LoginRequest']): Promise<
   const response = await apiClient.post<ApiSchemas['LoginResponse']>('/auth/login', data);
   return response.data;
 };
+
+// Two-factor login (#527). An admin without it gets a setup token from
+// /auth/login (in the 401's detail) and uses it here; it is good for these two
+// calls only, never as a session, so it is never stored.
+export const startTotpSetup = async (setupToken: string): Promise<ApiSchemas['TotpSetupResponse']> => {
+  const response = await apiClient.post<ApiSchemas['TotpSetupResponse']>('/auth/totp/setup', undefined, {
+    headers: { Authorization: `Bearer ${setupToken}` },
+  });
+  return response.data;
+};
+
+export const enableTotp = async (setupToken: string, code: string): Promise<ApiSchemas['LoginResponse']> => {
+  const response = await apiClient.post<ApiSchemas['LoginResponse']>('/auth/totp/enable', { code }, {
+    headers: { Authorization: `Bearer ${setupToken}` },
+  });
+  return response.data;
+};
+
+/** The {code, message} detail /auth/login sends for a two-factor step, or null. */
+export function secondFactorStep(err: any): { code: string; message: string; setupToken?: string } | null {
+  const detail = err?.response?.data?.detail;
+  if (err?.response?.status === 401 && detail && typeof detail === 'object' && typeof detail.code === 'string'
+      && detail.code.startsWith('totp_')) {
+    return detail;
+  }
+  return null;
+}
 
 export const registerStaffUser = async (data: ApiSchemas['StaffRegisterRequest']): Promise<ApiSchemas['StaffRegisterResponse']> => {
   const response = await apiClient.post<ApiSchemas['StaffRegisterResponse']>('/auth/staff/register', data);

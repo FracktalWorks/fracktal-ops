@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useCustomerAuthStore, useStaffAuthStore } from '@/store/authStore';
 import { useCheckoutFormStore } from '@/store/checkoutFormStore';
-import { loginUser, registerUser, extractErrorMessage } from '@/lib/api';
+import { loginUser, registerUser, extractErrorMessage, secondFactorStep } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import { Mail, Lock, User, Building2, ArrowRight, Loader2, Eye, EyeOff } from 'lucide-react';
 import {
@@ -76,7 +76,10 @@ export function AuthModal({
       onOpenChange(false);
       onSuccess?.();
     } catch (err: any) {
-      const msg = extractErrorMessage(err, 'Invalid email or password.');
+      // Two-factor login (#527) has its steps on Team Login (/staff/login) only.
+      const msg = secondFactorStep(err)
+        ? 'Staff accounts sign in on the Team Login page (/staff/login).'
+        : extractErrorMessage(err, 'Invalid email or password.');
       setErrorMsg(msg);
       toast({
         title: 'Login Failed',

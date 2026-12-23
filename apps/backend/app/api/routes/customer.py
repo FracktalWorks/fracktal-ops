@@ -1173,16 +1173,34 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
                 
             # The card links to /quote/<id>, which loads the whole group.
             d["id"] = gid
-            if len(group) > 1:
+            from app.api.routes.quotes import _quote_totals, _totals_view
+
+            # include_snapshot: without it _quote_totals returns no "snapshot",
+            # and a quote's discount and Additional Services never reached
+            # My Quotes (#559 review).
+            group_totals = await _quote_totals([_totals_view(i) for i in group], include_snapshot=True)
+            revalidated = group_totals.get("snapshot")
+            if revalidated is not None:
+                d["calculatedPrice"] = revalidated["discountedSubtotal"]
+                d["quantity"] = 1
+                d["taxAmount"] = revalidated["taxAmount"]
+                d["shippingPrice"] = revalidated["shippingPrice"]
+                d["totalAmount"] = revalidated["totalAmount"]
+                d["discountPercent"] = revalidated["discountPercent"]
+                d["discountAmount"] = revalidated["discountAmount"]
+                d["customServicesSubtotal"] = revalidated["customServicesSubtotal"]
+                if len(group) > 1:
+                    d["fileName"] = f"Project ({len(group)} files)"
+            elif len(group) > 1:
                 # One card per multi-file quote: the page computes
                 # calculatedPrice x quantity + tax + shipping, so the card
                 # carries the group's line total with quantity 1, its summed
                 # GST, and shipping once. A one-line quote keeps its real unit
                 # price and quantity.
-                d["calculatedPrice"] = sum((getattr(i, "calculatedPrice", 0) or 0) * (getattr(i, "quantity", 1) or 1) for i in group)
+                d["calculatedPrice"] = group_totals["subtotal"]
                 d["quantity"] = 1
-                d["taxAmount"] = sum(getattr(i, "taxAmount", 0) or 0 for i in group)
-                d["shippingPrice"] = max((getattr(i, "shippingPrice", 0) or 0 for i in group), default=0.0)
+                d["taxAmount"] = group_totals["taxAmount"]
+                d["shippingPrice"] = group_totals["shippingPrice"]
                 d["fileName"] = f"Project ({len(group)} files)"
                 
             quotes_out.append(d)
@@ -1528,6 +1546,7 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
                 # builder (it showed "Size not measured" on sliced parts).
                 "items": {"include": {"quoteLine": {"include": {"uploadedFile": True}}}},
                 "quoteLineItems": True,
+                "adjustments": True,
             },
         )
         if not order:
@@ -1569,6 +1588,17 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
             }
         o_dict["placedAt"] = o_dict.get("createdAt")
         o_dict["projectName"] = order_display_name(order)
+        raw_adjustments = getattr(order, "adjustments", None) or []
+        o_dict["adjustments"] = [
+            {
+                "id": getattr(adj, "id", None) if not isinstance(adj, dict) else adj.get("id"),
+                "type": getattr(adj, "type", "service") if not isinstance(adj, dict) else adj.get("type", "service"),
+                "description": getattr(adj, "description", "") if not isinstance(adj, dict) else adj.get("description", ""),
+                "amount": rupees_of(adj, "amount") if not isinstance(adj, dict) else float(adj.get("amount") or 0.0),
+                "taxable": bool(getattr(adj, "taxable", True) if not isinstance(adj, dict) else adj.get("taxable", True)),
+            }
+            for adj in raw_adjustments
+        ]
         # Surface the CUSTOMER's original orientation (from the linked
         # QuoteLineItem.configJson, if any) directly on each order item so
         # internal's re-analyze can reproduce the same slice instead of
@@ -1713,6 +1743,7 @@ async def get_order_invoice(
             include={
                 "customer": True,
                 "items": True,
+                "adjustments": True,
             },
         )
         lookup_ms = (time.monotonic() - t_lookup) * 1000.0
@@ -2264,6 +2295,7 @@ async def send_order_quote(
                 else:
                     merged_config.pop("excludedParts", None)
                 merged_config["priceSource"] = "manual"
+                merged_config.pop("quoteGroupSnapshot", None)
                 if current_user and current_user.get("email"):
                     merged_config["pricedBy"] = current_user.get("email")
 
@@ -2548,6 +2580,7 @@ async def approve_order_quote(
                     else:
                         merged_config.pop("excludedParts", None)
                     merged_config["priceSource"] = "manual"
+                    merged_config.pop("quoteGroupSnapshot", None)
                     merged_config["approvedOffline"] = True
                     merged_config["agreedVia"] = agreed_via
                     if current_user.get("email"):

@@ -5,7 +5,7 @@ Refactored to handle QuoteLineItem models directly without a parent Quote.
 """
 
 import logging
-from typing import List, Literal, Optional, Any
+from typing import List, Literal, Optional, Any, Union
 from datetime import datetime
 import uuid
 from fastapi import APIRouter, HTTPException, status, Depends, Query
@@ -16,6 +16,12 @@ from app.services.file_links import StoredFileUrl, canonical_file_url
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
 from app.services.money import to_paise, with_paise, DEFAULT_GST_RATE, calculate_order_delivery_cost
+from app.services.quote_totals import (
+    CustomLineItemInput,
+    compute_quote_group_snapshot,
+    customer_safe_snapshot,
+    extract_quote_group_snapshot,
+)
 from app.services.production_gate import is_paid
 from starlette.concurrency import run_in_threadpool
 from app.services.storage_service import key_from_file_url, storage_service
@@ -221,10 +227,26 @@ async def _sync_order_pricing_from_quotes(
     for ql in active_quote_lines:
         subtotal += (ql.calculatedPrice or 0.0) * (ql.quantity or 1)
 
-    tax = round(subtotal * DEFAULT_GST_RATE, 2)
-    # Shipping follows the accepted parts' weight, like checkout (#480).
-    delivery_cost = calculate_order_delivery_cost(order, active_quote_lines)
-    total = round(subtotal + tax + delivery_cost, 2)
+    snapshot = extract_quote_group_snapshot(active_quote_lines)
+    revalidated: typing.Optional[typing.Dict[str, typing.Any]] = None
+    if snapshot is not None:
+        base_delivery = calculate_order_delivery_cost(order, active_quote_lines)
+        revalidated = compute_quote_group_snapshot(
+            active_quote_lines,
+            custom_line_items=snapshot.get("customLineItems"),
+            discount_percent=float(snapshot.get("discountPercent") or 0.0),
+            discount_reason=snapshot.get("discountReason"),
+            applicable_shipping=base_delivery,
+        )
+        subtotal = revalidated["discountedSubtotal"]
+        tax = revalidated["taxAmount"]
+        delivery_cost = revalidated["shippingPrice"]
+        total = revalidated["totalAmount"]
+    else:
+        tax = round(subtotal * DEFAULT_GST_RATE, 2)
+        # Shipping follows the accepted parts' weight, like checkout (#480).
+        delivery_cost = calculate_order_delivery_cost(order, active_quote_lines)
+        total = round(subtotal + tax + delivery_cost, 2)
 
     order_update_data: typing.Dict[str, typing.Any] = {
         "subtotal": subtotal,
@@ -250,6 +272,24 @@ async def _sync_order_pricing_from_quotes(
         order_update_data["status"] = new_status
 
     await client.order.update(where={"id": order_id}, data=typing.cast(typing.Any, order_update_data))
+
+    if hasattr(client, "orderadjustment"):
+        from app.services.quote_totals import build_order_adjustments_from_snapshot
+        del_adj = getattr(client.orderadjustment, "delete_many", None)
+        if callable(del_adj):
+            res = del_adj(where={"orderId": order_id})
+            if hasattr(res, "__await__"):
+                await res
+        if revalidated is not None:
+            # From the re-validated snapshot the order was just priced from,
+            # not the stored one (stale after a line's price was edited), so
+            # Parts + adjustments = Subtotal on the order page and invoice.
+            create_adj = getattr(client.orderadjustment, "create", None)
+            if callable(create_adj):
+                for adj in build_order_adjustments_from_snapshot(revalidated):
+                    res = create_adj(data=typing.cast(typing.Any, {"orderId": order_id, **adj}))
+                    if hasattr(res, "__await__"):
+                        await res
 
     if accepted_lines:
         order_items = await _drop_excluded_order_items(order_items, accepted_lines, client)
@@ -488,6 +528,14 @@ class QuoteLineItemCreate(BaseModel):
     statusUpdatedAt: Optional[datetime] = None
     statusActorId: Optional[str] = None
 
+class QuoteGroupCreatePayload(BaseModel):
+    """Structured batch create payload carrying parts, custom services, and discount."""
+    items: List[QuoteLineItemCreate] = Field(..., min_length=1)
+    customLineItems: List[CustomLineItemInput] = Field(default_factory=list)
+    discountPercent: float = Field(default=0.0, ge=0.0, le=100.0)
+    discountReason: Optional[str] = Field(default=None, max_length=500)
+
+
 class QuoteAcceptAddress(BaseModel):
     line1: str = Field(default="", max_length=200)
     line2: Optional[str] = Field(default=None, max_length=200)
@@ -504,7 +552,6 @@ class QuoteAcceptDelivery(BaseModel):
     # The shipping figure the customer was shown. A different server figure
     # is a 409, like checkout's expectedDeliveryCostPaise.
     expectedDeliveryCostPaise: Optional[int] = None
-
 
 class QuoteLineItemStatusUpdate(BaseModel):
     status: str # "accepted" | "rejected"
@@ -632,15 +679,50 @@ async def get_quote_group(
         line_ids = [r.id for r in rows] or [group_id]
         items = [await get_quote_line_item(line_id, current_user) for line_id in line_ids]
 
-        totals = await _quote_totals(items)
+        source_for_totals = [_totals_view(r) for r in rows] if extract_quote_group_snapshot(rows) is not None else items
+        totals = await _quote_totals(source_for_totals, include_snapshot=True)
+        snapshot = totals.get("snapshot")
+        if snapshot is not None:
+            safe = customer_safe_snapshot(snapshot)
+            return {
+                "id": group_id,
+                "items": items,
+                "status": items[0].get("status"),
+                "subtotal": safe["discountedSubtotal"],
+                "partsSubtotal": safe["partsSubtotal"],
+                "customLineItems": safe["customLineItems"],
+                "customServicesSubtotal": safe["customServicesSubtotal"],
+                "grossSubtotal": safe["grossSubtotal"],
+                "discountPercent": safe["discountPercent"],
+                "discountReason": safe["discountReason"],
+                "discountAmount": safe["discountAmount"],
+                "discountedSubtotal": safe["discountedSubtotal"],
+                "taxAmount": safe["taxAmount"],
+                "shippingPrice": safe["shippingPrice"],
+                "shippingIfDelivered": totals["shippingIfDelivered"],
+                "pickupTotal": totals["pickupTotal"],
+                "total": safe["totalAmount"],
+                "totalAmount": safe["totalAmount"],
+                "createdAt": items[0].get("createdAt"),
+            }
+
         return {
             "id": group_id,
             "items": items,
             "status": items[0].get("status"),
             "subtotal": totals["subtotal"],
+            "partsSubtotal": totals["subtotal"],
+            "customLineItems": [],
+            "customServicesSubtotal": 0.0,
+            "grossSubtotal": totals["subtotal"],
+            "discountPercent": 0.0,
+            "discountReason": None,
+            "discountAmount": 0.0,
+            "discountedSubtotal": totals["subtotal"],
             "taxAmount": totals["taxAmount"],
             "shippingPrice": totals["shippingPrice"],
             "total": totals["total"],
+            "totalAmount": totals["total"],
             "shippingIfDelivered": totals["shippingIfDelivered"],
             "pickupTotal": totals["pickupTotal"],
             "createdAt": items[0].get("createdAt"),
@@ -651,15 +733,35 @@ async def get_quote_group(
         raise server_error(500, "Failed to load quote")
 
 
-async def _quote_totals(items: list) -> typing.Dict[str, float]:
+async def _quote_totals(items: list, *, include_snapshot: bool = False) -> typing.Dict[str, typing.Any]:
     """What the customer pays for one quote: unit price x quantity (the total
     create_order_from_quote_lines charges), then _quote_charges' tax and
-    shipping. The customer's quote page and both quote-ready emails use
-    this, so they always show the same figure (#563). `items` are serialized
-    lines, or _totals_view() of rows."""
+    shipping, or the revalidated quoteGroupSnapshot if one is stored.
+    The customer's quote page, list_my_quotes, and both quote-ready emails
+    use this, so they always show the same figure (#553, #563)."""
     subtotal = round(sum((i.get("calculatedPrice") or 0.0) * (i.get("quantity") or 1) for i in items), 2)
-    tax, shipping, if_delivered = await _quote_charges(items, subtotal)
-    return {
+    tax, shipping, shipping_if_delivered = await _quote_charges(items, subtotal)
+    snapshot = extract_quote_group_snapshot(items)
+    if snapshot is not None:
+        revalidated = compute_quote_group_snapshot(
+            items,
+            custom_line_items=snapshot.get("customLineItems"),
+            discount_percent=float(snapshot.get("discountPercent") or 0.0),
+            discount_reason=snapshot.get("discountReason"),
+            applicable_shipping=shipping,
+        )
+        out: typing.Dict[str, typing.Any] = {
+            "subtotal": revalidated["discountedSubtotal"],
+            "taxAmount": revalidated["taxAmount"],
+            "shippingPrice": revalidated["shippingPrice"],
+            "total": revalidated["totalAmount"],
+            "shippingIfDelivered": shipping_if_delivered,
+            "pickupTotal": round(revalidated["discountedSubtotal"] + revalidated["taxAmount"], 2),
+        }
+        if include_snapshot:
+            out["snapshot"] = revalidated
+        return out
+    out = {
         "subtotal": subtotal,
         "taxAmount": tax,
         "shippingPrice": shipping,
@@ -667,21 +769,32 @@ async def _quote_totals(items: list) -> typing.Dict[str, float]:
         # No order yet (#566): the customer picks Courier or Pickup when they
         # accept, so the shipping is the courier figure, shown "if delivered",
         # and pickupTotal is what they pay if they collect it instead.
-        "shippingIfDelivered": if_delivered,
+        "shippingIfDelivered": shipping_if_delivered,
         "pickupTotal": round(subtotal + tax, 2),
     }
+    if include_snapshot:
+        out["snapshot"] = None
+    return out
 
 
 def _totals_view(line: typing.Any) -> typing.Dict[str, typing.Any]:
     """The fields _quote_totals reads, from a QuoteLineItem row."""
-    order_id = getattr(line, "orderId", None)
+    order_obj = getattr(line, "order", None)
+    order_id = getattr(line, "orderId", None) or (getattr(order_obj, "id", None) if order_obj else None)
+    order_dict: typing.Optional[typing.Dict[str, typing.Any]] = None
+    if isinstance(order_id, str) and order_id:
+        order_dict = {"id": order_id}
+        delivery_cost = getattr(order_obj, "deliveryCost", None) if order_obj else None
+        if isinstance(delivery_cost, (int, float)):
+            order_dict["deliveryCost"] = float(delivery_cost)
     return {
         "calculatedPrice": getattr(line, "calculatedPrice", None),
         "quantity": getattr(line, "quantity", None),
         "taxAmount": getattr(line, "taxAmount", None),
         "shippingPrice": getattr(line, "shippingPrice", None),
+        "configJson": getattr(line, "configJson", None),
         "filamentGrams": getattr(line, "filamentGrams", None),
-        "order": {"id": order_id} if isinstance(order_id, str) and order_id else None,
+        "order": order_dict,
     }
 
 
@@ -778,6 +891,16 @@ async def _quote_charges(items: list, subtotal: float) -> typing.Tuple[float, fl
     """
     order_ids = {(i.get("order") or {}).get("id") for i in items} - {None}
     if len(order_ids) == 1:
+        known_delivery = next(
+            (
+                (i.get("order") or {}).get("deliveryCost")
+                for i in items
+                if isinstance((i.get("order") or {}).get("deliveryCost"), (int, float))
+            ),
+            None,
+        )
+        if known_delivery is not None:
+            return round(subtotal * DEFAULT_GST_RATE, 2), float(known_delivery), False
         order = await db.order.find_unique(where={"id": next(iter(order_ids))})
         if order:
             return round(subtotal * DEFAULT_GST_RATE, 2), order.deliveryCost or 0.0, False
@@ -857,6 +980,7 @@ async def list_quote_line_items(
                 p."createdAt" as "projectCreatedAt",
                 (SELECT array_agg(pi."fileName") FROM "project_items" pi WHERE pi."projectId" = p.id) as "projectFileNames",
                 q."configJson"->>'fileName' as "fileNameSnapshot", q."folderPath",
+                q."configJson"->'quoteGroupSnapshot' as "quoteGroupSnapshot",
                 m.name as "materialName"
             FROM "quote_line_items" q
             LEFT JOIN "customers" c ON c.id = q."customerId"
@@ -914,6 +1038,7 @@ async def list_quote_line_items(
                     "displayName": project_display_name(r["projectName"], r["projectFileNames"] or [], r["projectCreatedAt"]),
                 } if r["projectIdJoined"] else None,
                 "material": {"name": r["materialName"]} if r["materialName"] else None,
+                "quoteGroupSnapshot": r["quoteGroupSnapshot"] if isinstance(r.get("quoteGroupSnapshot"), dict) else None,
             })
 
         count_rows = await db.query_raw(
@@ -1137,9 +1262,23 @@ def _assert_order_open_for_quote(order: typing.Any, *, action: str) -> None:
 
 
 @router.post("/", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_role(["internal", "admin"]))])
-async def create_quote_line_items(body: List[QuoteLineItemCreate], current_user: dict = Depends(get_current_user)):
+async def create_quote_line_items(
+    raw_body: Union[QuoteGroupCreatePayload, List[QuoteLineItemCreate]],
+    current_user: dict = Depends(get_current_user),
+):
     try:
         created = []
+        if isinstance(raw_body, QuoteGroupCreatePayload):
+            body = raw_body.items
+            custom_line_items = raw_body.customLineItems
+            discount_percent = raw_body.discountPercent
+            discount_reason = raw_body.discountReason
+        else:
+            body = raw_body
+            custom_line_items = []
+            discount_percent = 0.0
+            discount_reason = None
+
         if not body:
             return {"items": []}
 
@@ -1160,17 +1299,31 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate], current_user:
                 if not resolved_customer[key] and item.customerContact and not item.orderId and not item.projectId:
                     resolved_customer[key] = await _customer_id_for_contact(item.customerContact)
             item.customerId = resolved_customer[key]
-        
-        # Calculate group totals to avoid tax rounding drift
-        subtotal = sum((item.calculatedPrice or 0.0) * (item.quantity or 1) for item in body)
-        group_tax = round(subtotal * DEFAULT_GST_RATE, 2)
-        tax_remaining = group_tax
 
         order_ids = {item.orderId for item in body if item.orderId and is_valid_uuid(item.orderId)}
+        applicable_shipping = max((item.shippingPrice or 0.0 for item in body), default=0.0)
         for oid in sorted(order_ids):
             linked_order = await db.order.find_unique(where={"id": oid})
             _assert_order_open_for_quote(linked_order, action="created")
+            if len(order_ids) == 1 and linked_order is not None:
+                applicable_shipping = calculate_order_delivery_cost(linked_order, body)
 
+        # Compute authoritative server-side quote-group snapshot (parts + custom
+        # services - discount + GST + shipping without double-counting).
+        snapshot = compute_quote_group_snapshot(
+            body,
+            custom_line_items=custom_line_items,
+            discount_percent=discount_percent,
+            discount_reason=discount_reason,
+            applicable_shipping=applicable_shipping,
+        )
+        group_tax = snapshot["taxAmount"]
+        parts_subtotal = snapshot["partsSubtotal"]
+        tax_remaining = group_tax
+
+        has_group_extras = bool(custom_line_items) or float(discount_percent or 0.0) > 0.0 or bool(
+            isinstance(discount_reason, str) and discount_reason.strip()
+        )
         async with db.tx() as tx:
             # One open staff draft per order: saving again replaces the last
             # unsent one. Save as Draft twice, or a draft then Save & Send,
@@ -1206,11 +1359,13 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate], current_user:
                     "color": item.color,
                 }
                 
-                # Distribute tax deterministically
+                # Distribute authoritative group tax deterministically across lines
                 if i == len(body) - 1:
                     item_tax = round(tax_remaining, 2)
                 else:
-                    item_tax = round((item.calculatedPrice or 0.0) * (item.quantity or 1) * DEFAULT_GST_RATE, 2)
+                    line_val = round((item.calculatedPrice or 0.0) * (item.quantity or 1), 2)
+                    share = (line_val / parts_subtotal) if parts_subtotal > 0 else (1.0 / len(body))
+                    item_tax = round(group_tax * share, 2)
                     tax_remaining -= item_tax
                 data["taxAmount"] = item_tax
 
@@ -1224,7 +1379,11 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate], current_user:
                     # JSON *string*, which reads back as a str, not a dict (#369).
                     data["engineSnapshotJson"] = Json(item.engineSnapshotJson)
                     data["engineVersion"] = item.engineVersion
-                if item.configJson is not None:
+                if has_group_extras:
+                    stamped_config = _stamp_quote_config(item.configJson or {}, current_user) or {}
+                    stamped_config["quoteGroupSnapshot"] = snapshot
+                    data["configJson"] = Json(stamped_config)
+                elif item.configJson is not None:
                     data["configJson"] = Json(_stamp_quote_config(item.configJson, current_user))
                 if item.id:
                     data["id"] = item.id
@@ -1260,9 +1419,11 @@ async def create_quote_line_items(body: List[QuoteLineItemCreate], current_user:
         # progress. Saving one used to rewrite the customer's order total and
         # item prices at once (2026-10-26). The order follows a quote once it
         # is sent or accepted.
-        return {"items": created}
+        return {"items": created, "quoteGroup": snapshot}
     except HTTPException:
         raise
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(ve))
     except Exception:
         raise server_error(500, "Failed to create quote")
 
@@ -1572,6 +1733,25 @@ async def send_quote_group(
         actor_id = current_user.get("id") or current_user.get("sub") if current_user else None
         now = datetime.utcnow()
 
+        stored_snapshot = extract_quote_group_snapshot(items)
+        revalidated_snapshot = None
+        if stored_snapshot is not None:
+            applicable_shipping = (
+                calculate_order_delivery_cost(linked_order, items)
+                if linked_order is not None
+                else max((getattr(i, "shippingPrice", 0.0) or 0.0 for i in items), default=0.0)
+            )
+            try:
+                revalidated_snapshot = compute_quote_group_snapshot(
+                    items,
+                    custom_line_items=stored_snapshot.get("customLineItems"),
+                    discount_percent=float(stored_snapshot.get("discountPercent") or 0.0),
+                    discount_reason=stored_snapshot.get("discountReason"),
+                    applicable_shipping=applicable_shipping,
+                )
+            except ValueError as e:
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
+
         pending_updates: typing.List[typing.Tuple[str, typing.Dict[str, typing.Any]]] = []
         for item in items:
             if item.status != "draft" and item.status != "sent":
@@ -1582,6 +1762,10 @@ async def send_quote_group(
                 "statusUpdatedAt": now,
                 "statusActorId": actor_id,
             }
+            if revalidated_snapshot is not None:
+                cfg = dict(getattr(item, "configJson", None) or {})
+                cfg["quoteGroupSnapshot"] = revalidated_snapshot
+                data["configJson"] = Json(cfg)
             # #297: My Quotes lists only lines with sentAt, so a grouped
             # quote must be stamped exactly like a single /send. Set
             # once: re-sending keeps the first send time.
@@ -1687,7 +1871,7 @@ async def send_quote_group(
                 )
 
                 # What the customer will actually pay, the figure the quote
-                # page shows (#563): for an order, its delivery cost and GST
+                # page shows (#553, #563): for an order, its delivery cost and GST
                 # on the subtotal, which the lines' own shipping (0) left out.
                 # With no order yet, both the delivered and the pickup figure (#566).
                 totals = await _quote_totals([_totals_view(i) for i in updated_items])
@@ -1785,8 +1969,13 @@ async def update_quote_group_status(
                 except ValueError as e:
                     raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
-            group_subtotal = sum((ql.calculatedPrice or 0.0) * (ql.quantity or 1) for ql in items)
-            if group_subtotal <= 0:
+            snapshot = extract_quote_group_snapshot(items)
+            group_subtotal = (
+                snapshot["discountedSubtotal"]
+                if snapshot is not None
+                else sum((ql.calculatedPrice or 0.0) * (ql.quantity or 1) for ql in items)
+            )
+            if group_subtotal <= 0 and not (snapshot and (snapshot.get("grossSubtotal") or 0) > 0):
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail="Cannot accept quote with zero or invalid subtotal."
@@ -1831,6 +2020,7 @@ async def update_quote_group_status(
                     dfm_override_reason=payload.overrideReason,
                     payment_method="card",
                     initial_status="pending_payment",
+                    quote_group_snapshot=snapshot,
                     **delivery_kwargs,
                 )
                 async with db.tx() as tx:
@@ -2181,12 +2371,15 @@ def _serialize_line_item(item, for_customer: bool = False) -> typing.Optional[ty
             "name": item.machine.name,
         }
 
-    # configJson is staff-only; these two parts of it are for the customer too.
+    # configJson is staff-only; these parts of it are safe for the customer too.
     config = getattr(item, "configJson", None)
     d["pricedByHand"] = isinstance(config, dict) and config.get("priceSource") == "manual"
     d["excludedParts"] = [
         {"fileName": p.get("fileName"), "reason": p.get("reason")} for p in excluded_parts(config)
     ]
+    if isinstance(config, dict) and isinstance(config.get("quoteGroupSnapshot"), dict):
+        snap = config["quoteGroupSnapshot"]
+        d["quoteGroupSnapshot"] = customer_safe_snapshot(snap) if for_customer else snap
 
     if for_customer:
         for field in _CUSTOMER_HIDDEN_FIELDS:

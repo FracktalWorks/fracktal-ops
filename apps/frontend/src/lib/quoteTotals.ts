@@ -40,21 +40,22 @@ export function computeQuoteTotals(
   customLineTotal: number,
   discountPercent: number,
 ): QuoteTotals {
-  const partsTotal = items.reduce((s, i) => s + (i.finalPrice || 0), 0);
+  const partsTotal = round2(items.reduce((s, i) => s + round2(i.finalPrice || 0), 0));
   const auto = items.filter((i) => !i.pricedByHand);
-  const autoTotal = auto.reduce((s, i) => s + (i.finalPrice || 0), 0);
+  const autoTotal = round2(auto.reduce((s, i) => s + round2(i.finalPrice || 0), 0));
   const partsMargin = auto.reduce((s, i) => s + (i.marginPerUnit || 0) * (i.quantity || 1), 0);
-  const subtotal = partsTotal + (customLineTotal || 0);
-  const discount = subtotal * ((discountPercent || 0) / 100);
-  const afterDiscount = subtotal - discount;
-  const tax = afterDiscount * GST_RATE;
+  const customTotal = round2(customLineTotal || 0);
+  const subtotal = round2(partsTotal + customTotal);
+  const discount = round2(subtotal * ((discountPercent || 0) / 100));
+  const afterDiscount = round2(subtotal - discount);
+  const tax = round2(afterDiscount * GST_RATE);
   const margin = partsMargin - discount;
   // A hand price is not cost: counting it as cost showed a 25% markup as 20%.
   const cost = autoTotal - partsMargin;
   return {
-    subtotal: round2(subtotal),
-    discount: round2(discount),
-    tax: round2(tax),
+    subtotal,
+    discount,
+    tax,
     total: round2(afterDiscount + tax),
     margin: round2(margin),
     marginPercent: cost > 0 ? (margin / cost) * 100 : 0,

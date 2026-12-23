@@ -767,6 +767,26 @@ export default function OrderPage() {
 
           {/* Totals */}
           <div className="pt-4 border-t border-border space-y-2 text-sm">
+            {Array.isArray((order as any).adjustments) && (order as any).adjustments.length > 0 && (
+              <>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Parts</span>
+                  <span className="font-mono">
+                    ₹{((order.items || []).reduce((sum: number, it: any) => sum + (it.totalPrice || 0), 0)).toLocaleString()}
+                  </span>
+                </div>
+                {(order as any).adjustments.map((adj: any, idx: number) => (
+                  <div key={adj.id || idx} className="flex justify-between">
+                    <span className={adj.type === 'discount' ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'}>
+                      {adj.description}
+                    </span>
+                    <span className={`font-mono ${adj.type === 'discount' ? 'text-emerald-600 dark:text-emerald-400' : ''}`}>
+                      {adj.amount < 0 ? `-₹${Math.abs(adj.amount).toLocaleString()}` : `₹${(adj.amount || 0).toLocaleString()}`}
+                    </span>
+                  </div>
+                ))}
+              </>
+            )}
             <div className="flex justify-between">
               <span className="text-muted-foreground">Subtotal</span>
               <span className="font-mono">₹{(order.subtotal || 0).toLocaleString()}</span>

@@ -5,16 +5,23 @@ import hashlib
 import hmac
 import time
 from collections import defaultdict, deque
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from threading import Lock
 import jwt
 import logging
 import os
-from typing import Literal, Optional, List
+import uuid
+from typing import Any, Literal, Optional, List
+
+from prisma import Json
 
 from app.api.core.db import db
+from app.services import totp
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
+logger = logging.getLogger("uvicorn")
 
 
 # ──────────────────────────────────────────────
@@ -23,13 +30,10 @@ router = APIRouter()
 # A brute-forced staff/admin account directly controls pricing config
 # (engine_config.py's admin-only routes) -- /login, /internal/login, and
 # /admin/login had no rate limiting or lockout at all, a real security
-# gap, not a cosmetic one. In-memory, per-(IP, email) sliding window --
-# same design apps/dfm/rate_limit.py already uses in this org (deliberately
-# not Redis-backed: this backend is single-instance today, same as that
-# service; if it ever runs multiple replicas the limit becomes per-replica
-# rather than global, worth revisiting then, not before). Scoped to a
-# plain function called from each login route rather than a blanket
-# middleware, since nothing else here needs it yet.
+# gap, not a cosmetic one. Per-(IP, email) sliding window. The shared,
+# database-backed limit below (enforce_login_rate_limit, #527) is what login
+# and register use; this in-memory one is its fallback when the
+# login_attempts table can't be used, and counts per instance only.
 _LOGIN_WINDOW_SECONDS = 60
 _LOGIN_MAX_ATTEMPTS = 5
 _login_attempts: dict = defaultdict(deque)
@@ -82,6 +86,85 @@ def _check_login_rate_limit(request: Request, email: str) -> None:
             )
         hits.append(now)
 
+
+# Shared limit (#527 step 5). The in-memory limit above counts per Cloud Run
+# instance, so a scale-out or a restart reset it. Each allowed attempt is a
+# login_attempts row, counted across every instance. A request already over
+# the limit is refused without writing (so a flood costs one COUNT, and the
+# lock lifts a minute after the attempts that caused it). An allowed attempt
+# is written and counted again, so attempts arriving together on different
+# instances see each other. If the table can't be used, the in-memory limit
+# applies and an error is logged (at most every 10 minutes per instance).
+_LOGIN_ATTEMPT_RETENTION = timedelta(hours=1)
+_LOGIN_ATTEMPT_CLEANUP_SECONDS = 600
+_LOGIN_FALLBACK_ALERT_SECONDS = 600
+_last_attempt_cleanup: float | None = None
+_last_fallback_alert: float | None = None
+
+_TOO_MANY_LOGINS = "Too many login attempts for this account. Try again in a minute."
+
+
+def _attempt_key(client_ip: str, email: str) -> str:
+    """HMAC of IP + email: the table never holds a raw email or IP."""
+    raw = f"{client_ip}:{(email or '').strip().lower()}"
+    return hmac.new(SECRET_KEY.encode("utf-8"), raw.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+async def _delete_old_login_attempts(now: datetime) -> None:
+    """Best effort, at most every 10 minutes per instance; never fails a login."""
+    global _last_attempt_cleanup
+    tick = time.monotonic()
+    if (
+        _last_attempt_cleanup is not None
+        and _last_attempt_cleanup > 0
+        and tick - _last_attempt_cleanup < _LOGIN_ATTEMPT_CLEANUP_SECONDS
+    ):
+        return
+    _last_attempt_cleanup = tick
+    try:
+        await db.loginattempt.delete_many(where={"createdAt": {"lt": now - _LOGIN_ATTEMPT_RETENTION}})
+    except Exception:
+        logger.warning("Could not delete old login attempts.", exc_info=True)
+
+
+def _log_shared_limit_unavailable() -> None:
+    global _last_fallback_alert
+    tick = time.monotonic()
+    if (
+        _last_fallback_alert is None
+        or _last_fallback_alert <= 0
+        or tick - _last_fallback_alert >= _LOGIN_FALLBACK_ALERT_SECONDS
+    ):
+        _last_fallback_alert = tick
+        logger.error(
+            "Shared login rate limit unavailable (login_attempts); each instance is counting on its own.",
+            exc_info=True,
+        )
+    else:
+        logger.debug("Shared login rate limit still unavailable.", exc_info=True)
+
+
+async def enforce_login_rate_limit(request: Request, email: str) -> None:
+    """429 once (client IP, email) has made _LOGIN_MAX_ATTEMPTS attempts in
+    _LOGIN_WINDOW_SECONDS, counted across every instance."""
+    client_ip = request.client.host if request.client else "unknown"
+    key = _attempt_key(client_ip, email)
+    now = datetime.now(timezone.utc)
+    window = {"key": key, "createdAt": {"gte": now - timedelta(seconds=_LOGIN_WINDOW_SECONDS)}}
+    try:
+        if await db.loginattempt.count(where=window) >= _LOGIN_MAX_ATTEMPTS:
+            over_limit = True
+        else:
+            await db.loginattempt.create(data={"key": key, "createdAt": now})
+            over_limit = await db.loginattempt.count(where=window) > _LOGIN_MAX_ATTEMPTS
+    except Exception:
+        _log_shared_limit_unavailable()
+        _check_login_rate_limit(request, email)
+        return
+    await _delete_old_login_attempts(now)
+    if over_limit:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _TOO_MANY_LOGINS)
+
 # ──────────────────────────────────────────────
 # JWT Config
 # ──────────────────────────────────────────────
@@ -101,6 +184,31 @@ ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7  # 1 week (customers)
 # customer token from before a promotion to staff is held to it too.
 STAFF_ROLES = ("admin", "internal")
 STAFF_ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("STAFF_ACCESS_TOKEN_EXPIRE_MINUTES", str(60 * 12)))
+
+
+# Two-factor login (#527 step 4): an admin must enter a code from an
+# authenticator app; internal staff may turn it on. ADMIN_TOTP_REQUIRED=0
+# switches the requirement off (for an emergency, not for everyday use); an
+# account that has already turned two-factor login on always needs its code.
+ADMIN_TOTP_REQUIRED = os.getenv("ADMIN_TOTP_REQUIRED", "1").strip() != "0"
+# A setup token proves the password only. It is good for setting up two-factor
+# login and nothing else, and only for a short while.
+TOTP_SETUP_PURPOSE = "totp_setup"
+TOTP_SETUP_TOKEN_MINUTES = 15
+# Wrong codes lock the account, counted in the database so every server sees
+# them: 5 wrong codes lock it for 15 minutes, each further 5 for twice as long,
+# up to a day. The per-IP login limit alone let someone holding the password
+# guess from many addresses (review of #527 step 4).
+TOTP_FAILURES_PER_LOCK = 5
+TOTP_FIRST_LOCK_MINUTES = 15
+TOTP_MAX_LOCK_MINUTES = 24 * 60
+
+
+def totp_lock_minutes(failures: int) -> int:
+    """How long the account locks once it reaches `failures` wrong codes in a
+    row (a multiple of TOTP_FAILURES_PER_LOCK)."""
+    rounds = max(failures // TOTP_FAILURES_PER_LOCK, 1)
+    return min(TOTP_FIRST_LOCK_MINUTES * 2 ** (rounds - 1), TOTP_MAX_LOCK_MINUTES)
 
 
 def access_token_lifetime(role: Optional[str]) -> timedelta:
@@ -147,14 +255,19 @@ def password_fingerprint(password_hash: Optional[str]) -> str:
     return digest.hexdigest()[:16]
 
 
-def issue_access_token(user_id: str, role: str, password_hash: Optional[str]) -> str:
+def issue_access_token(user_id: str, role: str, password_hash: Optional[str], *, purpose: Optional[str] = None) -> str:
     """The token for a signed-in user: id, role, password fingerprint, and the
     session length for that role. Use this, not create_access_token, wherever
-    a real login happens."""
-    return create_access_token(
-        data={"sub": user_id, "role": role, "pwv": password_fingerprint(password_hash)},
-        expires_delta=access_token_lifetime(role),
-    )
+    a real login happens.
+
+    With `purpose` (TOTP_SETUP_PURPOSE), the token is good only for that
+    purpose and lasts TOTP_SETUP_TOKEN_MINUTES; get_current_user refuses it."""
+    data = {"sub": user_id, "role": role, "pwv": password_fingerprint(password_hash)}
+    lifetime = access_token_lifetime(role)
+    if purpose is not None:
+        data["purpose"] = purpose
+        lifetime = timedelta(minutes=TOTP_SETUP_TOKEN_MINUTES)
+    return create_access_token(data=data, expires_delta=lifetime)
 
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
@@ -250,6 +363,24 @@ async def get_current_user(request: Request) -> dict:
     (if role freshness is kept) or reopen a real security gap (if it
     isn't) — neither is a net win over leaving it as one indexed lookup.
     """
+    user = await _authenticated_user(request)
+    return {
+        "id": user.id,
+        "name": user.name,
+        "email": user.email,
+        "phone": user.phone,
+        "company": user.company,
+        "role": user.role,
+        # Email-matched guest records count only from here on (email_claims.py).
+        "createdAt": user.createdAt,
+    }
+
+
+async def _authenticated_user(request: Request, *, allow_purpose: Optional[str] = None) -> Any:
+    """The user row behind the request's token, after every session check.
+
+    A token with a `purpose` claim is limited to that purpose: it passes only
+    where the route asks for it (allow_purpose), never as a normal session."""
     auth_header = request.headers.get("Authorization", "")
     if not auth_header.startswith("Bearer "):
         raise HTTPException(
@@ -275,6 +406,14 @@ async def get_current_user(request: Request) -> dict:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token",
+        )
+
+    purpose = payload.get("purpose")
+    if purpose is not None and purpose != allow_purpose:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Finish setting up two-factor login first.",
+            headers={"WWW-Authenticate": "Bearer"},
         )
 
     user = await db.user.find_unique(where={"id": user_id})
@@ -324,16 +463,7 @@ async def get_current_user(request: Request) -> dict:
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
-    return {
-        "id": user.id,
-        "name": user.name,
-        "email": user.email,
-        "phone": user.phone,
-        "company": user.company,
-        "role": user.role,
-        # Email-matched guest records count only from here on (email_claims.py).
-        "createdAt": user.createdAt,
-    }
+    return user
 
 
 async def get_current_user_optional(request: Request) -> Optional[dict]:
@@ -399,6 +529,8 @@ class StaffRegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str
+    # The 6-digit authenticator code, for an account with two-factor login on.
+    totpCode: Optional[str] = None
 
 
 # Response models — added 2026-09-12 as part of the OpenAPI-generated
@@ -470,7 +602,7 @@ class CurrentUserOut(BaseModel):
 async def register(body: RegisterRequest, request: Request):
     # Per IP, like login: registration had no limit, so a script could create
     # accounts without end (2026-10-26 audit).
-    _check_login_rate_limit(request, "<register>")
+    await enforce_login_rate_limit(request, "<register>")
     if body.password != body.confirm_password:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -512,7 +644,7 @@ async def register(body: RegisterRequest, request: Request):
 
 @router.post("/login", status_code=status.HTTP_200_OK, response_model=LoginResponse)
 async def login(body: LoginRequest, request: Request):
-    _check_login_rate_limit(request, str(body.email))
+    await enforce_login_rate_limit(request, str(body.email))
     user = await db.user.find_unique(where={"email": str(body.email)})
     
     if not user or not user.passwordHash:
@@ -529,10 +661,13 @@ async def login(body: LoginRequest, request: Request):
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    access_token = issue_access_token(user.id, user.role, user.passwordHash)
+    await _check_second_factor(user, body.totpCode)
+    return _login_response(user)
 
+
+def _login_response(user: Any) -> dict:
     return {
-        "access_token": access_token,
+        "access_token": issue_access_token(user.id, user.role, user.passwordHash),
         "token_type": "bearer",
         "user": {
             "id": user.id,
@@ -543,6 +678,103 @@ async def login(body: LoginRequest, request: Request):
             "role": user.role,
         }
     }
+
+
+def _second_factor_error(code: str, message: str, **extra: Any) -> HTTPException:
+    """401 with a {code, message} detail, so the login page can tell 'ask for
+    the code' from 'wrong code' from 'set it up first' (#527)."""
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail={"code": code, "message": message, **extra},
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+async def _claim_step(user_id: str, step: int) -> bool:
+    """Record `step` as used, unless it (or a later one) already was, and clear
+    the wrong-code count. One conditional write, so two logins racing with the
+    same code can't both win."""
+    claimed = await db.user.update_many(
+        where={"id": user_id, "OR": [{"totpLastStep": None}, {"totpLastStep": {"lt": step}}]},
+        data={"totpLastStep": step, "totpFailedCount": 0, "totpLockedUntil": None},
+    )
+    return bool(claimed)
+
+
+def _as_utc(value: Optional[datetime]) -> Optional[datetime]:
+    if value is None:
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _locked_out(minutes_left: int) -> HTTPException:
+    return HTTPException(
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        {
+            "code": "totp_locked",
+            "message": f"Too many wrong codes. Try again in {minutes_left} minute{'s' if minutes_left != 1 else ''}.",
+        },
+    )
+
+
+async def _record_wrong_code(user: Any) -> None:
+    """Count a wrong code; every TOTP_FAILURES_PER_LOCK-th locks the account.
+    The increment is atomic, so parallel guesses each get their own count."""
+    updated = await db.user.update(where={"id": user.id}, data={"totpFailedCount": {"increment": 1}})
+    failures = int(getattr(updated, "totpFailedCount", 0) or 0)
+    if failures and failures % TOTP_FAILURES_PER_LOCK == 0:
+        minutes = totp_lock_minutes(failures)
+        await db.user.update(
+            where={"id": user.id},
+            data={"totpLockedUntil": datetime.now(timezone.utc) + timedelta(minutes=minutes)},
+        )
+        logger.warning(f"Staff user {user.id} locked for {minutes} min after {failures} wrong two-factor codes")
+        await _log_security_event("totp_locked", user.id, {"userId": user.id, "failures": failures, "minutes": minutes})
+
+
+async def _clear_unreadable_secret(user: Any) -> None:
+    """The stored secret can't be decrypted (the key changed). Nobody can ever
+    pass with it, so clear it: the person sets two-factor login up again at
+    this login (admins) or signs in with the password (internal). Only a key
+    change or a database write can cause this, never a login attempt."""
+    logger.error(f"Two-factor secret for staff user {user.id} can't be read (key changed?); clearing it")
+    await db.user.update(
+        where={"id": user.id},
+        data={"totpSecret": None, "totpEnabledAt": None, "totpLastStep": None,
+              "totpFailedCount": 0, "totpLockedUntil": None},
+    )
+    await _log_security_event("totp_cleared_unreadable", user.id, {"userId": user.id, "email": user.email})
+    user.totpSecret = user.totpEnabledAt = user.totpLastStep = user.totpLockedUntil = None
+    user.totpFailedCount = 0
+
+
+async def _check_second_factor(user: Any, code: Optional[str]) -> None:
+    """After the password is right: ask for, check, or require setting up the
+    authenticator code (#527 step 4). Customers have no second factor."""
+    if user.role not in STAFF_ROLES:
+        return
+    if getattr(user, "totpEnabledAt", None):
+        secret = totp.decrypt_secret(getattr(user, "totpSecret", None))
+        if secret is None:
+            await _clear_unreadable_secret(user)
+        else:
+            locked_until = _as_utc(getattr(user, "totpLockedUntil", None))
+            now = datetime.now(timezone.utc)
+            if locked_until and locked_until > now:
+                raise _locked_out(max(1, -(-int((locked_until - now).total_seconds()) // 60)))
+            if not (code or "").strip():
+                raise _second_factor_error("totp_required", "Enter the 6-digit code from your authenticator app.")
+            step = totp.matching_step(secret, code)
+            if step is None or not await _claim_step(user.id, step):
+                await _record_wrong_code(user)
+                raise _second_factor_error("totp_invalid", "That code didn't work. Enter the newest code from your app.")
+            return
+    if user.role == "admin" and ADMIN_TOTP_REQUIRED:
+        raise _second_factor_error(
+            "totp_setup_required",
+            "Admin accounts need two-factor login. Set it up to continue.",
+            setupToken=issue_access_token(user.id, user.role, user.passwordHash, purpose=TOTP_SETUP_PURPOSE),
+        )
 
 
 # ──────────────────────────────────────────────
@@ -611,3 +843,128 @@ async def staff_register(body: StaffRegisterRequest):
 @router.get("/me", status_code=status.HTTP_200_OK, response_model=CurrentUserOut)
 async def get_me(current_user: dict = Depends(get_current_user)):
     return current_user
+
+
+# ──────────────────────────────────────────────
+# Two-factor login (#527 step 4)
+# ──────────────────────────────────────────────
+# Setup: POST /totp/setup gives a new secret (shown as a QR code), then
+# POST /totp/enable with a code from the app turns it on and signs the user
+# in. An admin without it gets a setup token at login and goes through these
+# two steps on the login page; an internal user can call them with their
+# normal session. An admin resets someone who lost their phone.
+
+class TotpSetupResponse(BaseModel):
+    secret: str
+    otpauthUri: str
+
+
+class TotpSetupRequest(BaseModel):
+    # Required when setting up from a normal session (not the setup token from
+    # login), so a stolen session can't put the attacker's phone on the account.
+    password: Optional[str] = None
+
+
+class TotpEnableRequest(BaseModel):
+    code: str
+
+
+class TotpResetResponse(BaseModel):
+    message: str
+
+
+async def get_totp_enrolling_user(request: Request) -> Any:
+    """A staff user setting up two-factor login: a setup token from login, or
+    their normal session."""
+    user = await _authenticated_user(request, allow_purpose=TOTP_SETUP_PURPOSE)
+    if user.role not in STAFF_ROLES:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Two-factor login is for staff accounts.")
+    return user
+
+
+def _came_with_setup_token(request: Request) -> bool:
+    """Whether the (already checked) token is login's setup token, which
+    proves the password was just entered."""
+    token = request.headers.get("Authorization", "")[7:]
+    try:
+        return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM]).get("purpose") == TOTP_SETUP_PURPOSE
+    except jwt.InvalidTokenError:
+        return False
+
+
+def _already_on() -> HTTPException:
+    return HTTPException(status.HTTP_409_CONFLICT, "Two-factor login is already on for this account.")
+
+
+async def _log_security_event(action: str, actor_id: Optional[str], details: dict) -> None:
+    """Best effort: an audit row for a two-factor change. Logged, not raised,
+    if it fails, since the change itself already happened."""
+    try:
+        await db.activitylog.create(data={"userId": actor_id, "action": action, "details": Json(details)})
+    except Exception as e:
+        logger.error(f"Could not record {action} for {details}: {e}")
+
+
+@router.post("/totp/setup", response_model=TotpSetupResponse)
+async def totp_setup(request: Request, body: Optional[TotpSetupRequest] = None, user: Any = Depends(get_totp_enrolling_user)):
+    if not _came_with_setup_token(request):
+        _check_login_rate_limit(request, user.email)
+        password = body.password if body else None
+        if not password or not user.passwordHash or not verify_password(password, user.passwordHash):
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Enter your current password to set up two-factor login.")
+    if getattr(user, "totpEnabledAt", None):
+        raise _already_on()
+    secret = totp.generate_secret()
+    await db.user.update(
+        where={"id": user.id},
+        data={"totpSecret": totp.encrypt_secret(secret), "totpLastStep": None},
+    )
+    return {"secret": secret, "otpauthUri": totp.otpauth_uri(secret, user.email)}
+
+
+@router.post("/totp/enable", response_model=LoginResponse)
+async def totp_enable(body: TotpEnableRequest, request: Request, user: Any = Depends(get_totp_enrolling_user)):
+    # Code guesses count against the same limit as login attempts.
+    _check_login_rate_limit(request, user.email)
+    if getattr(user, "totpEnabledAt", None):
+        raise _already_on()
+    secret = totp.decrypt_secret(getattr(user, "totpSecret", None))
+    if secret is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Start two-factor setup again.")
+    step = totp.matching_step(secret, body.code)
+    if step is None:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            {"code": "totp_invalid", "message": "That code didn't work. Enter the newest code from your app."},
+        )
+    enabled = await db.user.update_many(
+        where={"id": user.id, "totpEnabledAt": None},
+        data={"totpEnabledAt": datetime.utcnow(), "totpLastStep": step},
+    )
+    if not enabled:
+        raise _already_on()
+    await _log_security_event("totp_enabled", user.id, {"userId": user.id, "email": user.email})
+    return _login_response(user)
+
+
+@router.post("/staff/{user_id}/totp/reset", response_model=TotpResetResponse)
+async def totp_reset(user_id: str, current_user: dict = Depends(require_role(["admin"]))):
+    """Turn two-factor login off for a staff member who lost their phone.
+    Their next login asks them to set it up again (admins) or skips it
+    (internal)."""
+    try:
+        uuid.UUID(user_id)
+    except ValueError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Staff member not found.")
+    target = await db.user.find_unique(where={"id": user_id})
+    if not target or target.role not in STAFF_ROLES:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Staff member not found.")
+    await db.user.update(
+        where={"id": user_id},
+        data={"totpSecret": None, "totpEnabledAt": None, "totpLastStep": None,
+              "totpFailedCount": 0, "totpLockedUntil": None},
+    )
+    await _log_security_event(
+        "totp_reset", current_user.get("id"), {"userId": target.id, "email": target.email, "by": current_user.get("email")}
+    )
+    return {"message": f"Two-factor login was reset for {target.email}."}

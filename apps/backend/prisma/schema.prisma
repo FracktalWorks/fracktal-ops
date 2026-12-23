@@ -17,8 +17,9 @@ datasource db {
 //                 app/services/workflow_service.py upon state transitions)
 // - [Category C]: Semantic Null (Nullable in DB, null has concrete business meaning
 //                 such as inheritance, unlinked optional relation, or guest mode)
-// - [Category D]: Transitional Integer Paise (Dual-write phase with float counterpart;
-//                 backfilled and enforced via docs/MIGRATION-HANDOFF-ISSUE-320.md)
+// - [Category D]: Integer Paise twin of a rupee Float. Written together through
+//                 app/services/money.with_paise; NOT NULL where the rupee column is
+//                 (#449 M2, migration 20261130120000_money_paise_not_null)
 // - [Category E]: Invalid Nullable (Historically nullable due to lack of policy;
 //                 backfilled and tightened via docs/MIGRATION-HANDOFF-ISSUE-320.md)
 //
@@ -177,6 +178,9 @@ model DfmRule {
   severity      String // "info" | "warning" | "critical"
   action        String // "pass" | "warn" | "surcharge" | "consult" | "block"
   surchargeId   String?        @db.Uuid // → PostProcessingCharge when action = "surcharge"
+  // Restrict (#449 M4): deleting a charge that a rule uses fails instead of
+  // the rule silently charging nothing.
+  surcharge     PostProcessingCharge? @relation(fields: [surchargeId], references: [id], onDelete: Restrict)
   // Optional material-specific override — null means "applies to every material
   // in this processFamily" (the pre-existing behavior). Resolution precedence
   // (material-specific row wins over the material-agnostic row) lives in
@@ -210,6 +214,7 @@ model PostProcessingCharge {
   amount        Float // INR per unit of chargeType
   description   String?
   isActive      Boolean        @default(true)
+  dfmRules      DfmRule[]
 
   @@map("post_processing_charges")
 }
@@ -309,6 +314,16 @@ model User {
   phone        String?
   company      String?
   role         UserRole  @default(user)
+  // Two-factor login for staff (#527 step 4). The secret is encrypted
+  // (app/services/totp.py); totpEnabledAt is set once a code from the app
+  // was checked; totpLastStep is the last 30-second step used, so a code
+  // can't be used twice; totpFailedCount/totpLockedUntil lock the account
+  // after repeated wrong codes. Moves to internal_users with the #396 split.
+  totpSecret      String?
+  totpEnabledAt   DateTime?
+  totpLastStep    Int?
+  totpFailedCount Int       @default(0)
+  totpLockedUntil DateTime?
   createdAt          DateTime            @default(now())
   updatedAt          DateTime            @updatedAt
   orders             Order[]
@@ -316,6 +331,8 @@ model User {
   engineConfigAudits EngineConfigAudit[]
   assignedProjects   Project[]           @relation("ProjectAssignee")
   activityLogs       ActivityLog[]
+  sentQuoteLines     QuoteLineItem[]     @relation("QuoteLineSentBy")
+  capturedActuals    OrderItem[]         @relation("OrderItemActualsCapturedBy")
   notifications      Notification[]
   notificationPreferences NotificationPreference[]
 
@@ -431,15 +448,15 @@ model Order {
   status            OrderStatus     @default(model_confirmed)
   deliveryMethod    DeliveryMethod
   deliveryCost      Float
-  deliveryCostPaise Int?
+  deliveryCostPaise Int
   estimatedDays     Int
   paymentMethod     PaymentMethod
   subtotal          Float
-  subtotalPaise     Int?
+  subtotalPaise     Int
   taxAmount         Float
-  taxAmountPaise    Int?
+  taxAmountPaise    Int
   totalAmount       Float
-  totalAmountPaise  Int?
+  totalAmountPaise  Int
   estimatedDelivery DateTime?
   trackingNumber    String?
   notes             String?
@@ -462,10 +479,12 @@ model Order {
   project           Project?        @relation(fields: [projectId], references: [id])
   items             OrderItem[]
   quoteLineItems    QuoteLineItem[]
+  adjustments       OrderAdjustment[]
   projectName       String?
   // Submitted for engineer review: staff quote it, the customer pays, then production.
   reviewBeforePayment Boolean   @default(false)
   payments          Payment[]
+  activityLogs      ActivityLog[]
 
   // Immutable customer and delivery snapshot captured at checkout (Issue #448).
   billingName      String?
@@ -496,20 +515,39 @@ model Order {
   @@map("orders")
 }
 
+model OrderAdjustment {
+  id          String   @id @default(uuid()) @db.Uuid
+  orderId     String   @db.Uuid
+  type        String
+  description String
+  amount      Float
+  amountPaise Int
+  taxable     Boolean  @default(true)
+  createdAt   DateTime @default(now())
+
+  order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@map("order_adjustments")
+}
+
 model OrderItem {
   id                String  @id @default(uuid()) @db.Uuid
   orderId           String  @db.Uuid
   quantity          Int
   unitPrice         Float
-  unitPricePaise    Int?
+  unitPricePaise    Int
   totalPrice        Float
-  totalPricePaise   Int?
+  totalPricePaise   Int
   folderPath        String?
   fileName          String?
   materialName      String?
   color             String?
   processName       String?
   infillLabel       String?
+  // infillOptionId / precisionOptionId: no foreign key on purpose (#449 M4).
+  // Nothing writes them (the labels above are the snapshot); they are dropped
+  // in the schema prune rather than linked.
   infillOptionId    String? @db.Uuid
   precisionLabel    String?
   precisionOptionId String? @db.Uuid
@@ -532,6 +570,9 @@ model OrderItem {
   operatorNotes            String?
   actualsCapturedAt        DateTime?
   actualsCapturedBy        String?   @db.Uuid
+  // Staff only (PATCH /orders/items/{id}/actuals). SetNull keeps the actuals if
+  // the account is ever deleted.
+  actualsCapturedByUser    User?     @relation("OrderItemActualsCapturedBy", fields: [actualsCapturedBy], references: [id], onDelete: SetNull)
 
   // orderId is the single most heavily traversed FK in this schema --
   // include={"items": True} on an Order fetch happens on nearly every
@@ -568,11 +609,11 @@ model QuoteLineItem {
   laborCost            Float?
   laborCostPaise       Int?
   calculatedPrice      Float
-  calculatedPricePaise Int?
+  calculatedPricePaise Int
   taxAmount            Float       @default(0)
-  taxAmountPaise       Int?
+  taxAmountPaise       Int         @default(0)
   shippingPrice        Float       @default(150)
-  shippingPricePaise   Int?
+  shippingPricePaise   Int         @default(15000)
   internalNotes    String?
   createdAt        DateTime    @default(now())
   customer         Customer?   @relation(fields: [customerId], references: [id])
@@ -588,6 +629,9 @@ model QuoteLineItem {
   // draft | sent | accepted | rejected
   status           QuoteStatus @default(draft)
   statusUpdatedAt  DateTime?
+  // No foreign key yet (#449 M4): customers set it too (approve / reject a
+  // quote), and after the staff/customer split (#396) an actor can be in
+  // either table. It gets an actor kind, or two columns, with the split.
   statusActorId    String?     @db.Uuid
   // Set once by POST /api/quotes/{id}/send — never cleared or overwritten.
   // A null sentAt means staff never formally sent this line to the customer;
@@ -597,6 +641,8 @@ model QuoteLineItem {
   // line it consumes, regardless of origin).
   sentAt           DateTime?
   sentById         String?     @db.Uuid
+  // Staff only (send quote). SetNull keeps the sent quote if the account goes.
+  sentBy           User?       @relation("QuoteLineSentBy", fields: [sentById], references: [id], onDelete: SetNull)
 
   // Server-Authoritative snapshot fields
   geometryHash       String?
@@ -617,11 +663,15 @@ model QuoteLineItem {
   dfmAnalysisJson    Json?
 
   orderItems       OrderItem[]
+  projectItems     ProjectItem[]
+  activityLogs     ActivityLog[]
 
   // customerId/orderId/projectId are all real, grep-confirmed filter
   // params on GET /api/quotes/ (quotes.py's list_quote_line_items) —
   // an admin/internal filter that was doing a full table scan on every
   // one of the three.
+  // No foreign key yet (#449 M4): there is no quote-group table to point at.
+  // It gets one with the quotes header (the remodel's quotes step).
   quoteGroupId     String?     @db.Uuid
   @@index([customerId])
   @@index([orderId])
@@ -786,6 +836,9 @@ model ProjectItem {
   dfmCheckedAt        DateTime?
 
   // Issue #343 workflow fields
+  // fileId: no foreign key on purpose (#449 M4). It is the browser's id for the
+  // file (made when the file is added), not an uploaded_files id, except after
+  // "Optimise Model". Use fileUrl to find the stored file.
   fileId              String?   @db.Uuid
   quoteLineId         String?   @db.Uuid
   helpRequested       Boolean   @default(false)
@@ -797,6 +850,8 @@ model ProjectItem {
   staffDecisionReason String?
 
   project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  // SetNull (#449 M4): a part outlives the quote line it was priced on.
+  quoteLine QuoteLineItem? @relation(fields: [quoteLineId], references: [id], onDelete: SetNull)
 
   // projectId: real, grep-confirmed usage — projects.py deletes/reads a
   // project's items via delete_many/find_many(where={"projectId": ...}).
@@ -1007,8 +1062,11 @@ model ActivityLog {
   details      Json?    // Optional metadata
   createdAt    DateTime @default(now())
 
-  // SetNull, not Cascade: deleting a project keeps its audit trail.
+  // SetNull, not Cascade: deleting a project, order or quote line keeps its
+  // audit trail (orderId / quoteLineId got their keys in #449 M4).
   project      Project?       @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  order        Order?         @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  quoteLine    QuoteLineItem? @relation(fields: [quoteLineId], references: [id], onDelete: SetNull)
   user         User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
 
   @@index([projectId])
@@ -1113,4 +1171,18 @@ model NotificationPreference {
   @@unique([userId, eventType, channel])
   @@index([userId])
   @@map("notification_preferences")
+}
+
+// Login attempts, shared by every backend instance (#527 step 5). The limit
+// used to live in each Cloud Run instance's memory, so a scale-out or
+// restart reset it. `key` is an HMAC of client IP + email (no raw email or
+// IP stored); rows older than an hour are deleted as the table is used.
+model LoginAttempt {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  key       String
+  createdAt DateTime @default(now())
+
+  @@index([key, createdAt])
+  @@index([createdAt])
+  @@map("login_attempts")
 }
