@@ -101,6 +101,12 @@ class TestDfmRuleSurchargeMustExist(unittest.IsolatedAsyncioTestCase):
             mock_db.dfmrule.find_many = AsyncMock(return_value=[])
             mock_db.dfmrule.create = AsyncMock(side_effect=lambda data, include=None: MagicMock(**data))
             mock_db.engineconfigaudit.create = AsyncMock(return_value=None)
+            # The rule and its audit row are written in one transaction (#611/#612):
+            # point the transaction at the same mock.
+            ctx = MagicMock()
+            ctx.__aenter__ = AsyncMock(return_value=mock_db)
+            ctx.__aexit__ = AsyncMock(return_value=False)
+            mock_db.tx = MagicMock(return_value=ctx)
             body = DfmRuleCreate(processId="p1", check="overhang", threshold=60, severity="warning",
                                  action="surcharge", surchargeId="charge-1")
             await create_dfm_rule(body, current_user={"id": "u1", "role": "admin"})
