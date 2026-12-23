@@ -54,6 +54,23 @@ async def get_processes():
         raise server_error(500, "Failed to fetch processes")
 
 
+async def _refuse_second_active(family, *, excluding_id: Optional[str] = None) -> None:
+    """One active process per family. A quote that names no process uses the
+    family's active process (quote_calculation._resolve_process), and staff
+    and customers must price with the same one; a second active FDM row
+    ("FDM v0.1", 2026-12-23) split them. Deactivate or edit the existing one."""
+    where: dict = {"family": family, "isActive": True}
+    if excluding_id:
+        where["NOT"] = {"id": excluding_id}
+    other = await db.process.find_first(where=where)
+    if other:
+        name = getattr(family, "value", family)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"'{other.name}' is already the active {name} process. Edit it, or deactivate it first.",
+        )
+
+
 # ──────────────────────────────────────────────
 # POST  /  — Create a new process
 # ──────────────────────────────────────────────
@@ -61,6 +78,8 @@ async def get_processes():
 @router.post("/", status_code=status.HTTP_201_CREATED)
 async def create_process(body: ProcessCreate, current_user: dict = Depends(require_role(["internal", "admin"]))):
     """Create a new process record."""
+    if body.isActive:
+        await _refuse_second_active(body.family)
     try:
         async with db.tx() as tx:
             process = await tx.process.create(
@@ -122,6 +141,13 @@ async def update_process(process_id: str, body: ProcessUpdate, current_user: dic
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Process with id '{process_id}' not found.",
             )
+
+        # Turning a process on, or moving an active one to another family,
+        # must not make a second active process in that family.
+        becomes_active = raw_data.get("isActive") is True and not existing.isActive
+        changes_family = "family" in raw_data and raw_data["family"] != existing.family
+        if (becomes_active or changes_family) and raw_data.get("isActive", existing.isActive):
+            await _refuse_second_active(raw_data.get("family", existing.family), excluding_id=process_id)
 
         import typing
         async with db.tx() as tx:
