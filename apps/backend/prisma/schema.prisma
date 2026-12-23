@@ -17,8 +17,9 @@ datasource db {
 //                 app/services/workflow_service.py upon state transitions)
 // - [Category C]: Semantic Null (Nullable in DB, null has concrete business meaning
 //                 such as inheritance, unlinked optional relation, or guest mode)
-// - [Category D]: Transitional Integer Paise (Dual-write phase with float counterpart;
-//                 backfilled and enforced via docs/MIGRATION-HANDOFF-ISSUE-320.md)
+// - [Category D]: Integer Paise twin of a rupee Float. Written together through
+//                 app/services/money.with_paise; NOT NULL where the rupee column is
+//                 (#449 M2, migration 20261130120000_money_paise_not_null)
 // - [Category E]: Invalid Nullable (Historically nullable due to lack of policy;
 //                 backfilled and tightened via docs/MIGRATION-HANDOFF-ISSUE-320.md)
 //
@@ -439,15 +440,15 @@ model Order {
   status            OrderStatus     @default(model_confirmed)
   deliveryMethod    DeliveryMethod
   deliveryCost      Float
-  deliveryCostPaise Int?
+  deliveryCostPaise Int
   estimatedDays     Int
   paymentMethod     PaymentMethod
   subtotal          Float
-  subtotalPaise     Int?
+  subtotalPaise     Int
   taxAmount         Float
-  taxAmountPaise    Int?
+  taxAmountPaise    Int
   totalAmount       Float
-  totalAmountPaise  Int?
+  totalAmountPaise  Int
   estimatedDelivery DateTime?
   trackingNumber    String?
   notes             String?
@@ -526,9 +527,9 @@ model OrderItem {
   orderId           String  @db.Uuid
   quantity          Int
   unitPrice         Float
-  unitPricePaise    Int?
+  unitPricePaise    Int
   totalPrice        Float
-  totalPricePaise   Int?
+  totalPricePaise   Int
   folderPath        String?
   fileName          String?
   materialName      String?
@@ -593,11 +594,11 @@ model QuoteLineItem {
   laborCost            Float?
   laborCostPaise       Int?
   calculatedPrice      Float
-  calculatedPricePaise Int?
+  calculatedPricePaise Int
   taxAmount            Float       @default(0)
-  taxAmountPaise       Int?
+  taxAmountPaise       Int         @default(0)
   shippingPrice        Float       @default(150)
-  shippingPricePaise   Int?
+  shippingPricePaise   Int         @default(15000)
   internalNotes    String?
   createdAt        DateTime    @default(now())
   customer         Customer?   @relation(fields: [customerId], references: [id])

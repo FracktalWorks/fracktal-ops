@@ -22,6 +22,7 @@ from app.api.routes.auth import create_access_token
 from prisma.enums import QuoteStatus, OrderStatus
 
 from local_db_guard import connect_fresh, require_local_database
+from money_fixtures import paise_rows
 
 
 def setUpModule():
@@ -57,31 +58,31 @@ class TestCustomerQuotesList(unittest.IsolatedAsyncioTestCase):
         now = datetime.utcnow()
 
         # Owned, customer-email-matched, "sent" -- must appear.
-        self.sent_quote = await db.quotelineitem.create(data=cast(Any, {
+        self.sent_quote = await db.quotelineitem.create(data=paise_rows(cast(Any, {
             "id": str(uuid.uuid4()), "customerId": self.customer.id,
             "status": QuoteStatus.sent, "quantity": 2, "calculatedPrice": 500.0,
             "taxAmount": 90.0, "shippingPrice": 50.0, "createdAt": now,
             "materialCost": 200.0, "internalNotes": "do not leak this",
             "sentAt": now, "sentById": self.user.id
-        }))
+        })))
         # Owned via Project.userId instead of Customer, "accepted" -- must appear.
-        self.project_quote = await db.quotelineitem.create(data=cast(Any, {
+        self.project_quote = await db.quotelineitem.create(data=paise_rows(cast(Any, {
             "id": str(uuid.uuid4()), "projectId": self.project.id,
             "status": QuoteStatus.accepted, "quantity": 1, "calculatedPrice": 120.0,
             "taxAmount": 21.6, "shippingPrice": 0.0, "createdAt": now - timedelta(hours=1),
             "sentAt": now - timedelta(hours=1), "sentById": self.user.id
-        }))
+        })))
         # Owned, but still "draft" -- must NOT appear (never a customer-visible state).
-        self.draft_quote = await db.quotelineitem.create(data=cast(Any, {
+        self.draft_quote = await db.quotelineitem.create(data=paise_rows(cast(Any, {
             "id": str(uuid.uuid4()), "customerId": self.customer.id,
             "status": QuoteStatus.draft, "quantity": 1, "calculatedPrice": 10.0, "createdAt": now,
-        }))
+        })))
         # A different customer's "sent" quote -- must NOT appear (isolation).
-        self.other_quote = await db.quotelineitem.create(data=cast(Any, {
+        self.other_quote = await db.quotelineitem.create(data=paise_rows(cast(Any, {
             "id": str(uuid.uuid4()), "customerId": self.other_customer.id,
             "status": QuoteStatus.sent, "quantity": 1, "calculatedPrice": 999.0, "createdAt": now,
             "sentAt": now, "sentById": self.user.id
-        }))
+        })))
 
     async def asyncTearDown(self):
         for item_id in (self.sent_quote.id, self.project_quote.id, self.draft_quote.id, self.other_quote.id):
@@ -149,7 +150,7 @@ class TestCustomerQuotesList(unittest.IsolatedAsyncioTestCase):
     async def test_order_linked_quote_visibility_and_status_sync(self):
         # 1. Create an order in 'placed' status for the user
         order_id = str(uuid.uuid4())
-        await db.order.create(data=cast(Any, {
+        await db.order.create(data=paise_rows(cast(Any, {
             "id": order_id,
             "orderNumber": f"FW-TEST-{int(datetime.utcnow().timestamp()*1000)}",
             "userId": self.user.id,
@@ -162,11 +163,11 @@ class TestCustomerQuotesList(unittest.IsolatedAsyncioTestCase):
             "subtotal": 100.0,
             "taxAmount": 18.0,
             "totalAmount": 168.0,
-        }))
+        })))
 
         # 2. Create a quote line linked to that order with updated price 350.0
         quote_id = str(uuid.uuid4())
-        await db.quotelineitem.create(data=cast(Any, {
+        await db.quotelineitem.create(data=paise_rows(cast(Any, {
             "id": quote_id,
             "orderId": order_id,
             "status": QuoteStatus.sent,
@@ -176,7 +177,7 @@ class TestCustomerQuotesList(unittest.IsolatedAsyncioTestCase):
             "shippingPrice": 50.0,
             "sentAt": datetime.utcnow(),
             "sentById": self.user.id
-        }))
+        })))
 
         try:
             # 3. Verify quote is visible in GET /api/customers/quotes with the new price
@@ -222,7 +223,7 @@ class TestCustomerQuotesList(unittest.IsolatedAsyncioTestCase):
         sets status="accepted" on every line; the fix is sentAt=null means not sent.
         """
         # Create a self-checkout line: owned by this customer but sentAt=NULL
-        self_checkout_line = await db.quotelineitem.create(data=cast(Any, {
+        self_checkout_line = await db.quotelineitem.create(data=paise_rows(cast(Any, {
             "id": str(uuid.uuid4()),
             "customerId": self.customer.id,
             "status": QuoteStatus.accepted,   # set by create_order_from_quote_lines
@@ -230,7 +231,7 @@ class TestCustomerQuotesList(unittest.IsolatedAsyncioTestCase):
             "calculatedPrice": 300.0,
             "taxAmount": 0.0,       # self-checkout lines have no GST on the line
             # sentAt deliberately left NULL — no staff send ever happened
-        }))
+        })))
         try:
             headers = {"Authorization": f"Bearer {self.token}"}
             async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as ac:
@@ -251,7 +252,7 @@ class TestCustomerQuotesList(unittest.IsolatedAsyncioTestCase):
         accepts it (status becomes "accepted" but sentAt stays non-null).
         """
         sent_time = datetime.utcnow()
-        staff_quote = await db.quotelineitem.create(data=cast(Any, {
+        staff_quote = await db.quotelineitem.create(data=paise_rows(cast(Any, {
             "id": str(uuid.uuid4()),
             "customerId": self.customer.id,
             "status": QuoteStatus.sent,
@@ -261,7 +262,7 @@ class TestCustomerQuotesList(unittest.IsolatedAsyncioTestCase):
             "shippingPrice": 40.0,
             "sentAt": sent_time,
             "sentById": self.user.id,  # simulates a staff user id
-        }))
+        })))
         try:
             headers = {"Authorization": f"Bearer {self.token}"}
             # 1. Quote is visible before accept
@@ -297,13 +298,13 @@ class TestCustomerQuotesList(unittest.IsolatedAsyncioTestCase):
         staff_headers = {"Authorization": f"Bearer {create_access_token(data={'sub': staff.id, 'role': 'internal'})}"}
         headers = {"Authorization": f"Bearer {self.token}"}
         order_id = str(uuid.uuid4())
-        await db.order.create(data=cast(Any, {
+        await db.order.create(data=paise_rows(cast(Any, {
             "id": order_id, "orderNumber": f"FW-TEST-{uuid.uuid4().hex[:10]}",
             "userId": self.user.id, "customerId": self.customer.id,
             "status": OrderStatus.placed, "deliveryMethod": "standard", "deliveryCost": 0.0,
             "estimatedDays": 5, "paymentMethod": "card",
             "subtotal": 100.0, "taxAmount": 18.0, "totalAmount": 118.0,
-        }))
+        })))
         line_ids = []
         try:
             async with AsyncClient(base_url="http://test", transport=ASGITransport(app)) as ac:
