@@ -95,20 +95,20 @@ Materials, machines and parameter sets live **inside** a technology. A flat
 goes live.
 
 ```http
-GET    /api/admin/processes                        → tabs, with isLive
-GET    /api/admin/processes/:id/machines
-POST   /api/admin/processes/:id/machines
-PATCH  /api/admin/machines/:id
-GET    /api/admin/processes/:id/materials
-POST   /api/admin/processes/:id/materials
-PATCH  /api/admin/materials/:id
-GET    /api/admin/processes/:id/parameter-sets
-GET    /api/admin/processes/:id/post-processing
-GET    /api/admin/processes/:id/dfm-rules
-GET    /api/admin/charges
-GET    /api/admin/calibration?machineId=&materialId=
-GET    /api/admin/audit?scope=&from=&to=
-POST   /api/admin/audit/:id/revert
+GET    /api/internal/processes                     → tabs, with isLive
+GET    /api/internal/processes/:id/machines
+POST   /api/internal/processes/:id/machines
+PATCH  /api/internal/machines/:id
+GET    /api/internal/processes/:id/materials
+POST   /api/internal/processes/:id/materials
+PATCH  /api/internal/materials/:id
+GET    /api/internal/processes/:id/parameter-sets
+GET    /api/internal/processes/:id/post-processing
+GET    /api/internal/processes/:id/dfm-rules
+GET    /api/internal/charges
+GET    /api/internal/calibration?machineId=&materialId=
+GET    /api/internal/engine/audit?scope=&from=&to=&before=&limit=   → {audit, nextCursor} (#614)
+POST   /api/internal/engine/audit/:id/revert                        → not built yet
 ```
 
 ### 4.1 Profile keys are validated, never free text
@@ -256,9 +256,13 @@ the hard way.
 | Endpoint group | internal | admin |
 |---|---|---|
 | `GET` config | read | read |
-| `POST`/`PATCH` config, `apply`, `publish`, `revert` | ✗ | ✓ |
-| `preview` | ✓ | ✓ |
-| `exposure`, `calibration` | ✓ | ✓ |
+| `POST`/`PATCH`/`DELETE` pricing, machine and DFM config | ✓ | ✓ |
+| App settings (`/api/internal/app-settings`: handoff email, sender identity, checkout mode, retention) | ✗ | ✓ |
+| `GET` change history (`/api/internal/engine/audit`) | read (app-settings history hidden) | read |
+| `apply`, `publish`, `revert` (not built yet) | ✗ | ✓ |
+| `preview`, `exposure`, `calibration` | ✓ | ✓ |
 
-Every write is audited with actor, timestamp, and before/after. Non-negotiable
-once more than one person can change pricing.
+Every write is audited with actor, timestamp, and before/after, **in the same
+database transaction as the write**: if the audit row can't be written, the
+change is not saved (#612). Non-negotiable once more than one person can change
+pricing.
