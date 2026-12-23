@@ -35,6 +35,7 @@ from fastapi import APIRouter, HTTPException, Query, status, Depends, Response
 from app.api.core.db import db
 from app.api.routes.auth import get_current_user_optional, require_role, get_current_user
 from app.services.money import to_paise, rupees_of, DEFAULT_GST_RATE, compute_shipping_price, calculate_order_delivery_cost
+from app.services.team_alerts import alert_team
 from app.services.workflow_service import allowed_next_order_statuses
 from app.services.production_gate import (
     can_override_unpaid,
@@ -913,6 +914,9 @@ async def place_order(
                 )
             except Exception as e:
                 logger.error(f"Order {order.orderNumber} placed, but confirmation email failed: {e}")
+
+        # ── 7. Tell the team inbox (order_alert_email; best effort) ─────────
+        await alert_team(order.id, "review" if submit_for_review else "placed")
 
         return {
             "message":     "Order placed successfully",
@@ -2639,6 +2643,7 @@ async def approve_order_quote(
                 order_id, new_status="quote_approved", accepted_lines=accepted, client=tx,
             )
 
+        await alert_team(order_id, "accepted")
         return {
             "success": True,
             "message": f"Quote for order {order.orderNumber} approved.",

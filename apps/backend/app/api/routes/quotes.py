@@ -16,6 +16,7 @@ from app.services.file_links import StoredFileUrl, canonical_file_url
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
 from app.services.money import to_paise, with_paise, DEFAULT_GST_RATE, calculate_order_delivery_cost
+from app.services.team_alerts import alert_team
 from app.services.quote_totals import (
     CustomLineItemInput,
     compute_quote_group_snapshot,
@@ -1980,6 +1981,7 @@ async def update_quote_group_status(
                     await _sync_order_pricing_from_quotes(
                         order_id, new_status="quote_approved", accepted_lines=items, client=tx,
                     )
+                await alert_team(order_id, "accepted")
             else:
                 from app.services.orders import create_order_from_quote_lines
                 
@@ -1993,7 +1995,7 @@ async def update_quote_group_status(
                 # quote page showed for that choice (#566).
                 delivery_kwargs = _delivery_for_accept(payload.delivery, items)
 
-                await create_order_from_quote_lines(
+                created = await create_order_from_quote_lines(
                     item_ids,
                     project_id=items[0].projectId,
                     user_id=user_id,
@@ -2010,6 +2012,7 @@ async def update_quote_group_status(
                             where={"id": item.id},
                             data=typing.cast(typing.Any, {"statusActorId": actor_id, "statusUpdatedAt": now}),
                         )
+                await alert_team(created["orderId"], "accepted")
         else:
             async with db.tx() as tx:
                 for item in items:
@@ -2099,6 +2102,7 @@ async def update_quote_status(
                 async with db.tx() as tx:
                     await _accept_lines(tx, [item], actor_id, datetime.utcnow())
                     await _sync_order_pricing_from_quotes(item.orderId, new_status="quote_approved", client=tx)
+                await alert_team(item.orderId, "accepted")
             else:
                 from app.services.orders import create_order_from_quote_lines
 
@@ -2123,7 +2127,7 @@ async def update_quote_status(
                 # button instead of a dead "our team will contact you" message.
                 # Delivery is chosen now, as on the group endpoint (#566).
                 delivery_kwargs = _delivery_for_accept(payload.delivery, [item])
-                await create_order_from_quote_lines(
+                created = await create_order_from_quote_lines(
                     [item_id],
                     project_id=item.projectId,
                     user_id=user_id,
@@ -2137,6 +2141,7 @@ async def update_quote_status(
                     where={"id": item_id},
                     data=typing.cast(typing.Any, {"statusActorId": actor_id, "statusUpdatedAt": datetime.utcnow()}),
                 )
+                await alert_team(created["orderId"], "accepted")
         else:
             update_data = {
                 "status": target_status,
