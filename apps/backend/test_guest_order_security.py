@@ -450,6 +450,7 @@ class TestGuestOrderRouteAccess(unittest.IsolatedAsyncioTestCase):
         from app.api.routes import customer
         db_mock = MagicMock()
         db_mock.order.count = AsyncMock(return_value=1)
+        db_mock.activitylog.find_many = AsyncMock(return_value=[])  # closed drafts (#574)
         db_mock.order.find_many = AsyncMock(return_value=[self.guest_order])
         db_mock.quotelineitem.find_many = AsyncMock(return_value=[])
 
@@ -582,6 +583,7 @@ class TestGuestOrderRouteAccess(unittest.IsolatedAsyncioTestCase):
         from app.api.routes import customer
         db_mock = MagicMock()
         db_mock.order.count = AsyncMock(return_value=1)
+        db_mock.activitylog.find_many = AsyncMock(return_value=[])  # closed drafts (#574)
         db_mock.order.find_many = AsyncMock(return_value=[self.guest_order])
         db_mock.quotelineitem.find_many = AsyncMock(return_value=[])
 
@@ -604,6 +606,7 @@ class TestGuestOrderRouteAccess(unittest.IsolatedAsyncioTestCase):
         from app.api.routes import customer
         db_mock = MagicMock()
         db_mock.order.count = AsyncMock(return_value=1)
+        db_mock.activitylog.find_many = AsyncMock(return_value=[])  # closed drafts (#574)
         db_mock.order.find_many = AsyncMock(return_value=[self.guest_order])
         db_mock.quotelineitem.find_many = AsyncMock(return_value=[])
 

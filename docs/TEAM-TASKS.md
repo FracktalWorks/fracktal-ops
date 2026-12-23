@@ -742,7 +742,10 @@ have to source, not more code:
   (up to +49 / +65 %), because infill and skin were stuck at stock values —
   founder decision on rollout (see the CSV; the `delta` rows); (c) tree supports cost ~3× the slice wall
   time of normal supports (82k-triangle organic mesh: 59 s tree vs 20 s
-  normal, locally) — #232 addressed by support-complexity pre-gate in
+  normal, locally) — #232: a support-complexity pre-gate shipped in shadow
+  only; production telemetry (2026-12-01) shows its score does not predict
+  slow slices, so it stays in shadow as a known gap (`FDM-COSTING-RESEARCH.md`
+  §3.1.1, "Production shadow results"). The pre-gate as designed lives in
   `geometry.py` / `main.py` using composite heuristics (triangles, overhang
   faces, boundary edges, roughness, area, score) with configurable rollout
   (`SUPPORT_COMPLEXITY_MODE=shadow|provisional|enforce`), bypassing CuraEngine

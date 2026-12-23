@@ -7,11 +7,28 @@ import {
 } from "lucide-react";
 import { sendQuote } from "@/lib/api";
 import { useQuoteDetailQuery, useInvalidateInternalData } from "@/hooks/useInternalData";
+import { formatINR } from "@/lib/money";
 
 interface QuoteItem {
   id: string;
-  customer: { name: string; company?: string; email: string } | null;
-  order: { id: string; orderNumber: string } | null;
+  quoteGroupId?: string | null;
+  customer: { name: string; company?: string; email?: string | null } | null;
+  order: {
+    id: string;
+    orderNumber: string;
+    status?: string;
+    contactEmail?: string | null;
+    subtotal?: number | null;
+    taxAmount?: number | null;
+    deliveryCost?: number | null;
+    totalAmount?: number | null;
+  } | null;
+  project?: {
+    id: string;
+    name: string;
+    status?: string;
+    customerEmail?: string | null;
+  } | null;
   fileName?: string | null;
   configJson?: { pricedBy?: { name?: string | null } | null } | null;
   pricedByHand?: boolean;
@@ -48,18 +65,36 @@ export default function InternalQuoteDetail() {
 
   const { data, isLoading: loading, error: queryError } = useQuoteDetailQuery(id);
   const item = (data || null) as QuoteItem | null;
+  // calculatedPrice is the price of one unit; taxAmount is already for the
+  // whole line. The backend totals a line as unit x quantity + tax +
+  // shipping (quotes.py), so this page does the same (#555).
+  const quantity = item?.quantity && item.quantity > 0 ? item.quantity : 1;
+  const lineSubtotal = (item?.calculatedPrice || 0) * quantity;
+  const partTotal = lineSubtotal + (item?.taxAmount || 0) + (item?.shippingPrice || 0);
   const error = queryError ? (queryError as Error).message || "Failed to load quote item" : null;
   const [sending, setSending] = useState(false);
-  const { invalidateQuote, invalidateQuotes } = useInvalidateInternalData();
+  const { invalidateQuote, invalidateQuotes, invalidateOrder, invalidateOrders } = useInvalidateInternalData();
+
+  const customerEmail = item?.customer?.email?.trim() || null;
+  const recipientEmail =
+    customerEmail ||
+    item?.order?.contactEmail?.trim() ||
+    item?.project?.customerEmail?.trim() ||
+    null;
+  const hasCustomerEmail = Boolean(recipientEmail);
 
   const handleSend = async () => {
-    if (!item?.id) return;
+    if (!item?.id || !hasCustomerEmail) return;
     try {
       setSending(true);
       const result = await sendQuote(item.id);
-      // Refetch this item (status changed) and the list it appears in.
+      // Refetch this item (status changed), the quotes list, and any linked order.
       invalidateQuote(item.id);
       invalidateQuotes();
+      if (item.order?.id) {
+        invalidateOrder(item.order.id);
+        invalidateOrders();
+      }
       // /send can 200 with status flipped to "sent" but no email actually
       // delivered if no customer/order/project had a resolvable address —
       // see quotes.py's emailSent field. Previously silent here.
@@ -67,7 +102,7 @@ export default function InternalQuoteDetail() {
         alert('Marked sent, but this quote has no customer email on file — nothing was actually emailed. Set a customer and resend.');
       }
     } catch (err: any) {
-      alert(`Failed to send quote: ${err.message || 'Unknown error'}`);
+      alert(`Failed to send quote: ${err.response?.data?.detail || err.message || 'Unknown error'}`);
     } finally {
       setSending(false);
     }
@@ -129,16 +164,30 @@ export default function InternalQuoteDetail() {
               </p>
             </div>
           </div>
-          <div>
+          <div className="flex flex-col items-end gap-1">
             {item.status === 'draft' && (
-              <button 
-                className="btn-primary flex items-center gap-2"
-                onClick={handleSend}
-                disabled={sending}
-              >
-                {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
-                {sending ? "Sending..." : "Send to Customer"}
-              </button>
+              <>
+                <button 
+                  className="btn-primary flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                  onClick={handleSend}
+                  disabled={sending || !hasCustomerEmail}
+                  title={
+                    !hasCustomerEmail
+                      ? "Cannot send: this quote has no customer email"
+                      : item.order
+                        ? "Sends the complete quote for this order to the customer"
+                        : undefined
+                  }
+                >
+                  {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
+                  {sending ? "Sending..." : item.order ? "Send Order Quote to Customer" : "Send to Customer"}
+                </button>
+                {!hasCustomerEmail && (
+                  <p className="text-xs text-muted-foreground">
+                    Add a customer email before sending this quote.
+                  </p>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -165,9 +214,13 @@ export default function InternalQuoteDetail() {
                 <p className="text-xs text-muted-foreground uppercase font-medium mb-1 flex items-center gap-1">
                   <Mail className="h-3 w-3" /> Email
                 </p>
-                <a href={`mailto:${item.customer?.email}`} className="text-primary hover:underline">
-                  {item.customer?.email || '-' }
-                </a>
+                {customerEmail ? (
+                  <a href={`mailto:${customerEmail}`} className="text-primary hover:underline">
+                    {customerEmail}
+                  </a>
+                ) : (
+                  <p className="text-foreground">-</p>
+                )}
               </div>
               <div>
                 <p className="text-xs text-muted-foreground uppercase font-medium mb-1 flex items-center gap-1">
@@ -238,9 +291,13 @@ export default function InternalQuoteDetail() {
           <div className="p-6 space-y-4">
             <div className="flex justify-between items-center">
               <span className="text-sm text-muted-foreground">
-                {item.pricedByHand ? 'Price (entered by hand)' : 'Calculated Price'}
+                {item.pricedByHand ? 'Unit price (entered by hand)' : 'Unit price'}
               </span>
-              <span className="font-mono text-foreground">₹{(item.calculatedPrice || 0).toLocaleString()}</span>
+              <span className="font-mono text-foreground" data-testid="quote-unit-price">{formatINR(item.calculatedPrice, false)}</span>
+            </div>
+            <div className="flex justify-between items-center">
+              <span className="text-sm text-muted-foreground">Subtotal ({quantity} × unit price)</span>
+              <span className="font-mono text-foreground" data-testid="quote-line-subtotal">{formatINR(lineSubtotal, false)}</span>
             </div>
             {item.pricedByHand && (
               <p className="text-xs text-muted-foreground" data-testid="priced-by-hand">
@@ -257,18 +314,52 @@ export default function InternalQuoteDetail() {
             )}
             <div className="flex justify-between items-center">
               <span className="text-sm text-muted-foreground">Tax</span>
-              <span className="font-mono text-foreground">₹{(item.taxAmount || 0).toLocaleString()}</span>
+              <span className="font-mono text-foreground" data-testid="quote-tax">{formatINR(item.taxAmount, false)}</span>
             </div>
             <div className="flex justify-between items-center">
               <span className="text-sm text-muted-foreground">Shipping</span>
-              <span className="font-mono text-foreground">₹{(item.shippingPrice || 0).toLocaleString()}</span>
+              <span className="font-mono text-foreground" data-testid="quote-shipping">{formatINR(item.shippingPrice, false)}</span>
             </div>
             <div className="pt-4 border-t border-border flex justify-between items-center">
-              <span className="font-semibold text-foreground">Total</span>
+              <span className="font-semibold text-foreground">Total for this part</span>
               <span className="text-lg x-lg font-bold font-mono text-primary">
-                ₹{((item.calculatedPrice || 0) + (item.taxAmount || 0) + (item.shippingPrice || 0)).toLocaleString()}
+                <span data-testid="quote-line-total">{formatINR(partTotal, false)}</span>
               </span>
             </div>
+            {item.order && typeof item.order.totalAmount === 'number' && (
+              // A part of an order: the customer pays the order, which adds
+              // the other parts, GST on the whole and the delivery cost (#564).
+              <div className="rounded-md border border-border bg-muted/40 p-3 space-y-1.5" data-testid="quote-order-total">
+                {typeof item.order.subtotal === 'number' &&
+                  typeof item.order.taxAmount === 'number' &&
+                  typeof item.order.deliveryCost === 'number' && (
+                  <div className="space-y-1 text-xs border-b border-border/60 pb-1.5">
+                    <div className="flex justify-between items-center">
+                      <span className="text-muted-foreground">Order Subtotal</span>
+                      <span className="font-mono text-foreground" data-testid="quote-order-subtotal">{formatINR(item.order.subtotal, false)}</span>
+                    </div>
+                    <div className="flex justify-between items-center">
+                      <span className="text-muted-foreground">Order GST</span>
+                      <span className="font-mono text-foreground" data-testid="quote-order-tax">{formatINR(item.order.taxAmount, false)}</span>
+                    </div>
+                    <div className="flex justify-between items-center">
+                      <span className="text-muted-foreground">Order Delivery</span>
+                      <span className="font-mono text-foreground" data-testid="quote-order-delivery">{formatINR(item.order.deliveryCost, false)}</span>
+                    </div>
+                  </div>
+                )}
+                <div className="flex justify-between items-center">
+                  <span className="text-sm font-medium text-foreground">Order {item.order.orderNumber} total now</span>
+                  <span className="font-mono font-semibold text-foreground">{formatINR(item.order.totalAmount, false)}</span>
+                </div>
+                <p className="text-xs text-muted-foreground" data-testid="quote-order-total-caption">
+                  {/* Not "what the customer pays": an order awaiting review holds
+                      unpriced parts at ₹0, and a cancelled one pays nothing. */}
+                  The order's current total, all parts with GST and delivery
+                  {item.order.status ? ` (order ${String(item.order.status).replace(/_/g, ' ')})` : ''}. Sending a new quote re-prices it.
+                </p>
+              </div>
+            )}
           </div>
         </div>
       </div>

@@ -135,8 +135,7 @@ class ProjectTokenIssueTests(unittest.IsolatedAsyncioTestCase):
         app.dependency_overrides[get_current_user_optional] = lambda: None
         try:
             db = mock_db(project())
-            with patch("app.api.routes.projects.db", db), \
-                 patch("app.api.routes.projects._dfm_lead_threshold", AsyncMock(return_value=30.0)):
+            with patch("app.api.routes.projects.db", db):
                 async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
                     r = await c.post("/api/projects/", json={"name": "Project Kestrel"})
         finally:

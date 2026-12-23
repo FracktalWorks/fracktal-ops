@@ -61,7 +61,6 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self):
         self._no_payment_by_default()
-
     @patch("app.api.routes.customer.db.activitylog")
     @patch("app.api.routes.customer.db.orderitem")
     @patch("app.api.routes.customer.db.order")
@@ -113,6 +112,7 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(log_data["action"], "item_price_updated")
         self.assertEqual(log_data["details"].data["unitPrice"], 250.0)
 
+    @patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
     @patch("app.api.routes.customer.db.activitylog")
     @patch("app.api.routes.customer.db.orderitem")
     @patch("app.api.routes.customer.db.order")
@@ -169,6 +169,7 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(log_data["userId"], "staff_2")
         self.assertEqual(log_data["details"].data["note"], "Thin walls below 0.8mm")
 
+    @patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
     @patch("app.api.routes.customer.db.activitylog")
     @patch("app.api.routes.customer.db.orderitem")
     @patch("app.api.routes.customer.db.order")
@@ -224,6 +225,7 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(order_update["totalAmount"], 686.0)
         self.assertEqual(order_update["totalAmountPaise"], 68600)
 
+    @patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
     @patch("app.api.routes.customer.db.order")
     async def test_item_not_found_raises_404(self, mock_order):
         order = DummyOrder(id="ord_1", items=[])
@@ -394,19 +396,23 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         self.assertIn("still unpriced", ctx.exception.detail)
 
     @patch("app.api.routes.customer.db")
-    async def test_send_order_quote_stops_when_the_payment_lookup_fails(self, mock_db):
-        """A payment lookup that errors must not count as "not paid": the
-        quote isn't sent (no transaction starts) and the caller gets a 500."""
+    async def test_send_order_quote_refuses_a_paid_order_before_any_write(self, mock_db):
+        """Paid means orders.paidAt (#503): a paid order still at 'placed' gets
+        no new quote, and no transaction starts. No payment-row lookup is
+        involved, so a refund-flagged capture (#489) doesn't block re-quoting."""
+        from datetime import datetime, timezone
         item1 = DummyItem(id="item_1", orderId="ord_1", quantity=1, unitPrice=100.0, totalPrice=100.0)
         order = DummyOrder(id="ord_1", items=[item1])
+        order.paidAt = datetime(2026, 12, 4, tzinfo=timezone.utc)
         mock_db.order.find_unique = AsyncMock(return_value=order)
+        lookup = AsyncMock(return_value=True)
 
-        with patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(side_effect=RuntimeError("db down"))), \
+        with patch("app.api.routes.customer.has_succeeded_payment", lookup), \
              self.assertRaises(HTTPException) as ctx:
             await send_order_quote(order_id="ord_1", current_user={"id": "staff_1", "role": "admin"})
-        self.assertEqual(ctx.exception.status_code, 500)
-        self.assertNotIn("db down", str(ctx.exception.detail))
+        self.assertEqual(ctx.exception.status_code, 409)
         mock_db.tx.assert_not_called()
+        lookup.assert_not_awaited()
 
     @patch("app.api.routes.customer.db")
     @patch("app.api.routes.quotes._sync_order_pricing_from_quotes")
@@ -536,10 +542,13 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         order.status = "placed"
         order.orderNumber = "FW-RECALL"
         mock_db.order.find_unique = AsyncMock(return_value=order)
+        mock_db.payment.find_many = AsyncMock(return_value=[])
 
         mock_tx = AsyncMock()
         mock_db.tx.return_value.__aenter__.return_value = mock_tx
+        mock_tx.query_raw = AsyncMock(return_value=[])
         mock_tx.order.find_unique = AsyncMock(return_value=order)
+        mock_tx.payment.update_many = AsyncMock(return_value=0)
         mock_tx.quotelineitem.update_many = AsyncMock()
         mock_tx.activitylog.create = AsyncMock()
 
@@ -565,6 +574,17 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
                 current_user={"id": "staff_1", "role": "admin"}
             )
         self.assertEqual(ctx.exception.status_code, 409)
+
+    @patch("app.api.routes.customer.db.order")
+    async def test_send_order_quote_rejects_cancelled_or_paid_orders_with_409(self, mock_order):
+        for terminal_status in ("cancelled", "paid", "in_production", "refunded"):
+            order = DummyOrder(id="ord_1", items=[DummyItem(id="i1", orderId="ord_1", quantity=1, unitPrice=100.0, totalPrice=100.0)])
+            order.status = terminal_status
+            mock_order.find_unique = AsyncMock(return_value=order)
+            with self.assertRaises(HTTPException) as ctx:
+                await send_order_quote(order_id="ord_1", current_user={"id": "staff_1", "role": "admin"})
+            self.assertEqual(ctx.exception.status_code, 409)
+            self.assertIn(terminal_status, ctx.exception.detail)
 
 
 

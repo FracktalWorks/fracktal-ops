@@ -53,7 +53,7 @@ class TestReviewQuoteRows(unittest.IsolatedAsyncioTestCase):
             "role": "customer", "name": "Buyer Name", "company": "Buyer Co",
         })
         staff = await db.user.create(data={
-            "id": str(uuid.uuid4()), "email": f"staff_{tag}@example.com", "role": "internal", "name": "Staff",
+            "id": str(uuid.uuid4()), "email": f"staff_{tag}@example.com", "role": "internal", "passwordHash": "test-hash-not-a-real-password", "name": "Staff",
         })
         self.ids["users"] += [self.buyer.id, staff.id]
         self.headers = {"Authorization": f"Bearer {create_access_token(data={'sub': staff.id, 'role': 'internal'})}"}

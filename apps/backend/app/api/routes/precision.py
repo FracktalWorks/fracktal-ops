@@ -84,19 +84,20 @@ async def create_precision_level(body: PrecisionCreate, current_user: dict = Dep
     - **isActive** (bool, default true)
     """
     try:
-        precision_level = await db.precisionoption.create(
-            data={
-                "label": body.name,
-                "description": body.description,
-                "layerHeightMm": body.sizeInMm,
-                "multiplier": body.multiplier,
-                "isActive": body.isActive,
-            }
-        )
+        async with db.tx() as tx:
+            precision_level = await tx.precisionoption.create(
+                data={
+                    "label": body.name,
+                    "description": body.description,
+                    "layerHeightMm": body.sizeInMm,
+                    "multiplier": body.multiplier,
+                    "isActive": body.isActive,
+                }
+            )
+            await write_audit(current_user.get("id"), "create", [
+                {"scope": "Precision", "key": precision_level.label, "oldValue": None, "newValue": body.model_dump()}
+            ], client=tx)
         reference_cache.invalidate("precision_options")
-        await write_audit(current_user.get("id"), "create", [
-            {"scope": "Precision", "key": precision_level.label, "oldValue": None, "newValue": body.model_dump()}
-        ])
         return {
             "message": "Precision level created successfully",
             "precisionLevel": precision_level,
@@ -169,15 +170,16 @@ async def update_precision_level(precision_id: str, body: PrecisionUpdate, curre
             )
 
         import typing
-        precision_level = await db.precisionoption.update(
-            where={"id": precision_id},
-            data=typing.cast(typing.Any, update_data),
-        )
+        async with db.tx() as tx:
+            precision_level = await tx.precisionoption.update(
+                where={"id": precision_id},
+                data=typing.cast(typing.Any, update_data),
+            )
+            await write_audit(current_user.get("id"), "update", [
+                {"scope": "Precision", "key": f"{existing.label}.{field}", "oldValue": getattr(existing, field, None), "newValue": new_value}
+                for field, new_value in update_data.items()
+            ], client=tx)
         reference_cache.invalidate("precision_options")
-        await write_audit(current_user.get("id"), "update", [
-            {"scope": "Precision", "key": f"{existing.label}.{field}", "oldValue": getattr(existing, field, None), "newValue": new_value}
-            for field, new_value in update_data.items()
-        ])
         return {
             "message": "Precision level updated successfully",
             "precisionLevel": precision_level,
@@ -208,11 +210,12 @@ async def delete_precision_level(precision_id: str, current_user: dict = Depends
                 detail=f"Precision level with id '{precision_id}' not found.",
             )
 
-        await db.precisionoption.delete(where={"id": precision_id})
+        async with db.tx() as tx:
+            await tx.precisionoption.delete(where={"id": precision_id})
+            await write_audit(current_user.get("id"), "delete", [
+                {"scope": "Precision", "key": existing.label, "oldValue": {"multiplier": existing.multiplier, "layerHeightMm": existing.layerHeightMm}, "newValue": None}
+            ], client=tx)
         reference_cache.invalidate("precision_options")
-        await write_audit(current_user.get("id"), "delete", [
-            {"scope": "Precision", "key": existing.label, "oldValue": {"multiplier": existing.multiplier, "layerHeightMm": existing.layerHeightMm}, "newValue": None}
-        ])
         return {"message": f"Precision level '{existing.label}' deleted successfully."}
     except HTTPException:
         raise

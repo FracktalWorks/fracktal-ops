@@ -291,7 +291,8 @@ export interface MaterialOption {
   marginPercent?: number;
   pricePerArea?: number;
   startupCostBase?: number;
-  machineCostPerHour?: number;
+  /** null clears it on save (back to each machine's rate). */
+  machineCostPerHour?: number | null;
   // Real apps/slicer-service/profiles/materials/*.xml.fdm_material key
   // (e.g. "cf-nylon", "tpu85a") — NOT the same string as `name` for every
   // row (materials.py's normalize_key() only lowercases/hyphenates, it

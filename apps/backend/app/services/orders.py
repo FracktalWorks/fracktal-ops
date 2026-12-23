@@ -267,26 +267,43 @@ def get_dfm_state(quote: typing.Any, dfm_threshold: float = 30.0) -> DfmState:
 # [DATA GOVERNANCE RISK]: Order ownership relies on email matching (no User FK) —
 # see schema.prisma's Customer model comment for the full explanation and
 # the residual risk this creates if email-change support is ever added.
-async def _release_open_review_draft(
+async def _find_releasable_review_draft(
     project_id: str, user_id: typing.Optional[str], draft_status: str
-) -> None:
-    """Empty this project's not-yet-submitted draft order so a resubmission
-    rebuilds it from the current parts. Its quote lines go back to draft so
-    they can be ordered again. Only the same user's draft is touched, and
-    never one that has been checked out (its status has moved on)."""
+) -> typing.Any:
+    """This project's not-yet-submitted draft order that a resubmission
+    replaces, or None. Only the same user's draft, and never one that has
+    been checked out (its status has moved on)."""
     draft = await db.order.find_first(
         where=typing.cast(OrderWhereInput, {"projectId": project_id, "status": draft_status})
     )
     if not draft or (draft.userId or None) != (user_id or None):
-        return
+        return None
+    return draft
+
+
+async def _release_open_review_draft(draft: typing.Any, draft_status: str) -> None:
+    """Empty the draft so a resubmission rebuilds it from the current parts.
+    Its quote lines go back to draft so they can be ordered again. Called
+    only after every part of the resubmission has passed validation (#574:
+    it used to run first, so a failed check left the draft empty)."""
+    from app.services.payments.service import _lock_order
     async with db.tx(max_wait=timedelta(seconds=10)) as transaction:
+        # Order row first, as every other order write does (payments,
+        # part removal), so the two can't deadlock (#574).
+        await _lock_order(transaction, draft.id)
+        current = await transaction.order.find_unique(where={"id": draft.id})
+        if current is None or str(getattr(current, "status", "")) != draft_status:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "This order was checked out while you were submitting. Refresh to see it.",
+            )
         await transaction.orderitem.delete_many(where={"orderId": draft.id})
         for line in await transaction.quotelineitem.find_many(where={"orderId": draft.id}):
             await transaction.quotelineitem.update(
                 where={"id": line.id},
                 data=typing.cast(typing.Any, {"status": "draft", "order": {"disconnect": True}}),
             )
-        delivery = draft.deliveryCost or 0
+        delivery = current.deliveryCost or 0  # read under the lock
         await transaction.order.update(
             where={"id": draft.id},
             data=typing.cast(typing.Any, {
@@ -318,6 +335,8 @@ async def create_order_from_quote_lines(
     review_items: typing.Optional[typing.List[dict]] = None,
     customer_notes: typing.Optional[typing.Dict[str, str]] = None,
     customer_snapshot: typing.Optional[dict] = None,
+    price_as_quoted: bool = False,
+    delivery_address: typing.Optional[dict] = None,
 ) -> dict:
     """
     Validates each QuoteLineItem (not expired, not already consumed by an
@@ -349,6 +368,14 @@ async def create_order_from_quote_lines(
     (which only carries pickup/bank_transfer defaults) would silently
     drop the customer's actual selections — checkout always wants its own
     fresh order instead.
+
+    price_as_quoted / delivery_address — accepting a quote that has no order
+    (#566). price_as_quoted charges each line unit price x quantity, what the
+    quote page showed, instead of the engine snapshot's total.
+    delivery_address holds the Order delivery* snapshot fields for the
+    customer's choice and wins over their saved address. That caller also
+    passes reuse_confirmed_order_for_project=False, so the order is charged
+    exactly what the quote page showed and never changes another order.
     """
     if not quote_ids and not review_items:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No quote line items provided.")
@@ -356,13 +383,16 @@ async def create_order_from_quote_lines(
     # A review submission always carries the whole project. Going back from
     # checkout and submitting again must replace the still-open draft, not
     # trip over its own parts as "already consumed" (found live 2026-10-14).
+    # The draft is only released once every part below has passed (#574).
+    replaced_draft = None
     if for_review and project_id and reuse_confirmed_order_for_project:
-        await _release_open_review_draft(project_id, user_id, initial_status)
+        replaced_draft = await _find_releasable_review_draft(project_id, user_id, initial_status)
 
     from app.services.config import get_config
 
     subtotal = 0.0
     validated: typing.List[typing.Tuple[typing.Any, int, float]] = []
+    unpriced_review_quotes: typing.Set[str] = set()
     review_reasons_by_quote: typing.Dict[str, typing.Optional[str]] = {}
     for quote_id in quote_ids:
         quote = await db.quotelineitem.find_unique(
@@ -372,7 +402,11 @@ async def create_order_from_quote_lines(
             raise HTTPException(status.HTTP_404_NOT_FOUND, f"Quote '{quote_id}' not found.")
         if quote.expiresAt and quote.expiresAt < datetime.now(timezone.utc):
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Quote '{quote_id}' has expired.")
-        already_consumed = await db.orderitem.find_first(where={"quoteLineId": quote_id})
+        consumed_where: typing.Dict[str, typing.Any] = {"quoteLineId": quote_id}
+        if replaced_draft is not None:
+            # Its parts on the draft this submission replaces aren't consumed.
+            consumed_where["NOT"] = {"orderId": replaced_draft.id}
+        already_consumed = await db.orderitem.find_first(where=typing.cast(typing.Any, consumed_where))
         if already_consumed:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Quote '{quote_id}' has already been consumed.")
 
@@ -469,11 +503,16 @@ async def create_order_from_quote_lines(
                     )
 
         quantity = quote.quantity or 1
-        # Derive the exact value from the pricing-engine output that produced the quote,
-        # to prevent rounding drift from multiplying an already-rounded unit price.
-        # This snapshot is only used if valid; if the quote was manually edited by staff,
-        # engineSnapshotJson is cleared and we fallback to calculatedPrice.
-        if quote.engineSnapshotJson and isinstance(quote.engineSnapshotJson, dict):
+        # Any part held for DFM or provisional review is unpriced on the
+        # customer-facing OrderItem until staff quote it (#645). Customer
+        # questions alone (customerNotes) must not zero a passing part.
+        is_unpriced_review_part = for_review and bool(line_review_reasons)
+        if is_unpriced_review_part:
+            line_total = 0.0
+            unpriced_review_quotes.add(quote.id)
+        elif price_as_quoted:
+            line_total = round((quote.calculatedPrice or 0.0) * quantity, 2)
+        elif quote.engineSnapshotJson and isinstance(quote.engineSnapshotJson, dict):
             if "total_price" in quote.engineSnapshotJson:
                 line_total = float(quote.engineSnapshotJson["total_price"])
             elif "result" in quote.engineSnapshotJson and isinstance(quote.engineSnapshotJson["result"], dict) and "total_price" in quote.engineSnapshotJson["result"]:
@@ -482,7 +521,7 @@ async def create_order_from_quote_lines(
                 line_total = quote.calculatedPrice * quantity
         else:
             line_total = quote.calculatedPrice * quantity
-            
+
         subtotal += line_total
         validated.append((quote, quantity, line_total))
         # The customer's own question comes first: it is why they asked us (#379).
@@ -491,6 +530,12 @@ async def create_order_from_quote_lines(
             line_review_reasons.insert(0, f"Customer asked: {note}")
         review_reasons_by_quote[quote.id] = "; ".join(line_review_reasons) or None
 
+    # Every part passed: now empty the draft this submission replaces.
+    if replaced_draft is not None:
+        await _release_open_review_draft(replaced_draft, initial_status)
+
+    if price_as_quoted:
+        subtotal = round(subtotal, 2)  # as _quote_totals rounds it
     tax_amount = round(subtotal * DEFAULT_GST_RATE, 2)
     total_amount = round(subtotal + tax_amount + delivery_cost, 2)
 
@@ -551,7 +596,7 @@ async def create_order_from_quote_lines(
                     f"Order {existing_order.id} was not found during subtotal increment — "
                     "it may have been deleted concurrently."
                 )
-            new_subtotal = bumped.subtotal
+            new_subtotal = round(bumped.subtotal, 2)
             new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
             new_total = round(new_subtotal + new_tax + (existing_order.deliveryCost or 0), 2)
             update_fields: typing.Dict[str, typing.Any] = {
@@ -622,6 +667,9 @@ async def create_order_from_quote_lines(
             order_data.update(customer_snapshot)
         elif resolved_customer:
             order_data.update(build_order_customer_snapshot(customer_input=resolved_customer))
+        if delivery_address:
+            # The address the customer gave when accepting a quote (#566).
+            order_data.update(delivery_address)
 
         order = await db.order.create(data=order_data)
     if not order:
@@ -660,11 +708,15 @@ async def create_order_from_quote_lines(
         if safe_name:
             resolved_file_name = safe_name
 
+        is_unpriced_review_part = quote.id in unpriced_review_quotes
+        unit_price = 0.0 if is_unpriced_review_part else quote.calculatedPrice
+        unit_price_paise = 0 if is_unpriced_review_part else (quote.calculatedPricePaise or to_paise(quote.calculatedPrice))
+
         order_items_data.append(
             {
                 "quantity": qty,
-                "unitPrice": quote.calculatedPrice,
-                "unitPricePaise": quote.calculatedPricePaise or to_paise(quote.calculatedPrice),
+                "unitPrice": unit_price,
+                "unitPricePaise": unit_price_paise,
                 "totalPrice": line_total,
                 "totalPricePaise": to_paise(line_total),
                 "fileName": resolved_file_name,

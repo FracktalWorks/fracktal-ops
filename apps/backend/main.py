@@ -10,6 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.core.db import db          # single shared Prisma instance
 from app.api.core.request_context import RequestIDMiddleware, install_request_id_logging
 from app.api.core.signed_file_urls import SignedFileUrlMiddleware
+from app.services.email_config_check import check_email_config
 
 # ── Sentry (error tracking) ─────────────────────────────────────────────
 # Safe no-op when SENTRY_DSN is unset (the common case: local dev, tests,
@@ -70,6 +71,7 @@ from app.api.routes import engine_parameter_sets
 from app.api.routes import engine_ops
 from app.api.routes import machine_materials
 from app.api.routes import app_settings
+from app.api.routes import follow_ups
 from app.api.routes import dfm
 from app.api.routes import slicer
 from app.api.routes import payments
@@ -89,6 +91,12 @@ async def lifespan(app: FastAPI):
         logger.info("Successfully connected with database")
     except Exception as e:
         logger.error(f"Failed to connect to database: {e}")
+    # ERROR (so Sentry alerts) when production can't send email (#395).
+    # Never blocks startup.
+    try:
+        check_email_config()
+    except Exception as e:  # a check must never stop the app from serving
+        logger.warning(f"Email config check failed: {type(e).__name__}")
     yield
     if db.is_connected():
         await db.disconnect()
@@ -150,6 +158,7 @@ app.include_router(engine_parameter_sets.router, prefix="/api/internal/engine", 
 app.include_router(engine_ops.router,            prefix="/api/internal/engine",    tags=["engine-ops"])
 app.include_router(machine_materials.router,     prefix="/api/internal/machine-materials", tags=["machine-materials"])
 app.include_router(app_settings.router,     prefix="/api/internal/app-settings", tags=["app-settings"])
+app.include_router(follow_ups.router,       prefix="/api/internal/follow-ups", tags=["follow-ups"])
 app.include_router(dfm.router,              prefix="/api/dfm",             tags=["dfm"])
 app.include_router(slicer.router,         prefix="/api/slicer",          tags=["slicer"])
 # Contract §4 item 4 retry-and-reconcile for provisional (fallback) quotes;

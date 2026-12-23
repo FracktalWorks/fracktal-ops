@@ -19,9 +19,11 @@ Additional CRUD:
 """
 
 import logging
+import time
 import uuid
 import typing
 import inspect
+from fastapi.concurrency import run_in_threadpool
 from app.services.checkout_mode import review_before_payment
 from app.services.file_links import StoredFileUrl
 from app.services.project_lifecycle import settle_project_after_order
@@ -29,20 +31,31 @@ from app.services.project_names import project_display_name
 import re
 from typing import List, Optional
 from pydantic import BaseModel, EmailStr, Field
-from fastapi import APIRouter, HTTPException, status, Depends, Response
+from fastapi import APIRouter, HTTPException, Query, status, Depends, Response
 from app.api.core.db import db
 from app.api.routes.auth import get_current_user_optional, require_role, get_current_user
 from app.services.money import to_paise, rupees_of, DEFAULT_GST_RATE, compute_shipping_price, calculate_order_delivery_cost
 from app.services.workflow_service import allowed_next_order_statuses
-from app.services.production_gate import has_succeeded_payment, has_pending_payment, production_block_reason
+from app.services.production_gate import (
+    can_override_unpaid,
+    expire_stale_pending_payments,
+    has_pending_payment,
+    has_succeeded_payment,
+    is_paid,
+    production_block_reason,
+)
 from app.services.email_claims import email_claim_window, is_guest_order_owner
 from app.services.guest_security import mask_order_response
 from app.services.workflow_service import validate_order_transition
 from datetime import datetime, timezone
 from prisma import Json
 from prisma.enums import OrderStatus, QuoteStatus
-from app.services.order_drafts import has_parts, prices_expired_at
-from app.services.review_stage import review_stage, is_unprintable
+from prisma.errors import UniqueViolationError
+from app.services.order_drafts import (
+    has_parts, prices_expired_at, draft_expired_at, close_draft, close_expired_drafts,
+    closed_draft_ids, DraftNotOpen, REASON_DISCARDED, DRAFT_CLOSED_ACTION,
+)
+from app.services.review_stage import review_stage, is_unprintable, order_needs_staff_quote
 from app.services.dfm_findings import summarize as summarize_dfm
 from app.services.file_names import resolve_file_names
 from app.api.core.errors import server_error
@@ -149,6 +162,13 @@ class CheckoutRequest(BaseModel):
     # byte-identical to guest checkout as it existed before this field —
     # every code path below is gated on `if body.password`.
     password: Optional[str] = None
+    expectedDeliveryCostPaise: Optional[int] = None
+
+
+class ShippingEstimateRequest(BaseModel):
+    orderId: Optional[str] = None
+    deliveryMethod: typing.Literal["pickup", "courier"] = "courier"
+    cart: List[ConfirmOrderItemPayload] = Field(default_factory=list)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -193,6 +213,81 @@ def _sum_cart_weight_grams(cart_items, quote_lines) -> float:
         weights_by_id.get(item.quoteLineId, 0.0) * item.quantity
         for item in cart_items
     )
+
+
+async def _resolve_checkout_shipping(
+    delivery_method: str,
+    *,
+    existing_order: typing.Any = None,
+    cart_items: Optional[List[ConfirmOrderItemPayload]] = None,
+) -> float:
+    """Compute authoritative delivery cost using the server's weight rules."""
+    if delivery_method != "courier":
+        return 0.0
+    if existing_order is not None:
+        total_weight_grams = _sum_existing_order_weight_grams(existing_order.items or [])
+    elif cart_items:
+        cart_quote_lines = await db.quotelineitem.find_many(
+            where={"id": {"in": [item.quoteLineId for item in cart_items]}}
+        )
+        total_weight_grams = _sum_cart_weight_grams(cart_items, cart_quote_lines)
+    else:
+        total_weight_grams = 0.0
+    return compute_shipping_price(total_weight_grams)
+
+
+def _not_a_draft(order: typing.Any) -> HTTPException:
+    """Checkout of an order that is no longer a draft (#574)."""
+    if str(getattr(order, "status", "")) == "cancelled":
+        detail = (f"Order {order.orderNumber} was closed before checkout. "
+                  "Open your project and confirm the parts again.")
+    else:
+        detail = f"Order {order.orderNumber} has already been placed. Open My Orders to see it."
+    return HTTPException(status.HTTP_409_CONFLICT, detail)
+
+
+@router.post("/checkout/shipping-estimate")
+async def estimate_checkout_shipping(
+    body: ShippingEstimateRequest,
+    current_user: Optional[dict] = Depends(get_current_user_optional),
+):
+    """Return the authoritative server-calculated shipping cost for checkout."""
+    existing_order = None
+    if body.orderId:
+        existing_order = await db.order.find_unique(
+            where={"id": body.orderId},
+            include={"items": {"include": {"quoteLine": True}}},
+        )
+        if not existing_order:
+            raise HTTPException(status_code=404, detail="Order not found")
+        if existing_order.userId:
+            if not current_user:
+                raise HTTPException(
+                    status.HTTP_401_UNAUTHORIZED,
+                    "This order belongs to a registered user. Please log in.",
+                )
+            # Anyone but staff must own the order (#571: a legacy 'user'-role
+            # token passed the old role == "customer" check).
+            if current_user.get("role") not in ("admin", "internal") and existing_order.userId != current_user.get("id"):
+                raise HTTPException(
+                    status.HTTP_403_FORBIDDEN,
+                    "You do not have permission to view shipping for this order.",
+                )
+
+    delivery_cost = round(
+        await _resolve_checkout_shipping(
+            body.deliveryMethod,
+            existing_order=existing_order,
+            cart_items=body.cart,
+        ),
+        2,
+    )
+    return {
+        "deliveryMethod": body.deliveryMethod,
+        "deliveryCost": delivery_cost,
+        "deliveryCostPaise": to_paise(delivery_cost),
+        "estimatedDays": 7 if body.deliveryMethod == "courier" else 3,
+    }
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -247,7 +342,9 @@ async def confirm_order(
     if body.userId:
         if not current_user:
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Guests cannot link orders to a user account.")
-        if current_user.get("role") == "customer" and current_user.get("id") != body.userId:
+        # Anyone but staff may link only their own account (#571: a legacy
+        # 'user'-role token could create orders in another user's history).
+        if current_user.get("role") not in ("admin", "internal") and current_user.get("id") != body.userId:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Cannot create an order for a different user.")
 
     try:
@@ -293,6 +390,15 @@ async def confirm_order(
 # ──────────────────────────────────────────────────────────────────────────────
 
 
+async def _submits_for_review(body: "CheckoutRequest", existing_order: typing.Any) -> bool:
+    """Does this checkout submit the order for engineer review (no payment
+    now)? A draft keeps the mode it was made in; a new order follows the
+    current setting (services/checkout_mode.py)."""
+    if body.orderId:
+        return getattr(existing_order, "reviewBeforePayment", False) is True
+    return await review_before_payment()
+
+
 @router.post("/checkout", status_code=status.HTTP_201_CREATED)
 async def place_order(
     body: CheckoutRequest,
@@ -318,15 +424,58 @@ async def place_order(
             if existing_order.userId:
                 if not current_user:
                     raise HTTPException(status.HTTP_401_UNAUTHORIZED, "This order belongs to a registered user. Please log in.")
-                if current_user.get("role") == "customer" and existing_order.userId != current_user.get("id"):
+                # Anyone but staff must own the order (#571).
+                if current_user.get("role") not in ("admin", "internal") and existing_order.userId != current_user.get("id"):
                     raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to checkout this order.")
+            # Only a draft is checked out. Nothing checked status before: a
+            # placed, paid or closed order could be checked out again, and a
+            # closed draft (#574) has no quote lines left, so its price expiry
+            # would no longer stop it. Checked again under the lock below.
+            if str(getattr(existing_order, "status", "")) != "model_confirmed":
+                raise _not_a_draft(existing_order)
+
+        # Real, weight-based delivery cost (money.py's compute_shipping_price)
+        # from the items actually in this order, the same figure
+        # /checkout/shipping-estimate showed. Checked before anything is
+        # written (#571): a stale estimate returns 409 with no side effects
+        # (it used to create or update the Customer row first).
+        delivery_cost = await _resolve_checkout_shipping(
+            body.delivery.method,
+            existing_order=existing_order,
+            cart_items=body.cart,
+        )
+        if body.expectedDeliveryCostPaise is not None and to_paise(delivery_cost) != body.expectedDeliveryCostPaise:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Shipping charge changed to ₹{delivery_cost:.2f}. Please review the updated total and try again.",
+            )
+
+        is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
+        # Read once: the Pay Later check below and the payment mapping in
+        # step 3 must agree even if an admin flips the setting mid-request.
+        submit_for_review = await _submits_for_review(body, existing_order)
+
+        # Pay Later is credit, and credit is a staff decision per order (#479,
+        # owner decision 2026-12-14): staff send such an order to production
+        # with a logged reason. Checkout no longer offers it (the payment
+        # picker was removed), so only a direct API call could ask for it.
+        # Refused here, before anything is written (#571). A review
+        # submission is stored as pay_later by the server itself, below.
+        if (
+            str(body.payment.method).strip().lower() == "pay_later"
+            and not is_staff
+            and not submit_for_review
+        ):
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "Pay Later isn't available at checkout. Choose bank transfer, or contact us about credit terms.",
+            )
 
         # ── 2. Safe Customer & Snapshot Handling (Issue #448) ─────────────────
         normalized_email = normalize_customer_email(body.customer.email)
 
         # Authenticated checkout protection: a logged-in customer may not submit
         # a different email address to alter or claim another customer's profile.
-        is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
         if current_user and not is_staff:
             caller_email = normalize_customer_email(current_user.get("email") or "")
             if caller_email and normalized_email != caller_email:
@@ -396,29 +545,7 @@ async def place_order(
         )
 
         # ── 3. Map enums / shared delivery figures ──────────────────────────────
-        # Real, weight-based delivery cost (money.py's compute_shipping_price,
-        # the exact same formula pricing_engine.py already shows the customer
-        # per-part during configuration) instead of an unrelated flat ₹150 --
-        # three disconnected shipping numbers were found live across this
-        # codebase (here, quotes.py's QuoteLineItemCreate default, and
-        # InternalQuoteBuilder.tsx), only pricing_engine.py's was ever
-        # calibrated. Weight comes from whichever items are actually in
-        # THIS order -- correct whether that's 1 part or N, since each
-        # order still gets exactly one real shipment regardless of how many
-        # parts it contains.
-        if body.delivery.method == "courier":
-            if existing_order:
-                total_weight_grams = _sum_existing_order_weight_grams(existing_order.items)
-            elif body.cart:
-                cart_quote_lines = await db.quotelineitem.find_many(
-                    where={"id": {"in": [item.quoteLineId for item in body.cart]}}
-                )
-                total_weight_grams = _sum_cart_weight_grams(body.cart, cart_quote_lines)
-            else:
-                total_weight_grams = 0.0
-            delivery_cost = compute_shipping_price(total_weight_grams)
-        else:
-            delivery_cost = 0.0
+        # delivery_cost was computed and checked in step 1b, before any write.
         estimated_days = 7 if body.delivery.method == "courier" else 3
         delivery_method_enum = DELIVERY_MAP.get(body.delivery.method, "pickup")
         payment_method_enum  = PAYMENT_MAP.get(body.payment.method, "bank_transfer")
@@ -429,7 +556,7 @@ async def place_order(
         from app.services.payments import is_gateway_method
         # A review order is submitted, not paid: staff quote it, the customer
         # accepts and pays that quote (services/checkout_mode.py).
-        submit_for_review = (getattr(existing_order, "reviewBeforePayment", False) is True) if body.orderId else await review_before_payment()
+        # submit_for_review was read once, before the Pay Later check.
         if submit_for_review:
             payment_method_enum = "pay_later"
 
@@ -481,12 +608,17 @@ async def place_order(
         # ── 4. Update existing confirmed order or create new ──────────────────
         if body.orderId and existing_order:
             # Update confirmed order → order_placed
-            # Guard against a null subtotal: a freshly-confirmed order created by
-            # confirm_order before checkout has no subtotal written yet (the DB column
-            # allows null); multiplying None by DEFAULT_GST_RATE raises a TypeError
-            # that crashes the whole checkout before `order` is ever assigned, making
-            # every subsequent order.id / order.orderNumber reference blow up too.
-            subtotal     = existing_order.subtotal or 0.0
+            # Recompute subtotal from the persisted OrderItems when loaded so
+            # checkout never relies on a stale confirm-time subtotal (#645).
+            existing_items = getattr(existing_order, "items", None)
+            if (
+                isinstance(existing_items, list)
+                and len(existing_items) > 0
+                and all(isinstance(getattr(it, "totalPrice", None), (int, float)) for it in existing_items)
+            ):
+                subtotal = round(sum(float(getattr(it, "totalPrice", 0.0)) for it in existing_items), 2)
+            else:
+                subtotal = round(float(existing_order.subtotal or 0.0), 2)
             tax_amount   = round(subtotal * DEFAULT_GST_RATE, 2)
             total_amount = round(subtotal + tax_amount + delivery_cost, 2)
 
@@ -543,11 +675,19 @@ async def place_order(
                     detail=str(val_err),
                 )
 
-            order = await db.order.update(
-                where={"id": body.orderId},
-                data=update_data,
-                include={"customer": True, "items": True}
-            )
+            # Under the row lock, the same lock closing a draft takes (#574):
+            # a draft closed after it was read above is never revived.
+            from app.services.payments.service import _lock_order
+            async with db.tx() as tx:
+                await _lock_order(tx, body.orderId)
+                locked = await tx.order.find_unique(where={"id": body.orderId})
+                if locked is None or str(getattr(locked, "status", "")) != "model_confirmed":
+                    raise _not_a_draft(existing_order)
+                order = await tx.order.update(
+                    where={"id": body.orderId},
+                    data=update_data,
+                    include={"customer": True, "items": True}
+                )
         else:
             # Legacy flow: create a new order directly from the cart's
             # quote lines. Previously had its own inline copy of exactly
@@ -846,6 +986,69 @@ async def list_customers(
         raise server_error(500, "Failed to fetch customers")
 
 
+class CustomerSearchItem(BaseModel):
+    id: str
+    name: str
+    email: str
+    company: Optional[str] = None
+    phone: Optional[str] = None
+
+
+class CustomerSearchResponse(BaseModel):
+    customers: List[CustomerSearchItem]
+    total: int
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# GET /api/customers/search  — lightweight staff customer search (#627)
+# ──────────────────────────────────────────────────────────────────────────────
+# Declared BEFORE GET /{customer_id} so FastAPI does not match "search" as {customer_id}.
+
+@router.get(
+    "/search",
+    dependencies=[Depends(require_role(["admin", "internal"]))],
+    response_model=CustomerSearchResponse,
+)
+async def search_customers(
+    q: Optional[str] = Query(None, max_length=120),
+    limit: int = Query(10, ge=1, le=20),
+):
+    """Search customers case-insensitively by name, company, or email."""
+    query = q.strip() if isinstance(q, str) else ""
+    if len(query) < 2:
+        return {"customers": [], "total": 0}
+
+    try:
+        where: typing.Any = {
+            "OR": [
+                {"name": {"contains": query, "mode": "insensitive"}},
+                {"company": {"contains": query, "mode": "insensitive"}},
+                {"email": {"contains": query, "mode": "insensitive"}},
+            ]
+        }
+        customers = await db.customer.find_many(
+            where=where,
+            order={"name": "asc"},
+            take=limit,
+        )
+        total = await db.customer.count(where=where)
+        return {
+            "customers": [
+                {
+                    "id": c.id,
+                    "name": c.name,
+                    "email": c.email,
+                    "company": getattr(c, "company", None),
+                    "phone": getattr(c, "phone", None),
+                }
+                for c in customers
+            ],
+            "total": total,
+        }
+    except Exception:
+        raise server_error(500, "Failed to search customers")
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # GET /api/customers/quotes  — the logged-in customer's own quotes
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1045,6 +1248,14 @@ async def get_customer(customer_id: str):
 # GET /api/customers/orders/all  — list all orders (admin)
 # ──────────────────────────────────────────────────────────────────────────────
 
+# Statuses a multi-status filter may name: every order status except the
+# pre-checkout draft, which has its own single-status view.
+_LISTABLE_ORDER_STATUSES = frozenset({
+    "placed", "confirmed", "quote_approved", "pending_payment", "paid", "in_production",
+    "quality_check", "ready", "shipped", "delivered", "cancelled", "refunded",
+})
+
+
 @router.get("/orders/all")
 async def list_orders(
     status_filter: Optional[str] = None,
@@ -1083,7 +1294,18 @@ async def list_orders(
         is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
 
         where: typing.Any = {}
-        if status_filter:
+        requested: typing.Set[str] = {status_filter} if status_filter else set()
+        if status_filter and "," in status_filter:
+            # Several statuses at once (the staff Today page asks for every
+            # open order, so delivered/cancelled ones can't crowd it out of
+            # the row limit). Pre-checkout drafts keep their own filter.
+            wanted = [s.strip() for s in status_filter.split(",") if s.strip()]
+            unknown = [s for s in wanted if s not in _LISTABLE_ORDER_STATUSES]
+            if unknown or not wanted:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown order status: {', '.join(unknown) or status_filter}")
+            where["status"] = {"in": wanted}
+            requested = set(wanted)
+        elif status_filter:
             where["status"] = status_filter
         else:
             where["status"] = {"not": "model_confirmed"}
@@ -1122,6 +1344,16 @@ async def list_orders(
                 return {"orders": [], "total": 0}
             where["id"] = {"in": id_list}
 
+        # A closed draft (#574) was never an order: it stays out of the lists.
+        # Staff still find it under the Cancelled filter (owner, 2026-12-14).
+        # A closed draft is stored as cancelled, so any filter that asks for
+        # cancelled orders (alone or in a comma list) hides it the same way.
+        asks_cancelled = "cancelled" in requested
+        if (not status_filter or asks_cancelled) and not (is_staff and asks_cancelled):
+            hidden = await closed_draft_ids(db)
+            if hidden:
+                where["AND"] = [*where.get("AND", []), {"id": {"not_in": hidden}}]
+
         orders = await db.order.find_many(
             where=where if where else None,
             order={"createdAt": "desc"},
@@ -1140,6 +1372,19 @@ async def list_orders(
                 lines = await db.quotelineitem.find_many(where={"orderId": {"in": [o.id for o in orders]}})
                 for line in lines:
                     expiry_by_order.setdefault(line.orderId, []).append(line)
+                # A draft whose prices expired closes now (#574), so nobody is
+                # shown a total we no longer stand behind. The retention job
+                # closes the ones nobody opens. If closing fails, the draft
+                # stays listed with its "prices expired" label.
+                expired_ids = [o.id for o in orders if draft_expired_at(o, expiry_by_order.get(o.id, []))]
+                if expired_ids:
+                    try:
+                        closed = set(await close_expired_drafts(order_ids=expired_ids, client=db))
+                    except Exception as close_err:
+                        logger.error(f"Closing expired drafts failed: {close_err}")
+                        closed = set()
+                    orders = [o for o in orders if o.id not in closed]
+                    total = max(total - len(closed), 0)
         # Submitted orders: needs a quote / quote sent / quote rejected, so
         # staff and customers see the hand-off without email (review_stage.py).
         lines_by_order: dict = {}
@@ -1147,52 +1392,131 @@ async def list_orders(
         if review_ids:
             for line in await db.quotelineitem.find_many(where={"orderId": {"in": review_ids}}):
                 lines_by_order.setdefault(line.orderId, []).append(line)
-        orders_dicts = []
-        for o in orders:
-            o_dict = o.model_dump() if hasattr(o, "model_dump") else o.dict()
-            identity = resolve_order_customer_identity(o)
-            # Ensure snapshot fields are accessible on o_dict with legacy fallback
-            for k, v in {
-                "billingName": identity["name"],
-                "billingCompany": identity["company"],
-                "contactEmail": identity["email"],
-                "contactPhone": identity["phone"],
-                "deliveryLine1": identity["line1"],
-                "deliveryLine2": identity["line2"],
-                "deliveryCity": identity["city"],
-                "deliveryState": identity["state"],
-                "deliveryPincode": identity["pincode"],
-                "deliveryCountry": identity["country"],
-            }.items():
-                if o_dict.get(k) is None and v is not None:
-                    o_dict[k] = v
-            if o_dict.get("customer") is None and (identity["name"] or identity["email"]):
-                o_dict["customer"] = {
-                    "id": getattr(o, "customerId", None) or "",
-                    "name": identity["name"] or "",
-                    "email": identity["email"] or "",
-                    "phone": identity["phone"] or "",
-                    "company": identity["company"] or "",
-                    "address": identity["line1"] or "",
-                    "city": identity["city"] or "",
-                    "state": identity["state"] or "",
-                    "pincode": identity["pincode"] or "",
-                }
-            o_dict["placedAt"] = o_dict.get("createdAt")
-            o_dict["projectName"] = order_display_name(o)
-            for item_dict in (o_dict.get("items") or []):
-                item_dict["cannotPrint"] = is_unprintable(item_dict)
-            o_dict["reviewStage"] = review_stage(o, lines_by_order.get(o.id, []))
-            if status_filter == "model_confirmed":
-                expired = prices_expired_at(expiry_by_order.get(o.id, []))
-                o_dict["pricesExpiredAt"] = expired.isoformat() if expired else None
-            if o.userId is None and not is_staff and not is_guest_order_owner(o, current_user):
-                o_dict = mask_order_response(o_dict)
-            orders_dicts.append(o_dict)
+        orders_dicts = [
+            _serialize_order_summary(
+                o,
+                lines_by_order,
+                status_filter=status_filter,
+                expiry_by_order=expiry_by_order,
+                is_staff=is_staff,
+                current_user=current_user,
+            )
+            for o in orders
+        ]
         return {"orders": orders_dicts, "total": total}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to fetch orders: {e}")
         raise server_error(500, "Failed to fetch orders")
+
+
+def _serialize_order_summary(
+    o: typing.Any,
+    lines_by_order: dict,
+    *,
+    status_filter: Optional[str] = None,
+    expiry_by_order: Optional[dict] = None,
+    is_staff: bool = False,
+    current_user: Optional[dict] = None,
+) -> dict:
+    o_dict = o.model_dump() if hasattr(o, "model_dump") else o.dict()
+    identity = resolve_order_customer_identity(o)
+    # Ensure snapshot fields are accessible on o_dict with legacy fallback
+    for k, v in {
+        "billingName": identity["name"],
+        "billingCompany": identity["company"],
+        "contactEmail": identity["email"],
+        "contactPhone": identity["phone"],
+        "deliveryLine1": identity["line1"],
+        "deliveryLine2": identity["line2"],
+        "deliveryCity": identity["city"],
+        "deliveryState": identity["state"],
+        "deliveryPincode": identity["pincode"],
+        "deliveryCountry": identity["country"],
+    }.items():
+        if o_dict.get(k) is None and v is not None:
+            o_dict[k] = v
+    if o_dict.get("customer") is None and (identity["name"] or identity["email"]):
+        o_dict["customer"] = {
+            "id": getattr(o, "customerId", None) or "",
+            "name": identity["name"] or "",
+            "email": identity["email"] or "",
+            "phone": identity["phone"] or "",
+            "company": identity["company"] or "",
+            "address": identity["line1"] or "",
+            "city": identity["city"] or "",
+            "state": identity["state"] or "",
+            "pincode": identity["pincode"] or "",
+        }
+    o_dict["placedAt"] = o_dict.get("createdAt")
+    o_dict["projectName"] = order_display_name(o)
+    for item_dict in (o_dict.get("items") or []):
+        item_dict["cannotPrint"] = is_unprintable(item_dict)
+    o_dict["reviewStage"] = review_stage(o, lines_by_order.get(o.id, []))
+    if is_staff:
+        # The order page's own rule (production_gate.py), so the staff Today
+        # page can list orders ready for production without a second copy of
+        # it in the browser. Staff only: it names the payment method.
+        o_dict["productionBlockedReason"] = (
+            None if getattr(o, "sentToProductionAt", None) else production_block_reason(o)
+        )
+    if status_filter == "model_confirmed" and expiry_by_order is not None:
+        expired = prices_expired_at(expiry_by_order.get(o.id, []))
+        o_dict["pricesExpiredAt"] = expired.isoformat() if expired else None
+    if o.userId is None and not is_staff and not is_guest_order_owner(o, current_user):
+        o_dict = mask_order_response(o_dict)
+    return o_dict
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# GET /api/customers/orders/needs-quote  — canonical staff needs-quote orders
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.get("/orders/needs-quote", dependencies=[Depends(require_role(["admin", "internal"]))])
+async def list_needs_quote_orders():
+    """Return the complete, deduplicated set of submitted orders needing a staff quote.
+
+    Canonical rule: reviewBeforePayment is True, status == "placed", and
+    reviewStage is "needs_quote" or "quote_rejected" (never capped by list_orders
+    or quote-line pagination limits, and includes orders with zero quote lines).
+    """
+    try:
+        where: typing.Any = {
+            "reviewBeforePayment": True,
+            "status": "placed",
+        }
+        hidden = await closed_draft_ids(db)
+        if hidden:
+            where["id"] = {"not_in": hidden}
+
+        orders = await db.order.find_many(
+            where=where,
+            order={"createdAt": "desc"},
+            include={"customer": True, "items": True},
+        )
+        lines_by_order: dict = {}
+        order_ids = [o.id for o in orders]
+        if order_ids:
+            for line in await db.quotelineitem.find_many(where={"orderId": {"in": order_ids}}):
+                lines_by_order.setdefault(line.orderId, []).append(line)
+
+        seen_ids: set = set()
+        orders_dicts = []
+        for o in orders:
+            if o.id in seen_ids:
+                continue
+            seen_ids.add(o.id)
+            order_lines = lines_by_order.get(o.id, [])
+            if not order_needs_staff_quote(o, order_lines):
+                continue
+            orders_dicts.append(
+                _serialize_order_summary(o, lines_by_order, is_staff=True)
+            )
+        return {"orders": orders_dicts, "count": len(orders_dicts)}
+    except Exception as e:
+        logger.error(f"Failed to fetch needs-quote orders: {e}")
+        raise server_error(500, "Failed to fetch needs-quote orders")
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1309,18 +1633,45 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
         except Exception as e:
             logger.warning(f"Could not load quote rejection for order {order.id}: {e}")
         o_dict["reviewStage"] = review_stage(order, order.quoteLineItems or [])
-        # What staff may move this order to next (#377); the status menu
-        # offers only these, and PATCH .../status enforces the same rule.
-        o_dict["allowedNextStatuses"] = allowed_next_order_statuses(
-            order.status, getattr(order, "reviewBeforePayment", False) is True
-        )
         # The order page shows this instead of offering a Send to Production
         # the server would refuse (found 2026-10-23, FW-1A16767E387).
         # Nothing to wait for once it has been sent.
-        o_dict["productionBlockedReason"] = None if order.sentToProductionAt else production_block_reason(
-            order, paid=await has_succeeded_payment(order.id)
+        quote_lines = getattr(order, "quoteLineItems", None) or []
+        sent_quote_lines = [q for q in quote_lines if getattr(q, "sentAt", None) is not None]
+        has_declineable_quote = any(
+            str(getattr(q, "status", "")) in ("sent", "viewed", "accepted")
+            for q in sent_quote_lines
+        )
+        order_status_str = str(getattr(order, "status", ""))
+        # Paid means orders.paidAt (#503), written with the succeeded payment,
+        # so this needs no payment-row lookup.
+        paid = is_paid(order)
+        o_dict["hasSucceededPayment"] = paid
+        o_dict["quoteBacked"] = len(sent_quote_lines) > 0
+        o_dict["canDeclineQuote"] = (
+            order_status_str in ("placed", "quote_approved", "pending_payment")
+            and not paid
+            and has_declineable_quote
+        )
+        blocked_reason = None if order.sentToProductionAt else production_block_reason(order)
+        o_dict["productionBlockedReason"] = blocked_reason
+        # What staff may move this order to next (#377, #535); the status menu
+        # offers only these, and PATCH .../status enforces the same rule.
+        o_dict["allowedNextStatuses"] = allowed_next_order_statuses(
+            order.status, production_blocked=blocked_reason is not None,
         )
         o_dict["paymentRecord"] = await _latest_payment_record(order.id)
+        if is_staff:
+            # Staff may send it before payment, with a reason (#479), and the
+            # page shows who did and why once they have.
+            o_dict["productionOverrideAllowed"] = blocked_reason is not None and can_override_unpaid(order)
+            o_dict["productionOverride"] = await _unpaid_production_override(order.id) if order.sentToProductionAt else None
+            from app.services.payments.service import get_payment_reconciliation
+            try:
+                o_dict["paymentReconciliation"] = await get_payment_reconciliation(order.id, client=db)
+            except Exception as e:
+                logger.warning(f"Could not load payment reconciliation for order {order.id}: {e}")
+                o_dict["paymentReconciliation"] = []
         if order.userId is None and not is_staff and not is_guest_order_owner(order, current_user):
             return mask_order_response(o_dict)
         return o_dict
@@ -1372,6 +1723,7 @@ async def get_order_invoice(
                 detail="Authentication required to download this order summary.",
             )
 
+        t_lookup = time.monotonic()
         order = await db.order.find_unique(
             where={"id": order_id},
             include={
@@ -1379,6 +1731,7 @@ async def get_order_invoice(
                 "items": True,
             },
         )
+        lookup_ms = (time.monotonic() - t_lookup) * 1000.0
         if not order:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -1402,15 +1755,22 @@ async def get_order_invoice(
 
         from app.services.invoice import generate_invoice_pdf, order_summary_filename
 
+        t_pdf = time.monotonic()
         try:
-            pdf_bytes = generate_invoice_pdf(order)
+            pdf_bytes = await run_in_threadpool(generate_invoice_pdf, order)
         except Exception as invoice_err:
             logger.error(f"Failed to generate order summary PDF for order {order_id}: {invoice_err}")
             raise server_error(500, "Failed to generate order summary PDF")
+        pdf_ms = (time.monotonic() - t_pdf) * 1000.0
 
         if not pdf_bytes or not isinstance(pdf_bytes, bytes):
             logger.error(f"Order summary generator returned invalid payload for order {order_id}")
             raise server_error(500, "Failed to generate order summary PDF")
+
+        logger.info(
+            f"Generated order summary PDF for order {order_id} "
+            f"(lookup={lookup_ms:.1f}ms, pdf={pdf_ms:.1f}ms, bytes={len(pdf_bytes)})"
+        )
 
         filename = order_summary_filename(order)
 
@@ -1427,6 +1787,61 @@ async def get_order_invoice(
     except Exception as e:
         logger.error(f"Failed to fetch order summary {order_id}: {e}")
         raise server_error(500, "Failed to download order summary")
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# POST /api/customers/orders/{order_id}/discard  — drop an unplaced draft (#574)
+# ──────────────────────────────────────────────────────────────────────────────
+
+@router.post("/orders/{order_id}/discard")
+async def discard_draft_order(order_id: str, current_user: Optional[dict] = Depends(get_current_user_optional)):
+    """The customer drops a draft they never checked out ("Awaiting checkout").
+
+    Same ownership rule as removing a part (CRIT-10): a guest draft by its
+    UUID, one linked to an account only by that user or staff. Only a draft
+    (model_confirmed) can be discarded; anything checked out is a 409. It is
+    cancelled with the reason logged, its parts are freed to order again,
+    and no email is sent (owner decision, 2026-12-12).
+    """
+    try:
+        uuid.UUID(order_id)
+    except ValueError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Order not found.")
+    order = await db.order.find_unique(where={"id": order_id})
+    if not order:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Order not found.")
+    is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
+    if order.userId and not is_staff and (not current_user or current_user.get("id") != order.userId):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to modify this order.")
+    discarded = {"orderId": order_id, "orderNumber": order.orderNumber, "status": "cancelled"}
+
+    async def closed_already() -> bool:
+        # Already closed (it expired, or another tab discarded it): the
+        # customer's wish is met, so this is not an error.
+        current = await db.order.find_unique(where={"id": order_id})
+        if current is None or str(current.status) != "cancelled":
+            return False
+        return await db.activitylog.find_first(
+            where={"orderId": order_id, "action": DRAFT_CLOSED_ACTION}
+        ) is not None
+
+    not_a_draft = HTTPException(
+        status.HTTP_409_CONFLICT,
+        f"Order {order.orderNumber} has already been checked out, so it can't be discarded.",
+    )
+    if str(order.status) != "model_confirmed":
+        if await closed_already():
+            return discarded
+        raise not_a_draft
+    try:
+        await close_draft(order_id, reason=REASON_DISCARDED, actor_id=(current_user or {}).get("id"), client=db)
+    except DraftNotOpen:
+        if await closed_already():
+            return discarded
+        raise not_a_draft
+    except Exception:
+        raise server_error(500, "Failed to discard the order")
+    return discarded
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1481,38 +1896,73 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Item '{item_id}' not found in order '{order_id}'.",
             )
-            
-        # Delete the order item
-        await db.orderitem.delete(
-            where={"id": item_id}
+        # Never leave an empty order behind (#402: four empty Rs 0 orders
+        # in production). The last part can't be removed. Counted under the
+        # order row lock, so two removals at once can't both pass the check.
+        # A whole draft is dropped with Discard instead (#574).
+        from app.services.payments.service import _lock_order
+        last_part = HTTPException(
+            status.HTTP_409_CONFLICT,
+            "This is the only part in the order, so it can't be removed. "
+            "To drop the whole order, discard it from My Orders.",
         )
-        
-        # Recalculate totals
-        remaining_items = await db.orderitem.find_many(
-            where={"orderId": order_id},
-            include={"quoteLine": True},
-        )
-        printable_items = [it for it in remaining_items if not is_unprintable(it)]
-        new_subtotal = round(sum((item.totalPrice or 0.0) for item in printable_items), 2)
-        new_delivery_cost = calculate_order_delivery_cost(order, printable_items)
-        new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
-        new_total = round(new_subtotal + new_delivery_cost + new_tax, 2)
+        if len(order.items or []) <= 1:
+            raise last_part
+        async with db.tx() as tx:
+            await _lock_order(tx, order_id)
+            # Checked again under the lock: checkout or a payment may have
+            # moved the order on since it was read above (#576 review).
+            locked = await tx.order.find_unique(where={"id": order_id})
+            if locked is None or str(getattr(locked, "status", "")) != "model_confirmed":
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    f"Order {order.orderNumber} has been placed; parts can no longer be removed from it.",
+                )
+            if await tx.orderitem.count(where={"orderId": order_id}) <= 1:
+                raise last_part
+            removed = next((it for it in (order.items or []) if it.id == item_id), None)
+            line_id = getattr(removed, "quoteLineId", None)
+            await tx.orderitem.delete(where={"id": item_id})
+            # Its quote line goes back to draft and off this order (#574), as
+            # a review resubmission releases a draft's lines: it no longer
+            # shows on the order, and the part can be ordered again.
+            if isinstance(line_id, str) and line_id:
+                line = await tx.quotelineitem.find_unique(where={"id": line_id})
+                if line is not None and getattr(line, "orderId", None) == order_id:
+                    await tx.quotelineitem.update(
+                        where={"id": line_id},
+                        data=typing.cast(typing.Any, {"status": "draft", "order": {"disconnect": True}}),
+                    )
 
-        # Update order with new totals — including the integer-paise
-        # counterparts and recalculated deliveryCost/deliveryCostPaise.
-        updated_order = await db.order.update(
-            where={"id": order_id},
-            data=typing.cast(typing.Any, {
-                "subtotal": new_subtotal,
-                "subtotalPaise": to_paise(new_subtotal),
-                "taxAmount": new_tax,
-                "taxAmountPaise": to_paise(new_tax),
-                "deliveryCost": new_delivery_cost,
-                "deliveryCostPaise": to_paise(new_delivery_cost),
-                "totalAmount": new_total,
-                "totalAmountPaise": to_paise(new_total),
-            })
-        )
+            # Recalculate totals under the same lock (#402 review): done
+            # after the commit, a removal running at the same moment could
+            # write its older totals last, still counting a deleted part,
+            # and checkout charges the stored total.
+            remaining_items = await tx.orderitem.find_many(
+                where={"orderId": order_id},
+                include={"quoteLine": True},
+            )
+            printable_items = [it for it in remaining_items if not is_unprintable(it)]
+            new_subtotal = round(sum((item.totalPrice or 0.0) for item in printable_items), 2)
+            new_delivery_cost = calculate_order_delivery_cost(order, printable_items)
+            new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
+            new_total = round(new_subtotal + new_delivery_cost + new_tax, 2)
+
+            # Update order with new totals — including the integer-paise
+            # counterparts and recalculated deliveryCost/deliveryCostPaise.
+            await tx.order.update(
+                where={"id": order_id},
+                data=typing.cast(typing.Any, {
+                    "subtotal": new_subtotal,
+                    "subtotalPaise": to_paise(new_subtotal),
+                    "taxAmount": new_tax,
+                    "taxAmountPaise": to_paise(new_tax),
+                    "deliveryCost": new_delivery_cost,
+                    "deliveryCostPaise": to_paise(new_delivery_cost),
+                    "totalAmount": new_total,
+                    "totalAmountPaise": to_paise(new_total),
+                })
+            )
         
         return {"success": True, "message": "Item removed successfully"}
         
@@ -1554,13 +2004,11 @@ async def update_order_item_review(
         }
         order_status = str(getattr(order, "status", "") or "placed")
         order_number = getattr(order, "orderNumber", None) or order_id
-        is_paid = order_status in PAID_OR_LOCKED_STATUSES
-        if not is_paid:
-            # If the payment lookup fails, stop (the route returns a 500)
-            # rather than treating the order as unpaid.
-            is_paid = await has_succeeded_payment(order_id)
+        # Paid means orders.paidAt (#503); a captured payment flagged for a
+        # refund (#489) leaves it unset and must not block staff re-quoting.
+        already_paid = order_status in PAID_OR_LOCKED_STATUSES or is_paid(order)
 
-        if is_paid:
+        if already_paid:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Cannot change prices on order {order_number}: order is already {order_status}."
@@ -1738,13 +2186,11 @@ async def send_order_quote(
         }
         order_status = str(getattr(order, "status", "") or "placed")
         order_number = getattr(order, "orderNumber", None) or order_id
-        is_paid = order_status in PAID_OR_TERMINAL_STATUSES
-        if not is_paid:
-            # If the payment lookup fails, stop (the route returns a 500)
-            # rather than treating the order as unpaid.
-            is_paid = await has_succeeded_payment(order_id)
+        # Paid means orders.paidAt (#503); a captured payment flagged for a
+        # refund (#489) leaves it unset and must not block staff re-quoting.
+        already_paid = order_status in PAID_OR_TERMINAL_STATUSES or is_paid(order)
 
-        if order_status != "placed" or is_paid:
+        if order_status != "placed" or already_paid:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Cannot send quote for order {order_number}: order is in '{order_status}' status and is not awaiting review."
@@ -2189,9 +2635,11 @@ async def reject_order_quote(
 ):
     """Decline / reject the quote for an order.
     Requires an authenticated user (customer who owns the order, or internal staff).
-    Validates the rejection reason, transitions active sent quote lines to 'rejected',
-    records the rejection in activity_logs, and updates the review stage to 'quote_rejected'
-    so staff can revise pricing or cancel the order.
+    Validates the rejection reason, checks local DB and live payment-gateway state
+    so a captured payment can never be treated as unpaid, transitions active/accepted
+    staff quote lines to 'rejected', records the rejection in activity_logs, and
+    returns review-before-payment orders to 'placed' ('quote_rejected') or cancels
+    standalone quote-created orders.
     """
     try:
         order = await db.order.find_unique(where={"id": order_id}, include={"items": True, "customer": True})
@@ -2212,55 +2660,126 @@ async def reject_order_quote(
         }
         order_status = str(getattr(order, "status", "") or "placed")
         order_number = getattr(order, "orderNumber", None) or order_id
-        is_paid = order_status in PAID_OR_LOCKED_STATUSES
-        if not is_paid:
-            # If the payment lookup fails, stop (the route returns a 500)
-            # rather than treating the order as unpaid.
-            is_paid = await has_succeeded_payment(order_id)
+        # Paid means orders.paidAt (#503). A captured payment flagged for a
+        # refund (an old checkout paid after a re-quote, #489) leaves it unset,
+        # so the customer can still decline the current quote.
+        already_paid = order_status in PAID_OR_LOCKED_STATUSES or is_paid(order)
 
-        if is_paid:
+        if already_paid:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Cannot decline quote for order {order_number}: order is already {order_status}."
             )
 
+        from app.services.workflow_service import (
+            validate_quote_transition,
+            resolve_quote_decline_order_status,
+        )
+        try:
+            target_order_status = resolve_quote_decline_order_status(
+                OrderStatus(order_status),
+                getattr(order, "reviewBeforePayment", False) is True,
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+
+        from app.services.payments import verify_no_captured_payment
+        await verify_no_captured_payment(order_id, db_client=db, close_for_decline=True)
+
         from app.services.quote_rejection import validate_rejection, record_rejection
-        from app.services.workflow_service import validate_quote_transition
         try:
             code, label, text = validate_rejection(payload.reasonCode, payload.reason)
         except (ValueError, KeyError) as e:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
-        sent_lines = await db.quotelineitem.find_many(
-            where={"orderId": order_id, "status": {"in": [QuoteStatus.sent, QuoteStatus.viewed]}}
+        candidate_lines = await db.quotelineitem.find_many(
+            where={
+                "orderId": order_id,
+                "status": {"in": [QuoteStatus.sent, QuoteStatus.viewed, QuoteStatus.accepted]},
+            }
         )
+        # Only staff-sent quotes (sent/viewed, or accepted lines that carry sentAt)
+        # are declineable; ordinary self-checkout orders have accepted lines with
+        # sentAt=None and must never be treated as custom quotes.
+        sent_lines = [
+            line for line in candidate_lines
+            if str(getattr(line, "status", "")) in ("sent", "viewed")
+            or (
+                str(getattr(line, "status", "")) == "accepted"
+                and getattr(line, "sentAt", None) is not None
+            )
+        ]
         if not sent_lines:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Cannot decline quote without active quote lines."
+                detail="Cannot decline quote: this order has no active custom quote."
             )
 
         for line in sent_lines:
             try:
-                validate_quote_transition(QuoteStatus(line.status), QuoteStatus.rejected, user_role == "customer")
+                validate_quote_transition(
+                    QuoteStatus(line.status),
+                    QuoteStatus.rejected,
+                    user_role == "customer",
+                    allow_accepted_decline=(str(getattr(line, "status", "")) == "accepted"),
+                )
             except (ValueError, KeyError) as e:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
         actor_id = user_id
         now = datetime.now(timezone.utc)
+        target_order_status_str = str(getattr(target_order_status, "value", target_order_status))
 
         async with db.tx() as tx:
+            # Re-checked inside the transaction. Paid means orders.paidAt (#503):
+            # a capture flagged for a refund (#489) keeps a succeeded payment row
+            # but leaves the order unpaid, so it must not block the decline.
+            tx_order = await tx.order.find_unique(where={"id": order_id})
+            if tx_order is not None and is_paid(tx_order):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot decline quote for order {order_number}: payment has already been completed.",
+                )
+
+            if target_order_status_str != order_status:
+                moved = await tx.order.update_many(
+                    where={"id": order_id, "status": typing.cast(typing.Any, order_status)},
+                    data=typing.cast(typing.Any, {"status": target_order_status}),
+                )
+                if isinstance(moved, int) and moved == 0:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Order {order_number} status changed concurrently; cannot decline quote.",
+                    )
+
             for line in sent_lines:
                 await tx.quotelineitem.update(
                     where={"id": line.id},
                     data={"status": QuoteStatus.rejected, "statusActorId": actor_id, "statusUpdatedAt": now}
                 )
-            # If the order was moved to quote_approved previously, revert to placed
-            if str(order.status) == "quote_approved":
-                await tx.order.update(
-                    where={"id": order_id},
-                    data=typing.cast(typing.Any, {"status": OrderStatus.placed}),
+
+            await tx.payment.update_many(
+                where={"orderId": order_id, "status": "pending"},
+                data={"status": "failed"},
+            )
+
+            await tx.activitylog.create(
+                data=typing.cast(
+                    typing.Any,
+                    {
+                        "orderId": order_id,
+                        "action": "quote_declined",
+                        "userId": actor_id,
+                        "details": Json({
+                            "quoteLineIds": [line.id for line in sent_lines],
+                            "quoteGroupId": sent_lines[0].quoteGroupId if sent_lines and getattr(sent_lines[0], "quoteGroupId", None) else None,
+                            "reasonCode": code,
+                            "previousOrderStatus": order_status,
+                            "targetOrderStatus": target_order_status_str,
+                        }),
+                    },
                 )
+            )
 
         await record_rejection(
             sent_lines,
@@ -2269,13 +2788,14 @@ async def reject_order_quote(
             text=text,
             actor_id=actor_id,
             by_customer=not is_staff,
-            group_id=sent_lines[0].quoteGroupId if sent_lines and sent_lines[0].quoteGroupId else None,
+            group_id=sent_lines[0].quoteGroupId if sent_lines and getattr(sent_lines[0], "quoteGroupId", None) else None,
         )
 
         return {
             "success": True,
             "message": f"Quote for order {order_number} declined.",
-            "reviewStage": "quote_rejected",
+            "reviewStage": "quote_rejected" if target_order_status_str == "placed" else None,
+            "status": target_order_status_str,
         }
     except HTTPException:
         raise
@@ -2307,17 +2827,26 @@ async def recall_order_quote(
         }
         order_status = str(getattr(order, "status", "") or "placed")
         order_number = getattr(order, "orderNumber", None) or order_id
-        is_paid = order_status in PAID_OR_LOCKED_STATUSES
-        if not is_paid:
-            is_paid = await has_succeeded_payment(order_id)
+        # Paid means orders.paidAt (#503); a captured payment flagged for a
+        # refund (#489) leaves it unset and must not block staff re-quoting.
+        already_paid = order_status in PAID_OR_LOCKED_STATUSES or is_paid(order)
 
-        if is_paid:
+        if already_paid:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Cannot recall quote for order {order_number}: order is already {order_status}."
             )
 
-        has_pending = order_status == "pending_payment" or await has_pending_payment(order_id)
+        from app.services.payments import verify_no_captured_payment
+        from app.services.payments.service import _lock_order
+
+        await verify_no_captured_payment(order_id, db_client=db)
+
+        # Only a checkout still in flight blocks a recall. One abandoned
+        # longer than PENDING_PAYMENT_TTL_MINUTES doesn't, so the order isn't
+        # stuck in pending_payment (#481); a late payment on it is flagged
+        # for staff by the webhook.
+        has_pending = await has_pending_payment(order_id)
 
         if has_pending:
             raise HTTPException(
@@ -2329,33 +2858,37 @@ async def recall_order_quote(
         actor_id = current_user.get("id") if current_user else None
 
         async with db.tx() as tx:
+            await _lock_order(tx, order_id)
             tx_order = await tx.order.find_unique(where={"id": order_id})
             if not tx_order:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
             tx_status = str(getattr(tx_order, "status", "") or "placed")
-            if tx_status in PAID_OR_LOCKED_STATUSES or await has_succeeded_payment(order_id, client=tx):
+            if tx_status in PAID_OR_LOCKED_STATUSES or is_paid(tx_order):
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=f"Cannot recall quote for order {order_number}: order is already {tx_status}."
                 )
-            if tx_status == "pending_payment" or await has_pending_payment(order_id, client=tx):
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail=f"Cannot recall quote for order {order_number}: a payment is currently pending or checkout is in flight."
-                )
 
-            # Cancel active sent or viewed quote lines
+            # Preserve lock order: order -> lines -> payments (#509).
+            # If a live pending payment exists, raising 409 below rolls back this tx.
             await tx.quotelineitem.update_many(
                 where={"orderId": order_id, "status": {"in": [QuoteStatus.sent, QuoteStatus.viewed]}},
                 data=typing.cast(typing.Any, {"status": QuoteStatus.cancelled, "statusUpdatedAt": now}),
             )
 
+            stale_closed = await expire_stale_pending_payments(order_id, client=tx, now=now)
+            if await has_pending_payment(order_id, client=tx, now=now):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot recall quote for order {order_number}: a payment is currently pending or checkout is in flight."
+                )
+
             # Atomically return quote_approved -> placed; if a concurrent checkout
             # claimed quote_approved -> pending_payment, update_many matches 0 rows
             # and rolls back this transaction with HTTP 409.
-            if tx_status == "quote_approved":
+            if tx_status in ("quote_approved", "pending_payment"):
                 moved = await tx.order.update_many(
-                    where={"id": order_id, "status": "quote_approved"},
+                    where={"id": order_id, "status": tx_status},
                     data=typing.cast(typing.Any, {"status": OrderStatus.placed}),
                 )
                 if not moved:
@@ -2372,6 +2905,7 @@ async def recall_order_quote(
                     "details": Json({
                         "recalledBy": current_user.get("email") if current_user else None,
                         "previousStatus": tx_status,
+                        "expiredCheckouts": stale_closed,
                     })
                 })
             )
@@ -2403,7 +2937,7 @@ class OrderStatusUpdate(BaseModel):
 
 
 @router.patch("/orders/{order_id}/status", dependencies=[Depends(require_role(["admin", "internal"]))])
-async def update_order_status(order_id: str, body: OrderStatusUpdate):
+async def update_order_status(order_id: str, body: OrderStatusUpdate, current_user: dict = Depends(get_current_user)):
     """Update the status of an order (called by internal ops team).
 
     pending_payment/paid/cancelled/refunded added 2026-08-18 alongside the
@@ -2433,19 +2967,26 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
         if existing.status == body.status:
             return {"message": f"Order status is already '{body.status}'", "order": existing}
 
-        # The lifecycle is enforced, not just suggested (#377): staff move an
-        # order only along services/workflow_service.py's transitions, and a
-        # review-before-payment order reaches the factory only after payment.
+        # The lifecycle is enforced, not just suggested (#377, #535): staff move an
+        # order only along services/workflow_service.py's transitions, and an
+        # order blocked by production_block_reason() cannot enter confirmed/in_production.
+        # Paid means orders.paidAt (#503), so this needs no payment-row lookup.
+        # Same rule as get_order's menu: nothing to wait for once it was sent.
+        blocked_reason = None if getattr(existing, "sentToProductionAt", None) else production_block_reason(existing)
         allowed = allowed_next_order_statuses(
-            existing.status, getattr(existing, "reviewBeforePayment", False) is True
+            existing.status, production_blocked=blocked_reason is not None,
         )
         if body.status not in allowed:
+            allowed_msg = f"Allowed next: {', '.join(allowed)}." if allowed else "This order is closed."
+            base_detail = f"An order can't move from '{existing.status}' to '{body.status}'. {allowed_msg}"
+            detail = (
+                f"{blocked_reason} {base_detail}"
+                if (blocked_reason and body.status in ("confirmed", "in_production"))
+                else base_detail
+            )
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=(
-                    f"An order can't move from '{existing.status}' to '{body.status}'. "
-                    + (f"Allowed next: {', '.join(allowed)}." if allowed else "This order is closed.")
-                ),
+                detail=detail,
             )
 
         update_data = {"status": typing.cast(typing.Any, body.status)}
@@ -2499,7 +3040,7 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
                 data=typing.cast(typing.Any, {
                     "orderId": order_id,
                     "action": "status_updated",
-                    "userId": None,
+                    "userId": current_user.get("id"),
                     "details": Json(log_details),
                 })
             )
@@ -2620,30 +3161,49 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate):
 # but no SMTP it reported success while nothing reached the factory.
 
 
+def _duplicate_reference_message(method: str, reference: str, existing: typing.Any) -> str:
+    """Why a manual payment reference was refused: it is already recorded."""
+    order = getattr(existing, "order", None) if existing else None
+    where = f"order {order.orderNumber}" if order and getattr(order, "orderNumber", None) else "another order"
+    # Name the method it was recorded under, not the one being typed now: the
+    # check spans every manual method, so they can differ.
+    gateway = getattr(existing, "gateway", None) if existing else None
+    if isinstance(gateway, str) and gateway.startswith("manual:"):
+        method = gateway.removeprefix("manual:")
+    return (f"Reference {reference} is already recorded as a {method.replace('_', ' ')} payment on {where}. "
+            "Check the reference: one payment can only be recorded once.")
+
+
 class ManualPayment(BaseModel):
     method: typing.Literal["bank_transfer", "upi", "cash", "cheque"]
     reference: str = Field(..., min_length=3, max_length=100)
     amount: float = Field(..., gt=0)
 
 
-@router.post("/orders/{order_id}/payments/manual", dependencies=[Depends(require_role(["admin", "internal"]))])
-async def record_manual_payment(order_id: str, body: ManualPayment, current_user: dict = Depends(get_current_user)):
-    """Staff record a payment received outside the gateway (bank transfer,
-    cash, a UPI transfer to the account...). Replaces picking "Paid" from the
-    status menu, which marked an order paid with no amount, no reference and
-    no record of who did it, and so let it go to production. The amount must
-    be the order total; the Payment row and an ActivityLog entry (who, how,
-    reference) are written with the status change, in one transaction."""
+def _check_manual_payment(order: typing.Any, body: "ManualPayment") -> typing.Tuple[bool, int]:
+    """Can this payment be recorded on the order as it is now? Returns
+    (keep_status, amount in paise) or raises the HTTP error to send."""
     from app.services.money import paise_of, to_paise
-    order = await db.order.find_unique(where={"id": order_id})
-    if not order:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
-    if order.status == "paid":
+    if is_paid(order):
         raise HTTPException(status.HTTP_409_CONFLICT, f"Order {order.orderNumber} is already paid.")
-    try:
-        validate_order_transition(order.status, OrderStatus.paid)
-    except ValueError:
+    current_status = str(getattr(order.status, "value", order.status))
+    if current_status in ("cancelled", "refunded"):
         raise HTTPException(status.HTTP_409_CONFLICT, f"An order in '{order.status}' can't be marked paid.")
+    # An unpaid order already at Confirmed (#545: it got there before #535 was
+    # fixed) records its payment and stays at Confirmed, which comes after
+    # Paid. Without this, nothing could unblock it. Likewise an order already
+    # sent to production before payment, with a reason (#479): its money
+    # arrives while it is in production or later, and it keeps that status.
+    # Not pending_payment: an order sent from there before #479 stayed at
+    # pending_payment, and moving it on to paid is what unsticks it.
+    keep_status = current_status == "confirmed" or (
+        getattr(order, "sentToProductionAt", None) is not None and current_status != "pending_payment"
+    )
+    if not keep_status:
+        try:
+            validate_order_transition(order.status, OrderStatus.paid)
+        except ValueError:
+            raise HTTPException(status.HTTP_409_CONFLICT, f"An order in '{order.status}' can't be marked paid.")
     # The same paise total the card gateway charges (#449 M2).
     expected = paise_of(order, "totalAmount")
     received = to_paise(body.amount)
@@ -2653,27 +3213,126 @@ async def record_manual_payment(order_id: str, body: ManualPayment, current_user
             f"Amount Rs {body.amount:,.2f} doesn't match the order total Rs {(expected or 0) / 100:,.2f}. "
             "Record the full payment once it has all arrived.",
         )
+    return keep_status, typing.cast(int, received)
+
+
+@router.post("/orders/{order_id}/payments/manual", dependencies=[Depends(require_role(["admin", "internal"]))])
+async def record_manual_payment(order_id: str, body: ManualPayment, current_user: dict = Depends(get_current_user)):
+    """Staff record a payment received outside the gateway (bank transfer,
+    cash, a UPI transfer to the account...). Replaces picking "Paid" from the
+    status menu, which marked an order paid with no amount, no reference and
+    no record of who did it, and so let it go to production. The amount must
+    be the order total; the Payment row and an ActivityLog entry (who, how,
+    reference) are written with the status change and paidAt, in one
+    transaction. A reference already recorded on any order is refused: one
+    bank transfer can't pay for two orders (#449 M5)."""
+    from datetime import datetime, timezone
+    from app.services.payments.service import _lock_order
+    order = await db.order.find_unique(where={"id": order_id})
+    if not order:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
+    # Checked here for a quick answer, and again under the order lock below.
+    keep_status, received = _check_manual_payment(order, body)
     reference = body.reference.strip()
-    async with db.tx() as tx:
-        payment = await tx.payment.create(data=typing.cast(typing.Any, {
-            "order": {"connect": {"id": order.id}},
-            "gateway": f"manual:{body.method}",
-            "intentId": reference,
-            "amount": received,
-            "status": "succeeded",
-        }))
-        await tx.order.update(where={"id": order.id}, data={"status": typing.cast(typing.Any, "paid")})
-        await tx.activitylog.create(data=typing.cast(typing.Any, {
-            "action": "payment_recorded",
-            "orderId": order.id,
-            "userId": current_user.get("id"),
-            "details": Json({
-                "method": body.method, "reference": reference, "amountPaise": received,
-                "paymentId": payment.id, "by": current_user.get("name") or current_user.get("email"),
-            }),
-        }))
+    gateway = f"manual:{body.method}"
+    # One bank/UPI/cheque reference pays one order (#449 M5): payments is
+    # unique on (gateway, intentId). Cash has no real reference ("cash" on
+    # every order is fine), so its intentId is scoped to the order; the order
+    # page shows the reference from the activity log, not from intentId.
+    intent_id = f"cash:{order.id}:{reference}" if body.method == "cash" else reference
+    # Checked first so the message can name the order it is already on; the
+    # unique index catches a race. Broader than the index on purpose: the
+    # same UTR typed under another manual method, or in other letter case,
+    # is still the same money.
+    already = None
+    if body.method != "cash":
+        already = await db.payment.find_first(
+            where={
+                "AND": [{"gateway": {"startswith": "manual:"}}, {"gateway": {"not": "manual:cash"}}],
+                "intentId": {"equals": reference, "mode": "insensitive"},
+            },
+            include={"order": True},
+        )
+    if already:
+        raise HTTPException(status.HTTP_409_CONFLICT, _duplicate_reference_message(body.method, reference, already))
+    try:
+        async with db.tx() as tx:
+            # Lock the order and check again (#549): two staff recording at
+            # once, a gateway capture (handle_webhook takes the same lock),
+            # a cancellation or a re-price may have landed since the read
+            # above. The second of two recordings then sees the order paid.
+            await _lock_order(tx, order.id)
+            current = await tx.order.find_unique(where={"id": order.id})
+            if not current:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
+            keep_status, received = _check_manual_payment(current, body)
+            payment = await tx.payment.create(data=typing.cast(typing.Any, {
+                "order": {"connect": {"id": order.id}},
+                "gateway": gateway,
+                "intentId": intent_id,
+                "amount": received,
+                "status": "succeeded",
+            }))
+            paid_data: typing.Dict[str, typing.Any] = {"paidAt": datetime.now(timezone.utc)}
+            if not keep_status:
+                paid_data["status"] = "paid"
+            await tx.order.update(where={"id": order.id}, data=typing.cast(typing.Any, paid_data))
+            await tx.activitylog.create(data=typing.cast(typing.Any, {
+                "action": "payment_recorded",
+                "orderId": order.id,
+                "userId": current_user.get("id"),
+                "details": Json({
+                    "method": body.method, "reference": reference, "amountPaise": received,
+                    "paymentId": payment.id, "by": current_user.get("name") or current_user.get("email"),
+                }),
+            }))
+    except UniqueViolationError:
+        raise HTTPException(status.HTTP_409_CONFLICT, _duplicate_reference_message(body.method, reference, None))
     logger.info(f"Order {order.orderNumber}: {body.method} payment {reference} recorded by {current_user.get('email')}")
-    return {"orderId": order.id, "status": "paid", "paymentId": payment.id}
+    kept = str(getattr(current.status, "value", current.status))
+    return {"orderId": order.id, "status": kept if keep_status else "paid", "paymentId": payment.id}
+
+
+class ResolveReconciliation(BaseModel):
+    note: str = Field(..., min_length=3, max_length=500)
+
+
+@router.post(
+    "/orders/{order_id}/payment-reconciliation/{flag_id}/resolve",
+    dependencies=[Depends(require_role(["admin", "internal"]))],
+)
+async def resolve_payment_reconciliation_flag(
+    order_id: str, flag_id: str, body: ResolveReconciliation, current_user: dict = Depends(get_current_user),
+):
+    """Staff mark a payment reconciliation flag resolved (#550), after
+    refunding or reconciling the money in the gateway dashboard. Records who,
+    when and the note; moves no money (refunds stay in the dashboard, owner
+    decision 2026-12-12). Returns the order's flags as the order page shows them."""
+    import uuid
+    from app.services.payments.service import (
+        ReconciliationAlreadyResolved, ReconciliationFlagNotFound,
+        get_payment_reconciliation, resolve_payment_reconciliation,
+    )
+    note = body.note.strip()
+    if len(note) < 3:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Add a note saying how it was resolved (at least 3 characters).")
+    try:
+        uuid.UUID(order_id)
+        uuid.UUID(flag_id)
+    except ValueError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Payment reconciliation flag not found.")
+    try:
+        await resolve_payment_reconciliation(
+            order_id, flag_id, note=note,
+            actor_id=current_user.get("id"),
+            actor_name=current_user.get("name") or current_user.get("email"),
+        )
+    except ReconciliationFlagNotFound:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Payment reconciliation flag not found.")
+    except ReconciliationAlreadyResolved:
+        raise HTTPException(status.HTTP_409_CONFLICT, "This payment issue is already marked resolved.")
+    logger.info(f"Order {order_id}: payment reconciliation flag {flag_id} resolved by {current_user.get('email')}")
+    return {"orderId": order_id, "paymentReconciliation": await get_payment_reconciliation(order_id, client=db)}
 
 
 async def _latest_payment_record(order_id: str) -> typing.Optional[dict]:
@@ -2695,8 +3354,41 @@ async def _latest_payment_record(order_id: str) -> typing.Optional[dict]:
     }
 
 
+async def _unpaid_production_override(order_id: str) -> typing.Optional[dict]:
+    """Who sent this order to production before payment, and why (#479)."""
+    try:
+        log = await db.activitylog.find_first(
+            where={"orderId": order_id, "action": "sent_to_production"}, order={"createdAt": "desc"},
+        )
+    except Exception as e:
+        logger.warning(f"Could not load the production handoff for order {order_id}: {e}")
+        return None
+    details = getattr(log, "details", None) if log else None
+    if not isinstance(details, dict) or not details.get("unpaidOverrideReason"):
+        return None
+    return {
+        "reason": details.get("unpaidOverrideReason"), "by": details.get("by"),
+        "at": log.createdAt.isoformat() if getattr(log, "createdAt", None) else None,
+    }
+
+
+class SendToProduction(BaseModel):
+    # Only for an unpaid bank transfer / Pay Later order that skipped review
+    # (production_gate.can_override_unpaid): why it goes before the money is
+    # in, e.g. "Acme Ltd, net-30 terms agreed by Pavan". Logged (#479).
+    overrideReason: typing.Optional[str] = Field(None, max_length=500)
+
+
+# Long enough to say who agreed it and why, not just "ok".
+_MIN_OVERRIDE_REASON = 10
+
+
 @router.post("/orders/{order_id}/send-to-production", dependencies=[Depends(require_role(["admin", "internal"]))])
-async def send_order_to_production(order_id: str, current_user: dict = Depends(get_current_user)):
+async def send_order_to_production(
+    order_id: str,
+    body: typing.Optional[SendToProduction] = None,
+    current_user: dict = Depends(get_current_user),
+):
     from datetime import datetime
 
     order = await db.order.find_unique(where={"id": order_id}, include={"items": True, "customer": True})
@@ -2716,17 +3408,24 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
             f"Order {order.orderNumber} is {order.status.replace('_', ' ')}: it can't be sent to production.",
         )
 
-    # Hard gate, per Pavan 2026-09-09: a card/UPI order must show a real
-    # "paid" status (set only by the Razorpay/Pine Labs webhook, never by
-    # this route) before production can be handed the job -- no manual
-    # override. bank_transfer/pay_later stay on the pre-existing flagged-
-    # note behavior below: those methods have no automated payment status
-    # at all, so gating them the same way would make the button permanently
-    # unusable for a manual-confirmation order.
     # The same rule the order page shows (services/production_gate.py).
-    blocked = production_block_reason(order, paid=await has_succeeded_payment(order.id))
+    # Card/UPI (Pavan 2026-09-09) and review orders: paid first, no override.
+    # Bank transfer / Pay Later that skipped review (#479, 2026-12-12): paid
+    # first (a recorded payment), or staff send it anyway with a reason,
+    # which is logged with who sent it.
+    override_reason: typing.Optional[str] = None
+    blocked = production_block_reason(order)
     if blocked:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, blocked)
+        reason = ((body.overrideReason if body else None) or "").strip()
+        if not reason or not can_override_unpaid(order):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, blocked)
+        if len(reason) < _MIN_OVERRIDE_REASON:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                f"Say why it goes before payment (at least {_MIN_OVERRIDE_REASON} characters), "
+                "e.g. who agreed credit terms.",
+            )
+        override_reason = reason
 
     update_data: typing.Dict[str, typing.Any] = {"sentToProductionAt": datetime.utcnow()}
     # "paid" included alongside "placed"/"confirmed" -- a card/UPI order's
@@ -2738,7 +3437,10 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
     # #169), since OrderPage.tsx's own stepper already (correctly) treats
     # "paid" as equivalent to "placed" for display, but the backend never
     # advanced it past that point.
-    if order.status in ("model_confirmed", "placed", "quote_approved", "confirmed", "paid"):
+    # pending_payment: only an offline order sent with a reason gets here
+    # unpaid (#479; an unpaid card/UPI order is refused above). Left at
+    # pending_payment it could only be cancelled from the status menu.
+    if order.status in ("model_confirmed", "placed", "quote_approved", "confirmed", "paid", "pending_payment"):
         update_data["status"] = "in_production"
     sender = current_user.get("name") or current_user.get("email") or current_user.get("id")
     async with db.tx() as tx:
@@ -2747,17 +3449,26 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
             where={"id": order_id, "sentToProductionAt": None}, data=typing.cast(typing.Any, update_data),
         )
         if sent:
+            details: typing.Dict[str, typing.Any] = {"by": sender, "fromStatus": str(order.status)}
+            if override_reason:
+                details["unpaidOverrideReason"] = override_reason
             await tx.activitylog.create(data=typing.cast(typing.Any, {
                 "action": "sent_to_production",
                 "orderId": order.id,
                 "userId": current_user.get("id"),
-                "details": Json({"by": sender, "fromStatus": str(order.status)}),
+                "details": Json(details),
             }))
     if not sent:
         raise HTTPException(status.HTTP_409_CONFLICT, f"Order {order.orderNumber} was already sent to production.")
-    logger.info(f"Order {order.orderNumber} sent to production by {current_user.get('email')}")
+    if override_reason:
+        logger.warning(
+            f"Order {order.orderNumber} sent to production UNPAID ({order.paymentMethod}) by "
+            f"{current_user.get('email')}: {override_reason}"
+        )
+    else:
+        logger.info(f"Order {order.orderNumber} sent to production by {current_user.get('email')}")
 
-    emailed = await _email_production_handoff(order, current_user)
+    emailed = await _email_production_handoff(order, current_user, override_reason=override_reason)
     return {
         "message": f"Order {order.orderNumber} is in production.",
         "emailed": emailed,
@@ -2769,7 +3480,9 @@ async def send_order_to_production(order_id: str, current_user: dict = Depends(g
 _NOT_SENDABLE = ("in_production", "quality_check", "ready", "shipped", "delivered", "cancelled", "refunded")
 
 
-async def _email_production_handoff(order: typing.Any, current_user: dict) -> bool:
+async def _email_production_handoff(
+    order: typing.Any, current_user: dict, *, override_reason: typing.Optional[str] = None,
+) -> bool:
     """The optional email copy of a handoff: True only if it really went out.
     Never raises: the order is already in production by now."""
     from app.api.routes.app_settings import get_app_setting
@@ -2790,12 +3503,16 @@ async def _email_production_handoff(order: typing.Any, current_user: dict) -> bo
     # Payment status text + invoice attachment -- previously this email
     # carried neither: just part specs, no proof of payment and nothing
     # attached, so Fracktory had no way to confirm a job was actually paid
-    # for from the handoff email alone. Gateway methods are now hard-gated
-    # above; this line is purely informational for bank_transfer/pay_later,
-    # which have no automated status to gate on.
-    payment_status_line = f"Payment status: {order.status.upper()}"
-    if order.status != "paid" and order.paymentMethod in ("bank_transfer", "pay_later"):
-        payment_status_line += f" (manual {order.paymentMethod.replace('_', ' ')} — confirm payment separately before assuming this is settled)"
+    # for from the handoff email alone. An unpaid order reaches here only
+    # when staff sent it anyway with a reason (#479), which the email repeats.
+    # Paid or not comes from paidAt: the status has moved on by now (#449 H2).
+    paid = is_paid(order)
+    paid_on = f" on {order.paidAt:%d %b %Y}" if getattr(order, "paidAt", None) else ""
+    payment_status_line = f"Payment status: {'PAID' + paid_on if paid else 'NOT PAID'}"
+    if not paid and override_reason:
+        sender = current_user.get("name") or current_user.get("email") or "staff"
+        method = str(getattr(order.paymentMethod, "value", order.paymentMethod) or "").replace("_", " ")
+        payment_status_line += f" ({method}). Sent before payment by {sender}: {override_reason}"
 
     identity = resolve_order_customer_identity(order)
     cust_name = identity["name"] or "N/A"

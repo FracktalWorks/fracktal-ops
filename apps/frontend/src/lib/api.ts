@@ -22,9 +22,9 @@ type ApiSchemas = components['schemas'];
 // than reading a store directly, so resolving "which session" by the
 // current route here is the one place that needs to know the distinction
 // -- callers elsewhere don't need to change.
-// `staff` covers /staff/register: the admin creating a teammate there is in
-// the staff session, and without it the page sent the (empty) customer token
-// so every registration failed "Not authenticated".
+// `staff` covers the /staff/* pages (the login page; /staff/register now
+// redirects to /dashboard/staff/new, #497). Without it, adding a teammate once
+// sent the (empty) customer token and failed "Not authenticated".
 function _activeAuthToken(): string | null {
   const isStaffRoute = /^\/(dashboard|internal|admin|staff)(\/|$)/.test(window.location.pathname);
   // An expired token would be rejected anyway; end that session first so
@@ -150,7 +150,7 @@ export const registerUser = async (data: ApiSchemas['RegisterRequest']): Promise
 // duplicates differing only in a hardcoded role. Consolidated 2026-09-12,
 // backend and frontend together, to one login call and one register call
 // (role now an explicit field, not an accident of which function/URL was
-// used) — see StaffLoginPage.tsx/StaffRegisterPage.tsx, the single pages
+// used) — see StaffLoginPage.tsx/AddStaffPage.tsx, the single pages
 // that replaced the four old Internal*/Admin* ones.
 export const loginStaffUser = async (data: ApiSchemas['LoginRequest']): Promise<ApiSchemas['LoginResponse']> => {
   const response = await apiClient.post<ApiSchemas['LoginResponse']>('/auth/login', data);
@@ -670,15 +670,24 @@ export const updateAppSettingApi = async (key: string, value: string): Promise<{
 /**
  * Request and trigger download of an order summary PDF as a browser blob download.
  */
-export async function downloadOrderInvoice(orderId: string, fallbackOrderNumber?: string): Promise<void> {
+export async function downloadOrderInvoice(
+  orderId: string,
+  fallbackOrderNumber?: string,
+  options?: { signal?: AbortSignal },
+): Promise<void> {
   const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
   let response;
   try {
     response = await axios.get(`${BACKEND}/api/customers/orders/${orderId}/invoice`, {
       headers: getAuthHeaders(),
       responseType: 'blob',
+      timeout: DEFAULT_API_TIMEOUT_MS,
+      signal: options?.signal,
     });
   } catch (err: any) {
+    if (err?.code === 'ECONNABORTED' || (typeof err?.message === 'string' && err.message.toLowerCase().includes('timeout'))) {
+      throw new Error('Order summary download timed out. Please try again.');
+    }
     if (err?.response?.data instanceof Blob) {
       try {
         const text = await err.response.data.text();
@@ -718,4 +727,35 @@ export async function downloadOrderInvoice(orderId: string, fallbackOrderNumber?
   } finally {
     window.URL.revokeObjectURL(objectUrl);
   }
+}
+
+export interface CustomerSearchResult {
+  id: string;
+  name: string;
+  email: string;
+  company?: string | null;
+  phone?: string | null;
+}
+
+export interface CustomerSearchResponse {
+  customers: CustomerSearchResult[];
+  total: number;
+}
+
+export async function searchCustomers(
+  query: string,
+  options?: { limit?: number; signal?: AbortSignal },
+): Promise<CustomerSearchResponse> {
+  const trimmed = query.trim();
+  if (trimmed.length < 2) {
+    return { customers: [], total: 0 };
+  }
+  const response = await apiClient.get<CustomerSearchResponse>('/customers/search', {
+    params: { q: trimmed, limit: options?.limit ?? 10 },
+    signal: options?.signal,
+  });
+  return {
+    customers: response.data?.customers ?? [],
+    total: response.data?.total ?? 0,
+  };
 }

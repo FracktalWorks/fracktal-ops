@@ -39,7 +39,7 @@ class StaffDrafts(unittest.IsolatedAsyncioTestCase):
         await db.connect()
         tag = uuid.uuid4().hex[:10]
         self.staff = await db.user.create(data={"id": str(uuid.uuid4()), "email": f"staff_{tag}@example.com",
-                                                "role": "internal", "name": "Ravi"})
+                                                "role": "internal", "passwordHash": "test-hash-not-a-real-password", "name": "Ravi"})
         self.h = {"Authorization": f"Bearer {create_access_token(data={'sub': self.staff.id, 'role': 'internal'})}"}
         self.customer = await db.customer.create(data={"name": "Asha", "email": f"asha_{tag}@example.com"})
         self.order_id = str(uuid.uuid4())

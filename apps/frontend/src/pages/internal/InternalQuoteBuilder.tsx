@@ -4,6 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useInternalQuoteStore, pricingConfigKey, rotationOf, isPriceStale } from '@/store/internalQuoteStore';
 import { useStaffAuthStore } from '@/store/authStore';
 import { InternalJobCard } from '@/components/internal/InternalJobCard';
+import { CustomerSelector } from '@/components/internal/CustomerSelector';
 import { LeaveOutPartDialog, type ExcludedPart } from '@/components/internal/LeaveOutPartDialog';
 import {
   useMachinesQuery,
@@ -34,6 +35,8 @@ import { useInvalidateInternalData } from '@/hooks/useInternalData';
 import { useSearchParams} from 'react-router-dom';
 import { defaultMaterial } from '@/lib/defaultMaterial';
 import { formatINR } from '@/lib/money';
+import { toast } from '@/hooks/use-toast';
+import { priceSourceFor } from '@/lib/priceSource';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
@@ -82,7 +85,7 @@ export default function InternalQuoteBuilder() {
   useMaterialsQuery();
   usePrecisionOptionsQuery();
   const queryClient = useQueryClient();
-  const { invalidateQuotes, invalidateOrders } = useInvalidateInternalData();
+  const { invalidateQuotes, invalidateOrders, invalidateOrder } = useInvalidateInternalData();
 
   const [searchParams] = useSearchParams();
   const orderId = searchParams.get('orderId');
@@ -499,6 +502,11 @@ export default function InternalQuoteBuilder() {
   const saveQuoteToBackendImpl = async (status: string) => {
     if (!currentInternalQuote) return null;
 
+    const printableItems = currentInternalQuote.items.filter((i) => !i.cannotPrint);
+    if (printableItems.length === 0) {
+      throw new Error('At least one printable part is required to save a quote.');
+    }
+
     // Use the logged-in user's ID from authStore as the createdById
     const authUser = useStaffAuthStore.getState().user;
     let createdById = authUser?.id || '';
@@ -556,8 +564,6 @@ export default function InternalQuoteBuilder() {
         (cp) => !excludedParts.some((ep) => ep.fileName === cp.fileName || (cp.folderPath && ep.folderPath === cp.folderPath))
       ),
     ];
-
-    const printableItems = currentInternalQuote.items.filter((i) => !i.cannotPrint);
 
     const payload = printableItems.map(i => ({
       customerId: customerId,
@@ -620,7 +626,7 @@ export default function InternalQuoteBuilder() {
         materialId: i.config.materialId,
         ...(i.file?.name ? { fileName: i.file.name } : {}),
         // A price staff typed, not one from a slice; the server records who.
-        priceSource: i.pricing.overridePrice ? 'manual' : 'slice',
+        priceSource: priceSourceFor(i.pricing.overridePrice),
         ...(allExcludedParts.length > 0 ? { excludedParts: allExcludedParts } : {}),
       },
     }));
@@ -640,11 +646,13 @@ export default function InternalQuoteBuilder() {
       throw new Error(detail ? `${detail} (HTTP ${res.status})` : `HTTP ${res.status}`);
     }
     const data = await res.json();
-    // These new/updated quotes should show up immediately on
-    // /dashboard/quotes (navigated to below) and /dashboard, not wait out
-    // useQuotesQuery's 30s staleTime — see useInternalData.ts.
-    invalidateQuotes();
-    if (orderId) invalidateOrders();
+    const invalidateAffectedCaches = async () => {
+      const tasks: Promise<unknown>[] = [Promise.resolve(invalidateQuotes())];
+      if (orderId) {
+        tasks.push(Promise.resolve(invalidateOrders()), Promise.resolve(invalidateOrder(orderId)));
+      }
+      await Promise.all(tasks);
+    };
 
     if (status === 'sent') {
       const items = data.items || [];
@@ -691,8 +699,15 @@ export default function InternalQuoteBuilder() {
       }
       const totalSends = groupIds.length > 0 ? groupIds.length : items.length;
       if (sendFailures.length > 0) {
+        // The quote IS saved. Leave the builder (below) rather than staying
+        // with Send enabled: a second Send would POST a new quote group, and
+        // for a quote with no order nothing cancels the first one, so the
+        // customer could get it twice. Resend from the quote list instead.
         console.error(`Quote saved, but ${sendFailures.length}/${totalSends} item(s) failed to send:`, sendFailures);
-        alert(`Saved, but ${sendFailures.length} of ${totalSends} part(s) failed to send to the customer. Check the quote list and resend those.`);
+        alert(
+          `Saved, but ${sendFailures.length} of ${totalSends} part(s) failed to send to the customer. ` +
+          'Resend those from the quote list.'
+        );
       } else if (noRecipient.length > 0) {
         alert(
           `Saved and marked sent, but ${noRecipient.length} of ${totalSends} part(s) have no customer email on file — ` +
@@ -701,6 +716,10 @@ export default function InternalQuoteBuilder() {
       }
 
     }
+
+    // Refresh after sending (or after draft save) and await completion so
+    // /dashboard/quotes never shows a newly sent quote as draft from stale cache.
+    await invalidateAffectedCaches();
 
     // Saved: the next visit starts a new quote rather than re-saving this one.
     createQuote();
@@ -711,9 +730,12 @@ export default function InternalQuoteBuilder() {
     try {
       setIsSavingDraft(true);
       await saveQuoteToBackend('draft');
-      navigate('/dashboard/quotes');
     } catch (err: any) {
-      alert(`Error saving draft: ${err.message}`);
+      toast({
+        title: "Couldn't save the draft",
+        description: err?.message || 'Something went wrong. Try again.',
+        variant: 'destructive',
+      });
     } finally {
       setIsSavingDraft(false);
     }
@@ -723,9 +745,12 @@ export default function InternalQuoteBuilder() {
     try {
       setIsSending(true);
       await saveQuoteToBackend('sent');
-      navigate('/dashboard/quotes');
     } catch (err: any) {
-      alert(`Error sending quote: ${err.message}`);
+      toast({
+        title: "Couldn't send the quote",
+        description: err?.message || 'Something went wrong. Try again.',
+        variant: 'destructive',
+      });
     } finally {
       setIsSending(false);
     }
@@ -946,17 +971,50 @@ export default function InternalQuoteBuilder() {
                 From the customer's own {orderId ? 'order' : 'request'}; they keep these details up to date in their account.
               </p>
             )}
+            {!isPortalQuote && (
+              <CustomerSelector
+                selectedCustomerId={currentInternalQuote.customer.existingCustomerId}
+                onSelect={(customer) =>
+                  updateQuote({
+                    customer: {
+                      existingCustomerId: customer.id,
+                      name: customer.name,
+                      company: customer.company || '',
+                      email: customer.email,
+                      phone: customer.phone || '',
+                    },
+                  })
+                }
+                onClear={() =>
+                  updateQuote({
+                    customer: {
+                      existingCustomerId: undefined,
+                      name: '',
+                      company: '',
+                      email: '',
+                      phone: '',
+                    },
+                  })
+                }
+              />
+            )}
             <div className="grid gap-4 sm:grid-cols-2">
               <div>
-                <label className="text-sm font-medium text-foreground">
+                <label htmlFor="quote-customer-name" className="text-sm font-medium text-foreground">
                   Customer Name *
                 </label>
                 <input
+                  id="quote-customer-name"
+                  name="customerName"
                   type="text"
                   value={currentInternalQuote.customer.name}
                   onChange={(e) =>
                     updateQuote({
-                      customer: { ...currentInternalQuote.customer, name: e.target.value },
+                      customer: {
+                        ...currentInternalQuote.customer,
+                        name: e.target.value,
+                        existingCustomerId: undefined,
+                      },
                     })
                   }
                   readOnly={isPortalQuote}
@@ -965,13 +1023,19 @@ export default function InternalQuoteBuilder() {
                 />
               </div>
               <div>
-                <label className="text-sm font-medium text-foreground">Company</label>
+                <label htmlFor="quote-customer-company" className="text-sm font-medium text-foreground">Company</label>
                 <input
+                  id="quote-customer-company"
+                  name="customerCompany"
                   type="text"
                   value={currentInternalQuote.customer.company || ''}
                   onChange={(e) =>
                     updateQuote({
-                      customer: { ...currentInternalQuote.customer, company: e.target.value },
+                      customer: {
+                        ...currentInternalQuote.customer,
+                        company: e.target.value,
+                        existingCustomerId: undefined,
+                      },
                     })
                   }
                   readOnly={isPortalQuote}
@@ -980,13 +1044,19 @@ export default function InternalQuoteBuilder() {
                 />
               </div>
               <div className="sm:col-span-2">
-                <label className="text-sm font-medium text-foreground">Email *</label>
+                <label htmlFor="quote-customer-email" className="text-sm font-medium text-foreground">Email *</label>
                 <input
+                  id="quote-customer-email"
+                  name="customerEmail"
                   type="email"
                   value={currentInternalQuote.customer.email}
                   onChange={(e) =>
                     updateQuote({
-                      customer: { ...currentInternalQuote.customer, email: e.target.value },
+                      customer: {
+                        ...currentInternalQuote.customer,
+                        email: e.target.value,
+                        existingCustomerId: undefined,
+                      },
                     })
                   }
                   readOnly={isPortalQuote}
@@ -1138,6 +1208,8 @@ export default function InternalQuoteBuilder() {
                       }
                       className="input-field"
                       placeholder="Description"
+                      aria-label="Charge description"
+                      name="chargeDescription"
                     />
                   </div>
                   <div>
@@ -1152,6 +1224,8 @@ export default function InternalQuoteBuilder() {
                       }
                       className="input-field"
                       placeholder="Qty"
+                      aria-label="Charge quantity"
+                      name="chargeQuantity"
                       min={1}
                     />
                   </div>
@@ -1167,6 +1241,8 @@ export default function InternalQuoteBuilder() {
                       }
                       className="input-field"
                       placeholder="Price"
+                      aria-label="Charge unit price"
+                      name="chargeUnitPrice"
                     />
                   </div>
                 </div>
@@ -1177,6 +1253,8 @@ export default function InternalQuoteBuilder() {
                       setNewLineItem({ ...newLineItem, category: e.target.value as any })
                     }
                     className="input-field"
+                    aria-label="Charge type"
+                    name="chargeCategory"
                   >
                     <option value="design">Design Fee</option>
                     <option value="assembly">Assembly</option>
@@ -1208,7 +1286,7 @@ export default function InternalQuoteBuilder() {
                   <p className="text-xs text-muted-foreground capitalize">{item.category}</p>
                 </div>
                 <span className="text-xs text-muted-foreground">×{item.quantity}</span>
-                <span className="font-mono text-sm">₹{item.totalPrice.toLocaleString()}</span>
+                <span className="font-mono text-sm">{formatINR(item.totalPrice, false)}</span>
               </div>
             ))}
           </div>
@@ -1222,6 +1300,8 @@ export default function InternalQuoteBuilder() {
               </h3>
               <textarea
                 value={currentInternalQuote.internalNotes || ''}
+                aria-label="Internal notes"
+                name="internalNotes"
                 onChange={(e) => updateQuote({ internalNotes: e.target.value })}
                 className="input-field min-h-[100px] resize-none"
                 placeholder="Notes visible only to team..."
@@ -1234,6 +1314,8 @@ export default function InternalQuoteBuilder() {
               </h3>
               <textarea
                 value={currentInternalQuote.customerNotes || ''}
+                aria-label="Customer notes"
+                name="customerNotes"
                 onChange={(e) => updateQuote({ customerNotes: e.target.value })}
                 className="input-field min-h-[100px] resize-none"
                 placeholder="Notes visible to customer..."
@@ -1250,17 +1332,19 @@ export default function InternalQuoteBuilder() {
             {/* Check if parts need analysis */}
             {/* A part priced by hand has no geometry (it couldn't be sliced),
                 so "no geometry" kept this up after every part had a price. */}
-            {!everyPartPriced ? (
+            {printableQuoteItems.length === 0 ? (
+              <div className="p-4 text-center text-muted-foreground bg-muted/50 rounded-lg text-sm flex flex-col items-center">
+                <IndianRupee className="h-6 w-6 mb-2 opacity-50" />
+                <p>Add a part to see the quote summary.</p>
+                {(currentInternalQuote?.items.length ?? 0) > 0 && (
+                  <p className="text-xs opacity-80 mt-1">Parts marked as can't print are left out of the quote.</p>
+                )}
+              </div>
+            ) : !everyPartPriced ? (
               <div className="p-4 text-center text-amber-800 dark:text-amber-500 bg-amber-500/10 rounded-lg text-sm flex flex-col items-center">
                 <AlertCircle className="h-6 w-6 mb-2 text-amber-700 dark:text-amber-500" />
                 <p>Some parts don't have a price yet.</p>
                 <p className="text-xs opacity-80 mt-1">Price every part to see the full summary.</p>
-              </div>
-            ) : printableQuoteItems.length === 0 ? (
-              <div className="p-4 text-center text-muted-foreground bg-muted/50 rounded-lg text-sm flex flex-col items-center">
-                <IndianRupee className="h-6 w-6 mb-2 opacity-50" />
-                <p>Ready to quote.</p>
-                <p className="text-xs opacity-80 mt-1">Click Calculate to generate pricing breakdown.</p>
               </div>
             ) : (
               <>
@@ -1316,26 +1400,24 @@ export default function InternalQuoteBuilder() {
                       Parts ({currentInternalQuote.items.filter((i) => !i.cannotPrint).length})
                     </span>
                     <span className="font-mono">
-                      ₹{currentInternalQuote.items
+                      {formatINR(currentInternalQuote.items
                         .filter((i) => !i.cannotPrint)
-                        .reduce((sum, item) => sum + item.pricing.finalPrice, 0)
-                        .toLocaleString()}
+                        .reduce((sum, item) => sum + item.pricing.finalPrice, 0), false)}
                     </span>
                   </div>
                   {currentInternalQuote.customLineItems.length > 0 && (
                     <div className="flex justify-between">
                       <span className="text-muted-foreground">Additional Services</span>
                       <span className="font-mono">
-                        ₹{currentInternalQuote.customLineItems
-                          .reduce((sum, item) => sum + item.totalPrice, 0)
-                          .toLocaleString()}
+                        {formatINR(currentInternalQuote.customLineItems
+                          .reduce((sum, item) => sum + item.totalPrice, 0), false)}
                       </span>
                     </div>
                   )}
                   <div className="flex justify-between pt-2 border-t border-border">
                     <span className="text-muted-foreground">Subtotal</span>
                     <span className="font-mono font-medium">
-                      ₹{currentInternalQuote.subtotal.toLocaleString()}
+                      {formatINR(currentInternalQuote.subtotal, false)}
                     </span>
                   </div>
                 </div>
@@ -1374,19 +1456,19 @@ export default function InternalQuoteBuilder() {
                 <div className="space-y-2 text-sm pt-4 border-t border-border">
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Subtotal</span>
-                    <span className="font-mono">₹{currentInternalQuote.subtotal.toLocaleString()}</span>
+                    <span className="font-mono">{formatINR(currentInternalQuote.subtotal, false)}</span>
                   </div>
                   {currentInternalQuote.discount > 0 && (
                     <div className="flex justify-between text-success">
                       <span>Discount ({currentInternalQuote.discountPercent}%)</span>
                       <span className="font-mono">
-                        -₹{currentInternalQuote.discount.toLocaleString()}
+                        -{formatINR(currentInternalQuote.discount, false)}
                       </span>
                     </div>
                   )}
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">GST (18%)</span>
-                    <span className="font-mono">₹{currentInternalQuote.tax.toLocaleString()}</span>
+                    <span className="font-mono">{formatINR(currentInternalQuote.tax, false)}</span>
                   </div>
                 </div>
 
@@ -1394,7 +1476,7 @@ export default function InternalQuoteBuilder() {
                   <div className="flex justify-between items-center">
                     <span className="font-semibold text-foreground">Total</span>
                     <span className="font-mono font-bold text-2xl text-foreground">
-                      ₹{currentInternalQuote.total.toLocaleString()}
+                      {formatINR(currentInternalQuote.total, false)}
                     </span>
                   </div>
                   <div
@@ -1413,7 +1495,7 @@ export default function InternalQuoteBuilder() {
                       )}
                     </span>
                     <span className="font-mono">
-                      ₹{currentInternalQuote.margin.toLocaleString()} ({currentInternalQuote.marginPercent.toFixed(0)}% on cost)
+                      {formatINR(currentInternalQuote.margin, false)} ({currentInternalQuote.marginPercent.toFixed(0)}% on cost)
                     </span>
                   </div>
                 </div>

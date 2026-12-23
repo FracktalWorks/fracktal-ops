@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import {
   Package, ArrowLeft, User, Building2, Mail, Phone,
@@ -12,6 +12,8 @@ import { toast } from '@/hooks/use-toast';
 import { StatusBadge } from '@/components/shared/StatusBadge';
 import { ReviewStageBadge } from '@/components/internal/ReviewStageBadge';
 import { RecordPaymentDialog } from '@/components/internal/RecordPaymentDialog';
+import { SendUnpaidDialog } from '@/components/internal/SendUnpaidDialog';
+import { ResolveReconciliationDialog } from '@/components/internal/ResolveReconciliationDialog';
 import { ModelThumbnail } from '@/components/parts/ModelThumbnail';
 import { ModelViewer } from '@/components/quote/ModelViewer';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
@@ -84,6 +86,34 @@ const CANNOT_PRINT_PRESETS = [
   },
 ];
 
+interface PaymentReconciliationItem {
+  id?: string | null;
+  reason: string;
+  paymentId?: string | null;
+  intentId?: string | null;
+  gateway?: string | null;
+  gatewayPaymentId?: string | null;
+  amountPaise?: number | null;
+  expectedOrderTotalPaise?: number | null;
+  orderStatus?: string | null;
+  refundRequired?: boolean;
+  instructions: string;
+  createdAt?: string | null;
+  /** Set once staff mark it resolved (#550); null while it still needs action. */
+  resolvedAt?: string | null;
+  resolvedBy?: string | null;
+  resolutionNote?: string | null;
+}
+
+function reconciliationSummary(item: PaymentReconciliationItem): string {
+  return [
+    item.reason.replace(/_/g, ' '),
+    item.gateway ? ` (${item.gateway})` : '',
+    typeof item.amountPaise === 'number' ? ` — Captured ${formatINR(item.amountPaise)}` : '',
+    typeof item.expectedOrderTotalPaise === 'number' ? ` vs Expected ${formatINR(item.expectedOrderTotalPaise)}` : '',
+  ].join('');
+}
+
 interface Order {
   id: string;
   orderNumber: string;
@@ -93,8 +123,16 @@ interface Order {
   reviewBeforePayment?: boolean;
   /** Why it can't go to production yet (services/production_gate.py), or null. */
   productionBlockedReason?: string | null;
+  /** Unpaid bank transfer / Pay Later that skipped review: staff may send it anyway with a reason (#479). */
+  productionOverrideAllowed?: boolean;
+  /** Set when it was sent before payment: who and why (#479). */
+  productionOverride?: { reason: string; by: string | null; at: string | null } | null;
+  /** When a payment succeeded (gateway or recorded by hand); stays set as the status moves on. */
+  paidAt?: string | null;
   /** The last payment staff recorded by hand. */
   paymentRecord?: { method: string; reference: string; amount: number; by: string | null; at: string | null } | null;
+  /** Staff-only reconciliation / manual refund flags for late or mismatched captures. */
+  paymentReconciliation?: PaymentReconciliationItem[];
   deliveryMethod: string;
   deliveryCost: number;
   estimatedDays: number;
@@ -185,32 +223,72 @@ export default function InternalOrderDetail() {
   const [isShipOpen, setIsShipOpen] = useState(false);
   const [trackingDraft, setTrackingDraft] = useState('');
   const [viewingModel, setViewingModel] = useState<{ url: string; name: string; rotationDeg?: [number, number, number] } | null>(null);
-  const { invalidateOrder, invalidateOrders } = useInvalidateInternalData();
+  const { invalidateOrder, invalidateOrders, invalidateQuotes } = useInvalidateInternalData();
 
+  // Every order action refreshes All Quotes too (#538): the list's status
+  // and its needs-quote / awaiting-customer filters come from the order
+  // (review_stage), so a status change, Send to Production or a recorded
+  // payment changes them as much as sending a quote does. Only mounted
+  // queries refetch, so this costs nothing on this page.
   const refetchOrder = () => {
     if (!id) return;
     invalidateOrder(id);
     invalidateOrders();
+    invalidateQuotes();
   };
 
   const [isDownloadingInvoice, setIsDownloadingInvoice] = useState(false);
+  const invoiceAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      invoiceAbortRef.current?.abort();
+    };
+  }, []);
+
   const handleDownloadInvoice = async () => {
     if (!order || isDownloadingInvoice) return;
+    const controller = new AbortController();
+    invoiceAbortRef.current = controller;
     try {
       setIsDownloadingInvoice(true);
-      await downloadOrderInvoice(order.id, order.orderNumber);
+      await downloadOrderInvoice(order.id, order.orderNumber, { signal: controller.signal });
     } catch (err: any) {
+      if (err?.code === 'ERR_CANCELED' || err?.name === 'AbortError' || err?.name === 'CanceledError') {
+        return;
+      }
       toast({
         title: 'Download failed',
         description: extractErrorMessage(err, 'Failed to download order summary. Please try again.'),
         variant: 'destructive',
       });
     } finally {
-      setIsDownloadingInvoice(false);
+      if (invoiceAbortRef.current === controller) {
+        invoiceAbortRef.current = null;
+      }
+      if (mountedRef.current) {
+        setIsDownloadingInvoice(false);
+      }
     }
   };
 
   const [isRecordPaymentOpen, setIsRecordPaymentOpen] = useState(false);
+  const [resolvingFlag, setResolvingFlag] = useState<PaymentReconciliationItem | null>(null);
+  const handleResolveReconciliation = async (note: string) => {
+    if (!resolvingFlag?.id) return;
+    const res = await fetch(
+      `${BACKEND}/api/customers/orders/${id}/payment-reconciliation/${resolvingFlag.id}/resolve`,
+      { method: 'POST', headers: getAuthHeaders(), body: JSON.stringify({ note }) },
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `HTTP ${res.status}`);
+    setResolvingFlag(null);
+    toast({ title: 'Marked resolved', description: 'The payment issue is recorded as resolved on this order.' });
+    refetchOrder();
+  };
+
   const handleRecordPayment = async (payment: { method: string; reference: string; amount: number }) => {
     const res = await fetch(`${BACKEND}/api/customers/orders/${id}/payments/manual`, {
       method: 'POST',
@@ -294,6 +372,22 @@ export default function InternalOrderDetail() {
     }
   };
 
+  // An unpaid bank transfer / Pay Later order, sent anyway with a reason (#479).
+  // The dialog is the confirmation; the server checks the order may be overridden.
+  const [isSendUnpaidOpen, setIsSendUnpaidOpen] = useState(false);
+  const handleSendUnpaid = async (overrideReason: string) => {
+    if (!id) return;
+    const res = await fetch(`${BACKEND}/api/customers/orders/${id}/send-to-production`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({ overrideReason }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof data.detail === 'string' ? data.detail : `HTTP ${res.status}`);
+    setIsSendUnpaidOpen(false);
+    refetchOrder();
+  };
+
   const handleApprove = () => {
     // POST /api/quotes/ is a plain, unconditional create with no
     // idempotency check — nothing stops staff from building a second full
@@ -318,6 +412,9 @@ export default function InternalOrderDetail() {
   const existingStaffQuotes = order?.quoteLineItems?.filter((q) => q.statusActorId).length || 0;
   const unprintableItems = (order?.items ?? []).filter(isItemUnprintable);
   const printableItems = (order?.items ?? []).filter((item) => !isItemUnprintable(item));
+  // Resolved flags leave the red banner but stay listed, with who and why (#550).
+  const openReconciliation = (order?.paymentReconciliation ?? []).filter((r) => !r.resolvedAt);
+  const resolvedReconciliation = (order?.paymentReconciliation ?? []).filter((r) => r.resolvedAt);
   // Printable items that still need an engineering review / price quote.
   const unpricedItems = printableItems.filter((item) => !item.quoteLine && !(item.totalPrice > 0));
   const hasPrintableParts = printableItems.length > 0;
@@ -469,6 +566,7 @@ export default function InternalOrderDetail() {
       if (!res.ok) {
         throw new Error(data.detail || `HTTP ${res.status}`);
       }
+      setIsAgreedOpen(false);
       refetchOrder();
     } catch (err: any) {
       alert(err.message || 'Failed to approve quote');
@@ -536,8 +634,12 @@ export default function InternalOrderDetail() {
     : order.status === 'quote_approved' || order.status === 'pending_payment' ? 'placed'
     : order.status;
   // Money that arrived outside the gateway is recorded, not ticked as "Paid".
+  // Confirmed too: an unpaid order that reached it can only be unblocked
+  // this way (#545); the server keeps it at Confirmed. Placed: a bank
+  // transfer / Pay Later order waits there for its payment (#479). A review
+  // order at Placed shows the quote loop note above instead.
   const canRecordPayment = !!order.productionBlockedReason
-    && ['quote_approved', 'pending_payment'].includes(order.status);
+    && ['placed', 'quote_approved', 'pending_payment', 'confirmed'].includes(order.status);
   const currentStatusIndex = Math.max(0, ORDER_STATUSES.indexOf(trackerStatus));
   const isPaymentPending = order.status === 'pending_payment';
   const isTerminalException = order.status === 'cancelled' || order.status === 'refunded';
@@ -552,7 +654,7 @@ export default function InternalOrderDetail() {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex items-center justify-between animate-fade-in">
+      <div className="flex flex-wrap items-start justify-between gap-4 animate-fade-in">
         <div>
           <Link
             to="/dashboard/orders"
@@ -589,91 +691,112 @@ export default function InternalOrderDetail() {
             status dropdown below already does (set status=in_production),
             just as a redundant shortcut with a confusingly similar name to
             the real "Send to Production" handoff. One action, one button. */}
-        <div className="flex items-center gap-3">
-          {order &&
-            [
-              'placed',
-              'quote_approved',
-              'paid',
-              'confirmed',
-              'in_production',
-              'quality_check',
-              'ready',
-              'shipped',
-              'delivered',
-            ].includes(order.status) && (
-            <button
-              type="button"
-              onClick={handleDownloadInvoice}
-              disabled={isDownloadingInvoice}
-              className="btn-secondary flex items-center gap-2 text-sm"
-              data-testid="download-invoice-btn"
-              title="Download Order Summary PDF"
+        <div className="flex flex-col items-end gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2.5">
+            {order &&
+              [
+                'placed',
+                'quote_approved',
+                'paid',
+                'confirmed',
+                'in_production',
+                'quality_check',
+                'ready',
+                'shipped',
+                'delivered',
+              ].includes(order.status) && (
+              <button
+                type="button"
+                onClick={handleDownloadInvoice}
+                disabled={isDownloadingInvoice}
+                className="btn-secondary h-10 shrink-0 whitespace-nowrap px-4 text-sm"
+                data-testid="download-invoice-btn"
+                title="Download Order Summary PDF"
+              >
+                {isDownloadingInvoice ? (
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                ) : (
+                  <Download className="h-4 w-4 shrink-0" />
+                )}
+                {isDownloadingInvoice ? 'Downloading...' : 'Download Order Summary'}
+              </button>
+            )}
+            {/* Nothing goes to production before the customer has accepted
+                the quote and paid (#433): offered here, it skipped both. */}
+            {pastHandoff ? null : !order.sentToProductionAt && order.reviewStage ? null : !order.sentToProductionAt && order.productionBlockedReason ? (
+              // The server's own rule (production_gate.py): it used to offer the
+              // button here, then refuse it with a browser alert.
+              <>
+                {canRecordPayment && (
+                  <button
+                    onClick={() => setIsRecordPaymentOpen(true)}
+                    className="btn-secondary h-10 shrink-0 whitespace-nowrap px-4 text-sm"
+                  >
+                    Record payment
+                  </button>
+                )}
+                {order.productionOverrideAllowed && (
+                  <button
+                    onClick={() => setIsSendUnpaidOpen(true)}
+                    className="btn-secondary h-10 shrink-0 whitespace-nowrap px-4 text-sm"
+                    data-testid="send-unpaid-open"
+                    title="Send it before payment, with a reason that is saved on the order"
+                  >
+                    Send unpaid…
+                  </button>
+                )}
+              </>
+            ) : (
+              <button
+                onClick={handleSendToProduction}
+                disabled={sending || !!order.sentToProductionAt}
+                title={order.sentToProductionAt
+                  ? `Sent ${new Date(order.sentToProductionAt).toLocaleString()}`
+                  : 'Move this order to In Production, where the factory picks it up'}
+                className={cn(
+                  'btn-primary h-10 shrink-0 whitespace-nowrap px-4 text-sm',
+                  order.sentToProductionAt && '!bg-emerald-600 hover:!bg-emerald-700 disabled:!opacity-100 cursor-default'
+                )}
+              >
+                {sending ? <Loader2 className="h-4 w-4 shrink-0 animate-spin" /> : <Factory className="h-4 w-4 shrink-0" />}
+                {order.sentToProductionAt ? 'Sent to Production ✓' : 'Send to Production'}
+              </button>
+            )}
+            <select
+              value={order.status}
+              onChange={(e) => handleStatusUpdate(e.target.value)}
+              disabled={updating}
+              className="input-field h-10 w-auto min-w-[150px] shrink-0 text-sm"
             >
-              {isDownloadingInvoice ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              ) : (
-                <Download className="h-4 w-4" />
-              )}
-              {isDownloadingInvoice ? 'Downloading...' : 'Download Order Summary'}
-            </button>
-          )}
-          {/* Nothing goes to production before the customer has accepted
-              the quote and paid (#433): offered here, it skipped both. */}
-          {pastHandoff ? null : !order.sentToProductionAt && order.reviewStage ? (
-            <p data-testid="quote-loop-note" className="max-w-xs text-right text-xs text-muted-foreground">
+              {/* Only the moves the server allows from here (#377); older
+                  responses without the list fall back to every status. */}
+              {(order.allowedNextStatuses
+                ? [order.status, ...order.allowedNextStatuses]
+                : DROPDOWN_STATUSES
+              ).map((s) => (
+                <option key={s} value={s}>
+                  {statusLabels[s] || s}
+                </option>
+              ))}
+            </select>
+            {updating && <Loader2 className="h-4 w-4 shrink-0 animate-spin text-muted-foreground" />}
+          </div>
+
+          {!pastHandoff && !order.sentToProductionAt && order.reviewStage ? (
+            <p data-testid="quote-loop-note" className="max-w-md text-right text-xs text-muted-foreground">
               {order.reviewStage === 'quote_sent'
                 ? 'Quote sent. Waiting for the customer to accept it.'
                 : 'Waiting for our quote.'}{' '}
               Send to Production opens once the customer accepts and pays.
             </p>
-          ) : !order.sentToProductionAt && order.productionBlockedReason ? (
-            // The server's own rule (production_gate.py): it used to offer the
-            // button here, then refuse it with a browser alert.
-            <div className="flex items-center gap-3">
-              <p data-testid="awaiting-payment-note" className="max-w-xs text-right text-xs text-muted-foreground">
-                Waiting for payment of {formatINR(order.totalAmount, false)}. Send to Production opens once it's confirmed.
-              </p>
-              {canRecordPayment && (
-                <button onClick={() => setIsRecordPaymentOpen(true)} className="btn-secondary text-sm">
-                  Record payment
-                </button>
-              )}
-            </div>
-          ) : (
-          <button
-            onClick={handleSendToProduction}
-            disabled={sending || !!order.sentToProductionAt}
-            title={order.sentToProductionAt
-              ? `Sent ${new Date(order.sentToProductionAt).toLocaleString()}`
-              : 'Move this order to In Production, where the factory picks it up'}
-            className={cn(
-              'btn-primary flex items-center gap-2',
-              order.sentToProductionAt && '!bg-emerald-600 hover:!bg-emerald-700 disabled:!opacity-100 cursor-default'
-            )}
-          >
-            {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Factory className="h-4 w-4" />}
-            {order.sentToProductionAt ? 'Sent to Production ✓' : 'Send to Production'}
-          </button>
-          )}
-          <select
-            value={order.status}
-            onChange={(e) => handleStatusUpdate(e.target.value)}
-            disabled={updating}
-            className="input-field text-sm"
-          >
-            {/* Only the moves the server allows from here (#377); older
-                responses without the list fall back to every status. */}
-            {(order.allowedNextStatuses
-              ? [order.status, ...order.allowedNextStatuses]
-              : DROPDOWN_STATUSES
-            ).map((s) => (
-              <option key={s} value={s}>
-                {statusLabels[s] || s}
-              </option>
-            ))}
-          </select>
-          {updating && <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />}
+          ) : !pastHandoff && !order.sentToProductionAt && order.productionBlockedReason ? (
+            <p data-testid="awaiting-payment-note" className="max-w-md text-right text-xs text-muted-foreground">
+              Waiting for payment of {formatINR(order.totalAmount, false)}.{' '}
+              {order.productionOverrideAllowed
+                ? 'Record it when it arrives, or send it unpaid with a reason.'
+                : "Send to Production opens once it's confirmed."}
+            </p>
+          ) : null}
         </div>
       </div>
 
@@ -697,6 +820,118 @@ export default function InternalOrderDetail() {
         onSubmit={handleRecordPayment}
         onClose={() => setIsRecordPaymentOpen(false)}
       />
+
+      <SendUnpaidDialog
+        open={isSendUnpaidOpen}
+        orderNumber={order.orderNumber}
+        paymentMethod={order.paymentMethod}
+        total={formatINR(order.totalAmount, false)}
+        onSubmit={handleSendUnpaid}
+        onClose={() => setIsSendUnpaidOpen(false)}
+      />
+
+      {order.productionOverride && !order.paidAt && (
+        <div
+          data-testid="production-override"
+          className="rounded-lg border border-warning/40 bg-warning/10 p-4 text-sm space-y-1"
+        >
+          <div className="flex items-center gap-2 font-semibold text-foreground">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-warning" />
+            <span>Sent to production before payment</span>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            “{order.productionOverride.reason}”
+            {order.productionOverride.by ? ` — ${order.productionOverride.by}` : ''}
+            {order.productionOverride.at ? `, ${new Date(order.productionOverride.at).toLocaleString()}` : ''}
+          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-muted-foreground">Record the payment once it arrives.</p>
+            {!['cancelled', 'refunded'].includes(order.status) && (
+              <button
+                onClick={() => setIsRecordPaymentOpen(true)}
+                className="btn-secondary text-xs px-2 py-1"
+                data-testid="record-payment-after-override"
+              >
+                Record payment
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      <ResolveReconciliationDialog
+        open={resolvingFlag !== null}
+        summary={resolvingFlag ? reconciliationSummary(resolvingFlag) : ''}
+        onSubmit={handleResolveReconciliation}
+        onClose={() => setResolvingFlag(null)}
+      />
+
+      {openReconciliation.length > 0 && (
+        <div
+          data-testid="payment-reconciliation"
+          className="rounded-lg border border-destructive/40 bg-destructive/10 p-4 text-sm text-destructive space-y-2"
+        >
+          <div className="flex items-center gap-2 font-semibold">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>Payment Reconciliation / Manual Refund Required</span>
+          </div>
+          <ul className="space-y-2 pl-6 list-disc">
+            {openReconciliation.map((item, idx) => (
+              <li key={item.id || item.paymentId || idx} className="space-y-0.5">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="font-medium">{reconciliationSummary(item)}</div>
+                  {item.id && (
+                    <button
+                      type="button"
+                      onClick={() => setResolvingFlag(item)}
+                      className="btn-secondary text-xs px-2 py-1 text-foreground"
+                      data-testid={`resolve-reconciliation-${item.id}`}
+                    >
+                      Mark resolved
+                    </button>
+                  )}
+                </div>
+                <p className="text-xs text-destructive/90">{item.instructions}</p>
+                {(item.paymentId || item.intentId || item.gatewayPaymentId) && (
+                  <p className="text-xs font-mono text-destructive/80">
+                    {[
+                      item.paymentId ? `paymentId=${item.paymentId}` : null,
+                      item.intentId ? `intentId=${item.intentId}` : null,
+                      item.gatewayPaymentId ? `gatewayPaymentId=${item.gatewayPaymentId}` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {resolvedReconciliation.length > 0 && (
+        <div
+          data-testid="payment-reconciliation-resolved"
+          className="rounded-lg border border-border bg-muted/40 p-4 text-sm space-y-2"
+        >
+          <div className="flex items-center gap-2 font-semibold text-foreground">
+            <CheckCircle className="h-4 w-4 shrink-0 text-success" />
+            <span>Resolved payment issues</span>
+          </div>
+          <ul className="space-y-2 pl-6 list-disc text-muted-foreground">
+            {resolvedReconciliation.map((item, idx) => (
+              <li key={item.id || item.paymentId || idx} className="space-y-0.5">
+                <div className="font-medium text-foreground">{reconciliationSummary(item)}</div>
+                <p className="text-xs">“{item.resolutionNote}”</p>
+                <p className="text-xs">
+                  Resolved{item.resolvedBy ? ` by ${item.resolvedBy}` : ''}
+                  {item.resolvedAt ? ` · ${new Date(item.resolvedAt).toLocaleString()}` : ''}
+                </p>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* Progress steps */}
       <div className="card-industrial p-5">
@@ -750,66 +985,82 @@ export default function InternalOrderDetail() {
         <div className="lg:col-span-2 space-y-6">
 
           {/* Customer Details */}
-          <div className="card-industrial p-5">
-            <h2 className="font-semibold text-foreground mb-4 flex items-center gap-2">
-              <User className="h-4 w-4 text-primary" />
-              Customer Details
-            </h2>
-            {order.customer ? (
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div className="flex items-start gap-3">
-                  <User className="h-4 w-4 text-muted-foreground mt-0.5" />
-                  <div>
-                    <p className="text-sm font-medium text-foreground">{order.customer.name}</p>
-                    <p className="text-xs text-muted-foreground">Full Name</p>
-                  </div>
-                </div>
-                {order.customer.company && (
-                  <div className="flex items-start gap-3">
-                    <Building2 className="h-4 w-4 text-muted-foreground mt-0.5" />
-                    <div>
-                      <p className="text-sm font-medium text-foreground">{order.customer.company}</p>
-                      <p className="text-xs text-muted-foreground">Company</p>
+          {(() => {
+            const detailName = order.billingName || order.customer?.name;
+            const detailCompany = order.billingCompany || order.customer?.company;
+            const detailEmail = order.contactEmail || order.customer?.email;
+            const detailPhone = order.contactPhone || order.customer?.phone;
+            const detailAddressParts = [
+              order.deliveryLine1 || order.customer?.address,
+              order.deliveryLine2,
+              order.deliveryCity || order.customer?.city,
+              order.deliveryState || order.customer?.state,
+              order.deliveryPincode || order.customer?.pincode,
+              order.deliveryCountry,
+            ].filter(Boolean);
+            const hasDetailContact = Boolean(
+              order.customer || detailName || detailCompany || detailEmail || detailPhone || detailAddressParts.length > 0
+            );
+            return (
+              <div className="card-industrial p-5">
+                <h2 className="font-semibold text-foreground mb-4 flex items-center gap-2">
+                  <User className="h-4 w-4 text-primary" />
+                  Customer Details
+                </h2>
+                {hasDetailContact ? (
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="flex items-start gap-3">
+                      <User className="h-4 w-4 text-muted-foreground mt-0.5" />
+                      <div>
+                        <p className="text-sm font-medium text-foreground">{detailName || '—'}</p>
+                        <p className="text-xs text-muted-foreground">Full Name</p>
+                      </div>
                     </div>
+                    {detailCompany && (
+                      <div className="flex items-start gap-3">
+                        <Building2 className="h-4 w-4 text-muted-foreground mt-0.5" />
+                        <div>
+                          <p className="text-sm font-medium text-foreground">{detailCompany}</p>
+                          <p className="text-xs text-muted-foreground">Company</p>
+                        </div>
+                      </div>
+                    )}
+                    {detailEmail && (
+                      <div className="flex items-start gap-3">
+                        <Mail className="h-4 w-4 text-muted-foreground mt-0.5" />
+                        <div>
+                          <p className="text-sm font-medium text-foreground">{detailEmail}</p>
+                          <p className="text-xs text-muted-foreground">Email</p>
+                        </div>
+                      </div>
+                    )}
+                    {detailPhone && (
+                      <div className="flex items-start gap-3">
+                        <Phone className="h-4 w-4 text-muted-foreground mt-0.5" />
+                        <div>
+                          <p className="text-sm font-medium text-foreground">{detailPhone}</p>
+                          <p className="text-xs text-muted-foreground">Phone</p>
+                        </div>
+                      </div>
+                    )}
+                    {detailAddressParts.length > 0 && (
+                      <div className="flex items-start gap-3 sm:col-span-2">
+                        <MapPin className="h-4 w-4 text-muted-foreground mt-0.5" />
+                        <div>
+                          <p className="text-sm font-medium text-foreground">
+                            {detailAddressParts.join(', ')}
+                          </p>
+                          <p className="text-xs text-muted-foreground">Delivery Address</p>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                )}
-                <div className="flex items-start gap-3">
-                  <Mail className="h-4 w-4 text-muted-foreground mt-0.5" />
-                  <div>
-                    <p className="text-sm font-medium text-foreground">{order.customer.email}</p>
-                    <p className="text-xs text-muted-foreground">Email</p>
-                  </div>
-                </div>
-                {order.customer.phone && (
-                  <div className="flex items-start gap-3">
-                    <Phone className="h-4 w-4 text-muted-foreground mt-0.5" />
-                    <div>
-                      <p className="text-sm font-medium text-foreground">{order.customer.phone}</p>
-                      <p className="text-xs text-muted-foreground">Phone</p>
-                    </div>
-                  </div>
-                )}
-                {(order.customer.address || order.customer.city) && (
-                  <div className="flex items-start gap-3 sm:col-span-2">
-                    <MapPin className="h-4 w-4 text-muted-foreground mt-0.5" />
-                    <div>
-                      <p className="text-sm font-medium text-foreground">
-                        {[
-                          order.customer.address,
-                          order.customer.city,
-                          order.customer.state,
-                          order.customer.pincode,
-                        ].filter(Boolean).join(', ')}
-                      </p>
-                      <p className="text-xs text-muted-foreground">Delivery Address</p>
-                    </div>
-                  </div>
+                ) : (
+                  <p className="text-sm text-muted-foreground">No customer data</p>
                 )}
               </div>
-            ) : (
-              <p className="text-sm text-muted-foreground">No customer data</p>
-            )}
-          </div>
+            );
+          })()}
 
           {/* Items */}
           <div className="card-industrial overflow-hidden">
@@ -1072,6 +1323,32 @@ export default function InternalOrderDetail() {
                   </button>
                 </div>
               </div>
+            ) : order.items.length > 0 && !hasPrintableParts && (order.status === 'placed' || order.status === 'model_confirmed' || order.status === 'confirmed') ? (
+              // Every part is Cannot Print (#574): nothing to quote, and the
+              // server refuses to send, approve or charge a Rs 0 order.
+              <div className="p-4 bg-muted/30 border-t border-border text-xs text-amber-700 dark:text-amber-400 font-medium" data-testid="all-cannot-print">
+                Every part is marked Cannot Print, so there is nothing to quote. Cancel the order from the status menu: the customer is emailed why each part can't be printed.
+              </div>
+            ) : order.reviewBeforePayment && !order.paidAt && !order.sentToProductionAt
+                && (order.status === 'quote_approved' || order.status === 'pending_payment') ? (
+              // Accepted but not paid: staff can take the quote back if the
+              // customer abandoned checkout (#577; the server allows it since
+              // #509 and refuses while a checkout is still open or paid).
+              <div className="p-4 bg-muted/30 border-t border-border flex flex-col sm:flex-row items-center justify-between gap-3 text-sm" data-testid="quote-accepted-awaiting-payment">
+                <span className="flex items-center gap-2 text-foreground">
+                  <Clock className="h-4 w-4" /> The customer accepted the quote ({formatINR(order.totalAmount, false)}) and hasn't paid yet. If they abandoned checkout, recall the quote to revise it. A checkout opened in the last 30 minutes blocks this.
+                </span>
+                <button
+                  type="button"
+                  onClick={handleRecallQuote}
+                  disabled={recallingQuote}
+                  className="btn-secondary text-xs flex items-center gap-1.5 shrink-0"
+                  title="Take the accepted quote back to revise it"
+                >
+                  {recallingQuote ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
+                  Recall Quote to Revise
+                </button>
+              </div>
             ) : order.items.length > 0 && (order.status === 'placed' || order.status === 'model_confirmed' || order.status === 'confirmed') && (
               <div className="p-4 bg-muted/30 border-t border-border flex flex-wrap items-center justify-between gap-3">
                 <div className="text-xs text-muted-foreground">
@@ -1169,13 +1446,17 @@ export default function InternalOrderDetail() {
           <div className="card-industrial p-5 space-y-4">
             <h2 className="font-semibold text-foreground">Delivery & Payment</h2>
             <div className="space-y-3">
-              {order.paymentRecord && (
+              {order.paymentRecord ? (
                 <p className="text-xs text-success" data-testid="payment-record">
                   Paid by {order.paymentRecord.method.replace('_', ' ')} · ref {order.paymentRecord.reference}
                   {' '}· {formatINR(order.paymentRecord.amount, false)}
                   {order.paymentRecord.by ? ` · recorded by ${order.paymentRecord.by}` : ''}
                 </p>
-              )}
+              ) : order.paidAt ? (
+                <p className="text-xs text-success" data-testid="payment-record">
+                  Paid online · {new Date(order.paidAt).toLocaleString()}
+                </p>
+              ) : null}
               <div className="flex items-center gap-3">
                 <Truck className="h-4 w-4 text-muted-foreground shrink-0" />
                 <div>
@@ -1353,9 +1634,12 @@ export default function InternalOrderDetail() {
             <AlertDialogAction
               data-testid="confirm-agreed"
               disabled={!agreedVia || (agreedVia === 'other' && !agreedNote.trim()) || approvingQuote}
-              onClick={confirmDirectApproveQuote}
+              onClick={(e) => {
+                e.preventDefault();
+                void confirmDirectApproveQuote();
+              }}
             >
-              Mark approved
+              {approvingQuote ? 'Approving...' : 'Mark approved'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

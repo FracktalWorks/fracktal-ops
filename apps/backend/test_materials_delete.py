@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import AsyncMock, patch, MagicMock
 from httpx import AsyncClient, ASGITransport
 from main import app
+from tx_stub import same_client_tx
 
 class TestMaterialDeleteIntegration(unittest.IsolatedAsyncioTestCase):
 
@@ -13,6 +14,7 @@ class TestMaterialDeleteIntegration(unittest.IsolatedAsyncioTestCase):
         fake_material = MagicMock(id="mat-123", name="PLA", pricePerGram=2.0)
         fake_material.name = "PLA"
         with patch("app.api.routes.materials.db") as mock_db:
+            mock_db.tx = same_client_tx(mock_db)
             mock_db.material.find_unique = AsyncMock(return_value=fake_material)
             mock_db.quotelineitem.count = AsyncMock(return_value=2)
             mock_db.dfmrule.count = AsyncMock(return_value=1)
@@ -39,6 +41,7 @@ class TestMaterialDeleteIntegration(unittest.IsolatedAsyncioTestCase):
         with patch("app.api.routes.materials.db") as mock_db, \
              patch("app.api.routes.materials.reference_cache") as mock_cache, \
              patch("app.api.routes.materials.write_audit", new_callable=AsyncMock) as mock_audit:
+            mock_db.tx = same_client_tx(mock_db)
              
             mock_db.material.find_unique = AsyncMock(return_value=fake_material)
             mock_db.quotelineitem.count = AsyncMock(return_value=0)
@@ -63,6 +66,7 @@ class TestMaterialDeleteIntegration(unittest.IsolatedAsyncioTestCase):
 
     async def test_delete_nonexistent_material_returns_404(self):
         with patch("app.api.routes.materials.db") as mock_db:
+            mock_db.tx = same_client_tx(mock_db)
             mock_db.material.find_unique = AsyncMock(return_value=None)
             
             async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
@@ -82,6 +86,7 @@ class TestMaterialDeleteIntegration(unittest.IsolatedAsyncioTestCase):
         fake_material = MagicMock(id="mat-123", name="PLA", pricePerGram=2.0)
         fake_material.name = "PLA"
         with patch("app.api.routes.materials.db") as mock_db:
+            mock_db.tx = same_client_tx(mock_db)
             mock_db.material.find_unique = AsyncMock(return_value=fake_material)
             mock_db.quotelineitem.count = AsyncMock(return_value=0)
             mock_db.dfmrule.count = AsyncMock(return_value=0)

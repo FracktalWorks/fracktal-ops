@@ -108,28 +108,29 @@ async def create_machine(body: MachineCreate, current_user: dict = Depends(requi
     """Create a new machine record."""
     await _validate_process(body.processId, body.family)
     try:
-        machine = await db.machine.create(
-            data={
-                "name": body.name,
-                "model": body.model,
-                "buildVolumeX": body.buildVolumeX,
-                "buildVolumeY": body.buildVolumeY,
-                "buildVolumeZ": body.buildVolumeZ,
-                "nozzleSizeMm": body.nozzleSizeMm,
-                "costPerHour": body.costPerHour,
-                "family": body.family,
-                "processId": body.processId,
-                "isAvailable": body.isAvailable,
-                "slicerPrinterId": body.slicerPrinterId,
-                "qualityDirName": body.qualityDirName,
-                "heatedChamber": body.heatedChamber,
-                "maxNozzleTempC": body.maxNozzleTempC,
-            }
-        )
+        async with db.tx() as tx:
+            machine = await tx.machine.create(
+                data={
+                    "name": body.name,
+                    "model": body.model,
+                    "buildVolumeX": body.buildVolumeX,
+                    "buildVolumeY": body.buildVolumeY,
+                    "buildVolumeZ": body.buildVolumeZ,
+                    "nozzleSizeMm": body.nozzleSizeMm,
+                    "costPerHour": body.costPerHour,
+                    "family": body.family,
+                    "processId": body.processId,
+                    "isAvailable": body.isAvailable,
+                    "slicerPrinterId": body.slicerPrinterId,
+                    "qualityDirName": body.qualityDirName,
+                    "heatedChamber": body.heatedChamber,
+                    "maxNozzleTempC": body.maxNozzleTempC,
+                }
+            )
+            await write_audit(current_user.get("id"), "create", [
+                {"scope": "Machine", "key": machine.name, "oldValue": None, "newValue": body.model_dump()}
+            ], client=tx)
         reference_cache.invalidate("machines")
-        await write_audit(current_user.get("id"), "create", [
-            {"scope": "Machine", "key": machine.name, "oldValue": None, "newValue": body.model_dump()}
-        ])
         return {"message": "Machine created successfully", "machine": machine}
     except HTTPException:
         raise
@@ -183,15 +184,16 @@ async def update_machine(machine_id: str, body: MachineUpdate, current_user: dic
             await _validate_process(effective_process_id, effective_family)
 
         import typing
-        machine = await db.machine.update(
-            where={"id": machine_id},
-            data=typing.cast(typing.Any, update_data),
-        )
+        async with db.tx() as tx:
+            machine = await tx.machine.update(
+                where={"id": machine_id},
+                data=typing.cast(typing.Any, update_data),
+            )
+            await write_audit(current_user.get("id"), "update", [
+                {"scope": "Machine", "key": f"{existing.name}.{field}", "oldValue": getattr(existing, field, None), "newValue": new_value}
+                for field, new_value in update_data.items()
+            ], client=tx)
         reference_cache.invalidate("machines")
-        await write_audit(current_user.get("id"), "update", [
-            {"scope": "Machine", "key": f"{existing.name}.{field}", "oldValue": getattr(existing, field, None), "newValue": new_value}
-            for field, new_value in update_data.items()
-        ])
         return {"message": "Machine updated successfully", "machine": machine}
     except HTTPException:
         raise
@@ -214,11 +216,12 @@ async def delete_machine(machine_id: str, current_user: dict = Depends(require_r
                 detail=f"Machine with id '{machine_id}' not found.",
             )
 
-        await db.machine.delete(where={"id": machine_id})
+        async with db.tx() as tx:
+            await tx.machine.delete(where={"id": machine_id})
+            await write_audit(current_user.get("id"), "delete", [
+                {"scope": "Machine", "key": existing.name, "oldValue": {"costPerHour": existing.costPerHour}, "newValue": None}
+            ], client=tx)
         reference_cache.invalidate("machines")
-        await write_audit(current_user.get("id"), "delete", [
-            {"scope": "Machine", "key": existing.name, "oldValue": {"costPerHour": existing.costPerHour}, "newValue": None}
-        ])
         return {"message": f"Machine '{existing.name}' deleted successfully."}
     except HTTPException:
         raise

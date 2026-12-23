@@ -261,6 +261,16 @@ resource.type="cloud_run_revision"
 AND (textPayload=~"support_complexity_evaluation" OR textPayload=~"support_complexity_outcome")
 ```
 
+#### Status: keep `shadow` (known gap, 2026-12-01)
+
+**Do not set `SUPPORT_COMPLEXITY_MODE` to `provisional` or `enforce` in production.**
+Shadow telemetry from the first 35 days shows the score does not predict slow slices:
+the two parts that scored over 5,000 (32,536 and 59,218) sliced in 85 s and 47 s,
+while four slices that scored 356 and 3,148 timed out at 180 s. Switching modes would
+send good parts to manual review and still let the slow ones burn the full budget.
+The data and the decision are in `FDM-COSTING-RESEARCH.md` §3.1.1 ("Production shadow
+results"). Until the score is re-fitted, the 180 s support budget is the only protection.
+
 ```bash
 gcloud run deploy dfm \
   --image=asia-south1-docker.pkg.dev/calm-segment-184114/fracktal-ops/dfm:latest \

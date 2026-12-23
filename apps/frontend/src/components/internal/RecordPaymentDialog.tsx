@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { formatCurrencyInput, formatINR } from '@/lib/money';
 
 const METHODS = [
   { value: 'bank_transfer', label: 'Bank transfer (NEFT/RTGS/IMPS)' },
@@ -29,9 +30,16 @@ export function RecordPaymentDialog({
 }) {
   const [method, setMethod] = useState('bank_transfer');
   const [reference, setReference] = useState('');
-  const [amount, setAmount] = useState(total.toFixed(2));
+  const [amount, setAmount] = useState(() => formatCurrencyInput(total));
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setAmount(formatCurrencyInput(total));
+      setError(null);
+    }
+  }, [open, total]);
 
   const submit = async () => {
     setSaving(true);
@@ -51,7 +59,7 @@ export function RecordPaymentDialog({
         <DialogHeader>
           <DialogTitle>Record payment for {orderNumber}</DialogTitle>
           <DialogDescription>
-            For money received outside the online payment. The order is marked paid and can go to production.
+            For money received outside the online payment. The payment is recorded on the order, which can then go to production.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-3 text-sm">
@@ -70,7 +78,7 @@ export function RecordPaymentDialog({
             <span className="text-xs font-medium text-foreground">Amount received (₹)</span>
             <input type="number" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)}
               className="input-field mt-1 w-full font-mono" data-testid="payment-amount" />
-            <span className="text-[11px] text-muted-foreground">Must be the order total, ₹{total.toLocaleString()}.</span>
+            <span className="text-[11px] text-muted-foreground">Must be the order total, {formatINR(total, false)}.</span>
           </label>
           {error && <p className="text-xs text-destructive" role="alert">{error}</p>}
         </div>
