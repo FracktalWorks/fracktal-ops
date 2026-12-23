@@ -144,6 +144,13 @@ async def _resolve_process(
     # Process per family) — a real picker is backlog #21 (auto process/
     # machine selection), not solved here.
     candidate_procs = [p for p in processes if p.family == effective_family]
+    if len(candidate_procs) > 1:
+        # processes.py now refuses a second active process per family; rows
+        # from before that still price with the oldest. Say so loudly.
+        logger.error(
+            f"{len(candidate_procs)} active {effective_family} processes "
+            f"({', '.join(sorted(p.name for p in candidate_procs))}); quoting with the oldest. Deactivate the extra ones."
+        )
     default_proc = min(candidate_procs, key=lambda p: p.createdAt) if candidate_procs else None
     if default_proc is None:
         return None, effective_family
