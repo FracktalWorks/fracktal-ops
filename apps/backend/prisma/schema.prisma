@@ -1031,3 +1031,17 @@ model ActivityLog {
   @@index([orderId])
   @@map("activity_logs")
 }
+
+// Login attempts, shared by every backend instance (#527 step 5). The limit
+// used to live in each Cloud Run instance's memory, so a scale-out or
+// restart reset it. `key` is an HMAC of client IP + email (no raw email or
+// IP stored); rows older than an hour are deleted as the table is used.
+model LoginAttempt {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  key       String
+  createdAt DateTime @default(now())
+
+  @@index([key, createdAt])
+  @@index([createdAt])
+  @@map("login_attempts")
+}
