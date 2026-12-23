@@ -13,6 +13,18 @@ import { toast } from '@/hooks/use-toast';
 // in and clicks the button, not a fixed address.
 const FIELDS: { key: string; label: string; placeholder: string; help: string }[] = [
   {
+    key: 'order_alert_email',
+    label: 'New-order alerts (team inbox)',
+    placeholder: 'sales@fracktal.in',
+    help: 'Emailed when a customer places an order, submits parts for review or accepts a quote, with their contact details and a link to the order. Several addresses: separate with commas. Blank = no alert.',
+  },
+  {
+    key: 'production_handoff_email',
+    label: 'Production handoff address',
+    placeholder: 'factory@fracktal.in',
+    help: 'Send to Production emails the job (specs, file links, PDF) here.',
+  },
+  {
     key: 'email_support_address',
     label: 'Support address (two-way)',
     placeholder: 'support@fracktal.in',
