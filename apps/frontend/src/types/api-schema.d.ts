@@ -2319,6 +2319,28 @@ export interface components {
             /** Role */
             role: string;
         };
+        /** CustomLineItemInput */
+        CustomLineItemInput: {
+            /** Id */
+            id?: string | null;
+            /** Description */
+            description: string;
+            /**
+             * Category
+             * @default other
+             * @enum {string}
+             */
+            category: "design" | "finishing" | "assembly" | "shipping" | "rush" | "other";
+            /**
+             * Quantity
+             * @default 1
+             */
+            quantity: number;
+            /** Unitprice */
+            unitPrice: number;
+            /** Totalprice */
+            totalPrice?: number | null;
+        };
         /**
          * CustomerContact
          * @description An offline customer typed in by staff (#371).
@@ -3136,6 +3158,23 @@ export interface components {
             address?: components["schemas"]["QuoteAcceptAddress"] | null;
             /** Expecteddeliverycostpaise */
             expectedDeliveryCostPaise?: number | null;
+        };
+        /**
+         * QuoteGroupCreatePayload
+         * @description Structured batch create payload carrying parts, custom services, and discount.
+         */
+        QuoteGroupCreatePayload: {
+            /** Items */
+            items: components["schemas"]["QuoteLineItemCreate"][];
+            /** Customlineitems */
+            customLineItems?: components["schemas"]["CustomLineItemInput"][];
+            /**
+             * Discountpercent
+             * @default 0
+             */
+            discountPercent: number;
+            /** Discountreason */
+            discountReason?: string | null;
         };
         /** QuoteLineItemCreate */
         QuoteLineItemCreate: {
@@ -5490,7 +5529,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["QuoteLineItemCreate"][];
+                "application/json": components["schemas"]["QuoteGroupCreatePayload"] | components["schemas"]["QuoteLineItemCreate"][];
             };
         };
         responses: {

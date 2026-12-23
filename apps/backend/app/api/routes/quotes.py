@@ -16,6 +16,7 @@ from app.services.file_links import StoredFileUrl, canonical_file_url
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user
 from app.services.money import to_paise, with_paise, DEFAULT_GST_RATE, calculate_order_delivery_cost
+from app.services.shipping import shipping_rates
 from app.services.quote_totals import (
     CustomLineItemInput,
     compute_quote_group_snapshot,
@@ -230,7 +231,7 @@ async def _sync_order_pricing_from_quotes(
     snapshot = extract_quote_group_snapshot(active_quote_lines)
     revalidated: typing.Optional[typing.Dict[str, typing.Any]] = None
     if snapshot is not None:
-        base_delivery = calculate_order_delivery_cost(order, active_quote_lines)
+        base_delivery = calculate_order_delivery_cost(order, active_quote_lines, **await shipping_rates())
         revalidated = compute_quote_group_snapshot(
             active_quote_lines,
             custom_line_items=snapshot.get("customLineItems"),
@@ -245,7 +246,7 @@ async def _sync_order_pricing_from_quotes(
     else:
         tax = round(subtotal * DEFAULT_GST_RATE, 2)
         # Shipping follows the accepted parts' weight, like checkout (#480).
-        delivery_cost = calculate_order_delivery_cost(order, active_quote_lines)
+        delivery_cost = calculate_order_delivery_cost(order, active_quote_lines, **await shipping_rates())
         total = round(subtotal + tax + delivery_cost, 2)
 
     order_update_data: typing.Dict[str, typing.Any] = {
@@ -809,20 +810,21 @@ def _quote_price_text(totals: typing.Dict[str, typing.Any]) -> str:
     return f"Rs.{totals['total']:.2f}"
 
 
-def _quote_courier_cost(lines: typing.Iterable[typing.Any]) -> float:
+def _quote_courier_cost(lines: typing.Iterable[typing.Any], rates: typing.Mapping[str, float]) -> float:
     """Courier cost for every part of one quote shipped in one box (#566).
 
     The same rule checkout and the order use (money.calculate_order_delivery_cost:
     the parts' combined weight x quantity). The quote used to show the
     heaviest single part's figure, which is too low for a multi-part quote.
-    `lines` are QuoteLineItem rows or the dicts the API builds from them.
+    `lines` are QuoteLineItem rows or the dicts the API builds from them;
+    `rates` are the admin's courier rates (services/shipping.shipping_rates).
     """
     def weight(line: typing.Any) -> SimpleNamespace:
         get = line.get if isinstance(line, dict) else (lambda k: getattr(line, k, None))
         return SimpleNamespace(filamentGrams=get("filamentGrams"), quantity=get("quantity"))
 
     courier = SimpleNamespace(deliveryMethod="standard")
-    return round(calculate_order_delivery_cost(courier, [weight(line) for line in lines]), 2)
+    return round(calculate_order_delivery_cost(courier, [weight(line) for line in lines], **rates), 2)
 
 
 _COURIER_ADDRESS_FIELDS = (("line1", "address"), ("city", "city"), ("state", "state"), ("postalCode", "PIN code"))
@@ -830,6 +832,7 @@ _COURIER_ADDRESS_FIELDS = (("line1", "address"), ("city", "city"), ("state", "st
 
 def _delivery_for_accept(
     delivery: Optional[QuoteAcceptDelivery], lines: typing.List[typing.Any],
+    rates: typing.Mapping[str, float],
 ) -> typing.Dict[str, typing.Any]:
     """create_order_from_quote_lines' delivery arguments for accepting a
     quote that has no order (#566). Checked before anything is written.
@@ -853,7 +856,7 @@ def _delivery_for_accept(
         from app.services.customer_snapshot import build_order_customer_snapshot
         snapshot = build_order_customer_snapshot(delivery_input=delivery)
         address_fields = {k: v for k, v in snapshot.items() if k.startswith("delivery")}
-        cost, method, days = _quote_courier_cost(lines), "standard", 7
+        cost, method, days = _quote_courier_cost(lines, rates), "standard", 7
     else:
         cost, method, days = 0.0, "pickup", 3
     if delivery.expectedDeliveryCostPaise is not None and to_paise(cost) != delivery.expectedDeliveryCostPaise:
@@ -904,7 +907,7 @@ async def _quote_charges(items: list, subtotal: float) -> typing.Tuple[float, fl
         order = await db.order.find_unique(where={"id": next(iter(order_ids))})
         if order:
             return round(subtotal * DEFAULT_GST_RATE, 2), order.deliveryCost or 0.0, False
-    return round(subtotal * DEFAULT_GST_RATE, 2), _quote_courier_cost(items), True
+    return round(subtotal * DEFAULT_GST_RATE, 2), _quote_courier_cost(items, await shipping_rates()), True
 
 # ──────────────────────────────────────────────────────────────────────────────
 # GET /api/quotes/  — list all quote line items
@@ -1306,7 +1309,7 @@ async def create_quote_line_items(
             linked_order = await db.order.find_unique(where={"id": oid})
             _assert_order_open_for_quote(linked_order, action="created")
             if len(order_ids) == 1 and linked_order is not None:
-                applicable_shipping = calculate_order_delivery_cost(linked_order, body)
+                applicable_shipping = calculate_order_delivery_cost(linked_order, body, **await shipping_rates())
 
         # Compute authoritative server-side quote-group snapshot (parts + custom
         # services - discount + GST + shipping without double-counting).
@@ -1729,7 +1732,7 @@ async def send_quote_group(
         revalidated_snapshot = None
         if stored_snapshot is not None:
             applicable_shipping = (
-                calculate_order_delivery_cost(linked_order, items)
+                calculate_order_delivery_cost(linked_order, items, **await shipping_rates())
                 if linked_order is not None
                 else max((getattr(i, "shippingPrice", 0.0) or 0.0 for i in items), default=0.0)
             )
@@ -1991,7 +1994,7 @@ async def update_quote_group_status(
                 item_ids = [item.id for item in items]
                 # Courier or Pickup, chosen now: the order charges what the
                 # quote page showed for that choice (#566).
-                delivery_kwargs = _delivery_for_accept(payload.delivery, items)
+                delivery_kwargs = _delivery_for_accept(payload.delivery, items, await shipping_rates())
 
                 await create_order_from_quote_lines(
                     item_ids,
@@ -2122,7 +2125,7 @@ async def update_quote_status(
                 # and the customer-facing quote page can offer a real Pay
                 # button instead of a dead "our team will contact you" message.
                 # Delivery is chosen now, as on the group endpoint (#566).
-                delivery_kwargs = _delivery_for_accept(payload.delivery, [item])
+                delivery_kwargs = _delivery_for_accept(payload.delivery, [item], await shipping_rates())
                 await create_order_from_quote_lines(
                     [item_id],
                     project_id=item.projectId,
