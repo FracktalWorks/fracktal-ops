@@ -22,10 +22,6 @@ from app.api.core.db import db
 logger = logging.getLogger(__name__)
 
 ORDER_ALERT_KEY = "order_alert_email"
-ORDER_ALERT_DESCRIPTION = (
-    "Who is emailed when a customer places an order, submits parts for review or "
-    "accepts a quote (comma-separated addresses, e.g. the sales inbox). Empty = no alert."
-)
 
 AlertEvent = Literal["placed", "review", "accepted"]
 
@@ -53,7 +49,9 @@ async def alert_team(order_id: str, event: AlertEvent) -> bool:
         from app.services.email import send_email_async
         from app.services.email_identity import support_identity
 
-        to = _recipients(await get_app_setting(ORDER_ALERT_KEY, default="", description=ORDER_ALERT_DESCRIPTION))
+        from app.api.routes.app_settings import KNOWN_APP_SETTINGS
+        description = KNOWN_APP_SETTINGS[ORDER_ALERT_KEY][0]
+        to = _recipients(await get_app_setting(ORDER_ALERT_KEY, default="", description=description))
         if not to:
             logger.warning(f"Order {order_id}: no {ORDER_ALERT_KEY} set, so the team was not emailed ({event})")
             return False

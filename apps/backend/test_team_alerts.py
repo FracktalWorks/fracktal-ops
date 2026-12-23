@@ -98,5 +98,52 @@ class EveryNewOrderAlertsTheTeam(unittest.TestCase):
                 self.assertEqual(names - calling, set())
 
 
+
+class TeamInboxSetting(unittest.IsolatedAsyncioTestCase):
+    """The Settings page can set the inbox before the first order exists."""
+
+    def _db(self):
+        db = MagicMock()
+        db.appsetting.find_unique = AsyncMock(return_value=None)
+        tx = MagicMock()
+        tx.appsetting.create = AsyncMock(side_effect=lambda data: SimpleNamespace(**data))
+        tx.engineconfigaudit.create = AsyncMock()
+        ctx = MagicMock()
+        ctx.__aenter__ = AsyncMock(return_value=tx)
+        ctx.__aexit__ = AsyncMock(return_value=False)
+        db.tx = MagicMock(return_value=ctx)
+        return db, tx
+
+    async def _save(self, key, value):
+        from app.api.routes import app_settings
+        db, tx = self._db()
+        with patch.object(app_settings, "db", db):
+            res = await app_settings.update_app_setting(
+                key, app_settings.AppSettingValueUpdate(value=value), current_user={"id": "admin-1"})
+        return res, tx
+
+    async def test_the_first_save_creates_the_setting_and_audits_it(self):
+        res, tx = await self._save("order_alert_email", "sales@fracktal.in, factory@fracktal.in")
+        self.assertEqual(res["setting"].value, "sales@fracktal.in, factory@fracktal.in")
+        audit = tx.engineconfigaudit.create.await_args.kwargs["data"]
+        self.assertEqual((audit["action"], audit["changes"].data[0]["key"]), ("create", "order_alert_email"))
+
+    async def test_a_bad_address_is_refused_and_nothing_is_saved(self):
+        from fastapi import HTTPException
+        for value in ("sales", "sales@fracktal.in, not an address", "@fracktal.in"):
+            with self.subTest(value=value):
+                with self.assertRaises(HTTPException) as e:
+                    await self._save("order_alert_email", value)
+                self.assertEqual(e.exception.status_code, 422)
+
+    async def test_blank_turns_the_alert_off_and_unknown_keys_are_still_refused(self):
+        from fastapi import HTTPException
+        res, _ = await self._save("order_alert_email", "")
+        self.assertEqual(res["setting"].value, "")
+        with self.assertRaises(HTTPException) as e:
+            await self._save("not_a_setting", "x")
+        self.assertEqual(e.exception.status_code, 404)
+
+
 if __name__ == "__main__":
     unittest.main()
