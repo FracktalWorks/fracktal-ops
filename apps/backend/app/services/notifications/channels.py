@@ -92,8 +92,10 @@ async def deliver_email(
 
     if sent_result is True:
         return STATUS_SENT, None
-    else:
-        return STATUS_LOGGED_ONLY, "Email logged only: no email provider is set up to send (EMAIL_PROVIDER=log, or unset without SMTP_HOST)"
+    forced_provider = os.environ.get("EMAIL_PROVIDER", "").strip().lower()
+    if forced_provider == "log":
+        return STATUS_LOGGED_ONLY, "Intentional log-only delivery (EMAIL_PROVIDER=log)"
+    return STATUS_LOGGED_ONLY, "Email logged only: no email provider is configured (local dev fallback)"
 
 
 async def deliver_in_app(

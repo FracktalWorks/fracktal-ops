@@ -22,6 +22,7 @@ from app.services.notifications.dispatcher import (
     process_pending_deliveries,
     process_pending_events,
     replay_failed_event,
+    requeue_misconfigured_email_dead_letters,
 )
 
 logger = logging.getLogger("uvicorn")
@@ -319,6 +320,23 @@ async def mark_all_notifications_as_read(
 # Worker & Internal Ops Endpoints
 # ──────────────────────────────────────────────────────────────────────────────
 
+def _has_valid_worker_token(
+    request: Request,
+    x_internal_service_token: Optional[str],
+) -> bool:
+    configured_token = os.environ.get("INTERNAL_SERVICE_TOKEN")
+    if not configured_token:
+        return False
+    if x_internal_service_token and hmac.compare_digest(x_internal_service_token, configured_token):
+        return True
+    auth_header = request.headers.get("Authorization", "")
+    if auth_header.startswith("Bearer "):
+        token = auth_header[7:].strip()
+        if hmac.compare_digest(token, configured_token):
+            return True
+    return False
+
+
 async def require_internal_worker_auth(
     request: Request,
     x_internal_service_token: Optional[str] = Header(None, alias="X-Internal-Service-Token"),
@@ -329,16 +347,8 @@ async def require_internal_worker_auth(
     1. Matching X-Internal-Service-Token header against INTERNAL_SERVICE_TOKEN env
     2. OR authenticated User with role 'admin' or 'internal'
     """
-    configured_token = os.environ.get("INTERNAL_SERVICE_TOKEN")
-    if configured_token and x_internal_service_token and hmac.compare_digest(x_internal_service_token, configured_token):
+    if _has_valid_worker_token(request, x_internal_service_token):
         return
-
-    # Check bearer auth if provided
-    auth_header = request.headers.get("Authorization", "")
-    if configured_token and auth_header.startswith("Bearer "):
-        token = auth_header[7:].strip()
-        if hmac.compare_digest(token, configured_token):
-            return
 
     if current_user and str(current_user.get("role")) in ("admin", "internal"):
         return
@@ -346,6 +356,24 @@ async def require_internal_worker_auth(
     raise HTTPException(
         status_code=status.HTTP_403_FORBIDDEN,
         detail="Unauthorized access to internal notification worker endpoint",
+    )
+
+
+async def require_admin_or_worker_auth(
+    request: Request,
+    x_internal_service_token: Optional[str] = Header(None, alias="X-Internal-Service-Token"),
+    current_user: Optional[dict] = Depends(get_current_user_optional),
+) -> None:
+    """Restricts bulk requeue to internal service token or admin users."""
+    if _has_valid_worker_token(request, x_internal_service_token):
+        return
+
+    if current_user and str(current_user.get("role")) == "admin":
+        return
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Admin or internal service token required for bulk notification requeue",
     )
 
 
@@ -375,6 +403,21 @@ async def list_dead_letters(
 ):
     """Internal query to view dead-lettered deliveries for observability."""
     return await get_dead_letter_deliveries(limit=limit, offset=offset)
+
+
+@internal_router.post("/requeue-misconfigured", dependencies=[Depends(require_admin_or_worker_auth)])
+async def requeue_misconfigured_deliveries(
+    batch_size: int = Query(50, ge=1, le=200),
+    max_age_days: Optional[int] = Query(None, ge=1, le=365),
+    dry_run: bool = Query(False),
+):
+    """Safely requeue bounded batches of dead-lettered email deliveries caused
+    by EmailDeliveryUnavailable provider misconfiguration (#521)."""
+    return await requeue_misconfigured_email_dead_letters(
+        batch_size=batch_size,
+        max_age_days=max_age_days,
+        dry_run=dry_run,
+    )
 
 
 @internal_router.post("/dead-letters/{event_id}/replay", dependencies=[Depends(require_internal_worker_auth)])

@@ -741,6 +741,80 @@ async def process_pending_deliveries(batch_size: int = 20, worker_id: Optional[s
     return {"attempted": attempted, "results": results}
 
 
+_EXACT_MISCONFIGURED_ERRORS = [
+    "EMAIL_PROVIDER=brevo is set but BREVO_API_KEY is missing.",
+    "EMAIL_PROVIDER=smtp is set but SMTP_HOST is missing.",
+    "Incomplete SMTP credentials: both SMTP_USER and SMTP_PASSWORD must be set together.",
+    "EMAIL_PROVIDER is unset and SMTP_HOST is missing in Cloud Run environment.",
+]
+
+_MISCONFIGURED_ERROR_PREFIXES = (
+    "Invalid SMTP_PORT value: ",
+    "Unsupported EMAIL_PROVIDER=",
+)
+
+
+async def requeue_misconfigured_email_dead_letters(
+    batch_size: int = 50,
+    *,
+    max_age_days: Optional[int] = None,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Safely requeue dead-lettered email deliveries caused by EmailDeliveryUnavailable
+    provider misconfiguration (#521), filtering in the DB query so non-matching rows
+    cannot stall batch pagination and intentional EMAIL_PROVIDER=log rows stay untouched."""
+    now = datetime.now(timezone.utc)
+    where_filter: Dict[str, Any] = {
+        "channel": CHANNEL_EMAIL,
+        "status": STATUS_DEAD_LETTER,
+        "OR": [
+            {"lastError": {"in": _EXACT_MISCONFIGURED_ERRORS}},
+            *({"lastError": {"startswith": prefix}} for prefix in _MISCONFIGURED_ERROR_PREFIXES),
+        ],
+    }
+    if max_age_days is not None:
+        where_filter["createdAt"] = {"gte": now - timedelta(days=max_age_days)}
+
+    candidates = await db.notificationdelivery.find_many(
+        where=where_filter,
+        order={"createdAt": "asc"},
+        take=batch_size,
+    )
+
+    if dry_run:
+        return {
+            "scanned": len(candidates),
+            "requeued": 0,
+            "requeuedIds": [],
+            "dryRun": True,
+            "candidateIds": [d.id for d in candidates],
+        }
+
+    requeued_ids: List[str] = []
+    for delivery in candidates:
+        updated = await db.notificationdelivery.update_many(
+            where={"id": delivery.id, "status": STATUS_DEAD_LETTER},
+            data={
+                "status": STATUS_PENDING,
+                "sentAt": None,
+                "nextAttemptAt": now,
+                "attemptCount": 0,
+                "lastError": None,
+                "lockedAt": None,
+                "lockedBy": None,
+            },
+        )
+        if isinstance(updated, int) and updated > 0:
+            requeued_ids.append(delivery.id)
+
+    return {
+        "scanned": len(candidates),
+        "requeued": len(requeued_ids),
+        "requeuedIds": requeued_ids,
+        "dryRun": False,
+    }
+
+
 async def get_dead_letter_deliveries(limit: int = 50, offset: int = 0) -> Dict[str, Any]:
     """
     Internal query to retrieve dead-lettered notification deliveries and
