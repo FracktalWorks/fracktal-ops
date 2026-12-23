@@ -3,19 +3,26 @@ name: Frontend tests
 on:
   # workflow_call lets .github/workflows/deploy.yml gate every production deploy
   # on this exact suite instead of duplicating it.
+  # No `push: main` trigger: deploy.yml already runs this suite on every merge
+  # through workflow_call, so a push trigger tested every merge twice.
   workflow_call:
   pull_request:
-    paths:
-      - 'apps/frontend/**'
-      - '.github/workflows/frontend-tests.yml'
-  push:
-    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'apps/frontend/**'
       - '.github/workflows/frontend-tests.yml'
 
+# Cost: a newer push to the same PR cancels this one. Outside a
+# PR (deploy.yml's workflow_call) the key is the run id, so a deploy never
+# waits on or cancels itself.
+concurrency:
+  group: frontend-tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   test:
+    # Skip draft PRs; always run for deploy.yml's workflow_call (not a PR event).
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -29,8 +36,9 @@ jobs:
           cache: 'npm'
           cache-dependency-path: apps/frontend/package-lock.json
 
+      # npm ci: installs exactly package-lock.json, faster than npm install.
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Type-check
         run: npx tsc -b
@@ -44,8 +52,26 @@ jobs:
       - name: Build
         run: npm run build
 
+      # Reuse the downloaded Chromium between runs (keyed on the Playwright
+      # version in package-lock.json); only the system libraries install each time.
+      - name: Playwright version
+        id: pw
+        run: echo "version=$(node -p "require('./node_modules/@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright browser
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
+
       - name: Install Playwright browser
+        if: steps.pw-cache.outputs.cache-hit != 'true'
         run: npx playwright install --with-deps chromium
+
+      - name: Install Playwright system libraries
+        if: steps.pw-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
 
       - name: Browser E2E
         run: npm run test:e2e
