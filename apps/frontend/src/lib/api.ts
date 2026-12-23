@@ -187,6 +187,13 @@ export function secondFactorStep(err: any): { code: string; message: string; set
   return null;
 }
 
+// Change your own password (launch). The response is a fresh login: the old
+// session ends when the password changes (#527's token fingerprint).
+export const changePassword = async (data: ApiSchemas['ChangePasswordRequest']): Promise<ApiSchemas['LoginResponse']> => {
+  const response = await apiClient.post<ApiSchemas['LoginResponse']>('/auth/password', data);
+  return response.data;
+};
+
 export const registerStaffUser = async (data: ApiSchemas['StaffRegisterRequest']): Promise<ApiSchemas['StaffRegisterResponse']> => {
   const response = await apiClient.post<ApiSchemas['StaffRegisterResponse']>('/auth/staff/register', data);
   return response.data;

@@ -29,6 +29,7 @@ import {
   User,
   LogOut,
   LogIn,
+  KeyRound,
 } from 'lucide-react';
 import {
   AlertDialog,
@@ -612,13 +613,23 @@ export function CustomerLayout() {
                       </span>
                     </div>
                   </div>
-                  <button
-                    onClick={handleLogout}
-                    className="p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-md transition-colors shrink-0"
-                    title="Logout"
-                  >
-                    <LogOut className="h-4 w-4" />
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      onClick={() => navigate('/account/password')}
+                      className="p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted rounded-md transition-colors"
+                      title="Change password"
+                      aria-label="Change password"
+                    >
+                      <KeyRound className="h-4 w-4" />
+                    </button>
+                    <button
+                      onClick={handleLogout}
+                      className="p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-md transition-colors"
+                      title="Logout"
+                    >
+                      <LogOut className="h-4 w-4" />
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className="border-b border-border/50 pb-4">

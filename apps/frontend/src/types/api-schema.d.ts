@@ -1475,6 +1475,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Change Password */
+        post: operations["change_password_api_auth_password_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/pricing/calculate": {
         parameters: {
             query?: never;
@@ -2203,6 +2220,13 @@ export interface components {
             /** Post Processing Cost Paise */
             post_processing_cost_paise?: number | null;
         };
+        /** ChangePasswordRequest */
+        ChangePasswordRequest: {
+            /** Currentpassword */
+            currentPassword: string;
+            /** Newpassword */
+            newPassword: string;
+        };
         /** ChargeCreate */
         ChargeCreate: {
             /** Name */
@@ -2318,6 +2342,28 @@ export interface components {
             company?: string | null;
             /** Role */
             role: string;
+        };
+        /** CustomLineItemInput */
+        CustomLineItemInput: {
+            /** Id */
+            id?: string | null;
+            /** Description */
+            description: string;
+            /**
+             * Category
+             * @default other
+             * @enum {string}
+             */
+            category: "design" | "finishing" | "assembly" | "shipping" | "rush" | "other";
+            /**
+             * Quantity
+             * @default 1
+             */
+            quantity: number;
+            /** Unitprice */
+            unitPrice: number;
+            /** Totalprice */
+            totalPrice?: number | null;
         };
         /**
          * CustomerContact
@@ -3136,6 +3182,23 @@ export interface components {
             address?: components["schemas"]["QuoteAcceptAddress"] | null;
             /** Expecteddeliverycostpaise */
             expectedDeliveryCostPaise?: number | null;
+        };
+        /**
+         * QuoteGroupCreatePayload
+         * @description Structured batch create payload carrying parts, custom services, and discount.
+         */
+        QuoteGroupCreatePayload: {
+            /** Items */
+            items: components["schemas"]["QuoteLineItemCreate"][];
+            /** Customlineitems */
+            customLineItems?: components["schemas"]["CustomLineItemInput"][];
+            /**
+             * Discountpercent
+             * @default 0
+             */
+            discountPercent: number;
+            /** Discountreason */
+            discountReason?: string | null;
         };
         /** QuoteLineItemCreate */
         QuoteLineItemCreate: {
@@ -5490,7 +5553,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["QuoteLineItemCreate"][];
+                "application/json": components["schemas"]["QuoteGroupCreatePayload"] | components["schemas"]["QuoteLineItemCreate"][];
             };
         };
         responses: {
@@ -5915,6 +5978,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TotpResetResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_password_api_auth_password_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangePasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoginResponse"];
                 };
             };
             /** @description Validation Error */
