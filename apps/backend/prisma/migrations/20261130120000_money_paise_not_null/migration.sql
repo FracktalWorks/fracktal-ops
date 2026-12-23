@@ -4,15 +4,46 @@
 --
 -- Order of steps: check first, write nothing until the check passes.
 
--- 1. Stop if a stored paise value disagrees with its rupees by more than one
---    paisa. Which one is right (the paise is what the card gateway charged,
---    the rupees are what screens showed) is a person's call, not this file's.
+-- 1. Correct the orders old code saved with delivery in rupees but not in
+--    paise (found 2026-12-23: deliveryCost 40, deliveryCostPaise 0, and one
+--    rupee total that included the 40 while the paise total didn't), then
+--    stop if any stored paise value still disagrees with its rupees by more
+--    than one paisa.
+--    The correction only touches an order whose rupee figures add up
+--    (subtotal + tax + delivery = total, within a paisa): its paise follow
+--    its rupees, i.e. what the customer was shown. Never a paid order whose
+--    paise total would change (that is what was charged). Anything else is a
+--    person's call: the check below stops and names it.
+--    One DO block: if the check stops, the corrections are rolled back too.
 DO $$
 DECLARE
     pair record;
     n bigint;
     bad text := '';
+    fix record;
 BEGIN
+    FOR fix IN
+        SELECT o.id, o."orderNumber",
+               o."deliveryCostPaise" AS delivery_was, round(o."deliveryCost"::numeric * 100)::int AS delivery_now,
+               o."totalAmountPaise"  AS total_was,    round(o."totalAmount"::numeric  * 100)::int AS total_now
+        FROM orders o
+        WHERE (abs(o."deliveryCostPaise" - round(o."deliveryCost"::numeric * 100)) > 1
+            OR abs(o."totalAmountPaise"  - round(o."totalAmount"::numeric  * 100)) > 1)
+          AND abs(o."subtotalPaise"  - round(o.subtotal::numeric * 100)) <= 1
+          AND abs(o."taxAmountPaise" - round(o."taxAmount"::numeric * 100)) <= 1
+          AND abs(round((o.subtotal + o."taxAmount" + o."deliveryCost")::numeric * 100)
+                  - round(o."totalAmount"::numeric * 100)) <= 1
+          AND NOT (
+                (o."paidAt" IS NOT NULL OR EXISTS (
+                    SELECT 1 FROM payments p WHERE p."orderId" = o.id AND p.status = 'succeeded'))
+                AND abs(o."totalAmountPaise" - round(o."totalAmount"::numeric * 100)) > 1)
+    LOOP
+        UPDATE orders SET "deliveryCostPaise" = fix.delivery_now, "totalAmountPaise" = fix.total_now
+        WHERE id = fix.id;
+        RAISE NOTICE 'Order % (%): delivery paise % -> %, total paise % -> %',
+            fix."orderNumber", fix.id, fix.delivery_was, fix.delivery_now, fix.total_was, fix.total_now;
+    END LOOP;
+
     FOR pair IN SELECT * FROM (VALUES
         ('orders', 'deliveryCost'), ('orders', 'subtotal'), ('orders', 'taxAmount'), ('orders', 'totalAmount'),
         ('order_items', 'unitPrice'), ('order_items', 'totalPrice'),
