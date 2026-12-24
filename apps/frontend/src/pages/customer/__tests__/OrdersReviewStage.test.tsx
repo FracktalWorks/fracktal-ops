@@ -9,7 +9,7 @@ vi.mock('react-router-dom', async () => ({
   ...(await vi.importActual<object>('react-router-dom')),
   useNavigate: () => mockNavigate,
 }));
-vi.mock('@/lib/api', () => ({ getAuthHeaders: () => ({ Authorization: 'Bearer t' }) }));
+vi.mock('@/lib/api', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/api')>()), getAuthHeaders: () => ({ Authorization: 'Bearer t' }) }));
 
 const placed = (id: string, reviewStage: string | null) => ({
   id, orderNumber: `FW-${id}`, status: 'placed', reviewBeforePayment: true, reviewStage, totalAmount: 7072.78,

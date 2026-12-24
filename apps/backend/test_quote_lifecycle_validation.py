@@ -102,7 +102,7 @@ class QuoteLifecycleValidationTests(unittest.IsolatedAsyncioTestCase):
 
         res = await self._patch_group_status(GID, "accepted")
         self.assertEqual(res.status_code, 409, res.text)
-        self.assertIn("cancelled", res.text)
+        self.assertIn("Order status: Cancelled", res.text)
 
     @patch("app.api.routes.quotes.db")
     async def test_accept_quote_group_rejects_in_production_order(self, mock_db):
@@ -122,7 +122,7 @@ class QuoteLifecycleValidationTests(unittest.IsolatedAsyncioTestCase):
 
         res = await self._patch_group_status(GID, "accepted")
         self.assertEqual(res.status_code, 409, res.text)
-        self.assertIn("the order is in production", res.text)
+        self.assertIn("Order status: In production", res.text)
         self.assertNotIn("in_production", res.text)  # never the raw status
 
     @patch("app.api.routes.quotes.db")

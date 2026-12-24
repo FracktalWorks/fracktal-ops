@@ -9,7 +9,7 @@ vi.mock('@/hooks/useInternalData', () => ({
   useInvalidateInternalData: () => ({ invalidateQuote: vi.fn(), invalidateQuotes: vi.fn() }),
 }));
 
-vi.mock('@/lib/api', () => ({
+vi.mock('@/lib/api', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/api')>()),
   sendQuote: vi.fn(),
 }));
 
