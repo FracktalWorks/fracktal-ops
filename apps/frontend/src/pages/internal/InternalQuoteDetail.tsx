@@ -100,7 +100,7 @@ export default function InternalQuoteDetail() {
       // delivered if no customer/order/project had a resolvable address —
       // see quotes.py's emailSent field. Previously silent here.
       if (result && result.emailSent === false) {
-        toast({ title: 'Marked sent, but nothing was emailed', description: 'This quote has no customer email on file, so nothing was emailed. Set a customer and resend.', variant: 'destructive' });
+        toast({ title: 'Marked sent, but nothing was emailed', description: 'This quote has no customer email on file, so nothing was emailed. Set a customer and resend.', variant: 'destructive', duration: Infinity });
       }
     } catch (err: any) {
       toast({ title: "Couldn't send the quote", description: extractErrorMessage(err, 'Please try again.'), variant: 'destructive' });

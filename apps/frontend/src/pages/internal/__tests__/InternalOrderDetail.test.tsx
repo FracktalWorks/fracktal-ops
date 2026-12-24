@@ -900,7 +900,7 @@ describe('InternalOrderDetail — quotes cache invalidation (#538)', () => {
         error: null,
       } as any);
       vi.spyOn(window, 'confirm').mockReturnValue(true);
-      const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {});
+      toastMock.mockClear(); // each status is checked on its own
       window.fetch = vi.fn().mockResolvedValue({
         ok: false,
         status: 409,
@@ -918,7 +918,6 @@ describe('InternalOrderDetail — quotes cache invalidation (#538)', () => {
         );
         expect(toastMock).toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringContaining('checkout is in flight'), variant: 'destructive' }));
       });
-      alertSpy.mockRestore();
       cleanup();
     }
   });

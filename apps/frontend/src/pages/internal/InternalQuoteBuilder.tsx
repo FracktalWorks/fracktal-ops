@@ -322,18 +322,27 @@ export default function InternalQuoteBuilder() {
 
   const handleFilesSelected = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
+    const rejected: string[] = [];
     const validFiles = files.filter((f) => {
       const ext = '.' + (f.name.split('.').pop()?.toLowerCase() || '');
       if (!ACCEPTED_TYPES.includes(ext)) {
-        toast({ title: 'Unsupported file type', description: `${f.name}: use ${ACCEPTED_TYPES.join(', ')}.`, variant: 'destructive' });
+        rejected.push(`${f.name}: unsupported type (use ${ACCEPTED_TYPES.join(', ')})`);
         return false;
       }
       if (f.size > MAX_FILE_SIZE) {
-        toast({ title: 'File too large', description: `${f.name} is over 50 MB.`, variant: 'destructive' });
+        rejected.push(`${f.name}: over 50 MB`);
         return false;
       }
       return true;
     });
+    if (rejected.length > 0) {
+      // One toast shows at a time, so name every rejected file in it.
+      toast({
+        title: rejected.length === 1 ? "This file can't be added" : `${rejected.length} files can't be added`,
+        description: rejected.join('; ') + '.',
+        variant: 'destructive',
+      });
+    }
     if (validFiles.length === 0) return;
 
     setIsUploading(true);
@@ -710,12 +719,14 @@ export default function InternalQuoteBuilder() {
           title: 'Saved, but some parts were not sent',
           description: `Saved, but ${sendFailures.length} of ${totalSends} part(s) failed to send to the customer. Resend those from the quote list.`,
           variant: 'destructive',
+          duration: Infinity, // the page moves to the quote list: this must not vanish on its own
         });
       } else if (noRecipient.length > 0) {
         toast({
           title: 'Saved, but nothing was emailed',
           description: `Marked sent, but ${noRecipient.length} of ${totalSends} part(s) have no customer email on file, so nothing was emailed. Set a customer for this quote and resend.`,
           variant: 'destructive',
+          duration: Infinity, // the page moves to the quote list: this must not vanish on its own
         });
       }
 
@@ -737,7 +748,7 @@ export default function InternalQuoteBuilder() {
     } catch (err: any) {
       toast({
         title: "Couldn't save the draft",
-        description: err?.message || 'Something went wrong. Try again.',
+        description: extractErrorMessage(err, 'Something went wrong. Try again.'),
         variant: 'destructive',
       });
     } finally {
@@ -752,7 +763,7 @@ export default function InternalQuoteBuilder() {
     } catch (err: any) {
       toast({
         title: "Couldn't send the quote",
-        description: err?.message || 'Something went wrong. Try again.',
+        description: extractErrorMessage(err, 'Something went wrong. Try again.'),
         variant: 'destructive',
       });
     } finally {

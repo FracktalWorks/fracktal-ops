@@ -121,9 +121,8 @@ describe('Approve & Create Quote (#370) and Mark accepted (#487)', () => {
     expect(screen.getByTestId('confirm-agreed')).toBeEnabled();
   });
 
-  it('shows server error alert and re-enables Mark accepted button when approval fails', async () => {
+  it('shows the server error in a toast and re-enables Mark accepted button when approval fails', async () => {
     currentOrder = { ...currentOrder, quoteLineItems: [] };
-    toastMock.mockClear();
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
       ok: false,
       status: 400,

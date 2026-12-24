@@ -669,6 +669,7 @@ describe('quote builder: cache invalidation & send ordering (#554)', () => {
     const sendToast = toastMock.mock.calls.find((c) => c[0].title === 'Saved, but some parts were not sent')![0];
     expect(sendToast.description).toMatch(/failed to send/i);
     expect(sendToast.description).toMatch(/resend those from the quote list/i);
+    expect(sendToast.duration).toBe(Infinity); // stays while the page moves to the quote list
     expect(alertSpy).not.toHaveBeenCalled();
     expect(invalidateQuotesMock).toHaveBeenCalledTimes(1);
     // The quote is saved: the builder is cleared and staff land on the list,
@@ -926,5 +927,26 @@ describe('quote builder: field labels (#629)', () => {
     expect(screen.getAllByLabelText('Machine')).toHaveLength(2);
     expect(screen.getAllByLabelText('Supports')).toHaveLength(2);
     expect(screen.getAllByLabelText('Internal Notes')).toHaveLength(2);
+  });
+});
+
+describe('InternalQuoteBuilder: rejected files (#675)', () => {
+  beforeEach(() => {
+    toastMock.mockReset();
+    useInternalQuoteStore.getState().createQuote();
+  });
+
+  it('names every rejected file in one toast and uploads nothing', async () => {
+    const { container } = renderBuilder();
+    const big = new File(['x'], 'huge.stl');
+    Object.defineProperty(big, 'size', { value: 60 * 1024 * 1024 });
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [new File(['x'], 'notes.txt'), big] } });
+
+    await waitFor(() => expect(toastMock).toHaveBeenCalledTimes(1));
+    const shown = toastMock.mock.calls[0][0];
+    expect(shown).toMatchObject({ title: "2 files can't be added", variant: 'destructive' });
+    expect(shown.description).toContain('notes.txt: unsupported type');
+    expect(shown.description).toContain('huge.stl: over 50 MB');
   });
 });

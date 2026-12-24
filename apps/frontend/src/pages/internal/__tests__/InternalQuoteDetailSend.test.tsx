@@ -111,7 +111,7 @@ describe('InternalQuoteDetail Send to Customer (#539)', () => {
     });
   });
 
-  it('surfaces backend error detail in alert when sendQuote fails', async () => {
+  it('surfaces backend error detail in a toast when sendQuote fails', async () => {
     mockQuoteData = {
       id: 'q-3',
       quoteGroupId: null,
@@ -284,7 +284,7 @@ describe('InternalQuoteDetail Send to Customer (#539)', () => {
 
     await waitFor(() => {
       expect(toastMock).toHaveBeenCalledWith(expect.objectContaining({
-        title: 'Marked sent, but nothing was emailed', variant: 'destructive',
+        title: 'Marked sent, but nothing was emailed', variant: 'destructive', duration: Infinity,
       }));
     });
   });
