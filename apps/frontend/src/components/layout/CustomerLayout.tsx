@@ -581,7 +581,7 @@ export function CustomerLayout() {
                 <button
                   onClick={handleLogout}
                   className="h-9 w-9 rounded-full bg-primary/20 flex items-center justify-center text-primary hover:bg-destructive/20 hover:text-destructive transition-colors"
-                  title={`Logout (${user.name})`}
+                  title={`Sign out (${user.name})`}
                 >
                   <User className="h-4 w-4" />
                 </button>
@@ -625,7 +625,7 @@ export function CustomerLayout() {
                     <button
                       onClick={handleLogout}
                       className="p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-md transition-colors"
-                      title="Logout"
+                      title="Sign out"
                     >
                       <LogOut className="h-4 w-4" />
                     </button>

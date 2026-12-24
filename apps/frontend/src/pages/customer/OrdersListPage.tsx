@@ -15,7 +15,7 @@ const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
 const statusConfig: Record<string, { label: string; icon: any; color: string }> = {
   pending_payment: {
-    label: 'Payment Pending',
+    label: 'Awaiting payment',
     icon: AlertCircle,
     color: 'bg-warning/20 text-warning-foreground border-warning/50',
   },
@@ -25,7 +25,7 @@ const statusConfig: Record<string, { label: string; icon: any; color: string }> 
     color: 'bg-muted text-muted-foreground',
   },
   quote_approved: {
-    label: 'Quote Approved',
+    label: 'Quote accepted',
     icon: CheckCircle,
     color: 'bg-teal-100 text-teal-800',
   },
@@ -226,7 +226,7 @@ export default function OrdersListPage() {
               No Orders Placed Yet
             </h2>
             <p className="text-sm text-muted-foreground mb-8 max-w-2xl leading-relaxed font-sans">
-              You haven't submitted any manufacturing orders yet. Get an instant quote on your 3D models to start production.
+              You haven't submitted any manufacturing orders yet. Upload your parts to get a quote.
             </p>
 
             {/* Interactive Action Button */}

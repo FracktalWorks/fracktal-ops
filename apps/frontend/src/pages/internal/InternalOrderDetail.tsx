@@ -184,11 +184,11 @@ interface Order {
 }
 
 const statusLabels: Record<string, string> = {
-  pending_payment: 'Pending Payment',
+  pending_payment: 'Awaiting payment',
   paid: 'Paid',
   model_confirmed: 'Awaiting checkout',
   placed: 'Placed',
-  quote_approved: 'Quote Approved',
+  quote_approved: 'Quote accepted',
   confirmed: 'Confirmed',
   in_production: 'In Production',
   quality_check: 'Quality Check',
@@ -803,7 +803,7 @@ export default function InternalOrderDetail() {
       {order.quoteRejection && (
         <div className="card-industrial border-destructive/30 bg-destructive/5 p-4 text-sm" data-testid="quote-rejection">
           <p className="font-semibold text-destructive">
-            Quote rejected by {order.quoteRejection.by === 'staff' ? 'staff' : 'the customer'}: {order.quoteRejection.reasonLabel}
+            Quote declined by {order.quoteRejection.by === 'staff' ? 'staff' : 'the customer'}: {order.quoteRejection.reasonLabel}
           </p>
           {order.quoteRejection.reason && <p className="mt-1 text-foreground">“{order.quoteRejection.reason}”</p>}
           <p className="mt-1 text-xs text-muted-foreground">
@@ -1244,11 +1244,11 @@ export default function InternalOrderDetail() {
                               title={
                                 isPaidOrFulfilling
                                   ? "Pricing is locked: this order is already paid / in production."
-                                  : "Pricing is locked: quote has already been declared to the customer. Click 'Recall Quote to Revise' below to make changes."
+                                  : "Pricing is locked: the quote has already been sent to the customer. Click 'Recall Quote to Revise' below to make changes."
                               }
                             >
                               <Lock className="h-3.5 w-3.5" />
-                              {isPaidOrFulfilling ? "Pricing Locked" : "Quote Declared"}
+                              {isPaidOrFulfilling ? "Pricing locked" : "Quote sent"}
                             </span>
                           ) : (
                             <>
@@ -1319,7 +1319,7 @@ export default function InternalOrderDetail() {
                     title={!isOrderPriced ? "Cannot approve an order with ₹0 subtotal or unpriced printable parts" : "Customer approved price verbally or via email"}
                   >
                     {approvingQuote ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle className="h-3.5 w-3.5 text-emerald-600" />}
-                    Mark Approved (Customer Agreed)
+                    Mark accepted (customer agreed)
                   </button>
                 </div>
               </div>
@@ -1373,7 +1373,7 @@ export default function InternalOrderDetail() {
                         title={!isOrderPriced ? "Cannot approve an order with ₹0 subtotal or unpriced printable parts" : "If the customer already agreed to this price verbally or via email"}
                       >
                         {approvingQuote ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle className="h-3.5 w-3.5 text-emerald-600" />}
-                        Mark Approved (Customer Agreed)
+                        Mark accepted (customer agreed)
                       </button>
                       <button
                         type="button"
@@ -1662,7 +1662,7 @@ export default function InternalOrderDetail() {
                 void confirmDirectApproveQuote();
               }}
             >
-              {approvingQuote ? 'Approving...' : 'Mark approved'}
+              {approvingQuote ? 'Saving…' : 'Mark accepted'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

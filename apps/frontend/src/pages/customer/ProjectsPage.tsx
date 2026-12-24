@@ -87,7 +87,7 @@ function ProjectCard({ project, displayName }: { project: SavedProject; displayN
         title: 'This project is with our team',
         description: project.status === 'ordered'
           ? 'This project has already been ordered.'
-          : 'This project is currently under review by our support team.',
+          : 'Our team is reviewing this project.',
         variant: 'destructive',
       });
       return;
@@ -197,7 +197,7 @@ function ProjectCard({ project, displayName }: { project: SavedProject; displayN
     ordered: { label: 'Ordered', className: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20' },
     quoted: { label: 'Quoted', className: 'text-violet-400 bg-violet-500/10 border-violet-500/20' },
     in_review: { label: 'In Review', className: 'text-blue-400 bg-blue-500/10 border-blue-500/20' },
-    needs_help: { label: 'Needs Help', className: 'text-amber-700 dark:text-amber-400 bg-amber-500/10 border-amber-500/20' },
+    needs_help: { label: 'Waiting for an engineer', className: 'text-amber-700 dark:text-amber-400 bg-amber-500/10 border-amber-500/20' },
   }[project.status || 'configuring'];
 
   return (
@@ -350,9 +350,9 @@ function ProjectCard({ project, displayName }: { project: SavedProject; displayN
             (project.status === 'quoted' || project.status === 'configuring')
               ? "Place Order"
               : project.status === 'needs_help'
-              ? "Awaiting Help - support team has been notified"
+              ? "Waiting for an engineer — our team has been notified"
               : project.status === 'in_review'
-              ? "Under Review - support team is analyzing your project"
+              ? "In review — our team is looking at your project"
               : project.status === 'ordered'
               ? "Order Completed - project already ordered"
               : "Please configure and confirm this project on Upload Parts first"
@@ -371,7 +371,7 @@ function ProjectCard({ project, displayName }: { project: SavedProject; displayN
               return (
                 <>
                   <Clock className="h-3.5 w-3.5 text-amber-700 dark:text-amber-400 animate-pulse shrink-0" />
-                  Awaiting Help
+                  Waiting for an engineer
                 </>
               );
             }

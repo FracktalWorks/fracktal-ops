@@ -75,14 +75,14 @@ const COPY: Record<string, Omit<OrderStatusCopy, 'key'>> = {
     icon: 'review',
   },
   pending_payment: {
-    title: 'Awaiting Payment',
+    title: 'Awaiting payment',
     subtitle: 'Payment for this order hasn’t been completed yet.',
     nextStep: 'Use Retry Payment above so we can start on your order.',
     tone: 'warning',
     icon: 'payment',
   },
   quote_approved: {
-    title: 'Quote Accepted',
+    title: 'Quote accepted',
     subtitle: 'You accepted the quote for this order.',
     nextStep: 'Complete payment to start production.',
     tone: 'warning',

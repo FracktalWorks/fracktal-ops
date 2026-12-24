@@ -46,7 +46,7 @@ export default function LoginPage() {
       // A staff account with two-factor login (#527) finishes on Team Login,
       // which has the code and setup steps this page doesn't.
       if (secondFactorStep(err)) {
-        toast({ title: 'Use Team Login', description: 'Staff accounts sign in on the Team Login page.' });
+        toast({ title: 'Use the staff sign-in page', description: 'Staff accounts sign in on the staff sign-in page.' });
         navigate('/staff/login');
         return;
       }

@@ -57,8 +57,8 @@ const labelClass = 'text-[11px] font-semibold uppercase tracking-[0.2em] text-mu
 const deliveryOptions = [
   {
     method: 'pickup' as const,
-    label: 'Factory Pickup',
-    description: 'Pick up from our facility',
+    label: 'Pickup',
+    description: 'Collect it from our workshop',
     days: 3,
     icon: Building2,
   },
@@ -1270,7 +1270,7 @@ export default function CheckoutPage() {
             <div className="rounded-3xl border border-border/70 bg-card/50 p-6 shadow-card">
               <div className="mb-4 flex items-start justify-between gap-4">
                 <div>
-                  <p className="text-xs font-semibold uppercase tracking-[0.24em] text-primary">Shipping</p>
+                  <p className="text-xs font-semibold uppercase tracking-[0.24em] text-primary">Delivery</p>
                   <h2 className="mt-1 text-lg font-semibold text-foreground">Delivery option</h2>
                 </div>
               </div>
@@ -1342,7 +1342,7 @@ export default function CheckoutPage() {
                   </div>
                 )}
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Shipping</span>
+                  <span className="text-muted-foreground">Delivery</span>
                   <span className="font-mono text-foreground" data-testid="checkout-shipping-cost">
                     {delivery.method === 'pickup'
                       ? 'Free'

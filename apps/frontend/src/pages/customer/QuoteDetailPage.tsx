@@ -208,7 +208,7 @@ export default function QuoteDetailPage() {
       setAcceptOpen(false);
       await fetchQuote();
       toast({
-        title: target === 'accepted' ? 'Quote Approved' : 'Quote Rejected',
+        title: target === 'accepted' ? 'Quote accepted' : 'Quote declined',
         description:
           target === 'accepted'
             ? (onlinePayments
@@ -314,9 +314,9 @@ export default function QuoteDetailPage() {
 
   const statusConfig = {
     draft: { label: 'Draft', color: 'bg-muted text-muted-foreground', icon: Clock },
-    sent: { label: 'Pending Review', color: 'bg-amber-500/10 text-amber-700 dark:text-amber-500', icon: Clock },
-    accepted: { label: 'Approved', color: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-500', icon: CheckCircle },
-    rejected: { label: 'Rejected', color: 'bg-destructive/10 text-destructive', icon: XCircle },
+    sent: { label: 'Awaiting your reply', color: 'bg-amber-500/10 text-amber-700 dark:text-amber-500', icon: Clock },
+    accepted: { label: 'Accepted', color: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-500', icon: CheckCircle },
+    rejected: { label: 'Declined', color: 'bg-destructive/10 text-destructive', icon: XCircle },
     expired: { label: 'Expired', color: 'bg-muted text-muted-foreground', icon: Clock },
   };
 
@@ -611,7 +611,7 @@ export default function QuoteDetailPage() {
               {/* Infill */}
               <div className="p-3 rounded-xl bg-muted/40 border border-border/60">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block">
-                  Infill Density
+                  Infill
                 </span>
                 <div className="mt-1 flex items-center gap-1.5">
                   <span className="font-semibold text-sm text-foreground font-mono">
@@ -623,7 +623,7 @@ export default function QuoteDetailPage() {
               {/* Layer Resolution */}
               <div className="p-3 rounded-xl bg-muted/40 border border-border/60">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block">
-                  Layer Resolution
+                  Layer height
                 </span>
                 <div className="mt-1 flex items-center gap-1.5">
                   <span className="font-semibold text-sm text-foreground font-mono">
@@ -831,7 +831,7 @@ export default function QuoteDetailPage() {
                   className="w-full btn-primary py-2.5 flex items-center justify-center gap-2 font-medium"
                 >
                   {acting ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle className="h-4 w-4" />}
-                  Approve Quote
+                  Accept quote
                 </button>
                 <button
                   onClick={() => setRejectOpen(true)}
@@ -839,7 +839,7 @@ export default function QuoteDetailPage() {
                   className="w-full btn-secondary py-2 flex items-center justify-center gap-2 text-xs text-muted-foreground hover:text-destructive transition-colors"
                 >
                   <XCircle className="h-3.5 w-3.5" />
-                  Reject Quote
+                  Decline quote
                 </button>
               </div>
             )}
@@ -858,7 +858,7 @@ export default function QuoteDetailPage() {
             <Dialog open={rejectOpen} onOpenChange={setRejectOpen}>
               <DialogContent>
                 <DialogHeader>
-                  <DialogTitle>Reject this quote?</DialogTitle>
+                  <DialogTitle>Decline this quote?</DialogTitle>
                   <DialogDescription>
                     Tell us why, so we can send a better quote if possible. Nothing is charged.
                   </DialogDescription>
@@ -891,7 +891,7 @@ export default function QuoteDetailPage() {
                       setRejectOpen(false);
                     }}
                   >
-                    Reject quote
+                    Decline quote
                   </button>
                 </DialogFooter>
               </DialogContent>
@@ -937,15 +937,15 @@ export default function QuoteDetailPage() {
             {status === 'accepted' && !quote.order?.id && (
               <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-center">
                 <CheckCircle className="h-6 w-6 text-emerald-700 dark:text-emerald-500 mx-auto mb-1.5" />
-                <p className="text-sm font-semibold text-emerald-800 dark:text-emerald-400">Quote Approved</p>
-                <p className="text-xs text-emerald-900 dark:text-emerald-400/80 mt-1">Our production team will contact you shortly</p>
+                <p className="text-sm font-semibold text-emerald-800 dark:text-emerald-400">Quote accepted</p>
+                <p className="text-xs text-emerald-900 dark:text-emerald-400/80 mt-1">Our team will be in touch about the next steps.</p>
               </div>
             )}
 
             {status === 'rejected' && (
               <div className="p-3.5 rounded-xl bg-muted/60 border border-border text-center">
                 <XCircle className="h-6 w-6 text-muted-foreground mx-auto mb-1.5" />
-                <p className="text-sm font-semibold text-muted-foreground">Quote Rejected</p>
+                <p className="text-sm font-semibold text-muted-foreground">Quote declined</p>
                 <p className="text-xs text-muted-foreground mt-1">You can request a new quote at any time.</p>
               </div>
             )}

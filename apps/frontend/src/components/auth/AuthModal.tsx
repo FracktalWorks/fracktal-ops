@@ -78,7 +78,7 @@ export function AuthModal({
     } catch (err: any) {
       // Two-factor login (#527) has its steps on Team Login (/staff/login) only.
       const msg = secondFactorStep(err)
-        ? 'Staff accounts sign in on the Team Login page (/staff/login).'
+        ? 'Staff accounts sign in on the staff sign-in page.'
         : extractErrorMessage(err, 'Invalid email or password.');
       setErrorMsg(msg);
       toast({
@@ -133,7 +133,7 @@ export function AuthModal({
       <DialogContent className="bg-card border-border text-foreground max-w-md rounded-2xl shadow-elevated p-6">
         <DialogHeader className="space-y-2">
           <DialogTitle className="text-xl font-bold text-foreground tracking-tight">
-            {title || (activeTab === 'login' ? 'Sign In to Continue' : 'Create an Account')}
+            {title || (activeTab === 'login' ? 'Sign in to continue' : 'Create an Account')}
           </DialogTitle>
           <DialogDescription className="text-muted-foreground text-xs">
             {description ||
@@ -158,7 +158,7 @@ export function AuthModal({
                 : 'border-transparent text-muted-foreground hover:text-foreground'
             )}
           >
-            Sign In
+            Sign in
           </button>
           <button
             type="button"
@@ -240,7 +240,7 @@ export function AuthModal({
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
                 <>
-                  <span>Sign In</span>
+                  <span>Sign in</span>
                   <ArrowRight className="h-4 w-4" />
                 </>
               )}
