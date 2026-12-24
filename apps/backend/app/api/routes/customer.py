@@ -900,7 +900,7 @@ async def place_order(
                         f"Tax: Rs.{tax_amount:.2f}\n"
                         f"Delivery: Rs.{delivery_cost:.2f}\n"
                         f"Total: Rs.{total_amount:.2f}\n\n"
-                        f"Delivery: {delivery_method_label(delivery_method_enum)}\n\n"
+                        f"Delivery method: {delivery_method_label(delivery_method_enum)}\n\n"
                         f"Track your order here: {frontend_url}/order/{order.id}\n\n"
                         "— Fracktal Works"
                     )
@@ -2054,7 +2054,7 @@ async def update_order_item_review(
         if already_paid:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"Prices on order {order_number} can't change: it is already {order_status_label(order_status).lower()}."
+                detail=f"Prices on order {order_number} can't change now. Order status: {order_status_label(order_status)}."
             )
 
         # Guard 2: Once a price is declared to the customer (quote_sent or quote_approved),
@@ -2463,7 +2463,7 @@ async def approve_order_quote(
         except ValueError as e:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"This quote can no longer be accepted: the order is {order_status_label(order.status).lower()}. Refresh the page.",
+                detail=f"This quote can no longer be accepted. Order status: {order_status_label(order.status)}. Refresh the page.",
             )
 
         # Guard: Prevent approving an order with ₹0 subtotal or unpriced/unprintable-only parts
@@ -2723,7 +2723,7 @@ async def reject_order_quote(
         if already_paid:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"This quote can no longer be declined: order {order_number} is already {order_status_label(order_status).lower()}. Refresh the page."
+                detail=f"This quote can no longer be declined. Order {order_number} status: {order_status_label(order_status)}. Refresh the page."
             )
 
         from app.services.workflow_service import (
@@ -2890,7 +2890,7 @@ async def recall_order_quote(
         if already_paid:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"The quote on order {order_number} can't be recalled: it is already {order_status_label(order_status).lower()}."
+                detail=f"The quote on order {order_number} can't be recalled now. Order status: {order_status_label(order_status)}."
             )
 
         from app.services.payments import verify_no_captured_payment

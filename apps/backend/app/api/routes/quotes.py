@@ -394,7 +394,7 @@ async def _order_ready_for_accept(order_id: str, current_user: dict, user_role: 
     except (ValueError, KeyError):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"This quote can no longer be accepted: the order is {order_status_label(order.status).lower()}. Refresh the page.",
+            detail=f"This quote can no longer be accepted. Order status: {order_status_label(order.status)}. Refresh the page.",
         )
     return order
 

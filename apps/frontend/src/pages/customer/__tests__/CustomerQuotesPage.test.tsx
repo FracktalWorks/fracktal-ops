@@ -3,7 +3,7 @@ import { render, screen, waitFor, cleanup } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import CustomerQuotesPage from '../CustomerQuotesPage';
 
-vi.mock('@/lib/api', () => ({
+vi.mock('@/lib/api', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/api')>()),
   getAuthHeaders: () => ({ Authorization: 'Bearer mock-token' }),
 }));
 

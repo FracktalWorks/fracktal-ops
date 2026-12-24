@@ -545,7 +545,8 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(HTTPException) as ctx:
                 await update_order_item_review(order_id="ord_1", item_id="item_1", body=body)
             self.assertEqual(ctx.exception.status_code, 409)
-            self.assertIn("already", ctx.exception.detail)
+            self.assertIn("Order status:", ctx.exception.detail)
+            self.assertNotIn("_", ctx.exception.detail)  # a plain status name, never the raw enum
 
     @patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
     @patch("app.api.routes.customer.db.order")

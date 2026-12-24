@@ -7,7 +7,7 @@ const { searchCustomersMock } = vi.hoisted(() => ({
   searchCustomersMock: vi.fn().mockResolvedValue({ customers: [], total: 0 }),
 }));
 
-vi.mock('@/lib/api', () => ({
+vi.mock('@/lib/api', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/api')>()),
   calculatePrice: vi.fn(),
   uploadFiles: vi.fn(),
   analyzeFile: vi.fn(),

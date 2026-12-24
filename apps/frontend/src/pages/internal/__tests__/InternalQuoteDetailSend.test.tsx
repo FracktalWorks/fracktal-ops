@@ -9,7 +9,7 @@ const mockInvalidateOrder = vi.fn();
 const mockInvalidateOrders = vi.fn();
 let mockQuoteData: any = null;
 
-vi.mock('@/lib/api', () => ({
+vi.mock('@/lib/api', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/api')>()),
   sendQuote: (...args: any[]) => mockSendQuote(...args),
 }));
 
