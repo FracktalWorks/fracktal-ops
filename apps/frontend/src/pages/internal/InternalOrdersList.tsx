@@ -5,6 +5,7 @@ import { useAwaitingCheckoutOrdersQuery, useNeedsQuoteOrdersQuery, useOrdersQuer
 import { PageHeader } from '@/components/shared/PageHeader';
 import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 import { StatusBadge } from '@/components/shared/StatusBadge';
+import { orderStatusLabel } from '@/components/shared/statusLabels';
 import { StatCard } from '@/components/dashboard/StatCard';
 import type { OrderItem } from '@/types/internal';
 import { NEEDS_QUOTE } from '@/components/internal/ReviewStageBadge';
@@ -37,18 +38,6 @@ interface Order {
   contactEmail?: string | null;
   items: OrderItem[];
 }
-
-const STATUS_LABELS: Record<string, string> = {
-  model_confirmed: 'Awaiting checkout',
-  placed: 'Placed',
-  quote_approved: 'Quote accepted',
-  confirmed: 'Confirmed',
-  in_production: 'In production',
-  quality_check: 'Quality check',
-  ready: 'Ready',
-  shipped: 'Shipped',
-  delivered: 'Delivered',
-};
 
 // Filter value for pre-checkout orders. The default orders query excludes
 // 'model_confirmed' server-side, so this view reads its own query.
@@ -195,7 +184,7 @@ export default function InternalOrdersList() {
               <option value="all">All statuses</option>
               {statusesPresent.map((status) => (
                 <option key={status} value={status}>
-                  {STATUS_LABELS[status] || status}
+                  {orderStatusLabel(status)}
                 </option>
               ))}
               <option value={AWAITING_CHECKOUT}>
@@ -238,7 +227,7 @@ export default function InternalOrdersList() {
               ? 'No orders yet'
               : showingAwaiting
                 ? 'No orders awaiting checkout'
-                : `No ${STATUS_LABELS[statusFilter] || statusFilter} orders`
+                : `No ${orderStatusLabel(statusFilter).toLowerCase()} orders`
           }
           searchPlaceholder="Search orders..."
           searchKeys={(o) => [
