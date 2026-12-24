@@ -3075,12 +3075,21 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate, current_us
                 detail=str(e),
             )
 
-        order = await db.order.update(
+        # Conditional on the status we validated against: a concurrent payment or production send must not be overwritten.
+        changed = await db.order.update_many(
+            where={"id": order_id, "status": existing.status},
+            data=typing.cast(typing.Any, update_data),
+        )
+        if changed != 1:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This order changed while you were editing it. Refresh and try again.",
+            )
+        order = await db.order.find_unique(
             where={"id": order_id},
-            data=update_data,
             include={"customer": True, "items": True},
         )
-        # db.order.update() is typed Optional[Order]; guard here so every
+        # db.order.find_unique() is typed Optional[Order]; guard here so every
         # subsequent use of order.orderNumber / order.id / order.customer
         # is seen as non-None by the type checker (Pyrefly CRIT fix).
         if not order:
@@ -3507,7 +3516,9 @@ async def send_order_to_production(
     async with db.tx() as tx:
         # Only if nobody sent it meanwhile: two clicks at once send it once.
         sent = await tx.order.update_many(
-            where={"id": order_id, "sentToProductionAt": None}, data=typing.cast(typing.Any, update_data),
+            # Conditional on the status we validated against: a concurrent payment or production send must not be overwritten.
+            where={"id": order_id, "sentToProductionAt": None, "status": order.status},
+            data=typing.cast(typing.Any, update_data),
         )
         if sent:
             details: typing.Dict[str, typing.Any] = {"by": sender, "fromStatus": str(order.status)}
@@ -3520,7 +3531,11 @@ async def send_order_to_production(
                 "details": Json(details),
             }))
     if not sent:
-        raise HTTPException(status.HTTP_409_CONFLICT, f"Order {order.orderNumber} was already sent to production.")
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Order {order.orderNumber} changed while you were sending it: it was sent to production "
+            "or its status changed. Refresh and try again.",
+        )
     if override_reason:
         logger.warning(
             f"Order {order.orderNumber} sent to production UNPAID ({order.paymentMethod}) by "

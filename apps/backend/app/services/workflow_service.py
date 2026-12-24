@@ -145,6 +145,16 @@ def allowed_next_order_statuses(current, *, production_blocked: bool = False, pi
     # "Quote Approved" comes from customer quote acceptance, never from
     # the staff status dropdown menu.
     allowed.discard(OrderStatus.quote_approved)
+    # "In Production" comes only from Send to Production
+    # (POST .../send-to-production), which records the handoff: it sets
+    # sentToProductionAt and logs who sent it (and emails production when an
+    # address is set). Set from this menu, none of that happened and Send to
+    # Production then refused the order. "paid" isn't in
+    # _BEFORE_PRODUCTION_STATES but is before production too.
+    # quality_check -> in_production stays: that's rework after a failed QC,
+    # on an order that was already sent.
+    if state in _BEFORE_PRODUCTION_STATES or state == OrderStatus.paid:
+        allowed.discard(OrderStatus.in_production)
     return [s.value for s in OrderStatus if s in allowed]
 
 
