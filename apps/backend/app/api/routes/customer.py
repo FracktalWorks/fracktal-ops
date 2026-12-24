@@ -2868,7 +2868,8 @@ async def recall_order_quote(
     current_user: Optional[dict] = Depends(get_current_user_optional),
 ):
     """Recall a declared quote from the customer to adjust pricing or part notes.
-    Cancels the active sent quote lines and returns the order to review/pricing mode ('needs_quote').
+    Cancels the quote's lines (sent, viewed, or accepted but unpaid) and returns
+    the order to review/pricing mode ('needs_quote').
     Cannot be recalled if the order is already paid or in production.
     """
     try:
@@ -2925,8 +2926,11 @@ async def recall_order_quote(
 
             # Preserve lock order: order -> lines -> payments (#509).
             # If a live pending payment exists, raising 409 below rolls back this tx.
+            # Accepted lines too: the order is unpaid (checked above), and a
+            # recalled quote left "accepted" showed the customer "Approved"
+            # with nothing to do (flow audit, 2026-12-23).
             await tx.quotelineitem.update_many(
-                where={"orderId": order_id, "status": {"in": [QuoteStatus.sent, QuoteStatus.viewed]}},
+                where={"orderId": order_id, "status": {"in": [QuoteStatus.sent, QuoteStatus.viewed, QuoteStatus.accepted]}},
                 data=typing.cast(typing.Any, {"status": QuoteStatus.cancelled, "statusUpdatedAt": now}),
             )
 
