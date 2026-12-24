@@ -506,7 +506,7 @@ describe('InlinePartCard — Guest user flow authentication gate', () => {
     fireEvent.click(calcBtn);
 
     await waitFor(() => {
-      expect(screen.getByText('Sign In to Calculate Price')).toBeInTheDocument();
+      expect(screen.getByText('Sign in to see the price')).toBeInTheDocument();
     });
   });
 
@@ -515,20 +515,20 @@ describe('InlinePartCard — Guest user flow authentication gate', () => {
     const props = baseProps();
     render(<InlinePartCard {...props} />);
 
-    const getHelpBtn = screen.getByRole('button', { name: /get help/i });
+    const getHelpBtn = screen.getByRole('button', { name: /ask an engineer/i });
     fireEvent.click(getHelpBtn);
 
     await waitFor(() => {
-      expect(screen.getByText('Sign In to Request Support')).toBeInTheDocument();
+      expect(screen.getByText('Sign in to ask an engineer')).toBeInTheDocument();
     });
   });
 
-  it('disables Get Help button and shows "Help Requested" when isHelpRequested is true', () => {
+  it('disables Get Help button and shows "Engineer asked" when isHelpRequested is true', () => {
     useCustomerAuthStore.getState().setCredentials('mock-token', { id: 'user-1', name: 'Tester', email: 'test@example.com' });
     const props = baseProps({ isHelpRequested: true });
     render(<InlinePartCard {...props} />);
 
-    const helpBtn = screen.getByRole('button', { name: /help requested/i });
+    const helpBtn = screen.getByRole('button', { name: /engineer asked/i });
     expect(helpBtn).toBeDisabled();
   });
 
@@ -547,7 +547,7 @@ describe('InlinePartCard — Guest user flow authentication gate', () => {
     const props = baseProps({ onGetHelp });
     render(<InlinePartCard {...props} />);
 
-    const getHelpBtn = screen.getByRole('button', { name: /get help/i });
+    const getHelpBtn = screen.getByRole('button', { name: /ask an engineer/i });
     fireEvent.click(getHelpBtn);
 
     const textarea = await screen.findByPlaceholderText(/optimize|assistance|orientation/i);
@@ -558,7 +558,7 @@ describe('InlinePartCard — Guest user flow authentication gate', () => {
 
     await waitFor(() => {
       expect(onGetHelp).toHaveBeenCalledWith('Need help with layer height');
-      expect(screen.getByRole('button', { name: /help requested/i })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /engineer asked/i })).toBeDisabled();
     });
   });
 

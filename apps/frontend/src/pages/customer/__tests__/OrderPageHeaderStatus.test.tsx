@@ -95,7 +95,7 @@ describe('OrderPage — Dynamic Header Status', () => {
     expect(screen.queryByText('Order Placed Successfully!')).not.toBeInTheDocument();
   });
 
-  it('renders "Quote Declined" header when reviewStage is quote_rejected', async () => {
+  it('renders "Quote declined" header when reviewStage is quote_rejected', async () => {
     vi.mocked(axios.get).mockResolvedValueOnce({
       data: mockOrderData({
         status: 'placed',
@@ -106,7 +106,7 @@ describe('OrderPage — Dynamic Header Status', () => {
 
     renderPage();
 
-    expect(await screen.findByRole('heading', { level: 1, name: 'Quote Declined' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Quote declined' })).toBeInTheDocument();
     expect(screen.getByText(getOrderStatusCopy({ status: 'placed', reviewStage: 'quote_rejected' }).subtitle)).toBeInTheDocument();
     expect(screen.queryByText('Order Placed Successfully!')).not.toBeInTheDocument();
   });

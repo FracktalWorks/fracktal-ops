@@ -29,9 +29,9 @@ describe('rejecting a quote (#376)', () => {
         <Routes><Route path="/quotes/:id" element={<QuoteDetailPage />} /></Routes>
       </MemoryRouter>,
     );
-    fireEvent.click(await screen.findByRole('button', { name: /reject quote/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /decline quote/i }));
 
-    const confirm = screen.getAllByRole('button', { name: /^reject quote$/i }).at(-1)!;
+    const confirm = screen.getAllByRole('button', { name: /^decline quote$/i }).at(-1)!;
     expect(confirm).toBeDisabled();   // no reason chosen yet
 
     fireEvent.click(screen.getByLabelText('Other'));

@@ -200,7 +200,7 @@ describe('InternalOrderDetail — Issue #338', () => {
     } as any);
     renderPage();
     const banner = screen.getByTestId('quote-rejection');
-    expect(banner).toHaveTextContent('Quote rejected by the customer: Price too high');
+    expect(banner).toHaveTextContent('Quote declined by the customer: Price too high');
     expect(banner).toHaveTextContent('cheaper locally');
   });
 
@@ -390,7 +390,7 @@ describe('InternalOrderDetail — Issue #338', () => {
     renderPage();
     expect(screen.getByTestId('all-cannot-print')).toHaveTextContent(/cancel the order/i);
     expect(screen.queryByRole('button', { name: /send quote to customer/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /mark approved/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /mark accepted/i })).not.toBeInTheDocument();
     expect(screen.queryByText(/ready to send to customer/i)).not.toBeInTheDocument();
   });
 
@@ -850,7 +850,7 @@ describe('InternalOrderDetail — quotes cache invalidation (#538)', () => {
 
   it('invalidates quotes, order, and orders caches after direct quote approval', async () => {
     renderPage();
-    fireEvent.click(screen.getByRole('button', { name: /mark approved \(customer agreed\)/i }));
+    fireEvent.click(screen.getByRole('button', { name: /mark accepted \(customer agreed\)/i }));
 
     fireEvent.change(screen.getByTestId('agreed-via'), { target: { value: 'phone' } });
     fireEvent.click(screen.getByTestId('confirm-agreed'));

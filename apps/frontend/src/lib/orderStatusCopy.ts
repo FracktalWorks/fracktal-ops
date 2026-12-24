@@ -54,7 +54,7 @@ const COPY: Record<string, Omit<OrderStatusCopy, 'key'>> = {
     icon: 'stopped',
   },
   quote_rejected: {
-    title: 'Quote Declined',
+    title: 'Quote declined',
     subtitle: 'You declined this quote. Our team has your feedback.',
     nextStep: 'Nothing is made or charged unless you accept a quote.',
     tone: 'danger',
@@ -63,7 +63,7 @@ const COPY: Record<string, Omit<OrderStatusCopy, 'key'>> = {
   quote_sent: {
     title: 'Your Quote Is Ready',
     subtitle: 'Our engineers have prepared a quote for your parts.',
-    nextStep: 'Accept it above with Accept Quote & Pay, or decline it. Production starts once payment is confirmed.',
+    nextStep: 'Accept it above with Accept quote and pay, or decline it. Production starts once payment is confirmed.',
     tone: 'info',
     icon: 'quote',
   },

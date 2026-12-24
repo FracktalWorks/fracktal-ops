@@ -64,7 +64,7 @@ describe('accepting a quote that has no order (#566)', () => {
 
   it('Approve asks Courier or Pickup before anything is sent', async () => {
     renderWith(noOrderGroup());
-    fireEvent.click(await screen.findByRole('button', { name: /approve quote/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /accept quote/i }));
     expect(await screen.findByText(/how should we get your parts/i)).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('accept-confirm'));
     expect(await screen.findByText(/choose courier or pickup/i)).toBeInTheDocument();
@@ -73,7 +73,7 @@ describe('accepting a quote that has no order (#566)', () => {
 
   it('pickup accepts at the pickup total with no address', async () => {
     renderWith(noOrderGroup());
-    fireEvent.click(await screen.findByRole('button', { name: /approve quote/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /accept quote/i }));
     fireEvent.click(await screen.findByLabelText(/pickup/i));
     expect(screen.getByTestId('accept-confirm')).toHaveTextContent('Accept for ₹1,770.00');
     fireEvent.click(screen.getByTestId('accept-confirm'));
@@ -83,7 +83,7 @@ describe('accepting a quote that has no order (#566)', () => {
 
   it('courier needs an address, then sends it with the shipping shown', async () => {
     renderWith(noOrderGroup());
-    fireEvent.click(await screen.findByRole('button', { name: /approve quote/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /accept quote/i }));
     fireEvent.click(await screen.findByLabelText(/courier/i));
     expect(screen.getByTestId('accept-confirm')).toHaveTextContent('Accept for ₹1,866.00');
     fireEvent.click(screen.getByTestId('accept-confirm'));
@@ -105,7 +105,7 @@ describe('accepting a quote that has no order (#566)', () => {
 
   it("courier fills in the customer's saved address", async () => {
     renderWith(noOrderGroup({ name: 'Jane', email: 'j@example.com', address: '5 Park St', city: 'Pune', state: 'MH', pincode: '411001' }));
-    fireEvent.click(await screen.findByRole('button', { name: /approve quote/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /accept quote/i }));
     fireEvent.click(await screen.findByLabelText(/courier/i));
     expect(screen.getByLabelText(/^address \*/i)).toHaveValue('5 Park St');
     expect(screen.getByLabelText(/pin code/i)).toHaveValue('411001');
@@ -116,7 +116,7 @@ describe('accepting a quote that has no order (#566)', () => {
 
   it('a changed shipping figure (409) keeps the dialog and what was typed', async () => {
     renderWith(noOrderGroup(), 409);
-    fireEvent.click(await screen.findByRole('button', { name: /approve quote/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /accept quote/i }));
     fireEvent.click(await screen.findByLabelText(/courier/i));
     fireEvent.change(screen.getByLabelText(/^address \*/i), { target: { value: '12 MG Road' } });
     fireEvent.change(screen.getByLabelText(/^city/i), { target: { value: 'Bengaluru' } });
@@ -135,7 +135,7 @@ describe('accepting a quote that has no order (#566)', () => {
     renderWith(orderGroup());
     expect(await screen.findByText(/^delivery$/i)).toBeInTheDocument();
     expect(screen.queryByTestId('quote-pickup-total')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /approve quote/i }));
+    fireEvent.click(screen.getByRole('button', { name: /accept quote/i }));
     await waitFor(() => expect(patches).toHaveLength(1));
     expect(patches[0]).toEqual({ status: 'accepted' });
   });

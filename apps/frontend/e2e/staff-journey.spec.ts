@@ -267,7 +267,7 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
     await page.getByTestId('quote-part-tab-1').click();
     await expect(page.getByTestId('quote-part-tab-1')).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByText('Qty: 1')).toBeVisible();
-    await page.getByRole('button', { name: /approve quote/i }).click();
+    await page.getByRole('button', { name: /accept quote/i }).click();
     const pay = page.getByRole('button', { name: /pay ₹/i });
     await expect(pay).toBeVisible();
     await pay.click();
@@ -283,7 +283,7 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
     await expect(page.getByText('Quote ready')).toBeVisible();
 
     await page.goto(`/quote/${GROUP_ID}`);
-    await page.getByRole('button', { name: /approve quote/i }).click();
+    await page.getByRole('button', { name: /accept quote/i }).click();
     await expect(page.getByTestId('quote-offline-payment')).toBeVisible();
     await expect(page.getByTestId('quote-offline-payment')).toContainText('payment details');
     await expect(page.getByRole('button', { name: /pay ₹/i })).toHaveCount(0);

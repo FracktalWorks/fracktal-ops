@@ -526,7 +526,7 @@ export default function OrderPage() {
           <div className="mb-6 flex items-start gap-3.5 rounded-xl border border-destructive/30 bg-destructive/10 p-5 text-destructive dark:text-destructive">
             <XCircle className="h-5 w-5 shrink-0 mt-0.5" />
             <div className="text-xs leading-relaxed space-y-1">
-              <span className="font-semibold block text-sm text-foreground">Quote Declined</span>
+              <span className="font-semibold block text-sm text-foreground">Quote declined</span>
               <p className="text-muted-foreground">
                 You declined this quote
                 {order.quoteRejection?.reasonLabel ? ` (${order.quoteRejection.reasonLabel})` : ''}.
@@ -575,7 +575,7 @@ export default function OrderPage() {
             <div className="flex items-center gap-3 text-warning">
               <CreditCard className="h-6 w-6 shrink-0" />
               <div>
-                <p className="font-semibold text-sm">{onlinePayments ? 'Awaiting payment' : 'Next: payment'}</p>
+                <p className="font-semibold text-sm">{onlinePayments ? 'Complete your payment' : 'Next: payment'}</p>
                 <p className="text-xs text-warning/80 mt-0.5">
                   {!onlinePayments
                     ? OFFLINE_PAYMENT_NOTE
