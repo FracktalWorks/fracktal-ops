@@ -792,7 +792,7 @@ export default function QuoteDetailPage() {
               </div>
               <div className="flex justify-between">
                 <span className="text-muted-foreground text-xs">
-                  {chooseDelivery ? 'Delivery (if delivered)' : 'Delivery'}
+                  {chooseDelivery ? 'Courier delivery' : 'Delivery'}
                 </span>
                 <span className="font-mono text-xs text-foreground font-medium" data-testid="quote-shipping">
                   {formatINR(quoteGroup.shippingPrice, false)}
