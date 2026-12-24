@@ -564,7 +564,7 @@ export default function OrderPage() {
                 .{' '}
                 {onlinePayments
                   ? 'Complete payment below to begin manufacturing, or decline the quote to return it for revision or cancellation.'
-                  : 'Our team will contact you with payment details; manufacturing starts once payment is received. You can still decline the quote to return it for revision or cancellation.'}
+                  : 'Accept it to go ahead: our team will then send you payment details, and production starts as soon as your payment is received. You can also decline it to ask for changes or to cancel.'}
               </p>
             </div>
           </div>
@@ -575,7 +575,7 @@ export default function OrderPage() {
             <div className="flex items-center gap-3 text-warning">
               <CreditCard className="h-6 w-6 shrink-0" />
               <div>
-                <p className="font-semibold text-sm">Payment Pending</p>
+                <p className="font-semibold text-sm">{onlinePayments ? 'Payment Pending' : 'Next: payment'}</p>
                 <p className="text-xs text-warning/80 mt-0.5">
                   {!onlinePayments
                     ? OFFLINE_PAYMENT_NOTE

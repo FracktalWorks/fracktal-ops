@@ -68,14 +68,14 @@ describe('OrderPage — Retry Payment Flow', () => {
     );
   }
 
-  it('while online payment is paused, says our team will contact them and offers no Retry Payment', async () => {
+  it('while online payment is paused, says our team will send payment details and offers no Retry Payment', async () => {
     (globalThis as any).__onlinePayments = false;
     try {
       vi.mocked(axios.get).mockResolvedValueOnce({ data: mockOrderData('pending_payment') });
       renderOrderPage();
-      await waitFor(() => expect(screen.getByText('Payment Pending')).toBeInTheDocument());
+      await waitFor(() => expect(screen.getByText('Next: payment')).toBeInTheDocument());
       expect(screen.queryByRole('button', { name: /retry payment/i })).not.toBeInTheDocument();
-      expect(screen.getAllByText(/Our team will contact you with payment details/).length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/Our team will send you payment details/).length).toBeGreaterThan(0);
     } finally {
       delete (globalThis as any).__onlinePayments;
     }

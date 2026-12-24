@@ -158,9 +158,9 @@ export function orderStatusKey(order: OrderStatusInput): string {
 // While online payment is paused, the steps that pointed at a Pay button
 // say who acts next instead (see lib/checkoutMode.ts).
 const OFFLINE_NEXT_STEP: Partial<Record<string, string>> = {
-  quote_sent: 'Accept it above, or decline it. Our team will then contact you with payment details; production starts once payment is received.',
-  pending_payment: 'Our team will contact you with payment details. Production starts once payment is received.',
-  quote_approved: 'Our team will contact you with payment details. Production starts once payment is received.',
+  quote_sent: 'Review the quote, then accept or decline it. Once you accept, our team will send you payment details.',
+  pending_payment: "Our team will send you payment details. We start production as soon as your payment is received. You don't need to do anything until then.",
+  quote_approved: "Our team will send you payment details. We start production as soon as your payment is received. You don't need to do anything until then.",
 };
 
 export function getOrderStatusCopy(

@@ -69,4 +69,4 @@ export function useOnlinePayments(): boolean {
 }
 
 /** What the customer reads instead of a Pay button while online payment is off. */
-export const OFFLINE_PAYMENT_NOTE = 'Our team will contact you with payment details. Production starts once payment is received.';
+export const OFFLINE_PAYMENT_NOTE = "Our team will send you payment details. We start production as soon as your payment is received. You don't need to do anything until then.";

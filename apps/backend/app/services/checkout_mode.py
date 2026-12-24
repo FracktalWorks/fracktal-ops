@@ -16,7 +16,7 @@ INSTANT_PAYMENT_KEY = "instant_payment_enabled"
 
 # Online payment (2026-12-23, Pavan: payments paused). Off by default: no
 # Pay buttons; staff collect the money and record it on the order page, and
-# the customer is told "our team will contact you with payment details".
+# the customer is told "our team will send you payment details".
 # Turning it on brings back paying online (Razorpay must be configured).
 ONLINE_PAYMENTS_KEY = "online_payments_enabled"
 ONLINE_PAYMENTS_DESCRIPTION = (

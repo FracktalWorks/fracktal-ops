@@ -12,7 +12,7 @@ describe('getOrderStatusCopy (#476, #485)', () => {
   it('while online payment is paused, accepted and pending orders say our team will contact them', () => {
     for (const status of ['quote_approved', 'pending_payment']) {
       const copy = getOrderStatusCopy({ status } as any, { onlinePayments: false });
-      expect(copy.nextStep).toMatch(/Our team will contact you with payment details/);
+      expect(copy.nextStep).toMatch(/Our team will send you payment details/);
       expect(copy.nextStep).not.toMatch(/Retry Payment|Complete payment/);
     }
     expect(getOrderStatusCopy({ status: 'quote_approved' } as any).nextStep).toMatch(/Complete payment/);
