@@ -24,6 +24,58 @@ export function toPaise(rupees: number | null | undefined): number | null {
 }
 
 /**
+ * Split a finite number into integer digits and a power of ten, read from its
+ * shortest decimal form: String(1.005) is "1.005", so this is (1005n, -3).
+ * That is the same string Python's str() gives, which is what the backend
+ * feeds to Decimal, so both sides start from the same exact decimal value.
+ */
+function decimalParts(value: number): { digits: bigint; exp: number } {
+  const m = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/i.exec(String(value));
+  if (!m) throw new Error(`Not a finite number: ${value}`);
+  const frac = m[3] ?? '';
+  const digits = BigInt(`${m[1]}${m[2]}${frac}`);
+  return { digits, exp: Number(m[4] ?? 0) - frac.length };
+}
+
+/**
+ * Round `digits` x 10^exp to a whole number, half away from zero
+ * (Python's Decimal ROUND_HALF_UP).
+ */
+function roundHalfUp(digits: bigint, exp: number): number {
+  if (exp >= 0) return Number(digits * 10n ** BigInt(exp));
+  const negative = digits < 0n;
+  const abs = negative ? -digits : digits;
+  const scale = 10n ** BigInt(-exp);
+  let whole = abs / scale;
+  if ((abs % scale) * 2n >= scale) whole += 1n;
+  return Number(negative ? -whole : whole);
+}
+
+/**
+ * half_up(paise x factor x 10^shift) in whole paise, worked in exact decimal
+ * arithmetic, never binary float. Mirrors the backend's
+ * `_paise_half_up(Decimal(paise) * Decimal(str(factor)) ...)` in
+ * apps/backend/app/services/quote_totals.py, e.g.
+ * GST on ₹1,003.25 is `halfUpProduct(100325, 0.18)` = 18059 paise (18058.5
+ * rounds up), where float `Math.round(1003.25 * 0.18 * 100)` gives 18058.
+ */
+export function halfUpProduct(paise: number, factor: number, shift: number = 0): number {
+  if (!Number.isFinite(paise) || !Number.isFinite(factor)) return NaN;
+  const a = decimalParts(paise);
+  const b = decimalParts(factor);
+  return roundHalfUp(a.digits * b.digits, a.exp + b.exp + shift);
+}
+
+/**
+ * Rupees to whole paise, half up, as the backend's money.to_paise does
+ * (Decimal(str(rupees)) * 100, ROUND_HALF_UP). Unlike toPaise, 1.005 gives
+ * 101: 1.005 * 100 is 100.49999999999999 in binary float.
+ */
+export function halfUpPaise(rupees: number): number {
+  return halfUpProduct(1, rupees, 2);
+}
+
+/**
  * Convert Paise (minor units) to Rupees.
  */
 export function fromPaise(paise: number | null | undefined): number | null {
