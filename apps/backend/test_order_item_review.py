@@ -1,3 +1,4 @@
+from prisma.enums import QuoteStatus
 import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -559,6 +560,36 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["success"])
         self.assertEqual(result["reviewStage"], "needs_quote")
         mock_tx.quotelineitem.update_many.assert_called_once()
+
+    @patch("app.api.routes.customer.has_pending_payment", AsyncMock(return_value=False))
+    @patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
+    @patch("app.api.routes.customer.db")
+    async def test_recalling_an_accepted_quote_cancels_it_for_the_customer(self, mock_db):
+        # Flow audit 2026-12-23: recall after acceptance left the lines
+        # "accepted", so the customer saw "Approved" with nothing to do.
+        order = DummyOrder(id="ord_2", items=[])
+        order.status = "quote_approved"
+        order.orderNumber = "FW-RECALL-ACC"
+        mock_db.order.find_unique = AsyncMock(return_value=order)
+        mock_db.payment.find_many = AsyncMock(return_value=[])
+
+        mock_tx = AsyncMock()
+        mock_db.tx.return_value.__aenter__.return_value = mock_tx
+        mock_tx.query_raw = AsyncMock(return_value=[])
+        mock_tx.order.find_unique = AsyncMock(return_value=order)
+        mock_tx.order.update_many = AsyncMock(return_value=1)
+        mock_tx.payment.update_many = AsyncMock(return_value=0)
+        mock_tx.quotelineitem.update_many = AsyncMock()
+        mock_tx.activitylog.create = AsyncMock()
+
+        result = await recall_order_quote(
+            order_id="ord_2",
+            current_user={"id": "staff_1", "email": "staff@fracktal.in", "role": "admin"}
+        )
+        self.assertEqual(result["status"], "placed")
+        cancelled = mock_tx.quotelineitem.update_many.await_args.kwargs
+        self.assertIn(QuoteStatus.accepted, cancelled["where"]["status"]["in"])
+        self.assertEqual(cancelled["data"]["status"], QuoteStatus.cancelled)
 
     @patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
     @patch("app.api.routes.customer.db.order")
