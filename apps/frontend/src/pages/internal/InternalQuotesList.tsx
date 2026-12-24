@@ -171,7 +171,7 @@ export default function InternalQuotesList() {
     <div className="space-y-6">
       <PageHeader
         icon={FileText}
-        title="All Quotes"
+        title="All quotes"
         subtitle="One row per customer request: a project, an order or a staff quote"
         actions={
           <div className="flex items-center gap-4">
@@ -196,7 +196,7 @@ export default function InternalQuotesList() {
             </label>
             <Link to="/dashboard/quote/new" className="btn-primary group">
               <Plus className="h-4 w-4" />
-              New Quote
+              New quote
               <ArrowRight className="h-4 w-4 opacity-0 -ml-2 group-hover:opacity-100 group-hover:ml-0 transition-all" />
             </Link>
           </div>

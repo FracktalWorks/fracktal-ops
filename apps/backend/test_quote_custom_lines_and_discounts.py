@@ -399,7 +399,7 @@ class TestQuoteCustomLinesAndDiscountsAPI(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(send_res.status_code, 200, send_res.text)
                 self.assertTrue(send_res.json()["emailSent"])
                 sent_email_body = email_mock.call_args.kwargs["body"]
-                self.assertIn("Rs.1314.40", sent_email_body)
+                self.assertIn("₹1,314.40", sent_email_body)
 
                 # 4. Customer GET /api/quotes/groups/{group_id} sees breakdown without leaking staff-only configJson
                 get_res = await client.get(
@@ -553,10 +553,10 @@ class TestQuoteCustomLinesAndDiscountsAPI(unittest.IsolatedAsyncioTestCase):
 
         email_mock.assert_awaited_once()
         body = email_mock.await_args.kwargs["body"]
-        self.assertIn("Rs.1102.00 delivered", body)
-        self.assertIn("Rs.1062.00 if you collect it", body)
-        self.assertIn("Rs.1062.00", body)
-        self.assertNotIn("Rs.1180.00", body)
+        self.assertIn("₹1,102.00 delivered", body)
+        self.assertIn("₹1,062.00 if you collect it", body)
+        self.assertIn("₹1,062.00", body)
+        self.assertNotIn("₹1,180.00", body)
 
     async def test_rejected_builder_quote_resending_from_order_page_does_not_leak_snapshot(self):
         from app.api.routes.customer import approve_order_quote, send_order_quote
@@ -892,7 +892,7 @@ class TestOrderAdjustmentsMatchTheOrderTotals(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(send_res.status_code, 200, send_res.text)
                 body = email_mock.call_args.kwargs["body"]
-                self.assertIn("Rs.1314.40 delivered, including Rs.40.00 shipping, or Rs.1274.40 if you collect it from us", body)
+                self.assertIn("₹1,314.40 delivered, including ₹40.00 delivery, or ₹1,274.40 if you collect it from us", body)
 
                 get_res = await client.get(
                     f"/api/quotes/groups/{group_id}",

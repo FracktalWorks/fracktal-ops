@@ -9,7 +9,7 @@ const project = (id: string, status: SavedProject['status'], fileName: string): 
   items: [{ id: `${id}-i`, fileName, quantity: 1 } as any],
 });
 
-describe('My Projects after an order', () => {
+describe('My projects after an order', () => {
   beforeEach(() => {
     useProjectStore.setState({
       projects: [project('a', 'ordered', 'gear.stl'), project('b', 'needs_help', 'croc.stl'), project('c', 'configuring', 'clip.stl')],
@@ -23,7 +23,7 @@ describe('My Projects after an order', () => {
     expect(screen.getByText(/^croc · /)).toBeInTheDocument(); // still with our engineers
     expect(screen.getByText(/^clip · /)).toBeInTheDocument();
     expect(screen.getByText(/1 ordered project is in/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'My Orders' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'My orders' })).toBeInTheDocument();
   });
 
   it('never shows an empty or numbered project name', () => {

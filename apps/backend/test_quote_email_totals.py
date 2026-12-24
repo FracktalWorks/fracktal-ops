@@ -78,14 +78,14 @@ class SingleLineEmailTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_email_shows_the_total_not_one_units_price(self):
         customer = SimpleNamespace(email="jane@example.com", name="Jane", company=None)
         body = await self._send(row(status="sent", customer=customer))
-        self.assertIn("Rs.1810.00", body)  # 500 x 3 + 270 tax + 40 shipping
-        self.assertNotIn("Rs.500.00", body)
+        self.assertIn("₹1,810.00", body)  # 500 x 3 + 270 tax + 40 shipping
+        self.assertNotIn("₹500.00", body)
 
     async def test_an_order_quote_email_includes_the_orders_delivery_cost(self):
         customer = SimpleNamespace(email="jane@example.com", name="Jane", company=None)
         updated = row(status="sent", customer=customer, orderId="ord-1", shippingPrice=0.0)
         body = await self._send(updated, order=SimpleNamespace(id="ord-1", deliveryCost=150.0))
-        self.assertIn("Rs.1920.00", body)  # 1500 + 270 GST + 150 delivery
+        self.assertIn("₹1,920.00", body)  # 1500 + 270 GST + 150 delivery
 
 
 class GroupEmailTests(unittest.IsolatedAsyncioTestCase):
@@ -133,7 +133,7 @@ class GroupEmailTests(unittest.IsolatedAsyncioTestCase):
             await quotes.send_quote_group(GID, current_user=STAFF)
 
         body = send.await_args.kwargs["body"]
-        self.assertIn("Rs.1397.00", body)
+        self.assertIn("₹1,397.00", body)
 
 
 class OrderTotalOnTheLineTests(unittest.TestCase):

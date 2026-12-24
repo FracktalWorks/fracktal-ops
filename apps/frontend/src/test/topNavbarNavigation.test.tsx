@@ -19,7 +19,7 @@ describe('TopNavbar — Breadcrumb navigation safety (Issue #166)', () => {
     const crumbs = getBreadcrumbs('/dashboard/quotes');
     expect(crumbs).toEqual([
       { label: 'Home', path: '/dashboard' },
-      { label: 'All Quotes', path: '/dashboard/quotes' },
+      { label: 'All quotes', path: '/dashboard/quotes' },
     ]);
   });
 
@@ -37,7 +37,7 @@ describe('TopNavbar — Breadcrumb navigation safety (Issue #166)', () => {
     const crumbs = getBreadcrumbs(`/dashboard/quote/${id}`);
     expect(crumbs).toEqual([
       { label: 'Home', path: '/dashboard' },
-      { label: 'All Quotes', path: '/dashboard/quotes' },
+      { label: 'All quotes', path: '/dashboard/quotes' },
       { label: 'Quote', path: `/dashboard/quote/${id}` },
     ]);
   });
@@ -53,12 +53,12 @@ describe('TopNavbar — Breadcrumb navigation safety (Issue #166)', () => {
     const id = 'e353f1d5-988a-46ff-a447-7df1b6314fd4';
     expect(getBreadcrumbs(`/order/${id}`)).toEqual([
       { label: 'Home', path: '/' },
-      { label: 'My Orders', path: '/orders' },
+      { label: 'My orders', path: '/orders' },
       { label: 'Order', path: `/order/${id}` },
     ]);
     expect(getBreadcrumbs(`/quote/${id}`)).toEqual([
       { label: 'Home', path: '/' },
-      { label: 'My Quotes', path: '/quotes' },
+      { label: 'My quotes', path: '/quotes' },
       { label: 'Quote', path: `/quote/${id}` },
     ]);
   });
@@ -87,7 +87,7 @@ describe('TopNavbar — Breadcrumb navigation safety (Issue #166)', () => {
   });
 
   it('keeps named pages under the same sections, e.g. New Quote (#628)', () => {
-    expect(getBreadcrumbs('/dashboard/quote/new').map((c) => c.label)).toEqual(['Home', 'New Quote']);
+    expect(getBreadcrumbs('/dashboard/quote/new').map((c) => c.label)).toEqual(['Home', 'New quote']);
     expect(getBreadcrumbs('/dashboard/staff/new').map((c) => c.label)).toEqual(['Home', 'Add staff']);
   });
 
@@ -102,7 +102,7 @@ describe('TopNavbar — Breadcrumb navigation safety (Issue #166)', () => {
     const crumbs = getBreadcrumbs('/quotes');
     expect(crumbs).toEqual([
       { label: 'Home', path: '/' },
-      { label: 'My Quotes', path: '/quotes' },
+      { label: 'My quotes', path: '/quotes' },
     ]);
   });
 

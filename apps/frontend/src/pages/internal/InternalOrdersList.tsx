@@ -43,8 +43,8 @@ const STATUS_LABELS: Record<string, string> = {
   placed: 'Placed',
   quote_approved: 'Quote accepted',
   confirmed: 'Confirmed',
-  in_production: 'In Production',
-  quality_check: 'Quality Check',
+  in_production: 'In production',
+  quality_check: 'Quality check',
   ready: 'Ready',
   shipped: 'Shipped',
   delivered: 'Delivered',
@@ -211,7 +211,7 @@ export default function InternalOrdersList() {
         <Link to={`/dashboard/quotes?filter=${NEEDS_QUOTE}`} data-testid="orders-in-quote-loop">
           <StatCard label="Need a quote" value={inQuoteLoop} icon={<Package className="h-5 w-5" />} />
         </Link>
-        <StatCard label="In Production" value={orders.filter((o) => o.status === 'in_production').length} icon={<Package className="h-5 w-5" />} />
+        <StatCard label="In production" value={orders.filter((o) => o.status === 'in_production').length} icon={<Package className="h-5 w-5" />} />
         <StatCard
           label="Completed"
           value={orders.filter((o) => ['shipped', 'delivered'].includes(o.status)).length}

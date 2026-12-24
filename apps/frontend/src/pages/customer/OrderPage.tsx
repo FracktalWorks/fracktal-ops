@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { formatINR } from '@/lib/money';
 import { getCleanModelUrl, withDownloadName } from '@/lib/blobRegistry';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { openRazorpayCheckout, pollForOrderPaid, processPaymentRetry } from '@/lib/razorpay';
@@ -26,6 +27,7 @@ import {
 import { cn } from '@/lib/utils';
 import axios from 'axios';
 import { getAuthHeaders, extractErrorMessage, downloadOrderInvoice } from '@/lib/api';
+import { formatDateTime } from '@/lib/formatDate';
 import { getOrderStatusCopy, type OrderStatusIcon, type OrderStatusTone } from '@/lib/orderStatusCopy';
 import { useOnlinePayments, OFFLINE_PAYMENT_NOTE } from '@/lib/checkoutMode';
 import {
@@ -62,10 +64,10 @@ const statusSteps: Array<{
   label: string;
   icon: typeof CheckCircle;
 }> = [
-    { key: 'placed', label: 'Order Placed', icon: CheckCircle },
+    { key: 'placed', label: 'Order placed', icon: CheckCircle },
     { key: 'confirmed', label: 'Confirmed', icon: FileText },
-    { key: 'in_production', label: 'In Production', icon: Factory },
-    { key: 'quality_check', label: 'Quality Check', icon: Package },
+    { key: 'in_production', label: 'In production', icon: Factory },
+    { key: 'quality_check', label: 'Quality check', icon: Package },
     { key: 'ready', label: 'Ready', icon: Package },
     { key: 'shipped', label: 'Shipped', icon: Truck },
     { key: 'delivered', label: 'Delivered', icon: CheckCircle },
@@ -311,7 +313,7 @@ export default function OrderPage() {
           {error || "This order doesn't exist or has been removed"}
         </p>
         <button onClick={() => navigate('/')} className="btn-primary mt-6">
-          Start New Order
+          Start a new order
         </button>
       </div>
     );
@@ -392,7 +394,7 @@ export default function OrderPage() {
               {itemCount} {itemCount === 1 ? 'item' : 'items'}
             </span>
             <span className="font-mono text-sm font-semibold text-foreground">
-              ₹{(order.totalAmount || 0).toLocaleString('en-IN')}
+              {formatINR((order.totalAmount || 0), false)}
             </span>
           </div>
           {order.projectName && (
@@ -408,7 +410,7 @@ export default function OrderPage() {
               <ArrowRight className="h-4 w-4" />
             </button>
             <Link to="/orders" className="btn-secondary">
-              Back to My Orders
+              Back to my orders
             </Link>
             {/* Drop it instead of leaving it here (#574). */}
             <DiscardDraftButton
@@ -494,7 +496,7 @@ export default function OrderPage() {
               <div>
                 <p className="font-semibold text-base text-foreground">Custom Quote Ready for Approval</p>
                 <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
-                  Our engineering team has reviewed and priced your parts. Total: <span className="font-semibold font-mono text-foreground">₹{(order.totalAmount || 0).toLocaleString('en-IN')}</span>. {onlinePayments ? 'Accept the quote to proceed directly to payment.' : 'Accept the quote to place your order. Our team will then send you payment details.'}
+                  Our engineering team has reviewed and priced your parts. Total: <span className="font-semibold font-mono text-foreground">{formatINR((order.totalAmount || 0), false)}</span>. {onlinePayments ? 'Accept the quote to proceed directly to payment.' : 'Accept the quote to place your order. Our team will then send you payment details.'}
                 </p>
               </div>
             </div>
@@ -559,7 +561,7 @@ export default function OrderPage() {
                 Approved custom quote for {order.items?.length || 0}{' '}
                 {(order.items?.length || 0) === 1 ? 'part' : 'parts'} — Total:{' '}
                 <span className="font-semibold font-mono text-foreground">
-                  ₹{(order.totalAmount || 0).toLocaleString('en-IN')}
+                  {formatINR((order.totalAmount || 0), false)}
                 </span>
                 .{' '}
                 {onlinePayments
@@ -605,7 +607,7 @@ export default function OrderPage() {
                 {isRetrying ? (
                   <span className="flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Processing...</span>
                 ) : (
-                  'Retry Payment'
+                  'Retry payment'
                 )}
               </button>}
             </div>
@@ -707,7 +709,7 @@ export default function OrderPage() {
                     </span>
                     {stepTime && (
                       <span className="text-xs text-muted-foreground ml-auto">
-                        {new Date(stepTime).toLocaleString()}
+                        {formatDateTime(stepTime)}
                       </span>
                     )}
                   </div>
@@ -757,7 +759,7 @@ export default function OrderPage() {
                     <span className="text-xs font-semibold text-destructive">Cannot be printed</span>
                   ) : item.totalPrice > 0 ? (
                     <p className="font-mono font-semibold">
-                      ₹{item.totalPrice.toLocaleString()}
+                      {formatINR(item.totalPrice, false)}
                     </p>
                   ) : (
                     <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">Needs a quote</p>
@@ -786,7 +788,7 @@ export default function OrderPage() {
                 <div className="flex justify-between">
                   <span className="text-muted-foreground">Parts</span>
                   <span className="font-mono">
-                    ₹{((order.items || []).reduce((sum: number, it: any) => sum + (it.totalPrice || 0), 0)).toLocaleString()}
+                    {formatINR(((order.items || []).reduce((sum: number, it: any) => sum + (it.totalPrice || 0), 0)), false)}
                   </span>
                 </div>
                 {(order as any).adjustments.map((adj: any, idx: number) => (
@@ -795,7 +797,7 @@ export default function OrderPage() {
                       {adj.description}
                     </span>
                     <span className={`font-mono ${adj.type === 'discount' ? 'text-emerald-600 dark:text-emerald-400' : ''}`}>
-                      {adj.amount < 0 ? `-₹${Math.abs(adj.amount).toLocaleString()}` : `₹${(adj.amount || 0).toLocaleString()}`}
+                      {adj.amount < 0 ? `-${formatINR(Math.abs(adj.amount), false)}` : formatINR(adj.amount || 0, false)}
                     </span>
                   </div>
                 ))}
@@ -803,22 +805,22 @@ export default function OrderPage() {
             )}
             <div className="flex justify-between">
               <span className="text-muted-foreground">Subtotal</span>
-              <span className="font-mono">₹{(order.subtotal || 0).toLocaleString()}</span>
+              <span className="font-mono">{formatINR((order.subtotal || 0), false)}</span>
             </div>
             <div className="flex justify-between">
               <span className="text-muted-foreground">Delivery</span>
               <span className="font-mono">
-                ₹{(order.deliveryCost || 0).toLocaleString()}
+                {formatINR((order.deliveryCost || 0), false)}
               </span>
             </div>
             <div className="flex justify-between">
               <span className="text-muted-foreground">GST</span>
-              <span className="font-mono">₹{(order.taxAmount || 0).toLocaleString()}</span>
+              <span className="font-mono">{formatINR((order.taxAmount || 0), false)}</span>
             </div>
             <div className="flex justify-between pt-2 border-t border-border">
               <span className="font-semibold">Total</span>
               <span className="font-mono font-bold text-lg">
-                ₹{(order.totalAmount || 0).toLocaleString()}
+                {formatINR((order.totalAmount || 0), false)}
               </span>
             </div>
             {(() => {
@@ -927,11 +929,8 @@ export default function OrderPage() {
             </Link>
           )}
           <Link to="/" className={statusCopy.action ? 'btn-secondary group' : 'btn-primary group'}>
-            Start New Order
+            Start a new order
             <ArrowRight className="h-4 w-4 group-hover:translate-x-1 transition-transform" />
-          </Link>
-          <Link to="/" className="btn-secondary">
-            Back to Dashboard
           </Link>
         </div>
       </div>

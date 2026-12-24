@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, status, Depends, Query
 from pydantic import BaseModel, BeforeValidator, Field
 from app.services.email_claims import may_claim_by_email
 from app.services.status_labels import order_status_label
+from app.services.money import format_rupees
 from app.services.customer_snapshot import resolve_order_customer_identity
 from app.services.file_links import StoredFileUrl, canonical_file_url
 from app.api.core.db import db
@@ -806,10 +807,10 @@ def _quote_price_text(totals: typing.Dict[str, typing.Any]) -> str:
     With no order yet the customer still chooses delivery, so it gives both."""
     if totals.get("shippingIfDelivered"):
         return (
-            f"Rs.{totals['total']:.2f} delivered, including Rs.{totals['shippingPrice']:.2f} shipping, "
-            f"or Rs.{totals['pickupTotal']:.2f} if you collect it from us"
+            f"{format_rupees(totals['total'])} delivered, including {format_rupees(totals['shippingPrice'])} delivery, "
+            f"or {format_rupees(totals['pickupTotal'])} if you collect it from us"
         )
-    return f"Rs.{totals['total']:.2f}"
+    return format_rupees(totals['total'])
 
 
 def _quote_courier_cost(lines: typing.Iterable[typing.Any], rates: typing.Mapping[str, float]) -> float:

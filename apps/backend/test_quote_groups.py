@@ -693,7 +693,7 @@ class SingleItemSendCompletenessTests(_Base):
         send_email.assert_awaited_once()
         email_kw = send_email.await_args.kwargs
         self.assertEqual(email_kw["to"], "asha@example.com")
-        self.assertIn("Rs.335.00", email_kw["body"])
+        self.assertIn("₹335.00", email_kw["body"])
         self.assertIn(f"/quote/{GID}", email_kw["body"])
         self.assertEqual(order_obj.status, "placed")
 
@@ -753,7 +753,7 @@ class SingleItemSendCompletenessTests(_Base):
         send_email.assert_awaited_once()
         self.assertIn(f"/quote/{item1.id}", send_email.await_args.kwargs["body"])
         # The order's total since #565: 150 + 18% GST (27) + the order's delivery (40).
-        self.assertIn("Rs.217.00", send_email.await_args.kwargs["body"])
+        self.assertIn("₹217.00", send_email.await_args.kwargs["body"])
 
     async def test_single_part_send_refuses_a_paid_or_moved_on_order(self):
         """#539 review: the single-part path re-priced and emailed an

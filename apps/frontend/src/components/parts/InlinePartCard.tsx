@@ -2327,7 +2327,7 @@ export function InlinePartCard({
                 <div className="px-4 py-2 bg-red-500/10 border-t border-red-500/20 flex items-center gap-2">
                   <AlertTriangle className="h-3.5 w-3.5 text-red-500 dark:text-red-400 shrink-0" />
                   <p className="text-xs text-red-600 dark:text-red-400">
-                    This part may not print well as designed (printability score {dfmScore}/100). <span className="font-semibold">Ask an engineer</span> to review it.
+                    This part may not print well as designed (printability score {dfmScore}/100). An engineer will review it when you continue.
                   </p>
                 </div>
               )}
@@ -2347,7 +2347,7 @@ export function InlinePartCard({
                       <AlertTriangle className="h-4 w-4 text-red-500 dark:text-red-400 shrink-0 mt-0.5" />
                       <div className="text-xs text-red-600 dark:text-red-400 flex-1">
                         <p className="font-semibold text-red-700 dark:text-red-300">We can't price this part automatically</p>
-                        <p>Ask an engineer to review it.</p>
+                        <p>An engineer will review it when you continue.</p>
                         {calcResult.fitReport && calcResult.fitReport.filter(v => v.action === 'block').map((v, idx) => (
                           <p key={idx} className="mt-0.5 text-[10px] opacity-90">• {checkReason(v)}</p>
                         ))}
@@ -2368,7 +2368,7 @@ export function InlinePartCard({
                         <p>
                           {calcResult.fitReport?.some(v => v.code === 'DFM_TRIANGLE_LIMIT')
                             ? 'This model is very detailed, so our engineers will check it before production.'
-                            : 'This part needs an engineer to look at it. Use Ask an engineer to send it for review.'}
+                            : 'This part needs an engineer to look at it. It goes to our engineers for review when you continue.'}
                         </p>
                         {calcResult.fitReport && calcResult.fitReport.filter(v => v.action === 'consult').map((v, idx) => (
                           <p key={idx} className="mt-0.5 text-[10px] opacity-90">• {checkReason(v)}</p>
@@ -2433,9 +2433,9 @@ export function InlinePartCard({
                       disabled={isConfirmDisabled}
                       title={
                         calcResult?.dfmVerdict === 'block'
-                          ? "We can't price this part automatically. Ask an engineer."
+                          ? "We can't price this part automatically. An engineer will review it."
                           : calcResult?.dfmVerdict === 'consult'
-                            ? 'This part needs an engineer to review it. Ask an engineer.'
+                            ? 'This part needs an engineer to review it.'
                             : undefined
                       }
                       className={cn(

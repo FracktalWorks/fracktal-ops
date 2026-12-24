@@ -305,7 +305,7 @@ export default function InternalQuoteBuilder() {
   }, [orderId]);
 
   // Restored 2026-08-19 — the removal ("as requested", per this line's
-  // previous comment) left "New Quote" completely unable to start from a
+  // previous comment) left "New quote" completely unable to start from a
   // fresh STL; the only path was an existing order/project. uploadFiles/
   // ACCEPTED_TYPES/MAX_FILE_SIZE were already imported/defined and unused.
   // Reuses handleAnalyzeItem below for the actual slice/DFM call — same
@@ -932,7 +932,7 @@ export default function InternalQuoteBuilder() {
               <FileText className="h-5 w-5 text-primary" />
             </div>
             <div>
-              <h1 className="text-3xl font-bold text-foreground">New Quote</h1>
+              <h1 className="text-3xl font-bold text-foreground">New quote</h1>
               <p className="text-sm text-muted-foreground font-mono">
                 {currentInternalQuote.quoteNumber}
               </p>
@@ -1042,7 +1042,7 @@ export default function InternalQuoteBuilder() {
                   }
                   readOnly={isPortalQuote}
                   className={cn('input-field mt-1.5', isPortalQuote && 'opacity-70 cursor-not-allowed')}
-                  placeholder="ACME Corp"
+                  placeholder="Acme Corp"
                 />
               </div>
               <div className="sm:col-span-2">

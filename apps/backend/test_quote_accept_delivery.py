@@ -66,14 +66,14 @@ class QuotePageTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_email_gives_the_delivered_and_the_pickup_figure(self):
         text = quotes._quote_price_text(await quotes._quote_totals([quotes._totals_view(x) for x in LINES]))
-        self.assertIn("Rs.1866.00 delivered", text)
-        self.assertIn("Rs.96.00 shipping", text)
-        self.assertIn("Rs.1770.00 if you collect it", text)
+        self.assertIn("₹1,866.00 delivered", text)
+        self.assertIn("₹96.00 delivery", text)
+        self.assertIn("₹1,770.00 if you collect it", text)
 
     async def test_an_order_quote_email_shows_one_figure(self):
         text = quotes._quote_price_text({"total": 1920.0, "shippingPrice": 150.0, "pickupTotal": 1770.0,
                                          "shippingIfDelivered": False})
-        self.assertEqual(text, "Rs.1920.00")
+        self.assertEqual(text, "₹1,920.00")
 
 
 class SavedAddressTests(unittest.TestCase):
@@ -247,14 +247,14 @@ class PaidMatchesQuotedTests(_Http):
         self.assertEqual(written["deliveryMethod"], "standard")
         self.assertEqual(written["deliveryCity"], "Bengaluru")
         self.assertEqual(result["totalAmount"], totals["total"])
-        self.assertIn(f"Rs.{written['totalAmount']:.2f} delivered", email)
+        self.assertIn(f"₹{written['totalAmount']:,.2f} delivered", email)
 
     async def test_pickup(self):
         totals, email, written, result = await self._quoted_and_charged({"method": "pickup"})
         self.assertEqual(written["totalAmount"], totals["pickupTotal"])
         self.assertEqual(written["deliveryCost"], 0.0)
         self.assertEqual(written["deliveryMethod"], "pickup")
-        self.assertIn(f"Rs.{written['totalAmount']:.2f} if you collect it", email)
+        self.assertIn(f"₹{written['totalAmount']:,.2f} if you collect it", email)
 
 
 class OwnOrderTests(unittest.IsolatedAsyncioTestCase):

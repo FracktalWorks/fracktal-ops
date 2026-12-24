@@ -13,29 +13,29 @@ describe('getOrderStatusCopy (#476, #485)', () => {
     for (const status of ['quote_approved', 'pending_payment']) {
       const copy = getOrderStatusCopy({ status } as any, { onlinePayments: false });
       expect(copy.nextStep).toMatch(/Our team will send you payment details/);
-      expect(copy.nextStep).not.toMatch(/Retry Payment|Complete payment/);
+      expect(copy.nextStep).not.toMatch(/Retry payment|Complete payment/i);
     }
     expect(getOrderStatusCopy({ status: 'quote_approved' } as any).nextStep).toMatch(/Complete payment/);
   });
 
   it.each([
-    [{ status: 'cancelled' }, 'cancelled', 'Order Cancelled'],
-    [{ status: 'refunded' }, 'refunded', 'Order Refunded'],
+    [{ status: 'cancelled' }, 'cancelled', 'Order cancelled'],
+    [{ status: 'refunded' }, 'refunded', 'Order refunded'],
     [{ status: 'placed', reviewStage: 'quote_rejected' }, 'quote_rejected', 'Quote declined'],
-    [{ status: 'placed', reviewStage: 'quote_sent' }, 'quote_sent', 'Your Quote Is Ready'],
-    [{ status: 'placed', reviewStage: 'needs_quote' }, 'needs_quote', 'Order Under Review'],
-    [{ status: 'placed', reviewBeforePayment: true }, 'needs_quote', 'Order Under Review'],
-    [{ status: 'placed' }, 'placed', 'Order Placed Successfully!'],
+    [{ status: 'placed', reviewStage: 'quote_sent' }, 'quote_sent', 'Your quote is ready'],
+    [{ status: 'placed', reviewStage: 'needs_quote' }, 'needs_quote', 'Order under review'],
+    [{ status: 'placed', reviewBeforePayment: true }, 'needs_quote', 'Order under review'],
+    [{ status: 'placed' }, 'placed', 'Order placed'],
     [{ status: 'quote_approved' }, 'quote_approved', 'Quote accepted'],
     [{ status: 'pending_payment' }, 'pending_payment', 'Awaiting payment'],
-    [{ status: 'paid' }, 'paid', 'Payment Received'],
-    [{ status: 'confirmed' }, 'confirmed', 'Order Confirmed'],
-    [{ status: 'in_production' }, 'in_production', 'In Production'],
-    [{ status: 'quality_check' }, 'in_production', 'In Production'],
-    [{ status: 'ready' }, 'ready', 'Order Ready'],
-    [{ status: 'shipped' }, 'shipped', 'Order Shipped'],
-    [{ status: 'delivered' }, 'delivered', 'Order Delivered'],
-    [{ status: 'something_new' }, 'placed', 'Order Placed Successfully!'],
+    [{ status: 'paid' }, 'paid', 'Payment received'],
+    [{ status: 'confirmed' }, 'confirmed', 'Order confirmed'],
+    [{ status: 'in_production' }, 'in_production', 'In production'],
+    [{ status: 'quality_check' }, 'in_production', 'In production'],
+    [{ status: 'ready' }, 'ready', 'Order ready'],
+    [{ status: 'shipped' }, 'shipped', 'Order shipped'],
+    [{ status: 'delivered' }, 'delivered', 'Order delivered'],
+    [{ status: 'something_new' }, 'placed', 'Order placed'],
   ])('%o → %s', (order, key, title) => {
     const copy = getOrderStatusCopy(order);
     expect(copy.key).toBe(key);
@@ -53,7 +53,7 @@ describe('getOrderStatusCopy (#476, #485)', () => {
 
   it('only a placed, unreviewed order is called successfully placed', () => {
     for (const status of STATUSES.filter((s) => s !== 'placed')) {
-      expect(getOrderStatusCopy({ status }).title).not.toMatch(/placed successfully/i);
+      expect(getOrderStatusCopy({ status }).title).not.toBe('Order placed');
     }
   });
 

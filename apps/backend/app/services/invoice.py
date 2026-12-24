@@ -195,7 +195,7 @@ def generate_invoice_pdf(
 
     totals_data.extend([
         ["Subtotal:", _money(subtotal)],
-        ["Tax:", _money(tax_amount)],
+        ["GST:", _money(tax_amount)],
         ["Delivery:", _money(delivery_cost)],
         ["Total:", _money(total_amount)],
     ])

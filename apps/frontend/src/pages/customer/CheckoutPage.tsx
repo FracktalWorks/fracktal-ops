@@ -751,7 +751,7 @@ export default function CheckoutPage() {
           if (missingPriceItem) {
             toast({
               title: 'A part still needs pricing',
-              description: `"${missingPriceItem.jobItem.file.name}" hasn't been priced yet -- go back and click Calculate for it before checking out.`,
+              description: `"${missingPriceItem.jobItem.file.name}" hasn't been priced yet. Go back and click Calculate for it before checking out.`,
               variant: 'destructive',
             });
             setIsSubmitting(false);
@@ -779,7 +779,7 @@ export default function CheckoutPage() {
       // server-side (the "Order Placed!" toast below reads orderNumber,
       // which WAS correct, masking this), it just never got remembered in
       // this browser's localStorage, so it could never show up in a guest's
-      // own "My Orders" list. Found live 2026-08-12.
+      // own "My orders" list. Found live 2026-08-12.
       if (apiOrder?.orderId) addGuestOrderId(apiOrder.orderId);
 
       // If we asked to create an account and the backend actually did
@@ -875,7 +875,7 @@ export default function CheckoutPage() {
           // ~1000s (hooks/use-toast.ts), so this survives the navigate()
           // below rather than disappearing with the page.
           toast({
-            title: 'Order Placed!',
+            title: 'Order placed',
             description: `Your order ${orderNumberText} has been placed successfully. You already have an account with this email — log in to see all your orders.`,
             action: (
               <ToastAction altText="Log in" onClick={() => navigate('/login')}>
@@ -885,9 +885,9 @@ export default function CheckoutPage() {
           });
         } else {
           toast({
-            title: reviewBeforePayment ? 'Submitted for review' : 'Order Placed!',
+            title: reviewBeforePayment ? 'Submitted for review' : 'Order placed',
             description: reviewBeforePayment
-              ? `Order ${orderNumberText} is being reviewed. Your quote will appear in My Quotes, usually within 1 business day.`
+              ? `Order ${orderNumberText} is being reviewed. Your quote will appear in My quotes, usually within 1 business day.`
               : `Your order ${orderNumberText} has been placed successfully`,
           });
         }
@@ -933,7 +933,7 @@ export default function CheckoutPage() {
           </div>
           <p className="max-w-xl text-sm text-muted-foreground sm:ml-[56px]">
             {reviewBeforePayment
-              ? 'Our team checks the whole order (parts already priced keep their price) and sends one quote to My Quotes, usually within 1 business day. You pay only after you accept it.'
+              ? 'Our team checks the whole order (parts already priced keep their price) and sends one quote to My quotes, usually within 1 business day. You pay only after you accept it.'
               : 'Review your cart, choose delivery, and enter contact details in one clean step.'}
           </p>
         </div>
@@ -1235,7 +1235,7 @@ export default function CheckoutPage() {
                   </label>
 
                   <label className="space-y-2">
-                    <span className={labelClass}>PIN</span>
+                    <span className={labelClass}>PIN code</span>
                     <input
                       type="text"
                       value={delivery.address?.postalCode}
@@ -1384,7 +1384,7 @@ export default function CheckoutPage() {
                 </div>
                 {isReview && (
                   <p className="mt-2 text-xs text-muted-foreground" data-testid="review-estimate-note">
-                    Nothing is charged now. The final quote comes in My Quotes
+                    Nothing is charged now. The final quote comes in My quotes
                     {reviewCount > 0 ? ', including the parts in review' : ''}; you pay only after you accept it.
                   </p>
                 )}
@@ -1406,7 +1406,7 @@ export default function CheckoutPage() {
                     Processing...
                   </span>
                 ) : (
-                  reviewBeforePayment ? 'Submit for review' : 'Place Order'
+                  reviewBeforePayment ? 'Submit for review' : 'Place order'
                 )}
               </button>
 

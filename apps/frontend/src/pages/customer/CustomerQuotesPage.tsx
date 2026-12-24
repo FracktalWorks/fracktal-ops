@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { formatINR } from '@/lib/money';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   FileText, Clock, CheckCircle, XCircle, Calendar,
@@ -6,6 +7,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { getAuthHeaders, extractErrorMessage } from '@/lib/api';
+import { formatDate } from '@/lib/formatDate';
 import { useOnlinePayments } from '@/lib/checkoutMode';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
@@ -79,7 +81,7 @@ export default function CustomerQuotesPage() {
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10">
               <FileText className="h-5 w-5 text-primary" />
             </div>
-            <h1 className="text-3xl font-bold text-foreground">My Quotes</h1>
+            <h1 className="text-3xl font-bold text-foreground">My quotes</h1>
           </div>
           <button
             onClick={fetchQuotes}
@@ -92,7 +94,7 @@ export default function CustomerQuotesPage() {
         </div>
         <p className="text-muted-foreground ml-[52px]">
           Quotes our team has priced and sent you for review — different from{' '}
-          <Link to="/orders" className="text-primary hover:underline">My Orders</Link>,
+          <Link to="/orders" className="text-primary hover:underline">My orders</Link>,
           which are orders you've already placed.
         </p>
       </div>
@@ -145,7 +147,7 @@ export default function CustomerQuotesPage() {
             </div>
             <div>
               <p className="text-2xl font-bold text-foreground tracking-tight">
-                ₹{totalValue.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                ₹{totalValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
               </p>
               <p className="text-sm font-medium text-muted-foreground">Active Quote Value</p>
             </div>
@@ -268,11 +270,11 @@ export default function CustomerQuotesPage() {
                             <span>{quote.material?.name || 'Material'}{quote.color ? ` · ${quote.color}` : ''} × {quote.quantity}</span>
                             <span className="flex items-center gap-1">
                               <Calendar className="h-3 w-3" />
-                              Sent {new Date(quote.createdAt).toLocaleDateString()}
+                              Sent {formatDate(quote.createdAt)}
                             </span>
                             {status === 'sent' && quote.expiresAt && (
                               <span>
-                                Valid until {new Date(quote.expiresAt).toLocaleDateString()}
+                                Valid until {formatDate(quote.expiresAt)}
                               </span>
                             )}
                           </div>
@@ -280,7 +282,7 @@ export default function CustomerQuotesPage() {
 
                         <div className="text-right shrink-0">
                           <p className="font-mono text-xl font-bold text-foreground">
-                            ₹{total.toLocaleString()}
+                            {formatINR(total, false)}
                           </p>
                           <p className="text-xs text-muted-foreground">incl. GST</p>
 

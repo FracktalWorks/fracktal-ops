@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { formatINR } from '@/lib/money';
 import { cn } from '@/lib/utils';
 import type { PricingBreakdown as PricingBreakdownType, SlicerAnalysisResult } from '@/types';
 import { ChevronDown, Package, Clock, Layers, Rocket, Percent, Calculator, Sparkles, SquareAsterisk, AlertCircle } from 'lucide-react';
@@ -101,7 +102,7 @@ export function PricingBreakdown({ pricing, quantity, isLoading, slicerData }: P
                 <span className="text-sm">{item.label}</span>
               </div>
               <span className="font-mono text-sm text-foreground tabular-nums">
-                ₹{item.value.toLocaleString()}
+                {formatINR(item.value, false)}
               </span>
             </div>
           ))}

@@ -67,7 +67,7 @@ describe('OrderPage — Dynamic Header Status', () => {
     );
   }
 
-  it('renders "Order Cancelled" header and never says "Order Placed Successfully" on cancelled order', async () => {
+  it('renders "Order cancelled" header and never says "Order Placed Successfully" on cancelled order', async () => {
     vi.mocked(axios.get).mockResolvedValueOnce({
       data: mockOrderData({
         status: 'cancelled',
@@ -77,22 +77,22 @@ describe('OrderPage — Dynamic Header Status', () => {
 
     renderPage();
 
-    expect(await screen.findByRole('heading', { level: 1, name: 'Order Cancelled' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Order cancelled' })).toBeInTheDocument();
     expect(screen.getByText(getOrderStatusCopy({ status: 'cancelled' }).subtitle)).toBeInTheDocument();
-    expect(screen.queryByText('Order Placed Successfully!')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1 })).not.toHaveTextContent('Order placed');
     expect(screen.getByText(/3D model has 0.3mm walls/)).toBeInTheDocument();
   });
 
-  it('renders "Order Refunded" header on refunded order', async () => {
+  it('renders "Order refunded" header on refunded order', async () => {
     vi.mocked(axios.get).mockResolvedValueOnce({
       data: mockOrderData({ status: 'refunded' }),
     });
 
     renderPage();
 
-    expect(await screen.findByRole('heading', { level: 1, name: 'Order Refunded' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Order refunded' })).toBeInTheDocument();
     expect(screen.getByText(getOrderStatusCopy({ status: 'refunded' }).subtitle)).toBeInTheDocument();
-    expect(screen.queryByText('Order Placed Successfully!')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1 })).not.toHaveTextContent('Order placed');
   });
 
   it('renders "Quote declined" header when reviewStage is quote_rejected', async () => {
@@ -108,10 +108,10 @@ describe('OrderPage — Dynamic Header Status', () => {
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Quote declined' })).toBeInTheDocument();
     expect(screen.getByText(getOrderStatusCopy({ status: 'placed', reviewStage: 'quote_rejected' }).subtitle)).toBeInTheDocument();
-    expect(screen.queryByText('Order Placed Successfully!')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1 })).not.toHaveTextContent('Order placed');
   });
 
-  it('renders "Your Quote Is Ready" header when reviewStage is quote_sent', async () => {
+  it('renders "Your quote is ready" header when reviewStage is quote_sent', async () => {
     vi.mocked(axios.get).mockResolvedValueOnce({
       data: mockOrderData({
         status: 'placed',
@@ -121,12 +121,12 @@ describe('OrderPage — Dynamic Header Status', () => {
 
     renderPage();
 
-    expect(await screen.findByRole('heading', { level: 1, name: 'Your Quote Is Ready' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Your quote is ready' })).toBeInTheDocument();
     expect(screen.getByText(getOrderStatusCopy({ status: 'placed', reviewStage: 'quote_sent' }).subtitle)).toBeInTheDocument();
-    expect(screen.queryByText('Order Placed Successfully!')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1 })).not.toHaveTextContent('Order placed');
   });
 
-  it('renders "Order Under Review" header when reviewStage is needs_quote', async () => {
+  it('renders "Order under review" header when reviewStage is needs_quote', async () => {
     vi.mocked(axios.get).mockResolvedValueOnce({
       data: mockOrderData({
         status: 'placed',
@@ -136,12 +136,12 @@ describe('OrderPage — Dynamic Header Status', () => {
 
     renderPage();
 
-    expect(await screen.findByRole('heading', { level: 1, name: 'Order Under Review' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Order under review' })).toBeInTheDocument();
     expect(screen.getByText(getOrderStatusCopy({ status: 'placed', reviewStage: 'needs_quote' }).subtitle)).toBeInTheDocument();
-    expect(screen.queryByText('Order Placed Successfully!')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1 })).not.toHaveTextContent('Order placed');
   });
 
-  it('renders "Order Placed Successfully!" for confirmed active orders', async () => {
+  it('renders "Order placed" for confirmed active orders', async () => {
     vi.mocked(axios.get).mockResolvedValueOnce({
       data: mockOrderData({
         status: 'placed',
@@ -151,7 +151,7 @@ describe('OrderPage — Dynamic Header Status', () => {
 
     renderPage();
 
-    expect(await screen.findByRole('heading', { level: 1, name: 'Order Placed Successfully!' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Order placed' })).toBeInTheDocument();
     expect(screen.getByText(getOrderStatusCopy({ status: 'placed' }).subtitle)).toBeInTheDocument();
   });
 });

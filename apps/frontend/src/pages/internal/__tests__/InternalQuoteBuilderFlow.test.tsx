@@ -729,7 +729,7 @@ describe('InternalQuoteBuilder existing-customer search & selection (#627)', () 
     await waitFor(() => expect(screen.getByDisplayValue('Pavan')).toBeInTheDocument());
     expect(screen.queryByPlaceholderText('Search existing customers...')).not.toBeInTheDocument();
     expect(screen.getByPlaceholderText('John Doe')).toHaveAttribute('readonly');
-    expect(screen.getByPlaceholderText('ACME Corp')).toHaveAttribute('readonly');
+    expect(screen.getByPlaceholderText('Acme Corp')).toHaveAttribute('readonly');
     expect(screen.getByPlaceholderText('customer@example.com')).toHaveAttribute('readonly');
   });
 
@@ -767,7 +767,7 @@ describe('InternalQuoteBuilder existing-customer search & selection (#627)', () 
     });
     expect(screen.getByTestId('customer-assignment-mode')).toHaveTextContent('Selected existing customer');
     expect(screen.getByPlaceholderText('John Doe')).toHaveValue('Asha Rao');
-    expect(screen.getByPlaceholderText('ACME Corp')).toHaveValue('Fracktal Works');
+    expect(screen.getByPlaceholderText('Acme Corp')).toHaveValue('Fracktal Works');
     expect(screen.getByPlaceholderText('customer@example.com')).toHaveValue('asha@fracktal.in');
 
     // Editing any customer field clears existingCustomerId and switches back to Manual entry
@@ -882,7 +882,7 @@ describe('InternalQuoteBuilder existing-customer search & selection (#627)', () 
     store.overrideItemPrice('p2', 500);
     renderBuilder();
     fireEvent.change(screen.getByPlaceholderText('John Doe'), { target: { value: 'Manual Cust' } });
-    fireEvent.change(screen.getByPlaceholderText('ACME Corp'), { target: { value: 'ManCo' } });
+    fireEvent.change(screen.getByPlaceholderText('Acme Corp'), { target: { value: 'ManCo' } });
     fireEvent.change(screen.getByPlaceholderText('customer@example.com'), { target: { value: 'manual@co.in' } });
 
     await act(async () => {

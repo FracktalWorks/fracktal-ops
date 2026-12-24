@@ -1,4 +1,5 @@
 import type { JobItem } from '@/types/customer';
+import { formatINR } from '@/lib/money';
 import { cn } from '@/lib/utils';
 import {
   Package,
@@ -46,7 +47,7 @@ export function JobCard({
         </div>
         {item.pricing && (
           <p className="font-mono font-semibold text-foreground">
-            ₹{item.pricing.totalPrice.toLocaleString()}
+            {formatINR(item.pricing.totalPrice, false)}
           </p>
         )}
       </div>
@@ -133,10 +134,10 @@ export function JobCard({
           <div className="flex items-center justify-between pt-2 border-t border-border">
             <div>
               <p className="text-xs text-muted-foreground">
-                ₹{item.pricing.unitPrice.toLocaleString()}/unit
+                {formatINR(item.pricing.unitPrice, false)}/unit
               </p>
               <p className="font-mono font-bold text-lg text-foreground">
-                ₹{item.pricing.totalPrice.toLocaleString()}
+                {formatINR(item.pricing.totalPrice, false)}
               </p>
             </div>
             <div className="text-right">

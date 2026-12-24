@@ -190,8 +190,8 @@ const statusLabels: Record<string, string> = {
   placed: 'Placed',
   quote_approved: 'Quote accepted',
   confirmed: 'Confirmed',
-  in_production: 'In Production',
-  quality_check: 'Quality Check',
+  in_production: 'In production',
+  quality_check: 'Quality check',
   ready: 'Ready',
   shipped: 'Shipped',
   delivered: 'Delivered',
@@ -392,7 +392,7 @@ export default function InternalOrderDetail() {
     // POST /api/quotes/ is a plain, unconditional create with no
     // idempotency check — nothing stops staff from building a second full
     // quote against an order that's already been quoted, which is exactly
-    // how "All Quotes" ended up with several rows for the same file/order.
+    // how "All quotes" ended up with several rows for the same file/order.
     // A hard block would be wrong (a genuine re-quote after a price
     // discussion is a real workflow), so warn instead — same soft-gate
     // pattern already used below for Send to Production. Found live
@@ -1013,7 +1013,7 @@ export default function InternalOrderDetail() {
                       <User className="h-4 w-4 text-muted-foreground mt-0.5" />
                       <div>
                         <p className="text-sm font-medium text-foreground">{detailName || '—'}</p>
-                        <p className="text-xs text-muted-foreground">Full Name</p>
+                        <p className="text-xs text-muted-foreground">Full name</p>
                       </div>
                     </div>
                     {detailCompany && (
@@ -1599,7 +1599,7 @@ export default function InternalOrderDetail() {
                 {existingStaffQuotes > 0 && (
                   <p role="alert" className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-amber-700 dark:text-amber-400">
                     This order already has {existingStaffQuotes} staff-created quote{existingStaffQuotes > 1 ? 's' : ''}.
-                    Building a new one creates another quote instead of editing it. Check "All Quotes" first if you
+                    Building a new one creates another quote instead of editing it. Check "All quotes" first if you
                     only need to resend or adjust the price.
                   </p>
                 )}
@@ -1755,7 +1755,7 @@ export default function InternalOrderDetail() {
               </div>
               <div>
                 <span className="text-muted-foreground block text-[11px]">Material</span>
-                <span className="font-medium text-foreground truncate block">{pricingItem?.materialName || 'Standard PLA'}</span>
+                <span className="font-medium text-foreground truncate block">{pricingItem?.materialName || 'Not recorded'}</span>
               </div>
               <div>
                 <span className="text-muted-foreground block text-[11px]">Infill / Precision</span>

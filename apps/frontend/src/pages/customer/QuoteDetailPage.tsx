@@ -2,6 +2,7 @@ import { useEffect, useState, useMemo, lazy, Suspense } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { toast } from '@/hooks/use-toast';
 import { getAuthHeaders, extractErrorMessage } from '@/lib/api';
+import { formatDate } from '@/lib/formatDate';
 import { openRazorpayCheckout, pollForOrderPaid } from '@/lib/razorpay';
 import { getCleanModelUrl, fileCacheKey, withDownloadName } from '@/lib/blobRegistry';
 import axios from 'axios';
@@ -387,7 +388,7 @@ export default function QuoteDetailPage() {
                 {(quote.customer?.company || quote.customer?.name) && (
                   <>Prepared for {quote.customer?.company || quote.customer?.name} · </>
                 )}
-                Created on {new Date(quote.createdAt).toLocaleDateString(undefined, { dateStyle: 'long' })}
+                Created on {formatDate(quote.createdAt)}
               </p>
             </div>
           </div>
@@ -677,7 +678,7 @@ export default function QuoteDetailPage() {
                 </span>
                 <div className="mt-1 flex items-center gap-1.5">
                   <span className="font-semibold text-sm text-foreground font-mono text-primary">
-                    ₹{quote.calculatedPrice.toLocaleString()}
+                    {formatINR(quote.calculatedPrice, false)}
                   </span>
                 </div>
               </div>
@@ -721,10 +722,10 @@ export default function QuoteDetailPage() {
                   </div>
                   <div className="text-right shrink-0">
                     <span className="text-xs font-mono font-semibold text-foreground block">
-                      ₹{(item.calculatedPrice * item.quantity).toLocaleString()}
+                      {formatINR((item.calculatedPrice * item.quantity), false)}
                     </span>
                     <span className="text-[10px] text-muted-foreground font-mono">
-                      ₹{item.calculatedPrice.toLocaleString()} × {item.quantity}
+                      {formatINR(item.calculatedPrice, false)} × {item.quantity}
                     </span>
                   </div>
                 </button>
@@ -751,7 +752,7 @@ export default function QuoteDetailPage() {
                   {hasBreakdownExtras ? 'Parts Subtotal' : 'Subtotal'}
                 </span>
                 <span className="font-mono text-xs text-foreground font-medium">
-                  ₹{partsSubtotal.toLocaleString()}
+                  {formatINR(partsSubtotal, false)}
                 </span>
               </div>
               {customLineItems.length > 0 && (
@@ -759,7 +760,7 @@ export default function QuoteDetailPage() {
                   <div className="flex justify-between">
                     <span className="text-muted-foreground text-xs font-medium">Additional Services</span>
                     <span className="font-mono text-xs text-foreground font-medium">
-                      ₹{customServicesSubtotal.toLocaleString()}
+                      {formatINR(customServicesSubtotal, false)}
                     </span>
                   </div>
                   {customLineItems.map((c, idx) => (
@@ -768,7 +769,7 @@ export default function QuoteDetailPage() {
                         {c.description}
                         {c.quantity > 1 ? ` ×${c.quantity}` : ''}
                       </span>
-                      <span className="font-mono shrink-0">₹{(c.totalPrice || 0).toLocaleString()}</span>
+                      <span className="font-mono shrink-0">{formatINR((c.totalPrice || 0), false)}</span>
                     </div>
                   ))}
                 </div>
@@ -779,19 +780,19 @@ export default function QuoteDetailPage() {
                     Discount ({discountPercent}%{quoteGroup.discountReason ? ` — ${quoteGroup.discountReason}` : ''})
                   </span>
                   <span className="font-mono text-xs font-medium">
-                    -₹{discountAmount.toLocaleString()}
+                    -{formatINR(discountAmount, false)}
                   </span>
                 </div>
               )}
               <div className="flex justify-between">
                 <span className="text-muted-foreground text-xs">GST (18%)</span>
                 <span className="font-mono text-xs text-foreground font-medium">
-                  ₹{quoteGroup.taxAmount.toLocaleString()}
+                  {formatINR(quoteGroup.taxAmount, false)}
                 </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-muted-foreground text-xs">
-                  {chooseDelivery ? 'Shipping (if delivered)' : 'Delivery'}
+                  {chooseDelivery ? 'Courier delivery' : 'Delivery'}
                 </span>
                 <span className="font-mono text-xs text-foreground font-medium" data-testid="quote-shipping">
                   {formatINR(quoteGroup.shippingPrice, false)}
@@ -818,7 +819,7 @@ export default function QuoteDetailPage() {
             {quote.expiresAt && (
               <div className="flex items-center gap-1.5 text-xs text-muted-foreground pt-1">
                 <Calendar className="h-3.5 w-3.5 text-muted-foreground" />
-                <span>Valid until {new Date(quote.expiresAt).toLocaleDateString()}</span>
+                <span>Valid until {formatDate(quote.expiresAt)}</span>
               </div>
             )}
 
