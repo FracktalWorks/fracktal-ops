@@ -155,7 +155,9 @@ async def create_project(
 ):
     """Save a new project snapshot (called when user clicks Calculate)."""
     try:
-        project_status = body.status
+        # Status is the server's, as in update_project: only staff choose it.
+        is_staff = bool(current_user and current_user.get("role") in ("internal", "admin"))
+        project_status = body.status if is_staff else "configuring"
         # Never linked to the logged-in customer's account at all -- this
         # route took no current_user dependency, only trusted the
         # client-supplied customerEmail string. Confirmed live 2026-09-02:
