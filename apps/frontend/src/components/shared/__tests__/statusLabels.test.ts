@@ -25,9 +25,53 @@ describe('orderStatusLabel', () => {
       const label = orderStatusLabel(status, { audience });
       expect(label).not.toBe(status);
       expect(label).not.toContain('_');
-      // Sentence case: capital first letter only (no Title Case).
+      // Sentence case: capital first letter, the rest lower case (no Title
+      // Case). None of the labels has a proper noun or an acronym; if one
+      // ever does, list it as an explicit exception here.
       expect(label.charAt(0)).toBe(label.charAt(0).toUpperCase());
+      expect(label.slice(1)).toBe(label.slice(1).toLowerCase());
     }
+  });
+
+  it('pins every staff and customer label exactly', () => {
+    const staff = Object.fromEntries(ORDER_STATUSES.map((s) => [s, orderStatusLabel(s)]));
+    const customer = Object.fromEntries(
+      ORDER_STATUSES.map((s) => [s, orderStatusLabel(s, { audience: 'customer' })]),
+    );
+    expect({ staff, customer }).toMatchInlineSnapshot(`
+      {
+        "customer": {
+          "cancelled": "Cancelled",
+          "confirmed": "Confirmed",
+          "delivered": "Delivered",
+          "in_production": "In production",
+          "model_confirmed": "Parts confirmed",
+          "paid": "Paid",
+          "pending_payment": "Awaiting payment",
+          "placed": "Placed",
+          "quality_check": "Quality check",
+          "quote_approved": "Quote accepted",
+          "ready": "Ready",
+          "refunded": "Refunded",
+          "shipped": "Shipped",
+        },
+        "staff": {
+          "cancelled": "Cancelled",
+          "confirmed": "Confirmed",
+          "delivered": "Delivered",
+          "in_production": "In production",
+          "model_confirmed": "Awaiting checkout",
+          "paid": "Paid",
+          "pending_payment": "Awaiting payment",
+          "placed": "Placed",
+          "quality_check": "Quality check",
+          "quote_approved": "Quote accepted",
+          "ready": "Ready",
+          "refunded": "Refunded",
+          "shipped": "Shipped",
+        },
+      }
+    `);
   });
 
   it('keeps the approved staff wording', () => {
