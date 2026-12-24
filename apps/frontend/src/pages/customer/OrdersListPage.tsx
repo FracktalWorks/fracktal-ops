@@ -9,6 +9,7 @@ import { openRazorpayCheckout, pollForOrderPaid, processPaymentRetry } from '@/l
 import { toast } from '@/hooks/use-toast';
 import axios from 'axios';
 import { DiscardDraftButton } from '@/components/customer/DiscardDraftButton';
+import { useOnlinePayments } from '@/lib/checkoutMode';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
@@ -87,6 +88,7 @@ interface Order {
 }
 
 export default function OrdersListPage() {
+  const onlinePayments = useOnlinePayments();
   const navigate = useNavigate();
   const { user } = useCustomerAuthStore();
   const [orders, setOrders] = useState<Order[]>([]);
@@ -412,7 +414,7 @@ export default function OrdersListPage() {
                   {itemCount} {itemCount === 1 ? 'item' : 'items'}
                 </div>
                 <div className="flex items-center gap-4">
-                  {(order.status === 'pending_payment' || order.status === 'quote_approved') && (
+                  {onlinePayments && (order.status === 'pending_payment' || order.status === 'quote_approved') && (
                     <button
                       onClick={(e) => {
                         e.stopPropagation();

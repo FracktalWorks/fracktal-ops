@@ -5,6 +5,13 @@ from main import app
 from app.api.routes.auth import get_current_user_optional
 
 class TestPaymentsRoute(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        # These cover the route with online payment ON; the paused state
+        # (the default) is test_online_payments_paused.py.
+        p = patch("app.services.checkout_mode.online_payments_enabled", AsyncMock(return_value=True))
+        p.start()
+        self.addCleanup(p.stop)
+
     @patch("app.api.routes.payments.db")
     async def test_create_payment_intent_rejects_already_paid_order(self, mock_db):
         mock_order = MagicMock()

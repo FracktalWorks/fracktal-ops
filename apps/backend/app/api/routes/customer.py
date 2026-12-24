@@ -24,7 +24,7 @@ import uuid
 import typing
 import inspect
 from fastapi.concurrency import run_in_threadpool
-from app.services.checkout_mode import review_before_payment
+from app.services.checkout_mode import review_before_payment, online_payments_enabled
 from app.services.file_links import StoredFileUrl
 from app.services.project_lifecycle import settle_project_after_order
 from app.services.project_names import project_display_name
@@ -1067,7 +1067,12 @@ async def checkout_mode():
     """Whether checkout submits orders for engineer review (no payment) or
     takes payment for automatically priced parts. Public: the customer page
     needs it before login."""
-    return {"reviewBeforePayment": await review_before_payment()}
+    return {
+        "reviewBeforePayment": await review_before_payment(),
+        # Off while payments are paused: the customer pages hide every Pay
+        # button and say our team will contact them with payment details.
+        "onlinePaymentsEnabled": await online_payments_enabled(),
+    }
 
 
 @router.get("/quotes")

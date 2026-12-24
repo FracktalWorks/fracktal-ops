@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { getAuthHeaders } from '@/lib/api';
+import { useOnlinePayments } from '@/lib/checkoutMode';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
@@ -39,6 +40,7 @@ const STATUS_CONFIG: Record<string, { label: string; color: string; icon: typeof
 };
 
 export default function CustomerQuotesPage() {
+  const onlinePayments = useOnlinePayments();
   const [quotes, setQuotes]   = useState<QuoteLineItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState<string | null>(null);
@@ -103,7 +105,8 @@ export default function CustomerQuotesPage() {
             <p className="text-sm font-semibold text-amber-800 dark:text-amber-500">Review required</p>
             <p className="text-xs text-amber-900 dark:text-amber-500/80 mt-0.5">
               A quote below needs your approval before it becomes an order. Approving one creates
-              an order and takes you to payment; rejecting one closes it out.
+              an order and {onlinePayments ? 'takes you to payment' : 'our team then contacts you with payment details'};
+              rejecting one closes it out.
             </p>
           </div>
         </div>
@@ -285,7 +288,7 @@ export default function CustomerQuotesPage() {
                             onClick={() => navigate(`/quote/${quote.id}`)}
                             className="btn-primary mt-3 text-sm inline-flex"
                           >
-                            {status === 'sent' ? 'Review Quote' : status === 'accepted' ? 'View / Pay' : 'View Quote'}
+                            {status === 'sent' ? 'Review Quote' : status === 'accepted' && onlinePayments ? 'View / Pay' : 'View Quote'}
                             <ArrowRight className="h-3.5 w-3.5" />
                           </button>
                         </div>

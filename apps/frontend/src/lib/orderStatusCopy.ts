@@ -155,7 +155,20 @@ export function orderStatusKey(order: OrderStatusInput): string {
   return key in COPY ? key : 'placed';
 }
 
-export function getOrderStatusCopy(order: OrderStatusInput): OrderStatusCopy {
+// While online payment is paused, the steps that pointed at a Pay button
+// say who acts next instead (see lib/checkoutMode.ts).
+const OFFLINE_NEXT_STEP: Partial<Record<string, string>> = {
+  quote_sent: 'Accept it above, or decline it. Our team will then contact you with payment details; production starts once payment is received.',
+  pending_payment: 'Our team will contact you with payment details. Production starts once payment is received.',
+  quote_approved: 'Our team will contact you with payment details. Production starts once payment is received.',
+};
+
+export function getOrderStatusCopy(
+  order: OrderStatusInput,
+  { onlinePayments = true }: { onlinePayments?: boolean } = {},
+): OrderStatusCopy {
   const key = orderStatusKey(order);
-  return { key, ...COPY[key] };
+  const copy = { key, ...COPY[key] };
+  if (!onlinePayments && OFFLINE_NEXT_STEP[key]) copy.nextStep = OFFLINE_NEXT_STEP[key] as string;
+  return copy;
 }

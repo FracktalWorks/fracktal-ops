@@ -33,6 +33,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { AcceptQuoteDialog, type AcceptDelivery } from '@/components/customer/AcceptQuoteDialog';
 import { formatINR } from '@/lib/money';
+import { useOnlinePayments, OFFLINE_PAYMENT_NOTE } from '@/lib/checkoutMode';
 
 // Must match apps/backend/app/services/quote_rejection.py REJECTION_REASONS.
 const REJECTION_REASONS: Array<{ code: string; label: string }> = [
@@ -146,6 +147,7 @@ interface QuoteGroup {
 }
 
 export default function QuoteDetailPage() {
+  const onlinePayments = useOnlinePayments();
   const { id } = useParams();
   const navigate = useNavigate();
   const [quoteGroup, setQuoteGroup] = useState<QuoteGroup | null>(null);
@@ -905,7 +907,16 @@ export default function QuoteDetailPage() {
 
             {/* Pay only while payment is due: after it, the order moves on to
                 confirmed / in production and must never ask again. */}
-            {status === 'accepted' && quote.order?.id && PAYABLE_ORDER_STATUSES.has(quote.order.status) && (
+            {status === 'accepted' && quote.order?.id && PAYABLE_ORDER_STATUSES.has(quote.order.status) && !onlinePayments && (
+              <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20" data-testid="quote-offline-payment">
+                <p className="text-sm font-semibold text-emerald-800 dark:text-emerald-400">Quote accepted</p>
+                <p className="text-xs text-emerald-900 dark:text-emerald-400/80 mt-1">
+                  Order <span className="font-mono font-semibold">{quote.order.orderNumber}</span>, {formatINR(total, false)}. {OFFLINE_PAYMENT_NOTE}
+                </p>
+              </div>
+            )}
+
+            {status === 'accepted' && quote.order?.id && PAYABLE_ORDER_STATUSES.has(quote.order.status) && onlinePayments && (
               <div className="space-y-2.5 pt-1">
                 <button
                   onClick={payForOrder}

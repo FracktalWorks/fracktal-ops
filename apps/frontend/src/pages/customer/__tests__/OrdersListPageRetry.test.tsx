@@ -80,6 +80,17 @@ describe('OrdersListPage — Retry Payment & Navigation Propagation', () => {
     );
   }
 
+  it('while online payment is paused, no order card offers Retry Payment or Pay now', async () => {
+    (globalThis as any).__onlinePayments = false;
+    try {
+      renderOrdersListPage();
+      await waitFor(() => expect(screen.getByText('FW-PEND-01')).toBeInTheDocument());
+      expect(screen.queryByRole('button', { name: /retry payment|pay now/i })).not.toBeInTheDocument();
+    } finally {
+      delete (globalThis as any).__onlinePayments;
+    }
+  });
+
   it('renders Retry Payment button only for orders with pending_payment status', async () => {
     renderOrdersListPage();
 
