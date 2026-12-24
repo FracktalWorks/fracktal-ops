@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+const { toastMock } = vi.hoisted(() => ({ toastMock: vi.fn() }));
+vi.mock('@/hooks/use-toast', () => ({ toast: toastMock }));
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
@@ -136,9 +138,7 @@ describe('InternalQuoteDetail Send to Customer (#539)', () => {
     fireEvent.click(screen.getByRole('button', { name: /send order quote to customer/i }));
 
     await waitFor(() => {
-      expect(window.alert).toHaveBeenCalledWith(
-        'Failed to send quote: This quote line item belongs to a multi-part order without a quote group.'
-      );
+      expect(toastMock).toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringContaining('This quote line item belongs to a multi-part order without a quote group.'), variant: 'destructive' }));
     });
   });
 
@@ -283,9 +283,9 @@ describe('InternalQuoteDetail Send to Customer (#539)', () => {
     fireEvent.click(screen.getByRole('button', { name: /^send to customer$/i }));
 
     await waitFor(() => {
-      expect(window.alert).toHaveBeenCalledWith(
-        'Marked sent, but this quote has no customer email on file — nothing was actually emailed. Set a customer and resend.'
-      );
+      expect(toastMock).toHaveBeenCalledWith(expect.objectContaining({
+        title: 'Marked sent, but nothing was emailed', variant: 'destructive',
+      }));
     });
   });
 });

@@ -30,7 +30,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { uploadFiles, analyzeFile, calculatePrice, getAuthHeaders } from '@/lib/api';
+import { uploadFiles, analyzeFile, calculatePrice, getAuthHeaders, extractErrorMessage } from '@/lib/api';
 import { useInvalidateInternalData } from '@/hooks/useInternalData';
 import { useSearchParams} from 'react-router-dom';
 import { defaultMaterial } from '@/lib/defaultMaterial';
@@ -325,11 +325,11 @@ export default function InternalQuoteBuilder() {
     const validFiles = files.filter((f) => {
       const ext = '.' + (f.name.split('.').pop()?.toLowerCase() || '');
       if (!ACCEPTED_TYPES.includes(ext)) {
-        alert(`${f.name}: unsupported file type. Accepted: ${ACCEPTED_TYPES.join(', ')}`);
+        toast({ title: 'Unsupported file type', description: `${f.name}: use ${ACCEPTED_TYPES.join(', ')}.`, variant: 'destructive' });
         return false;
       }
       if (f.size > MAX_FILE_SIZE) {
-        alert(`${f.name}: file too large (max 50MB).`);
+        toast({ title: 'File too large', description: `${f.name} is over 50 MB.`, variant: 'destructive' });
         return false;
       }
       return true;
@@ -362,7 +362,7 @@ export default function InternalQuoteBuilder() {
         handleAnalyzeItem(f.id, f.url, f.name);
       }
     } catch (err: any) {
-      alert(`Upload failed: ${err?.message || 'Unknown error'}`);
+      toast({ title: 'Upload failed', description: extractErrorMessage(err, 'Please try again.'), variant: 'destructive' });
     } finally {
       setIsUploading(false);
     }
@@ -471,7 +471,7 @@ export default function InternalQuoteBuilder() {
       updateItemSlicerOutput(itemId, result.slicer);
     } catch (err: any) {
       console.error('Analyze failed:', err);
-      alert(`Analyze Failed: ${err?.message || 'Unknown error. See console for details.'}`);
+      toast({ title: "Couldn't analyze this file", description: extractErrorMessage(err, 'Try again, or price it by hand.'), variant: 'destructive' });
     }
   };
 
@@ -706,15 +706,17 @@ export default function InternalQuoteBuilder() {
         // for a quote with no order nothing cancels the first one, so the
         // customer could get it twice. Resend from the quote list instead.
         console.error(`Quote saved, but ${sendFailures.length}/${totalSends} item(s) failed to send:`, sendFailures);
-        alert(
-          `Saved, but ${sendFailures.length} of ${totalSends} part(s) failed to send to the customer. ` +
-          'Resend those from the quote list.'
-        );
+        toast({
+          title: 'Saved, but some parts were not sent',
+          description: `Saved, but ${sendFailures.length} of ${totalSends} part(s) failed to send to the customer. Resend those from the quote list.`,
+          variant: 'destructive',
+        });
       } else if (noRecipient.length > 0) {
-        alert(
-          `Saved and marked sent, but ${noRecipient.length} of ${totalSends} part(s) have no customer email on file — ` +
-          'nothing was actually emailed. Set a customer for this quote and resend.'
-        );
+        toast({
+          title: 'Saved, but nothing was emailed',
+          description: `Marked sent, but ${noRecipient.length} of ${totalSends} part(s) have no customer email on file, so nothing was emailed. Set a customer for this quote and resend.`,
+          variant: 'destructive',
+        });
       }
 
     }
@@ -847,7 +849,7 @@ export default function InternalQuoteBuilder() {
       };
       await Promise.all([repriceNext(), repriceNext(), repriceNext()]);
       if (failed.length > 0) {
-        alert(`Could not re-price ${failed.join(', ')}. Their previous prices are kept; try again or price them by hand.`);
+        toast({ title: "Couldn't re-price some parts", description: `Could not re-price ${failed.join(', ')}. Their previous prices are kept; try again or price them by hand.`, variant: 'destructive' });
       }
     } finally {
       setIsCalculating(false);

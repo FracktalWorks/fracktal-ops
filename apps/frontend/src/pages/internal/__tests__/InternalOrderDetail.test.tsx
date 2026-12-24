@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+const { toastMock } = vi.hoisted(() => ({ toastMock: vi.fn() }));
+vi.mock('@/hooks/use-toast', () => ({ toast: toastMock }));
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import InternalOrderDetail from '../InternalOrderDetail';
@@ -914,7 +916,7 @@ describe('InternalOrderDetail — quotes cache invalidation (#538)', () => {
           expect.stringContaining('/api/customers/orders/ord_123/recall-quote'),
           expect.objectContaining({ method: 'POST' })
         );
-        expect(alertSpy).toHaveBeenCalledWith(expect.stringContaining('checkout is in flight'));
+        expect(toastMock).toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringContaining('checkout is in flight'), variant: 'destructive' }));
       });
       alertSpy.mockRestore();
       cleanup();
@@ -953,7 +955,7 @@ describe('InternalOrderDetail — quotes cache invalidation (#538)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Send Quote to Customer/i }));
 
     await waitFor(() => {
-      expect(window.alert).toHaveBeenCalledWith('Server error');
+      expect(toastMock).toHaveBeenCalledWith(expect.objectContaining({ description: 'Server error', variant: 'destructive' }));
     });
     expect(mockInvalidateQuotes).not.toHaveBeenCalled();
     expect(mockInvalidateOrder).not.toHaveBeenCalled();

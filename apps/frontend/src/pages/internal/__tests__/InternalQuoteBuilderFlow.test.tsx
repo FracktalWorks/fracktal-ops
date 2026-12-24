@@ -665,9 +665,11 @@ describe('quote builder: cache invalidation & send ordering (#554)', () => {
       fireEvent.click(screen.getByRole('button', { name: /save & send to customer/i }));
     });
 
-    await waitFor(() => expect(alertSpy).toHaveBeenCalled());
-    expect(alertSpy.mock.calls[0][0]).toMatch(/failed to send/i);
-    expect(alertSpy.mock.calls[0][0]).toMatch(/resend those from the quote list/i);
+    await waitFor(() => expect(toastMock).toHaveBeenCalledWith(expect.objectContaining({ title: 'Saved, but some parts were not sent', variant: 'destructive' })));
+    const sendToast = toastMock.mock.calls.find((c) => c[0].title === 'Saved, but some parts were not sent')![0];
+    expect(sendToast.description).toMatch(/failed to send/i);
+    expect(sendToast.description).toMatch(/resend those from the quote list/i);
+    expect(alertSpy).not.toHaveBeenCalled();
     expect(invalidateQuotesMock).toHaveBeenCalledTimes(1);
     // The quote is saved: the builder is cleared and staff land on the list,
     // where they resend. Staying here with Send enabled would POST a second

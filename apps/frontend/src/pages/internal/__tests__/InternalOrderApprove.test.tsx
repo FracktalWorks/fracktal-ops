@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+const { toastMock } = vi.hoisted(() => ({ toastMock: vi.fn() }));
+vi.mock('@/hooks/use-toast', () => ({ toast: toastMock }));
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
@@ -121,7 +123,7 @@ describe('Approve & Create Quote (#370) and Mark accepted (#487)', () => {
 
   it('shows server error alert and re-enables Mark accepted button when approval fails', async () => {
     currentOrder = { ...currentOrder, quoteLineItems: [] };
-    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    toastMock.mockClear();
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
       ok: false,
       status: 400,
@@ -142,7 +144,7 @@ describe('Approve & Create Quote (#370) and Mark accepted (#487)', () => {
     fireEvent.click(screen.getByTestId('confirm-agreed'));
 
     await waitFor(() => {
-      expect(alertSpy).toHaveBeenCalledWith('Order has 1 unpriced printable part(s).');
+      expect(toastMock).toHaveBeenCalledWith(expect.objectContaining({ description: 'Order has 1 unpriced printable part(s).', variant: 'destructive' }));
     });
     expect(markApprovedBtn).toBeEnabled();
     expect(screen.getByTestId('confirm-agreed')).toBeInTheDocument();
