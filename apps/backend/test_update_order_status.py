@@ -129,6 +129,27 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
     @patch("app.api.routes.customer.db.order")
     @patch("app.services.email.send_email_async")
     @patch("app.services.email_identity.support_identity")
+    async def test_cancellation_emails_never_print_none_when_no_support_address_is_set(self, mock_support_identity, mock_send_email, mock_db_order):
+        # support_identity() is (None, None, None) until an admin sets a support address.
+        mock_support_identity.return_value = (None, None, None)
+        customer = DummyCustomer(email="customer@example.com", name="Jane Doe")
+        unprintable = DummyItem(id="item-1", fileName="Casing.stl", cannotPrint=True,
+                                reviewReason="cannot_print", operatorNotes="Walls too thin")
+        for items in ([unprintable], []):  # the feasibility email and the plain one
+            with self.subTest(unprintable=bool(items)):
+                mock_send_email.reset_mock()
+                mock_db_order.find_unique = AsyncMock(return_value=DummyOrder(
+                    id="ord_c", status="placed", orderNumber="FW-C", customer=customer, items=items))
+                mock_db_order.update = AsyncMock(return_value=DummyOrder(
+                    id="ord_c", status="cancelled", orderNumber="FW-C", customer=customer, items=items))
+                await update_order_status(order_id="ord_c", body=OrderStatusUpdate(status="cancelled"), current_user=_STAFF_USER)
+                email_body = mock_send_email.call_args[1]["body"]
+                self.assertNotIn("None", email_body)
+                self.assertIn("reply", email_body)
+
+    @patch("app.api.routes.customer.db.order")
+    @patch("app.services.email.send_email_async")
+    @patch("app.services.email_identity.support_identity")
     async def test_update_order_status_cancelled_paid_order_mentions_refund(self, mock_support_identity, mock_send_email, mock_db_order):
         mock_support_identity.return_value = ("support@example.com", "Support", "support@example.com")
         customer = DummyCustomer(email="customer@example.com", name="Jane Doe")

@@ -3160,7 +3160,7 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate, current_us
                             f"{frontend_url}/order/{order.id}\n\n"
                             f"We encourage you to update your CAD design and upload the revised 3D file on our website at any time. "
                             f"If you'd like advice on modifying your design or have questions about the feedback, simply reply to this email "
-                            f"or contact us at {_reply_to} — our engineering team is here to help.\n\n"
+                            f"{f'or contact us at {_reply_to} ' if _reply_to else ''}— our engineering team is here to help.\n\n"
                             f"Best regards,\n"
                             f"The Fracktal Works Team"
                         )
@@ -3172,7 +3172,7 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate, current_us
                             f"Hi {identity['name'] or 'there'},\n\n"
                             f"The status of your order {order.orderNumber} has been updated to: Cancelled.{general_note}\n\n"
                             f"You can view your order details here: {frontend_url}/order/{order.id}\n\n"
-                            f"If this cancellation was unexpected or if you need assistance, please reply directly to this email or contact {_reply_to}.\n\n"
+                            f"If this cancellation was unexpected or if you need assistance, please reply directly to this email{f' or contact {_reply_to}' if _reply_to else ''}.\n\n"
                             f"— Fracktal Works"
                         )
                 else:
