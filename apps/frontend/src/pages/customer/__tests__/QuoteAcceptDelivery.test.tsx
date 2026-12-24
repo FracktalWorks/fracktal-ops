@@ -54,9 +54,9 @@ function renderWith(group: any, patchStatus = 200) {
 describe('accepting a quote that has no order (#566)', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('shows shipping as "if delivered" with both totals', async () => {
+  it('shows delivery as "if delivered" with both totals', async () => {
     renderWith(noOrderGroup());
-    expect(await screen.findByText(/shipping \(if delivered\)/i)).toBeInTheDocument();
+    expect(await screen.findByText(/delivery \(if delivered\)/i)).toBeInTheDocument();
     expect(screen.getByTestId('quote-shipping')).toHaveTextContent('₹96.00');
     expect(screen.getByTestId('quote-total')).toHaveTextContent('₹1,866.00');
     expect(screen.getByTestId('quote-pickup-total')).toHaveTextContent('₹1,770.00');

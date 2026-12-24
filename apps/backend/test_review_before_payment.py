@@ -309,6 +309,8 @@ class ReviewEmail(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(kw["subject"], "Received for review — FW-R1")
         self.assertIn("received your 4 parts for review", kw["body"])
         self.assertIn("Nothing is charged now", kw["body"])
+        # No price in the review email (live bug 2026-10-14): neither format.
+        self.assertNotIn("₹", kw["body"])
         self.assertNotIn("Rs.", kw["body"])
         self.assertIsNone(kw["attachments"])
         invoice.assert_not_called()

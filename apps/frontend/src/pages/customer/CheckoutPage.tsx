@@ -887,7 +887,7 @@ export default function CheckoutPage() {
           toast({
             title: reviewBeforePayment ? 'Submitted for review' : 'Order placed',
             description: reviewBeforePayment
-              ? `Order ${orderNumberText} is being reviewed. Your quote will appear in My Quotes, usually within 1 business day.`
+              ? `Order ${orderNumberText} is being reviewed. Your quote will appear in My quotes, usually within 1 business day.`
               : `Your order ${orderNumberText} has been placed successfully`,
           });
         }
@@ -933,7 +933,7 @@ export default function CheckoutPage() {
           </div>
           <p className="max-w-xl text-sm text-muted-foreground sm:ml-[56px]">
             {reviewBeforePayment
-              ? 'Our team checks the whole order (parts already priced keep their price) and sends one quote to My Quotes, usually within 1 business day. You pay only after you accept it.'
+              ? 'Our team checks the whole order (parts already priced keep their price) and sends one quote to My quotes, usually within 1 business day. You pay only after you accept it.'
               : 'Review your cart, choose delivery, and enter contact details in one clean step.'}
           </p>
         </div>
@@ -1384,7 +1384,7 @@ export default function CheckoutPage() {
                 </div>
                 {isReview && (
                   <p className="mt-2 text-xs text-muted-foreground" data-testid="review-estimate-note">
-                    Nothing is charged now. The final quote comes in My Quotes
+                    Nothing is charged now. The final quote comes in My quotes
                     {reviewCount > 0 ? ', including the parts in review' : ''}; you pay only after you accept it.
                   </p>
                 )}

@@ -988,8 +988,8 @@ export default function CustomerHomePage() {
       toast({
         title: 'Cannot place order yet',
         description: targetItemId
-          ? 'This part scored below the printability threshold. Use "Ask an engineer" to have it reviewed before confirming.'
-          : `${failingDfmItems.length} part${failingDfmItems.length > 1 ? 's' : ''} scored below the printability threshold. Use "Ask an engineer" on ${failingDfmItems.length > 1 ? 'those parts' : 'that part'} for manual review, or remove ${failingDfmItems.length > 1 ? 'them' : 'it'} before confirming.`,
+          ? 'This part scored below the printability threshold, so an engineer needs to review it first. Continue to send it for review.'
+          : `${failingDfmItems.length} part${failingDfmItems.length > 1 ? 's' : ''} scored below the printability threshold. Continue to send ${failingDfmItems.length > 1 ? 'them' : 'it'} to an engineer for review, or remove ${failingDfmItems.length > 1 ? 'them' : 'it'}.`,
         variant: 'destructive',
       });
       return;
@@ -1229,7 +1229,7 @@ export default function CustomerHomePage() {
         }
         toast({
           title: `${review.length} part${plural(review.length)} sent for manual review`,
-          description: 'Your quote will appear in My Quotes, usually within 1 business day.',
+          description: 'Your quote will appear in My quotes, usually within 1 business day.',
         });
       } catch (err: any) {
         console.error('Failed to send parts for engineering review:', err);
@@ -2122,7 +2122,7 @@ export default function CustomerHomePage() {
                                     )}
                                   </ul>
                                   <p>
-                                    Our team checks the whole order and sends one quote to My Quotes, usually within 1 business day.
+                                    Our team checks the whole order and sends one quote to My quotes, usually within 1 business day.
                                   </p>
                                   <p>You pay only after you accept the quote. Next: your contact and delivery details.</p>
                                 </>
@@ -2140,7 +2140,7 @@ export default function CustomerHomePage() {
                                   <span className="font-semibold text-foreground">
                                     {selectedReview.length} part{plural(selectedReview.length)} need{selectedReview.length === 1 ? 's' : ''} a manual review.
                                   </span>{' '}
-                                  Your quote will appear in My Quotes, usually within 1 business day.
+                                  Your quote will appear in My quotes, usually within 1 business day.
                                 </p>
                               )}
                             </div>

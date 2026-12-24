@@ -70,14 +70,14 @@ const COPY: Record<string, Omit<OrderStatusCopy, 'key'>> = {
   needs_quote: {
     title: 'Order under review',
     subtitle: 'Our engineers are reviewing your parts and preparing a quote.',
-    nextStep: 'When the quote is ready it appears in My Quotes. Nothing is charged until you accept it.',
+    nextStep: 'When the quote is ready it appears in My quotes. Nothing is charged until you accept it.',
     tone: 'pending',
     icon: 'review',
   },
   pending_payment: {
     title: 'Awaiting payment',
     subtitle: 'Payment for this order hasn’t been completed yet.',
-    nextStep: 'Use Retry Payment above so we can start on your order.',
+    nextStep: 'Use Retry payment above so we can start on your order.',
     tone: 'warning',
     icon: 'payment',
   },

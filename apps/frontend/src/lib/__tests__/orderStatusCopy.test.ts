@@ -53,7 +53,7 @@ describe('getOrderStatusCopy (#476, #485)', () => {
 
   it('only a placed, unreviewed order is called successfully placed', () => {
     for (const status of STATUSES.filter((s) => s !== 'placed')) {
-      expect(getOrderStatusCopy({ status }).title).not.toMatch(/placed successfully/i);
+      expect(getOrderStatusCopy({ status }).title).not.toBe('Order placed');
     }
   });
 

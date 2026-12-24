@@ -138,7 +138,7 @@ export function AcceptQuoteDialog({
             <Truck className="h-4 w-4 text-muted-foreground shrink-0" />
             <span className="flex-1">
               <span className="block text-sm font-medium">Courier</span>
-              <span className="block text-xs text-muted-foreground">Shipping {formatINR(shipping, false)} for all parts in one box</span>
+              <span className="block text-xs text-muted-foreground">Delivery {formatINR(shipping, false)} for all parts in one box</span>
             </span>
             <span className="font-mono text-sm font-semibold">{formatINR(deliveredTotal, false)}</span>
           </Label>

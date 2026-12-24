@@ -388,7 +388,7 @@ export default function QuoteDetailPage() {
                 {(quote.customer?.company || quote.customer?.name) && (
                   <>Prepared for {quote.customer?.company || quote.customer?.name} · </>
                 )}
-                Created on {new Date(quote.createdAt).toLocaleDateString(undefined, { dateStyle: 'long' })}
+                Created on {formatDate(quote.createdAt)}
               </p>
             </div>
           </div>
@@ -792,7 +792,7 @@ export default function QuoteDetailPage() {
               </div>
               <div className="flex justify-between">
                 <span className="text-muted-foreground text-xs">
-                  {chooseDelivery ? 'Shipping (if delivered)' : 'Delivery'}
+                  {chooseDelivery ? 'Delivery (if delivered)' : 'Delivery'}
                 </span>
                 <span className="font-mono text-xs text-foreground font-medium" data-testid="quote-shipping">
                   {formatINR(quoteGroup.shippingPrice, false)}

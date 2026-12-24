@@ -274,7 +274,7 @@ export function CustomerLayout() {
               </NavLink>
               {collapsed && (
                 <div className="absolute left-full ml-2 px-2 py-1 bg-popover text-popover-foreground text-sm rounded-md opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50 shadow-lg border border-border">
-                  My Projects ({openProjectCount})
+                  My projects ({openProjectCount})
                 </div>
               )}
 
@@ -536,7 +536,7 @@ export function CustomerLayout() {
               {/* Tooltip for collapsed state */}
               {collapsed && (
                 <div className="absolute left-full ml-2 px-2 py-1 bg-popover text-popover-foreground text-sm rounded-md opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50 shadow-lg border border-border">
-                  My Quotes ({quotes.length})
+                  My quotes ({quotes.length})
                 </div>
               )}
             </NavLink>

@@ -313,7 +313,7 @@ export default function OrderPage() {
           {error || "This order doesn't exist or has been removed"}
         </p>
         <button onClick={() => navigate('/')} className="btn-primary mt-6">
-          Start New Order
+          Start a new order
         </button>
       </div>
     );
