@@ -172,7 +172,7 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
     await expect(page.getByRole('button', { name: /send to production/i })).toHaveCount(0);
     await expect(page.getByRole('combobox')).toBeVisible();
     const statuses = await page.getByRole('combobox').locator('option').allTextContents();
-    expect(statuses.join('|')).not.toMatch(/In Production/);
+    expect(statuses.join('|')).not.toMatch(/In production/);
 
     // Approve -> quote builder for this order.
     await page.getByRole('button', { name: /approve & create quote/i }).click();
@@ -340,7 +340,7 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
     await page.goto(`/dashboard/orders/${ORDER_ID}`);
     await expect(page.getByRole('combobox')).toBeVisible();
     const statuses = await page.getByRole('combobox').locator('option').allTextContents();
-    expect(statuses.join('|')).toMatch(/In Production/);
+    expect(statuses.join('|')).toMatch(/In production/);
     const toProduction = page.getByRole('button', { name: /send to production/i });
     await expect(toProduction).toBeEnabled();
     await toProduction.click();

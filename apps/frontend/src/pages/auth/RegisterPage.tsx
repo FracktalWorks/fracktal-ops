@@ -82,7 +82,7 @@ export default function RegisterPage() {
             
             {/* Full Name */}
             <div>
-              <label className="block text-sm font-medium text-foreground">Full Name</label>
+              <label className="block text-sm font-medium text-foreground">Full name</label>
               <div className="mt-2 relative">
                 <div className="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none text-muted-foreground">
                   <User className="h-5 w-5" />
@@ -101,7 +101,7 @@ export default function RegisterPage() {
 
             {/* Company */}
             <div>
-              <label className="block text-sm font-medium text-foreground">Company Name <span className="text-muted-foreground font-normal">(Optional)</span></label>
+              <label className="block text-sm font-medium text-foreground">Company name <span className="text-muted-foreground font-normal">(Optional)</span></label>
               <div className="mt-2 relative">
                 <div className="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none text-muted-foreground">
                   <Building2 className="h-5 w-5" />
@@ -166,7 +166,7 @@ export default function RegisterPage() {
 
             {/* Confirm Password */}
             <div>
-              <label className="block text-sm font-medium text-foreground">Confirm Password</label>
+              <label className="block text-sm font-medium text-foreground">Confirm password</label>
               <div className="mt-2 relative">
                 <div className="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none text-muted-foreground">
                   <Lock className="h-5 w-5" />

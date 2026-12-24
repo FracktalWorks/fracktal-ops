@@ -15,9 +15,9 @@ interface TopNavbarProps {
 
 const routeLabels: Record<string, string> = {
   "/": "Upload Parts",
-  "/projects": "My Projects",
-  "/quotes": "My Quotes",
-  "/orders": "My Orders",
+  "/projects": "My projects",
+  "/quotes": "My quotes",
+  "/orders": "My orders",
   "/checkout": "Checkout",
   "/login": "Login",
   "/register": "Register",
@@ -29,10 +29,10 @@ const routeLabels: Record<string, string> = {
 // raw UUID, so the crumb names the kind of record under its list instead
 // (#628). The page's own heading shows the readable quote ID / order number.
 const detailRoutes: Record<string, { label: string; parent: { label: string; path: string } }> = {
-  "/dashboard/quote": { label: "Quote", parent: { label: "All Quotes", path: "/dashboard/quotes" } },
+  "/dashboard/quote": { label: "Quote", parent: { label: "All quotes", path: "/dashboard/quotes" } },
   "/dashboard/orders": { label: "Order", parent: { label: "Orders", path: "/dashboard/orders" } },
-  "/order": { label: "Order", parent: { label: "My Orders", path: "/orders" } },
-  "/quote": { label: "Quote", parent: { label: "My Quotes", path: "/quotes" } },
+  "/order": { label: "Order", parent: { label: "My orders", path: "/orders" } },
+  "/quote": { label: "Quote", parent: { label: "My quotes", path: "/quotes" } },
 };
 
 // A URL segment that is a record id, never something to show a person.

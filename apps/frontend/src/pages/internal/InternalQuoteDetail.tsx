@@ -126,7 +126,7 @@ export default function InternalQuoteDetail() {
         <h1 className="text-2xl font-bold text-foreground">Part not found</h1>
         <p className="text-muted-foreground mt-2">{ error || "This quote item doesn't exist" }</p>
         <button onClick={() => navigate('/dashboard/quotes')} className="btn-primary mt-6">
-          All Quotes
+          All quotes
         </button>
       </div>
     );

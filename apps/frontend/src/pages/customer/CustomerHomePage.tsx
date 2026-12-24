@@ -1665,7 +1665,7 @@ export default function CustomerHomePage() {
                                 {
                                   ordered: 'Ordered',
                                   quoted: 'Quoted',
-                                  in_review: 'In Review',
+                                  in_review: 'In review',
                                   needs_help: 'Waiting for an engineer',
                                 }[activeProj.status]
                               }
@@ -1747,7 +1747,7 @@ export default function CustomerHomePage() {
 
                 <div className="mb-4">
                   <h2 className="text-base sm:text-lg font-bold text-foreground tracking-tight mb-1">
-                    Drag and drop files or Click to upload
+                    Drag and drop files, or click to upload
                   </h2>
                   <p className="text-[11px] sm:text-xs text-muted-foreground font-sans mb-0.5">
                     Supported file formats: <strong className="text-foreground">.stl</strong>

@@ -26,6 +26,7 @@ import inspect
 from fastapi.concurrency import run_in_threadpool
 from app.services.checkout_mode import review_before_payment, online_payments_enabled
 from app.services.status_labels import order_status_label, delivery_method_label, is_pickup
+from app.services.money import format_rupees
 from app.services.file_links import StoredFileUrl
 from app.services.project_lifecycle import settle_project_after_order
 from app.services.project_names import project_display_name
@@ -896,10 +897,10 @@ async def place_order(
                     body = (
                         f"Hi {order_recipient_name or 'there'},\n\n"
                         f"Your order {order.orderNumber} has been placed.\n\n"
-                        f"Subtotal: Rs.{subtotal:.2f}\n"
-                        f"Tax: Rs.{tax_amount:.2f}\n"
-                        f"Delivery: Rs.{delivery_cost:.2f}\n"
-                        f"Total: Rs.{total_amount:.2f}\n\n"
+                        f"Subtotal: {format_rupees(subtotal)}\n"
+                        f"GST: {format_rupees(tax_amount)}\n"
+                        f"Delivery: {format_rupees(delivery_cost)}\n"
+                        f"Total: {format_rupees(total_amount)}\n\n"
                         f"Delivery method: {delivery_method_label(delivery_method_enum)}\n\n"
                         f"Track your order here: {frontend_url}/order/{order.id}\n\n"
                         "— Fracktal Works"
@@ -2361,7 +2362,7 @@ async def send_order_quote(
 
                 body = (
                     f"Hi {recipient_name},\n\n"
-                    f"Great news! Our engineering team has reviewed your 3D models and prepared a custom quote for Order {order.orderNumber}.\n\n"
+                    f"Our team has reviewed your parts and prepared a quote for Order {order.orderNumber}.\n\n"
                     f"Quote Summary:\n"
                     f"• Total Amount: {total_display}\n"
                     f"• Parts Priced: {len(printable_items)}\n"
@@ -2386,7 +2387,7 @@ async def send_order_quote(
 
                 await send_email_async(
                     to=recipient_email,
-                    subject=f"Your custom quote for Order {order.orderNumber} is ready!",
+                    subject=f"Your quote for Order {order.orderNumber} is ready",
                     body=body,
                     from_address=_from_addr,
                     from_name=_from_name,

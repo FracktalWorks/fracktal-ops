@@ -163,7 +163,7 @@ export default function InternalEngine() {
   return (
     <div className="space-y-6 animate-fade-in">
       <div>
-        <h1 className="text-2xl font-bold text-foreground">Pricing Engine</h1>
+        <h1 className="text-2xl font-bold text-foreground">Pricing engine</h1>
         <p className="text-muted-foreground text-sm mt-1">
           Every value here feeds the live quote calculation — changes apply to the next quote, no deploy needed.
           Pick a process to see everything that affects its price in one place, including the process's own

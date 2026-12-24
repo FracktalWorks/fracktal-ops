@@ -421,10 +421,10 @@ async def send_resume_link(project_id: str, body: ResumeLinkRequest, request: Re
         _from_addr, _from_name, _reply_to = await support_identity()
         await send_email_async(
             to=requested,
-            subject="Resume your Fracktal Works Session",
+            subject="Resume your Fracktal Works project",
             body=(
                 "Hi there,\n\n"
-                "You requested a link to resume your Fracktal Works quote/session.\n\n"
+                "You requested a link to resume your Fracktal Works project.\n\n"
                 "Click the link below to resume your session on any device:\n"
                 f"{resume_url}\n\n"
                 "This link works once and expires in 7 days.\n\n"

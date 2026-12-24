@@ -19,6 +19,7 @@ from typing import List, Literal, Optional
 
 from app.api.core.db import db
 from app.services.status_labels import delivery_method_label
+from app.services.money import format_rupees
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +51,7 @@ def _recipients(value: Optional[str]) -> List[str]:
 
 
 def _money(rupees: Optional[float]) -> str:
-    return f"Rs.{float(rupees or 0.0):.2f}"
+    return format_rupees(rupees)
 
 
 async def alert_team(order_id: str, event: AlertEvent, *, by_staff: bool = False) -> bool:

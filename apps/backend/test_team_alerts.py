@@ -49,7 +49,7 @@ class AlertTeam(unittest.IsolatedAsyncioTestCase):
         mail = send.await_args.kwargs
         self.assertEqual(mail["subject"], "New order: FW-1A0 (Asha Rao)")
         for text in ("FW-1A0", "Asha Rao (Acme)", "asha@acme.in", "9800000000", "Parts: 2",
-                     "Rs.1314.40", "/dashboard/orders/o1"):
+                     "₹1,314.40", "/dashboard/orders/o1"):
             self.assertIn(text, mail["body"])
         self.assertEqual(mail["reply_to"], "asha@acme.in")  # a reply reaches the customer
 

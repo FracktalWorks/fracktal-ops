@@ -175,3 +175,9 @@ def format_inr(paise: Optional[int], show_symbol: bool = True) -> str:
     rupees = from_paise(paise) or 0.0
     symbol = "₹" if show_symbol else ""
     return f"{symbol}{rupees:,.2f}"
+
+
+def format_rupees(rupees: Optional[float]) -> str:
+    """Rupees for email text: "₹1,810.00" (the invoice PDF keeps "Rs." because
+    its built-in font has no ₹ glyph)."""
+    return f"₹{float(rupees or 0.0):,.2f}"

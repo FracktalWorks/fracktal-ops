@@ -40,14 +40,14 @@ export interface OrderStatusInput {
 
 const COPY: Record<string, Omit<OrderStatusCopy, 'key'>> = {
   cancelled: {
-    title: 'Order Cancelled',
+    title: 'Order cancelled',
     subtitle: 'No parts will be made for this order.',
     nextStep: 'You can start a new order anytime.',
     tone: 'danger',
     icon: 'stopped',
   },
   refunded: {
-    title: 'Order Refunded',
+    title: 'Order refunded',
     subtitle: 'Your payment was refunded and no parts will be made.',
     nextStep: 'You can start a new order anytime.',
     tone: 'danger',
@@ -61,14 +61,14 @@ const COPY: Record<string, Omit<OrderStatusCopy, 'key'>> = {
     icon: 'stopped',
   },
   quote_sent: {
-    title: 'Your Quote Is Ready',
+    title: 'Your quote is ready',
     subtitle: 'Our engineers have prepared a quote for your parts.',
     nextStep: 'Accept it above with Accept quote and pay, or decline it. Production starts once payment is confirmed.',
     tone: 'info',
     icon: 'quote',
   },
   needs_quote: {
-    title: 'Order Under Review',
+    title: 'Order under review',
     subtitle: 'Our engineers are reviewing your parts and preparing a quote.',
     nextStep: 'When the quote is ready it appears in My Quotes. Nothing is charged until you accept it.',
     tone: 'pending',
@@ -89,35 +89,35 @@ const COPY: Record<string, Omit<OrderStatusCopy, 'key'>> = {
     icon: 'payment',
   },
   in_production: {
-    title: 'In Production',
+    title: 'In production',
     subtitle: 'Your parts are being made.',
     nextStep: 'Your order moves through manufacturing and quality checks. Follow its progress on this page.',
     tone: 'info',
     icon: 'production',
   },
   ready: {
-    title: 'Order Ready',
+    title: 'Order ready',
     subtitle: 'Your parts are made and checked.',
     nextStep: 'It will be dispatched, or be ready for pickup, shortly.',
     tone: 'info',
     icon: 'production',
   },
   shipped: {
-    title: 'Order Shipped',
+    title: 'Order shipped',
     subtitle: 'Your order is on its way.',
     nextStep: 'Follow its progress on this page until it’s delivered.',
     tone: 'info',
     icon: 'shipped',
   },
   delivered: {
-    title: 'Order Delivered',
+    title: 'Order delivered',
     subtitle: 'Your order has been delivered.',
-    nextStep: 'Thank you for printing with Fracktal Works!',
+    nextStep: 'Thank you for printing with Fracktal Works.',
     tone: 'success',
     icon: 'delivered',
   },
   paid: {
-    title: 'Payment Received',
+    title: 'Payment received',
     subtitle: 'Thank you, your order is confirmed.',
     nextStep: 'Our team will start production. Follow its progress on this page.',
     tone: 'success',
@@ -126,14 +126,14 @@ const COPY: Record<string, Omit<OrderStatusCopy, 'key'>> = {
   // Staff confirmed it. Not "paid": a pay-later or bank-transfer order can be
   // confirmed before its payment arrives.
   confirmed: {
-    title: 'Order Confirmed',
+    title: 'Order confirmed',
     subtitle: 'Our team has confirmed your order.',
     nextStep: 'Production starts next. Follow its progress on this page.',
     tone: 'success',
     icon: 'placed',
   },
   placed: {
-    title: 'Order Placed Successfully!',
+    title: 'Order placed',
     subtitle: 'Thank you for your order.',
     nextStep: 'Our team will review your order and start production. Follow its progress on this page.',
     tone: 'success',

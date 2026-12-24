@@ -60,28 +60,28 @@ describe('OrderPage state-driven header (#476)', () => {
   // The header shows the shared status copy (lib/orderStatusCopy, unit-tested
   // over every status); these check the page uses it.
   it.each([
-    [{ status: 'cancelled', reviewStage: 'quote_sent' }, 'Order Cancelled'],
-    [{ status: 'refunded' }, 'Order Refunded'],
+    [{ status: 'cancelled', reviewStage: 'quote_sent' }, 'Order cancelled'],
+    [{ status: 'refunded' }, 'Order refunded'],
     [{ status: 'placed', reviewStage: 'quote_rejected' }, 'Quote declined'],
-    [{ status: 'placed', reviewStage: 'quote_sent' }, 'Your Quote Is Ready'],
-    [{ status: 'placed', reviewStage: 'needs_quote' }, 'Order Under Review'],
+    [{ status: 'placed', reviewStage: 'quote_sent' }, 'Your quote is ready'],
+    [{ status: 'placed', reviewStage: 'needs_quote' }, 'Order under review'],
     [{ status: 'pending_payment' }, 'Awaiting payment'],
-    [{ status: 'in_production' }, 'In Production'],
-    [{ status: 'shipped' }, 'Order Shipped'],
-    [{ status: 'delivered' }, 'Order Delivered'],
+    [{ status: 'in_production' }, 'In production'],
+    [{ status: 'shipped' }, 'Order shipped'],
+    [{ status: 'delivered' }, 'Order delivered'],
   ])('%o shows "%s", not Order Placed Successfully', async (overrides, title) => {
     vi.mocked(axios.get).mockResolvedValueOnce({ data: makeOrder(overrides) });
     renderOrderPage();
 
     await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(title));
-    expect(screen.queryByText(/Order Placed Successfully!/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1 })).not.toHaveTextContent('Order placed');
     expect(screen.getByText('FW-476')).toBeInTheDocument();
   });
 
-  it('a placed order without review still says Order Placed Successfully!', async () => {
+  it('a placed order without review still says Order placed', async () => {
     vi.mocked(axios.get).mockResolvedValueOnce({ data: makeOrder({ status: 'placed' }) });
     renderOrderPage();
 
-    await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Order Placed Successfully!'));
+    await waitFor(() => expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Order placed'));
   });
 });

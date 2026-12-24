@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { formatINR } from '@/lib/money';
 import { useNavigate } from 'react-router-dom';
 import { Package, Clock, CheckCircle, Truck, XCircle, RefreshCw, AlertCircle, Loader2, ChevronRight, FileText, ShoppingCart } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -20,7 +21,7 @@ const statusConfig: Record<string, { label: string; icon: any; color: string }> 
     color: 'bg-warning/20 text-warning-foreground border-warning/50',
   },
   model_confirmed: {
-    label: 'Model Confirmed',
+    label: 'Parts confirmed',
     icon: FileText,
     color: 'bg-muted text-muted-foreground',
   },
@@ -40,12 +41,12 @@ const statusConfig: Record<string, { label: string; icon: any; color: string }> 
     color: 'bg-blue-100 text-blue-800',
   },
   in_production: {
-    label: 'In Production',
+    label: 'In production',
     icon: Package,
     color: 'bg-purple-100 text-purple-800',
   },
   quality_check: {
-    label: 'Quality Check',
+    label: 'Quality check',
     icon: CheckCircle,
     color: 'bg-yellow-100 text-yellow-800',
   },
@@ -250,7 +251,7 @@ export default function OrdersListPage() {
         <div className="rounded-2xl bg-card border border-border p-6 shadow-sm hover:border-primary/60 transition-colors duration-300">
           <div className="flex items-center justify-between">
             <div>
-              <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground tracking-tight">My Orders</h1>
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground tracking-tight">My orders</h1>
               <p className="text-sm text-muted-foreground mt-1">
                 Track your orders and view details
               </p>
@@ -316,7 +317,7 @@ export default function OrdersListPage() {
                   </div>
                   <div className="flex items-center justify-between pt-3 mt-3 border-t border-border">
                     <div className="text-base font-bold text-foreground font-mono">
-                      ₹{(order.totalAmount || 0).toLocaleString('en-IN')}
+                      {formatINR((order.totalAmount || 0), false)}
                     </div>
                     <div className="flex items-center gap-2">
                     {/* Drop a draft they won't check out (#574). */}
@@ -425,7 +426,7 @@ export default function OrdersListPage() {
                     >
                       {retryingOrderId === order.id
                         ? <Loader2 className="h-3 w-3 animate-spin" />
-                        : order.status === 'quote_approved' ? 'Pay now' : 'Retry Payment'}
+                        : order.status === 'quote_approved' ? 'Pay now' : 'Retry payment'}
                     </button>
                   )}
                   {quoteReady && (
@@ -443,7 +444,7 @@ export default function OrdersListPage() {
                     <div className="text-sm text-muted-foreground">Priced in your quote</div>
                   ) : (
                   <div className="text-lg font-bold text-foreground font-mono">
-                    ₹{(order.totalAmount || 0).toLocaleString('en-IN')}
+                    {formatINR((order.totalAmount || 0), false)}
                   </div>
                   )}
                 </div>

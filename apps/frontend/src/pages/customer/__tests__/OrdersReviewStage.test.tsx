@@ -16,7 +16,7 @@ const placed = (id: string, reviewStage: string | null) => ({
   placedAt: '2026-10-16T05:00:00Z', items: [{ id: 'i', quantity: 1 }],
 });
 
-describe('My Orders while a submitted order waits for its quote (no email yet)', () => {
+describe('My orders while a submitted order waits for its quote (no email yet)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     useCustomerAuthStore.setState({ user: { id: 'u1', email: 'a@b.c' } as any });
