@@ -87,7 +87,7 @@ describe('OrderPage — Retry Payment Flow', () => {
     renderOrderPage();
 
     await waitFor(() => {
-      expect(screen.getByText('Payment Pending')).toBeInTheDocument();
+      expect(screen.getByText('Complete your payment')).toBeInTheDocument();
     });
 
     const retryBtn = screen.getByRole('button', { name: /retry payment/i });
@@ -104,7 +104,7 @@ describe('OrderPage — Retry Payment Flow', () => {
       expect(screen.getByText('FW-ORD-001')).toBeInTheDocument();
     });
 
-    expect(screen.queryByText('Payment Pending')).not.toBeInTheDocument();
+    expect(screen.queryByText('Complete your payment')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /retry payment/i })).not.toBeInTheDocument();
   });
 

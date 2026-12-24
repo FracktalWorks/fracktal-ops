@@ -339,7 +339,7 @@ export function InlinePartCard({
   const handleCalculateClick = () => { 
     const isAuthenticated = useCustomerAuthStore.getState().isAuthenticated;
     if (!isAuthenticated) {
-      setAuthModalTitle('Sign In to Calculate Price');
+      setAuthModalTitle('Sign in to see the price');
       setAuthModalDescription('Please sign in or create an account to calculate the price for your STL file. Your selected configuration options will be preserved.');
       pendingActionRef.current = () => handleCalculate();
       setIsAuthModalOpen(true);
@@ -351,7 +351,7 @@ export function InlinePartCard({
   const handleGetHelpClick = () => {
     const isAuthenticated = useCustomerAuthStore.getState().isAuthenticated;
     if (!isAuthenticated) {
-      setAuthModalTitle('Sign In to Request Support');
+      setAuthModalTitle('Sign in to ask an engineer');
       setAuthModalDescription('A guest user cannot raise a support request. Please sign in or create an account to submit your request.');
       pendingActionRef.current = () => setIsHelpModalOpen(true);
       setIsAuthModalOpen(true);
@@ -549,7 +549,7 @@ export function InlinePartCard({
       // Mark price as stale so the user recalculates with the new file.
       setCalcResult(null);
     } catch (err: any) {
-      setBakeError(extractErrorMessage(err, 'Optimise Model failed — try again.'));
+      setBakeError(extractErrorMessage(err, "Couldn't optimize the model. Try again."));
     } finally {
       setIsBakingRotation(false);
     }
@@ -1140,7 +1140,7 @@ export function InlinePartCard({
 
       const msg = isTimeout
         ? 'Request timed out, please retry'
-        : extractErrorMessage(err, "We couldn't price this part. Try again, or use Get Help and our engineers will price it.");
+        : extractErrorMessage(err, "We couldn't price this part. Try again, or ask an engineer to price it.");
       setCalcError(msg);
       onPriceFailed?.(msg, !isTimeout && (err as any)?.response?.status === 422);
     } finally {
@@ -1564,7 +1564,7 @@ export function InlinePartCard({
                                             ) : (
                                               <>
                                                 <Sparkles className="h-3 w-3" />
-                                                Optimise Model
+                                                Optimize model
                                               </>
                                             )}
                                           </button>
@@ -1810,7 +1810,7 @@ export function InlinePartCard({
                         className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
                         onClick={() => setActiveSection(activeSection === 'resolution' ? '' : 'resolution')}
                       >
-                        <label className="text-xs font-bold text-foreground uppercase tracking-wider cursor-pointer">Resolution</label>
+                        <label className="text-xs font-bold text-foreground uppercase tracking-wider cursor-pointer">Layer height</label>
                         <div className="flex items-center gap-1.5">
                           {isResolutionSelected && precisionOptionId && (
                             <span className="text-xs font-semibold text-primary">
@@ -1851,7 +1851,7 @@ export function InlinePartCard({
                         className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
                         onClick={() => setActiveSection(activeSection === 'density' ? '' : 'density')}
                       >
-                        <label className="text-xs font-bold text-foreground uppercase tracking-wider cursor-pointer">Density</label>
+                        <label className="text-xs font-bold text-foreground uppercase tracking-wider cursor-pointer">Infill</label>
                         <div className="flex items-center gap-1.5">
                           {isDensitySelected && (
                             <span className="text-xs font-semibold text-primary">
@@ -2327,7 +2327,7 @@ export function InlinePartCard({
                 <div className="px-4 py-2 bg-red-500/10 border-t border-red-500/20 flex items-center gap-2">
                   <AlertTriangle className="h-3.5 w-3.5 text-red-500 dark:text-red-400 shrink-0" />
                   <p className="text-xs text-red-600 dark:text-red-400">
-                    This part may not print well as designed (printability score {dfmScore}/100). Use <span className="font-semibold">Get Help</span> and our engineers will review it.
+                    This part may not print well as designed (printability score {dfmScore}/100). <span className="font-semibold">Ask an engineer</span> to review it.
                   </p>
                 </div>
               )}
@@ -2347,7 +2347,7 @@ export function InlinePartCard({
                       <AlertTriangle className="h-4 w-4 text-red-500 dark:text-red-400 shrink-0 mt-0.5" />
                       <div className="text-xs text-red-600 dark:text-red-400 flex-1">
                         <p className="font-semibold text-red-700 dark:text-red-300">We can't price this part automatically</p>
-                        <p>Use Get Help and our engineers will review it.</p>
+                        <p>Ask an engineer to review it.</p>
                         {calcResult.fitReport && calcResult.fitReport.filter(v => v.action === 'block').map((v, idx) => (
                           <p key={idx} className="mt-0.5 text-[10px] opacity-90">• {checkReason(v)}</p>
                         ))}
@@ -2368,7 +2368,7 @@ export function InlinePartCard({
                         <p>
                           {calcResult.fitReport?.some(v => v.code === 'DFM_TRIANGLE_LIMIT')
                             ? 'This model is very detailed, so our engineers will check it before production.'
-                            : 'This part needs an engineer to look at it. Use Get Help to send it for review.'}
+                            : 'This part needs an engineer to look at it. Use Ask an engineer to send it for review.'}
                         </p>
                         {calcResult.fitReport && calcResult.fitReport.filter(v => v.action === 'consult').map((v, idx) => (
                           <p key={idx} className="mt-0.5 text-[10px] opacity-90">• {checkReason(v)}</p>
@@ -2433,9 +2433,9 @@ export function InlinePartCard({
                       disabled={isConfirmDisabled}
                       title={
                         calcResult?.dfmVerdict === 'block'
-                          ? "We can't price this part automatically. Use Get Help."
+                          ? "We can't price this part automatically. Ask an engineer."
                           : calcResult?.dfmVerdict === 'consult'
-                            ? 'This part needs an engineer to review it. Use Get Help.'
+                            ? 'This part needs an engineer to review it. Ask an engineer.'
                             : undefined
                       }
                       className={cn(
@@ -2484,12 +2484,12 @@ export function InlinePartCard({
                       ) : isItemHelpRequested ? (
                         <>
                           <Check className="h-4 w-4 text-amber-700 dark:text-amber-400" />
-                          Help Requested
+                          Engineer asked
                         </>
                       ) : (
                         <>
                           <HelpCircle className="h-4 w-4" />
-                          Get Help
+                          Ask an engineer
                         </>
                       )}
                     </button>

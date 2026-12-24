@@ -23,7 +23,7 @@ vi.mock('@/components/quote/ModelViewer', () => ({ ModelViewer: () => null }));
 
 import InternalOrderDetail from '../InternalOrderDetail';
 
-describe('Approve & Create Quote (#370) and Mark Approved (#487)', () => {
+describe('Approve & Create Quote (#370) and Mark accepted (#487)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     currentOrder = {
@@ -65,7 +65,7 @@ describe('Approve & Create Quote (#370) and Mark Approved (#487)', () => {
     expect(screen.getByText('quote builder')).toBeInTheDocument();
   });
 
-  it('allows staff to Mark Approved (Customer Agreed) before a quote is sent and refetches on success', async () => {
+  it('allows staff to Mark accepted (Customer Agreed) before a quote is sent and refetches on success', async () => {
     currentOrder = { ...currentOrder, quoteLineItems: [] };
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
       ok: true,
@@ -80,7 +80,7 @@ describe('Approve & Create Quote (#370) and Mark Approved (#487)', () => {
       </MemoryRouter>,
     );
 
-    const markApprovedBtn = screen.getByRole('button', { name: /mark approved \(customer agreed\)/i });
+    const markApprovedBtn = screen.getByRole('button', { name: /mark accepted \(customer agreed\)/i });
     expect(markApprovedBtn).toBeEnabled();
     fireEvent.click(markApprovedBtn);
 
@@ -112,14 +112,14 @@ describe('Approve & Create Quote (#370) and Mark Approved (#487)', () => {
         </Routes>
       </MemoryRouter>,
     );
-    fireEvent.click(screen.getByRole('button', { name: /mark approved \(customer agreed\)/i }));
+    fireEvent.click(screen.getByRole('button', { name: /mark accepted \(customer agreed\)/i }));
     fireEvent.change(screen.getByTestId('agreed-via'), { target: { value: 'other' } });
     expect(screen.getByTestId('confirm-agreed')).toBeDisabled();
     fireEvent.change(screen.getByTestId('agreed-note'), { target: { value: 'Agreed at the trade show' } });
     expect(screen.getByTestId('confirm-agreed')).toBeEnabled();
   });
 
-  it('shows server error alert and re-enables Mark Approved button when approval fails', async () => {
+  it('shows server error alert and re-enables Mark accepted button when approval fails', async () => {
     currentOrder = { ...currentOrder, quoteLineItems: [] };
     const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {});
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
@@ -136,7 +136,7 @@ describe('Approve & Create Quote (#370) and Mark Approved (#487)', () => {
       </MemoryRouter>,
     );
 
-    const markApprovedBtn = screen.getByRole('button', { name: /mark approved \(customer agreed\)/i });
+    const markApprovedBtn = screen.getByRole('button', { name: /mark accepted \(customer agreed\)/i });
     fireEvent.click(markApprovedBtn);
     fireEvent.change(screen.getByTestId('agreed-via'), { target: { value: 'email' } });
     fireEvent.click(screen.getByTestId('confirm-agreed'));

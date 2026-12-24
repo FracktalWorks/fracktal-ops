@@ -317,7 +317,7 @@ export default function InternalQuoteDetail() {
               <span className="font-mono text-foreground" data-testid="quote-tax">{formatINR(item.taxAmount, false)}</span>
             </div>
             <div className="flex justify-between items-center">
-              <span className="text-sm text-muted-foreground">Shipping</span>
+              <span className="text-sm text-muted-foreground">Delivery</span>
               <span className="font-mono text-foreground" data-testid="quote-shipping">{formatINR(item.shippingPrice, false)}</span>
             </div>
             <div className="pt-4 border-t border-border flex justify-between items-center">

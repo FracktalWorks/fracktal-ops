@@ -122,7 +122,7 @@ test.describe('Issue #192: Self-service payment retry flow', () => {
 
     // Step 1: Start with an order in pending_payment
     await page.goto(`/order/${orderId}`);
-    await expect(page.getByText('Payment Pending', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText('Awaiting payment', { exact: true }).first()).toBeVisible();
     const retryBtn = page.getByRole('button', { name: 'Retry Payment' });
     await expect(retryBtn).toBeVisible();
 
@@ -140,7 +140,7 @@ test.describe('Issue #192: Self-service payment retry flow', () => {
 
     // Step 3: Reload OrderPage
     await page.reload();
-    await expect(page.getByText('Payment Pending', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText('Awaiting payment', { exact: true }).first()).toBeVisible();
     const retryBtnAfterReload = page.getByRole('button', { name: 'Retry Payment' });
     await expect(retryBtnAfterReload).toBeVisible();
 
@@ -155,8 +155,8 @@ test.describe('Issue #192: Self-service payment retry flow', () => {
 
     // Step 5: Confirm the order becomes paid and UI reflects the final paid state
     await expect(page.getByText('Payment Successful', { exact: true })).toBeVisible({ timeout: 10000 });
-    // Payment Pending alert should disappear
-    await expect(page.getByText('Payment Pending', { exact: true })).not.toBeVisible();
+    // Awaiting payment alert should disappear
+    await expect(page.getByText('Awaiting payment', { exact: true })).not.toBeVisible();
     // Retry Payment button should be gone
     await expect(page.getByRole('button', { name: 'Retry Payment' })).not.toBeVisible();
   });
@@ -196,7 +196,7 @@ test.describe('Issue #192: Self-service payment retry flow', () => {
 
     // Load page while order is pending_payment
     await page.goto(`/order/${orderId}`);
-    await expect(page.getByText('Payment Pending', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText('Awaiting payment', { exact: true }).first()).toBeVisible();
     const retryBtn = page.getByRole('button', { name: 'Retry Payment' });
     await expect(retryBtn).toBeVisible();
 
@@ -217,7 +217,7 @@ test.describe('Issue #192: Self-service payment retry flow', () => {
     expect(intentRequested).toBe(false);
 
     // Confirm UI refreshes to paid state and removes Retry button
-    await expect(page.getByText('Payment Pending', { exact: true })).not.toBeVisible();
+    await expect(page.getByText('Awaiting payment', { exact: true })).not.toBeVisible();
     await expect(page.getByRole('button', { name: 'Retry Payment' })).not.toBeVisible();
   });
 

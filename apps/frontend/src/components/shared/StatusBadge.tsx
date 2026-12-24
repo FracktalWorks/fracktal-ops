@@ -16,10 +16,10 @@ interface StatusEntry {
 const registries: Record<string, Record<string, StatusEntry>> = {
   order: {
     model_confirmed: { label: 'Awaiting checkout', color: 'bg-muted text-muted-foreground', icon: CheckCircle },
-    pending_payment: { label: 'Pending Payment', color: 'bg-warning/10 text-warning', icon: Clock },
+    pending_payment: { label: 'Awaiting payment', color: 'bg-warning/10 text-warning', icon: Clock },
     paid: { label: 'Paid', color: 'bg-success/10 text-success', icon: CreditCard },
     placed: { label: 'Placed', color: 'bg-success/10 text-success', icon: CheckCircle },
-    quote_approved: { label: 'Quote Approved', color: 'bg-teal-500/10 text-teal-500', icon: CheckCircle },
+    quote_approved: { label: 'Quote accepted', color: 'bg-teal-500/10 text-teal-500', icon: CheckCircle },
     confirmed: { label: 'Confirmed', color: 'bg-blue-500/10 text-blue-500', icon: CheckCircle },
     in_production: { label: 'In Production', color: 'bg-cyan-500/10 text-cyan-500', icon: Factory },
     quality_check: { label: 'Quality Check', color: 'bg-purple-500/10 text-purple-500', icon: CheckCircle },
@@ -31,7 +31,7 @@ const registries: Record<string, Record<string, StatusEntry>> = {
   },
   project: {
     configuring: { label: 'Configuring', color: 'bg-muted text-muted-foreground', icon: FolderKanban },
-    needs_help: { label: 'Needs Help', color: 'bg-warning/10 text-warning', icon: HelpCircle },
+    needs_help: { label: 'Waiting for an engineer', color: 'bg-warning/10 text-warning', icon: HelpCircle },
     in_review: { label: 'In Review', color: 'bg-blue-500/10 text-blue-500', icon: Eye },
     quoted: { label: 'Quoted', color: 'bg-purple-500/10 text-purple-500', icon: FileCheck },
     ordered: { label: 'Ordered', color: 'bg-success/10 text-success', icon: PackageCheck },

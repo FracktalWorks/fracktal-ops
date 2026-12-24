@@ -30,10 +30,10 @@ interface QuoteLineItem {
 }
 
 const STATUS_CONFIG: Record<string, { label: string; color: string; icon: typeof Clock }> = {
-  sent: { label: 'Pending Review', color: 'bg-amber-500/10 text-amber-700 dark:text-amber-500', icon: Clock },
-  quoted: { label: 'Pending Review', color: 'bg-amber-500/10 text-amber-700 dark:text-amber-500', icon: Clock },
-  accepted: { label: 'Approved', color: 'bg-success/10 text-success', icon: CheckCircle },
-  rejected: { label: 'Rejected', color: 'bg-destructive/10 text-destructive', icon: XCircle },
+  sent: { label: 'Awaiting your reply', color: 'bg-amber-500/10 text-amber-700 dark:text-amber-500', icon: Clock },
+  quoted: { label: 'Awaiting your reply', color: 'bg-amber-500/10 text-amber-700 dark:text-amber-500', icon: Clock },
+  accepted: { label: 'Accepted', color: 'bg-success/10 text-success', icon: CheckCircle },
+  rejected: { label: 'Declined', color: 'bg-destructive/10 text-destructive', icon: XCircle },
   superseded: { label: 'Superseded', color: 'bg-muted text-muted-foreground', icon: RefreshCw },
   cancelled: { label: 'Cancelled', color: 'bg-muted text-muted-foreground', icon: XCircle },
   expired: { label: 'Expired', color: 'bg-muted text-muted-foreground', icon: Clock },
@@ -104,9 +104,9 @@ export default function CustomerQuotesPage() {
           <div>
             <p className="text-sm font-semibold text-amber-800 dark:text-amber-500">Review required</p>
             <p className="text-xs text-amber-900 dark:text-amber-500/80 mt-0.5">
-              A quote below needs your approval before it becomes an order. Approving one creates
-              an order and {onlinePayments ? 'takes you to payment' : 'our team then contacts you with payment details'};
-              rejecting one closes it out.
+              A quote below needs your answer before it becomes an order. Accepting one creates
+              an order and {onlinePayments ? 'takes you to payment' : 'our team then sends you payment details'};
+              declining one closes it.
             </p>
           </div>
         </div>

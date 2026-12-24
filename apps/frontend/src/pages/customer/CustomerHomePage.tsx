@@ -988,8 +988,8 @@ export default function CustomerHomePage() {
       toast({
         title: 'Cannot place order yet',
         description: targetItemId
-          ? 'This part scored below the printability threshold. Use "Get Help" for manual review before confirming.'
-          : `${failingDfmItems.length} part${failingDfmItems.length > 1 ? 's' : ''} scored below the printability threshold. Use "Get Help" on ${failingDfmItems.length > 1 ? 'those parts' : 'that part'} for manual review, or remove ${failingDfmItems.length > 1 ? 'them' : 'it'} before confirming.`,
+          ? 'This part scored below the printability threshold. Use "Ask an engineer" to have it reviewed before confirming.'
+          : `${failingDfmItems.length} part${failingDfmItems.length > 1 ? 's' : ''} scored below the printability threshold. Use "Ask an engineer" on ${failingDfmItems.length > 1 ? 'those parts' : 'that part'} for manual review, or remove ${failingDfmItems.length > 1 ? 'them' : 'it'} before confirming.`,
         variant: 'destructive',
       });
       return;
@@ -1169,7 +1169,7 @@ export default function CustomerHomePage() {
   const continueLabel = reviewBeforePayment
     ? 'Submit for review'
     : selectedReview.length === 0 ? 'Continue to checkout'
-      : selectedReady.length === 0 ? 'Send for manual review'
+      : selectedReady.length === 0 ? 'Send to an engineer'
         : 'Continue';
   const plural = (n: number) => (n === 1 ? '' : 's');
   const formatInr = (v: number) => `₹${v.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
@@ -1666,7 +1666,7 @@ export default function CustomerHomePage() {
                                   ordered: 'Ordered',
                                   quoted: 'Quoted',
                                   in_review: 'In Review',
-                                  needs_help: 'Needs Help',
+                                  needs_help: 'Waiting for an engineer',
                                 }[activeProj.status]
                               }
                             </span>
@@ -2274,7 +2274,7 @@ export default function CustomerHomePage() {
         <DialogContent className="bg-card border-border text-foreground max-w-lg rounded-2xl shadow-elevated">
           <DialogHeader className="space-y-3">
             <DialogTitle className="text-xl font-bold text-foreground tracking-tight">
-              Do you want to add this product to an existing project or create a new project?
+              Do you want to add this part to an existing project or create a new project?
             </DialogTitle>
             <DialogDescription className="text-muted-foreground text-sm">
               You have previously created projects. Choose how you would like to organize your newly uploaded {pendingUnanalyzedFiles.length === 1 ? 'part' : 'parts'}.

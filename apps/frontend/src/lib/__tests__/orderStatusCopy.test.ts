@@ -21,13 +21,13 @@ describe('getOrderStatusCopy (#476, #485)', () => {
   it.each([
     [{ status: 'cancelled' }, 'cancelled', 'Order Cancelled'],
     [{ status: 'refunded' }, 'refunded', 'Order Refunded'],
-    [{ status: 'placed', reviewStage: 'quote_rejected' }, 'quote_rejected', 'Quote Declined'],
+    [{ status: 'placed', reviewStage: 'quote_rejected' }, 'quote_rejected', 'Quote declined'],
     [{ status: 'placed', reviewStage: 'quote_sent' }, 'quote_sent', 'Your Quote Is Ready'],
     [{ status: 'placed', reviewStage: 'needs_quote' }, 'needs_quote', 'Order Under Review'],
     [{ status: 'placed', reviewBeforePayment: true }, 'needs_quote', 'Order Under Review'],
     [{ status: 'placed' }, 'placed', 'Order Placed Successfully!'],
-    [{ status: 'quote_approved' }, 'quote_approved', 'Quote Accepted'],
-    [{ status: 'pending_payment' }, 'pending_payment', 'Awaiting Payment'],
+    [{ status: 'quote_approved' }, 'quote_approved', 'Quote accepted'],
+    [{ status: 'pending_payment' }, 'pending_payment', 'Awaiting payment'],
     [{ status: 'paid' }, 'paid', 'Payment Received'],
     [{ status: 'confirmed' }, 'confirmed', 'Order Confirmed'],
     [{ status: 'in_production' }, 'in_production', 'In Production'],
@@ -77,7 +77,7 @@ describe('getOrderStatusCopy (#476, #485)', () => {
 
   it('a sent quote is accepted on the order page itself, so no link elsewhere', () => {
     const copy = getOrderStatusCopy({ status: 'placed', reviewStage: 'quote_sent' });
-    expect(copy.nextStep).toMatch(/Accept Quote & Pay/);
+    expect(copy.nextStep).toMatch(/Accept quote and pay/);
     expect(copy.action).toBeUndefined();
   });
 });

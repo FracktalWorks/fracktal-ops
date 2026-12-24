@@ -88,8 +88,8 @@ describe("OrderPage What's Next banner (#485)", () => {
     renderOrderPage();
 
     const message = await screen.findByTestId('whats-next-message');
-    expect(message).toHaveTextContent('Accept Quote & Pay');
-    expect(screen.getByRole('button', { name: /Accept Quote & Pay/i })).toBeInTheDocument();
+    expect(message).toHaveTextContent('Accept quote and pay');
+    expect(screen.getByRole('button', { name: /Accept quote and pay/i })).toBeInTheDocument();
     expect(screen.queryByTestId('whats-next-action')).not.toBeInTheDocument();
   });
 

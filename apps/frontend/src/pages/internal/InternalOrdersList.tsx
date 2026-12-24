@@ -41,7 +41,7 @@ interface Order {
 const STATUS_LABELS: Record<string, string> = {
   model_confirmed: 'Awaiting checkout',
   placed: 'Placed',
-  quote_approved: 'Quote Approved',
+  quote_approved: 'Quote accepted',
   confirmed: 'Confirmed',
   in_production: 'In Production',
   quality_check: 'Quality Check',

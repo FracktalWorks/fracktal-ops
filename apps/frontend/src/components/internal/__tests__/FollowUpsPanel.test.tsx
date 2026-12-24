@@ -47,7 +47,7 @@ describe('Waiting on customer (#592)', () => {
     expect(rows).toHaveLength(3);
     const first = within(rows[0]);
     expect(first.getByRole('link', { name: 'Acme' })).toHaveAttribute('href', '/dashboard/orders/o1');
-    expect(first.getByText('Accept or reject our quote')).toBeInTheDocument();
+    expect(first.getByText('Accept or decline our quote')).toBeInTheDocument();
     expect(first.getByTestId('follow-up-expiry')).toHaveTextContent('Quote expired');
     expect(first.getByTestId('follow-up-wait')).toHaveTextContent('Follow up · 5 business days');
     expect(first.getByRole('link', { name: /asha@acme\.in/ })).toHaveAttribute('href', 'mailto:asha@acme.in');

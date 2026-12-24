@@ -197,7 +197,7 @@ export default function InternalDashboard() {
                 key={o.id}
                 order={o}
                 detail={rejected
-                  ? 'The customer rejected our quote: revise it or cancel the order'
+                  ? 'The customer declined our quote: revise it or cancel the order'
                   : unpriced > 0
                     ? `${unpriced} of ${total} part${total === 1 ? '' : 's'} need${unpriced === 1 ? 's' : ''} a price`
                     : `${total} part${total === 1 ? '' : 's'}, all priced: check and send the quote`}

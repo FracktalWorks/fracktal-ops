@@ -298,7 +298,7 @@ describe('Mixed project page: part lines and one Continue (#343)', () => {
     });
 
   const confirmContinue = async () => {
-    fireEvent.click(screen.getByRole('button', { name: /^(continue|continue to checkout|send for manual review)$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^(continue|continue to checkout|send to an engineer)$/i }));
     fireEvent.click(await screen.findByRole('button', { name: /^confirm$/i }));
   };
 
@@ -389,7 +389,7 @@ describe('Mixed project page: part lines and one Continue (#343)', () => {
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/checkout?orderId=ord-ready-only'));
   });
 
-  it('all flagged: "Send for manual review" creates no order and no checkout', async () => {
+  it('all flagged: "Send to an engineer" creates no order and no checkout', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     setItems([review()]);
     render(<CustomerHomePage />);
@@ -413,7 +413,7 @@ describe('Mixed project page: part lines and one Continue (#343)', () => {
     render(<CustomerHomePage />);
 
     fireEvent.click(screen.getByRole('checkbox', { name: /include bracket/i }));
-    expect(screen.getByRole('button', { name: /^send for manual review$/i })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^send to an engineer$/i })).toBeEnabled();
     await confirmContinue();
 
     await waitFor(() => expect(requestItemHelpSpy).toHaveBeenCalledTimes(1));

@@ -234,13 +234,13 @@ export default function OrderPage() {
         return;
       }
       toast({
-        title: 'Quote Approved!',
+        title: 'Quote accepted',
         description: 'Launching payment checkout...',
       });
       await handleRetryPayment();
     } catch (err: any) {
       toast({
-        title: 'Could not approve quote',
+        title: "Couldn't accept the quote",
         description: extractErrorMessage(err, 'Please try again.'),
         variant: 'destructive',
       });
@@ -273,7 +273,7 @@ export default function OrderPage() {
         throw new Error(data.detail || `HTTP ${res.status}`);
       }
       toast({
-        title: 'Quote Declined',
+        title: 'Quote declined',
         description: 'Our engineering team has been notified.',
       });
       setRejectDialogOpen(false);
@@ -494,7 +494,7 @@ export default function OrderPage() {
               <div>
                 <p className="font-semibold text-base text-foreground">Custom Quote Ready for Approval</p>
                 <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
-                  Our engineering team has reviewed and priced your CAD models. Total: <span className="font-semibold font-mono text-foreground">₹{(order.totalAmount || 0).toLocaleString('en-IN')}</span>. {onlinePayments ? 'Accept the quote to proceed directly to payment.' : 'Accept the quote to place your order. Our team will then send you payment details.'}
+                  Our engineering team has reviewed and priced your parts. Total: <span className="font-semibold font-mono text-foreground">₹{(order.totalAmount || 0).toLocaleString('en-IN')}</span>. {onlinePayments ? 'Accept the quote to proceed directly to payment.' : 'Accept the quote to place your order. Our team will then send you payment details.'}
                 </p>
               </div>
             </div>
@@ -506,7 +506,7 @@ export default function OrderPage() {
                 className="btn-secondary px-4 py-2.5 text-sm flex items-center gap-2 border border-border hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
               >
                 <XCircle className="h-4 w-4 text-destructive" />
-                Decline Quote
+                Decline quote
               </button>
               <button
                 type="button"
@@ -515,7 +515,7 @@ export default function OrderPage() {
                 className="btn-primary shrink-0 flex items-center gap-2 shadow-md px-5 py-2.5"
               >
                 {isApprovingQuote ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle className="h-4 w-4" />}
-                {onlinePayments ? 'Accept Quote & Pay' : 'Accept Quote'}
+                {onlinePayments ? 'Accept quote and pay' : 'Accept quote'}
               </button>
             </div>
           </div>
@@ -526,7 +526,7 @@ export default function OrderPage() {
           <div className="mb-6 flex items-start gap-3.5 rounded-xl border border-destructive/30 bg-destructive/10 p-5 text-destructive dark:text-destructive">
             <XCircle className="h-5 w-5 shrink-0 mt-0.5" />
             <div className="text-xs leading-relaxed space-y-1">
-              <span className="font-semibold block text-sm text-foreground">Quote Declined</span>
+              <span className="font-semibold block text-sm text-foreground">Quote declined</span>
               <p className="text-muted-foreground">
                 You declined this quote
                 {order.quoteRejection?.reasonLabel ? ` (${order.quoteRejection.reasonLabel})` : ''}.
@@ -545,7 +545,7 @@ export default function OrderPage() {
             <Clock className="h-5 w-5 shrink-0 mt-0.5" />
             <div className="text-xs leading-relaxed">
               <span className="font-semibold block text-sm">Under Engineering Review</span>
-              Our engineering team is currently reviewing your 3D models and preparing custom pricing. You will be notified with your custom quote as soon as it is ready.
+              Our engineering team is currently reviewing your parts and preparing your quote. You will be notified with your custom quote as soon as it is ready.
             </div>
           </div>
         )}
@@ -575,7 +575,7 @@ export default function OrderPage() {
             <div className="flex items-center gap-3 text-warning">
               <CreditCard className="h-6 w-6 shrink-0" />
               <div>
-                <p className="font-semibold text-sm">{onlinePayments ? 'Payment Pending' : 'Next: payment'}</p>
+                <p className="font-semibold text-sm">{onlinePayments ? 'Complete your payment' : 'Next: payment'}</p>
                 <p className="text-xs text-warning/80 mt-0.5">
                   {!onlinePayments
                     ? OFFLINE_PAYMENT_NOTE
@@ -594,7 +594,7 @@ export default function OrderPage() {
                   className="btn-secondary px-4 py-2 text-sm flex items-center gap-2 border border-border hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
                 >
                   <XCircle className="h-4 w-4 text-destructive" />
-                  Decline Quote
+                  Decline quote
                 </button>
               )}
               {onlinePayments && <button
@@ -806,7 +806,7 @@ export default function OrderPage() {
               <span className="font-mono">₹{(order.subtotal || 0).toLocaleString()}</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-muted-foreground">Shipping</span>
+              <span className="text-muted-foreground">Delivery</span>
               <span className="font-mono">
                 ₹{(order.deliveryCost || 0).toLocaleString()}
               </span>
@@ -869,7 +869,7 @@ export default function OrderPage() {
                       </>
                     )}
                     {order.deliveryMethod === 'pickup' && (
-                      <p className="text-muted-foreground">Factory Pickup</p>
+                      <p className="text-muted-foreground">Pickup from our workshop</p>
                     )}
                   </div>
                 </div>
@@ -879,7 +879,7 @@ export default function OrderPage() {
                   <div className="text-sm">
                     <p className="font-medium text-foreground capitalize">
                       {order.deliveryMethod === 'pickup'
-                        ? 'Factory Pickup'
+                        ? 'Pickup from our workshop'
                         : 'Courier Delivery'}
                     </p>
                   </div>
@@ -940,7 +940,7 @@ export default function OrderPage() {
       <Dialog open={rejectDialogOpen} onOpenChange={setRejectDialogOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Decline Quote</DialogTitle>
+            <DialogTitle>Decline this quote?</DialogTitle>
             <DialogDescription>
               Tell us why, so our engineering team can revise the quote or cancel the order. Nothing has been charged.
             </DialogDescription>
@@ -979,7 +979,7 @@ export default function OrderPage() {
               onClick={handleRejectQuote}
             >
               {isRejectingQuote && <Loader2 className="h-4 w-4 animate-spin" />}
-              Decline Quote
+              Decline quote
             </button>
           </DialogFooter>
         </DialogContent>

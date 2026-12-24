@@ -54,7 +54,7 @@ const COPY: Record<string, Omit<OrderStatusCopy, 'key'>> = {
     icon: 'stopped',
   },
   quote_rejected: {
-    title: 'Quote Declined',
+    title: 'Quote declined',
     subtitle: 'You declined this quote. Our team has your feedback.',
     nextStep: 'Nothing is made or charged unless you accept a quote.',
     tone: 'danger',
@@ -63,7 +63,7 @@ const COPY: Record<string, Omit<OrderStatusCopy, 'key'>> = {
   quote_sent: {
     title: 'Your Quote Is Ready',
     subtitle: 'Our engineers have prepared a quote for your parts.',
-    nextStep: 'Accept it above with Accept Quote & Pay, or decline it. Production starts once payment is confirmed.',
+    nextStep: 'Accept it above with Accept quote and pay, or decline it. Production starts once payment is confirmed.',
     tone: 'info',
     icon: 'quote',
   },
@@ -75,14 +75,14 @@ const COPY: Record<string, Omit<OrderStatusCopy, 'key'>> = {
     icon: 'review',
   },
   pending_payment: {
-    title: 'Awaiting Payment',
+    title: 'Awaiting payment',
     subtitle: 'Payment for this order hasn’t been completed yet.',
     nextStep: 'Use Retry Payment above so we can start on your order.',
     tone: 'warning',
     icon: 'payment',
   },
   quote_approved: {
-    title: 'Quote Accepted',
+    title: 'Quote accepted',
     subtitle: 'You accepted the quote for this order.',
     nextStep: 'Complete payment to start production.',
     tone: 'warning',

@@ -62,10 +62,10 @@ describe('OrderPage state-driven header (#476)', () => {
   it.each([
     [{ status: 'cancelled', reviewStage: 'quote_sent' }, 'Order Cancelled'],
     [{ status: 'refunded' }, 'Order Refunded'],
-    [{ status: 'placed', reviewStage: 'quote_rejected' }, 'Quote Declined'],
+    [{ status: 'placed', reviewStage: 'quote_rejected' }, 'Quote declined'],
     [{ status: 'placed', reviewStage: 'quote_sent' }, 'Your Quote Is Ready'],
     [{ status: 'placed', reviewStage: 'needs_quote' }, 'Order Under Review'],
-    [{ status: 'pending_payment' }, 'Awaiting Payment'],
+    [{ status: 'pending_payment' }, 'Awaiting payment'],
     [{ status: 'in_production' }, 'In Production'],
     [{ status: 'shipped' }, 'Order Shipped'],
     [{ status: 'delivered' }, 'Order Delivered'],

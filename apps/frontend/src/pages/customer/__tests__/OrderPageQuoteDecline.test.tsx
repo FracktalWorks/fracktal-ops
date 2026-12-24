@@ -57,7 +57,7 @@ describe('OrderPage — Quote Decline / Reject Flow', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders Decline Quote button next to Accept Quote & Pay when reviewStage is quote_sent', async () => {
+  it('renders Decline quote button next to Accept quote and pay when reviewStage is quote_sent', async () => {
     vi.mocked(axios.get).mockResolvedValueOnce({ data: mockOrderData() });
 
     render(
@@ -68,7 +68,7 @@ describe('OrderPage — Quote Decline / Reject Flow', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByRole('button', { name: /accept quote & pay/i })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /accept quote and pay/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /decline quote/i })).toBeInTheDocument();
   });
 
@@ -94,7 +94,7 @@ describe('OrderPage — Quote Decline / Reject Flow', () => {
     fireEvent.click(declineBtn);
 
     // Dialog title
-    expect(await screen.findByRole('heading', { name: 'Decline Quote' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Decline this quote?' })).toBeInTheDocument();
 
     // Confirm button inside modal
     const confirmButtons = screen.getAllByRole('button', { name: /decline quote/i });
@@ -126,7 +126,7 @@ describe('OrderPage — Quote Decline / Reject Flow', () => {
     });
   });
 
-  it('renders Quote Declined banner when reviewStage is quote_rejected', async () => {
+  it('renders Quote declined banner when reviewStage is quote_rejected', async () => {
     vi.mocked(axios.get).mockResolvedValueOnce({
       data: mockOrderData({
         reviewStage: 'quote_rejected',
@@ -146,13 +146,13 @@ describe('OrderPage — Quote Decline / Reject Flow', () => {
       </MemoryRouter>,
     );
 
-    expect((await screen.findAllByText('Quote Declined')).length).toBeGreaterThanOrEqual(1);
+    expect((await screen.findAllByText('Quote declined')).length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText(/Price too high/)).toBeInTheDocument();
     expect(screen.getByText(/Too expensive for our budget/)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /accept quote & pay/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /accept quote and pay/i })).not.toBeInTheDocument();
   });
 
-  it('preserves quote details and Decline Quote option when checkout is dismissed from Accept Quote & Pay', async () => {
+  it('preserves quote details and Decline quote option when checkout is dismissed from Accept quote and pay', async () => {
     // 1. Initial load: quote_sent
     vi.mocked(axios.get).mockResolvedValueOnce({ data: mockOrderData() });
     // 2. Refresh after approve-quote: quote_approved
@@ -207,11 +207,11 @@ describe('OrderPage — Quote Decline / Reject Flow', () => {
       </MemoryRouter>,
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: /accept quote & pay/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /accept quote and pay/i }));
 
-    // After closing checkout, page lands in pending_payment WITHOUT losing quote details or Decline Quote
+    // After closing checkout, page lands in pending_payment WITHOUT losing quote details or Decline quote
     expect(await screen.findByText('Custom Quote Details')).toBeInTheDocument();
-    expect(screen.getByText('Payment Pending')).toBeInTheDocument();
+    expect(screen.getByText('Complete your payment')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /retry payment/i })).toBeInTheDocument();
     const declineBtn = screen.getByRole('button', { name: /decline quote/i });
     expect(declineBtn).toBeInTheDocument();
@@ -228,7 +228,7 @@ describe('OrderPage — Quote Decline / Reject Flow', () => {
         expect.objectContaining({ method: 'POST' }),
       );
     });
-    expect(await screen.findByRole('heading', { level: 1, name: 'Quote Declined' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { level: 1, name: 'Quote declined' })).toBeInTheDocument();
   });
 
   it('derives quote provenance from sent quoteLineItems even when quoteBacked flag is omitted', async () => {
@@ -254,7 +254,7 @@ describe('OrderPage — Quote Decline / Reject Flow', () => {
     expect(screen.getByRole('button', { name: /retry payment/i })).toBeInTheDocument();
   });
 
-  it('does NOT expose quote details or Decline Quote for ordinary non-quote pending_payment orders', async () => {
+  it('does NOT expose quote details or Decline quote for ordinary non-quote pending_payment orders', async () => {
     vi.mocked(axios.get).mockResolvedValueOnce({
       data: mockOrderData({
         status: 'pending_payment',
@@ -274,7 +274,7 @@ describe('OrderPage — Quote Decline / Reject Flow', () => {
       </MemoryRouter>,
     );
 
-    expect(await screen.findByText('Payment Pending')).toBeInTheDocument();
+    expect(await screen.findByText('Complete your payment')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /retry payment/i })).toBeInTheDocument();
     expect(screen.queryByText('Custom Quote Details')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /decline quote/i })).not.toBeInTheDocument();

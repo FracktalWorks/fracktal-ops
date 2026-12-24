@@ -6,7 +6,7 @@ import { useFollowUpsQuery, type FollowUp } from '@/hooks/useInternalData';
 
 /** What the customer still has to do, in staff words. */
 function nextStep(f: FollowUp): string {
-  if (f.kind === 'quote_sent') return 'Accept or reject our quote';
+  if (f.kind === 'quote_sent') return 'Accept or decline our quote';
   if (f.kind === 'standalone_quote') return 'Reply to our quote';
   // Online payment is paused: staff collect it and record it on the order page.
   return 'Collect payment for the accepted quote';

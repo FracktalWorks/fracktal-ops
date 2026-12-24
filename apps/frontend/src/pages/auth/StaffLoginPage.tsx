@@ -187,7 +187,7 @@ export default function StaffLoginPage() {
             <BrandLogo className="scale-125" />
           </div>
           <h2 className="mt-4 text-3xl font-bold tracking-tight text-foreground">
-            Team Login
+            Staff sign-in
           </h2>
           <p className="mt-2 text-sm text-muted-foreground">
             Staff access — Sales, BD, order processing &amp; admin controls
