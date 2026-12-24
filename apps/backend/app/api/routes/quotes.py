@@ -1647,37 +1647,44 @@ async def send_quote_line_item(
             updated.customer, updated.order, updated.project
         )
         email_sent = False
+        email_queued = False
         if recipient_email:
             try:
-                import os
-                from app.services.email import send_email_async
-                from app.services.email_identity import support_identity
-                frontend_url = os.environ.get("FRONTEND_URL", "http://localhost:5173")
-                _from_addr, _from_name, _reply_to = await support_identity()
+                from app.services.notifications import (
+                    EVENT_QUOTE_SENT,
+                    STATUS_DELIVERED,
+                    STATUS_SENT,
+                    process_event,
+                    publish_quote_event,
+                )
+
                 # What the customer will pay, the figure the quote page shows:
-                # unit price x quantity, plus GST and shipping (#563). It
-                # used to say the price of one unit.
+                # unit price x quantity, plus GST and shipping (#563).
                 # With no order yet, both the delivered and the pickup
                 # figure: the customer chooses when they accept (#566).
-                price_text = _quote_price_text(await _quote_totals([_totals_view(updated)]))
-                await send_email_async(
-                    to=recipient_email,
-                    subject="Your Fracktal Works quote is ready",
-                    body=(
-                        f"Hi {recipient_name},\n\n"
-                        f"{'Quote for ' + recipient_company + '.' + chr(10) + chr(10) if recipient_company else ''}"
-                        f"A new quote is ready for you"
-                        f"{' (' + updated.material.name + ')' if updated.material else ''}: {price_text}.\n\n"
-                        f"View it here: {frontend_url}/quote/{updated.id}\n\n"
-                        "— Fracktal Works"
-                    ),
-                    from_address=_from_addr,
-                    from_name=_from_name,
-                    reply_to=_reply_to,
+                totals = await _quote_totals([_totals_view(updated)])
+                quote_total = totals["total"]
+                send_gen = updated.sentAt.isoformat() if getattr(updated, "sentAt", None) else "1"
+                payload = {
+                    "quoteId": updated.id,
+                    "total": quote_total,
+                    "priceText": _quote_price_text(totals),
+                    "material": updated.material.name if getattr(updated, "material", None) else None,
+                }
+                event = await publish_quote_event(
+                    quote_id=updated.id,
+                    event_type=EVENT_QUOTE_SENT,
+                    payload=payload,
+                    send_generation=send_gen,
+                    actor_user_id=current_user.get("id") if current_user else None,
                 )
-                email_sent = True
+                if event:
+                    email_queued = True
+                    dispatch_res = await process_event(event.id)
+                    results = dispatch_res.get("results", {}) if isinstance(dispatch_res, dict) else {}
+                    email_sent = any(r in (STATUS_SENT, STATUS_DELIVERED) for r in results.values())
             except Exception as e:
-                logger.error(f"Quote {item_id} sent, but notification email failed: {e}")
+                logger.error(f"Quote {item_id} sent, but durable notification failed: {e}")
         else:
             # No customer/order/project had a usable email -- the status
             # flip still succeeds (a staff member may have a real reason to
@@ -1689,6 +1696,7 @@ async def send_quote_line_item(
             )
 
         result = _serialize_line_item_required(updated)
+        result["emailQueued"] = email_queued
         result["emailSent"] = email_sent
         result["recipientEmail"] = recipient_email
         return result
@@ -1855,39 +1863,50 @@ async def send_quote_group(
         )
             
         email_sent = False
+        email_queued = False
         if recipient_email:
             try:
-                import os
-                from app.services.email import send_email_async
-                from app.services.email_identity import support_identity
-                frontend_url = os.environ.get("FRONTEND_URL", "http://localhost:5173")
-                _from_addr, _from_name, _reply_to = await support_identity()
-                
-                # We link the group ID in the email so the frontend can load the whole group
-                # If they visit /quote/<group_id>, the frontend will fetch it.
-                # What the customer will actually pay, the figure the quote
-                # page shows (#553, #563, #566): shared _quote_totals calculation.
-                price_text = _quote_price_text(await _quote_totals([_totals_view(i) for i in updated_items]))
-                await send_email_async(
-                    to=recipient_email,
-                    subject="Your Fracktal Works quote is ready",
-                    body=(
-                        f"Hi {recipient_name},\n\n"
-                        f"{'Quote for ' + recipient_company + '.' + chr(10) + chr(10) if recipient_company else ''}"
-                        f"A new quote is ready for you: {price_text}.\n\n"
-                        f"View it here: {frontend_url}/quote/{group_id}\n\n"
-                        "— Fracktal Works"
-                    ),
-                    from_address=_from_addr,
-                    from_name=_from_name,
-                    reply_to=_reply_to,
+                from app.services.notifications import (
+                    EVENT_QUOTE_SENT,
+                    STATUS_DELIVERED,
+                    STATUS_SENT,
+                    process_event,
+                    publish_quote_event,
                 )
-                email_sent = True
+
+                # What the customer will actually pay, the figure the quote
+                # page shows (#553, #563): for an order, its delivery cost and GST
+                # on the subtotal, which the lines' own shipping (0) left out.
+                # With no order yet, both the delivered and the pickup figure (#566).
+                totals = await _quote_totals([_totals_view(i) for i in updated_items])
+                group_total = totals["total"]
+                first_item = updated_items[0]
+                send_gen = first_item.sentAt.isoformat() if getattr(first_item, "sentAt", None) else "1"
+                notif_event = await publish_quote_event(
+                    quote_id=first_item.id,
+                    group_id=group_id,
+                    event_type=EVENT_QUOTE_SENT,
+                    payload={
+                        "quoteId": first_item.id,
+                        "quoteGroupId": group_id,
+                        "total": group_total,
+                        "priceText": _quote_price_text(totals),
+                    },
+                    send_generation=send_gen,
+                    actor_user_id=current_user.get("id") if current_user else None,
+                )
+                if notif_event:
+                    email_queued = True
+                    dispatch_res = await process_event(notif_event.id)
+                    results = dispatch_res.get("results", {}) if isinstance(dispatch_res, dict) else {}
+                    if any(r in (STATUS_SENT, STATUS_DELIVERED) for r in results.values()):
+                        email_sent = True
             except Exception as e:
-                logger.error(f"Quote group {group_id} sent, but notification email failed: {e}")
+                logger.error(f"Quote group {group_id} sent, but durable notification failed: {e}")
 
         response: typing.Dict[str, typing.Any] = {
             "items": [_serialize_line_item(item) for item in updated_items],
+            "emailQueued": email_queued,
             "emailSent": email_sent,
         }
         if order_ids:
@@ -2031,7 +2050,32 @@ async def update_quote_group_status(
         if rejection:
             code, label, text = rejection
             await record_rejection(items, reason_code=code, label=label, text=text, actor_id=actor_id,
-                                   by_customer=(user_role == "customer"), group_id=group_id)
+                                   by_customer=(user_role == "customer"), group_id=group_id,
+                                   transition_id=now.isoformat())
+
+        try:
+            from app.services.notifications import (
+                EVENT_QUOTE_ACCEPTED,
+                process_event,
+                publish_quote_event,
+            )
+            # A rejection's event comes from record_rejection (with the reason);
+            # publishing a second one here sent staff two alerts (#466 review).
+            ev_type = EVENT_QUOTE_ACCEPTED if target_status == "accepted" else None
+            if ev_type and items:
+                first_item = items[0]
+                q_event = await publish_quote_event(
+                    quote_id=first_item.id,
+                    group_id=group_id,
+                    event_type=ev_type,
+                    payload={"quoteId": first_item.id, "quoteGroupId": group_id, "status": target_status},
+                    transition_id=now.isoformat(),
+                    actor_user_id=actor_id,
+                )
+                if q_event:
+                    await process_event(q_event.id)
+        except Exception as q_notif_err:
+            logger.warning(f"Failed to process quote group {group_id} {target_status} notification: {q_notif_err}")
 
         updated = await db.quotelineitem.find_many(
             where={"quoteGroupId": group_id},
@@ -2146,10 +2190,11 @@ async def update_quote_status(
                 )
                 await alert_team(created["orderId"], "accepted")
         else:
+            status_time = datetime.utcnow()
             update_data = {
                 "status": target_status,
                 "statusActorId": actor_id,
-                "statusUpdatedAt": datetime.utcnow()
+                "statusUpdatedAt": status_time
             }
             await db.quotelineitem.update(
                 where={"id": item_id},
@@ -2158,7 +2203,8 @@ async def update_quote_status(
             if rejection:
                 code, label, text = rejection
                 await record_rejection([item], reason_code=code, label=label, text=text, actor_id=actor_id,
-                                       by_customer=(user_role == "customer"))
+                                       by_customer=(user_role == "customer"),
+                                       transition_id=status_time.isoformat())
 
         updated = await db.quotelineitem.find_unique(
             where={"id": item_id},
@@ -2167,6 +2213,28 @@ async def update_quote_status(
                 "material": True, "machine": True, "process": True
             }
         )
+
+        try:
+            from app.services.notifications import (
+                EVENT_QUOTE_ACCEPTED,
+                process_event,
+                publish_quote_event,
+            )
+            # A rejection's event comes from record_rejection (with the reason);
+            # publishing a second one here sent staff two alerts (#466 review).
+            ev_type = EVENT_QUOTE_ACCEPTED if target_status == "accepted" else None
+            if ev_type and updated:
+                q_evt = await publish_quote_event(
+                    quote_id=updated.id,
+                    event_type=ev_type,
+                    payload={"quoteId": updated.id, "status": target_status},
+                    actor_user_id=actor_id,
+                )
+                if q_evt:
+                    await process_event(q_evt.id)
+        except Exception as q_notif_err:
+            logger.warning(f"Failed to process quote {item_id} {target_status} notification: {q_notif_err}")
+
         return _serialize_line_item(updated, for_customer=(user_role == "customer"))
     except HTTPException:
         raise

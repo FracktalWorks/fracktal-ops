@@ -333,6 +333,8 @@ model User {
   activityLogs       ActivityLog[]
   sentQuoteLines     QuoteLineItem[]     @relation("QuoteLineSentBy")
   capturedActuals    OrderItem[]         @relation("OrderItemActualsCapturedBy")
+  notifications      Notification[]
+  notificationPreferences NotificationPreference[]
 
   @@map("users")
 }
@@ -1071,6 +1073,104 @@ model ActivityLog {
   @@index([quoteLineId])
   @@index([orderId])
   @@map("activity_logs")
+}
+
+// ==============================================================================
+// DURABLE NOTIFICATION WORKFLOW (Issue #307)
+// ==============================================================================
+
+model NotificationEvent {
+  id             String    @id @default(uuid()) @db.Uuid
+  eventType      String
+  entityType     String
+  entityId       String
+  actorUserId    String?   @db.Uuid
+  payloadJson    Json
+  idempotencyKey String    @unique
+  createdAt      DateTime  @default(now())
+  processedAt    DateTime?
+  attemptCount   Int       @default(0)
+  nextAttemptAt  DateTime?
+  lastError      String?
+  lockedAt       DateTime?
+  lockedBy       String?
+
+  notifications  Notification[]
+
+  @@index([processedAt, nextAttemptAt])
+  @@index([eventType, createdAt])
+  @@index([entityType, entityId])
+  @@map("notification_events")
+}
+
+model Notification {
+  id              String                 @id @default(uuid()) @db.Uuid
+  eventId         String?                @db.Uuid
+  recipientUserId String?                @db.Uuid
+  recipientEmail  String?
+  category        String
+  eventType       String
+  title           String
+  body            String
+  actionUrl       String?
+  entityType      String?
+  entityId        String?
+  readAt          DateTime?
+  createdAt       DateTime               @default(now())
+  expiresAt       DateTime?
+
+  event           NotificationEvent?     @relation(fields: [eventId], references: [id], onDelete: SetNull)
+  user            User?                  @relation(fields: [recipientUserId], references: [id], onDelete: Restrict)
+  deliveries      NotificationDelivery[]
+
+  @@unique([eventId, recipientUserId])
+  @@index([recipientUserId, readAt, createdAt])
+  @@index([recipientEmail, createdAt])
+  @@index([entityType, entityId])
+  @@index([eventId])
+  @@map("notifications")
+}
+
+model NotificationDelivery {
+  id                String       @id @default(uuid()) @db.Uuid
+  notificationId    String       @db.Uuid
+  channel           String
+  destination       String
+  status            String       @default("pending")
+  providerMessageId String?
+  attemptCount      Int          @default(0)
+  nextAttemptAt     DateTime?
+  lastError         String?
+  sentAt            DateTime?
+  deliveredAt       DateTime?
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  lockedAt          DateTime?
+  lockedBy          String?
+
+  notification      Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+
+  @@unique([notificationId, channel])
+  @@index([status, nextAttemptAt])
+  @@index([destination, channel])
+  @@index([createdAt])
+  @@map("notification_deliveries")
+}
+
+model NotificationPreference {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @db.Uuid
+  eventType String
+  channel   String
+  enabled   Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([userId, eventType, channel])
+  @@index([userId])
+  @@map("notification_preferences")
 }
 
 // Login attempts, shared by every backend instance (#527 step 5). The limit

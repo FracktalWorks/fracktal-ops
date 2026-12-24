@@ -28,12 +28,75 @@ def row(i=1, **kw):
 
 
 def _email_patches():
-    send = AsyncMock()
+    send = AsyncMock(return_value=True)
     return send, (
         patch("app.services.email.send_email_async", send),
+        patch("app.services.notifications.channels.send_email_async", send),
         patch("app.services.email_identity.support_identity",
               AsyncMock(return_value=("quotes@example.com", "Fracktal", "quotes@example.com"))),
     )
+
+
+def _durable_notif_db(quote_or_items, order=None):
+    """In-memory mock db for publish_quote_event + process_event + resolve_recipients."""
+    from contextlib import ExitStack
+
+    ndb = MagicMock()
+    created_events = {}
+
+    async def create_event(data):
+        clean_data = dict(data)
+        pj = clean_data.get("payloadJson")
+        if hasattr(pj, "data"):
+            clean_data["payloadJson"] = pj.data
+        evt = SimpleNamespace(
+            id=f"evt-{len(created_events) + 1}",
+            processedAt=None,
+            **clean_data,
+        )
+        created_events[evt.id] = evt
+        return evt
+
+    async def find_event(where):
+        if "id" in where:
+            return created_events.get(where["id"])
+        if "dedupeKey" in where:
+            return next((e for e in created_events.values() if getattr(e, "dedupeKey", None) == where["dedupeKey"]), None)
+        return None
+
+    ndb.notificationevent.create = AsyncMock(side_effect=create_event)
+    ndb.notificationevent.find_unique = AsyncMock(side_effect=find_event)
+    ndb.notificationevent.update_many = AsyncMock(return_value=1)
+    ndb.notificationevent.update = AsyncMock()
+    ndb.notification.find_many = AsyncMock(return_value=[])
+    ndb.notification.create = AsyncMock(return_value=SimpleNamespace(id="notif-1"))
+    ndb.notificationdelivery.find_first = AsyncMock(return_value=None)
+    ndb.notificationdelivery.create = AsyncMock(
+        side_effect=lambda data: SimpleNamespace(
+            id="del-1",
+            status="pending",
+            channel=data.get("channel", "email"),
+            destination=data.get("destination", "jane@example.com"),
+            attemptCount=0,
+            sentAt=None,
+        )
+    )
+    ndb.notificationdelivery.update = AsyncMock()
+    ndb.notificationdelivery.update_many = AsyncMock(return_value=1)
+
+    if isinstance(quote_or_items, list):
+        ndb.quotelineitem.find_unique = AsyncMock(
+            side_effect=lambda where, include=None: next((i for i in quote_or_items if i.id == where["id"]), None)
+        )
+    else:
+        ndb.quotelineitem.find_unique = AsyncMock(return_value=quote_or_items)
+    ndb.order.find_unique = AsyncMock(return_value=order)
+
+    stack = ExitStack()
+    stack.enter_context(patch("app.services.notifications.events.db", ndb))
+    stack.enter_context(patch("app.services.notifications.dispatcher.db", ndb))
+    stack.enter_context(patch("app.services.notifications.recipients.db", ndb))
+    return stack
 
 
 class QuoteTotalsTests(unittest.IsolatedAsyncioTestCase):
@@ -67,8 +130,8 @@ class SingleLineEmailTests(unittest.IsolatedAsyncioTestCase):
         db.quotelineitem.find_unique = AsyncMock(return_value=row(status="draft"))
         db.quotelineitem.update = AsyncMock(return_value=updated)
         db.order.find_unique = AsyncMock(return_value=order)
-        send, (p_send, p_identity) = _email_patches()
-        with patch.object(quotes, "db", db), p_send, p_identity, \
+        send, (p_send, p_chan_send, p_identity) = _email_patches()
+        with patch.object(quotes, "db", db), _durable_notif_db(updated, order=order), p_send, p_chan_send, p_identity, \
              patch.object(quotes, "_sync_order_pricing_from_quotes", AsyncMock()), \
              patch.object(quotes, "_serialize_line_item_required", lambda i, **k: {"id": i.id}):
             result = await quotes.send_quote_line_item(updated.id, current_user=STAFF)
@@ -126,8 +189,8 @@ class GroupEmailTests(unittest.IsolatedAsyncioTestCase):
         db.quotelineitem.find_many = AsyncMock(return_value=items)
         db.tx = MagicMock(return_value=Tx())
         db.order.find_unique = AsyncMock(return_value=order_obj)
-        send, (p_send, p_identity) = _email_patches()
-        with patch.object(quotes, "db", db), p_send, p_identity, \
+        send, (p_send, p_chan_send, p_identity) = _email_patches()
+        with patch.object(quotes, "db", db), _durable_notif_db(updated_lines, order=order_obj), p_send, p_chan_send, p_identity, \
              patch.object(quotes, "_sync_order_pricing_from_quotes", AsyncMock()), \
              patch.object(quotes, "_serialize_line_item", side_effect=lambda i, **k: {"id": i.id}):
             await quotes.send_quote_group(GID, current_user=STAFF)

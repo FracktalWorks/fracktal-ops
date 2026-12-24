@@ -25,6 +25,7 @@ SCHEMA = Path(__file__).parent / "prisma" / "schema.prisma"
 # in schema.prisma and the M4 migration's header.
 NO_KEY_ON_PURPOSE = {
     ("QuoteLineItem", "statusActorId"): "customers set it too; gets an actor kind with the split (#396)",
+    ("NotificationEvent", "actorUserId"): "staff or customer, like statusActorId; gets an actor kind with the split (#396)",
     ("QuoteLineItem", "quoteGroupId"): "no quote-group table yet (quotes header)",
     ("ProjectItem", "fileId"): "the browser's id for the file, not an uploaded_files id",
     ("OrderItem", "infillOptionId"): "never written; dropped in the schema prune",

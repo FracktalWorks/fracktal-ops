@@ -98,6 +98,31 @@ class Handoff:
         return self.email.await_args.kwargs["body"]
 
 
+class TheHandoffEmailLinks(unittest.IsolatedAsyncioTestCase):
+    """Production opens the parts from the email: the links must work there."""
+
+    async def test_each_part_link_is_signed_for_two_weeks_and_named(self):
+        import re
+        import time
+        from urllib.parse import parse_qs, urlparse
+
+        from app.services import file_links
+
+        h = Handoff(make_order(status="paid", items=[make_order_item(file_name="bracket v2.stl", quote_line_id="q1")]))
+        h.db.quotelineitem.find_unique = AsyncMock(return_value=MagicMock(
+            folderPath="https://backend.example/api/files/quote/abc123.stl", uploadedFileId=None,
+        ))
+        await h.send()
+
+        link = re.search(r"file: (\S+)", h.email_body).group(1)
+        query = parse_qs(urlparse(link).query)
+        self.assertEqual(query["name"], ["bracket v2.stl"])
+        thirteen_days = time.time() + 13 * 24 * 3600
+        self.assertTrue(file_links.verify("quote/abc123.stl", query["exp"][0], query["sig"][0], now=thirteen_days))
+        self.assertFalse(file_links.verify("quote/abc123.stl", query["exp"][0], query["sig"][0],
+                                           now=time.time() + 15 * 24 * 3600))
+
+
 class TheHandoff(unittest.IsolatedAsyncioTestCase):
     async def test_a_paid_order_goes_to_production_without_any_email_setup(self):
         h = Handoff(make_order(status="paid"), recipient="")

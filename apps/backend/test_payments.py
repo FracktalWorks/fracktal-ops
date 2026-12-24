@@ -753,6 +753,8 @@ def _in_one_tx(mock_db):
     # The webhook reads the order it locked; a test sets its own to change it.
     mock_db.order.find_unique = AsyncMock(return_value=make_mock_order())
     mock_db.activitylog.find_many = AsyncMock(return_value=[])  # no refund flags
+    mock_db.notificationevent.find_unique = AsyncMock(return_value=None)
+    mock_db.notificationevent.create = AsyncMock(return_value=MagicMock(id="evt-notif-1"))
 
 
 class TestHandleWebhookOrchestration(unittest.IsolatedAsyncioTestCase):
@@ -1821,6 +1823,83 @@ class TestValidStatusesUnlocked(unittest.TestCase):
         source = inspect.getsource(customer_module.update_order_status)
         for s in ("pending_payment", "paid", "cancelled", "refunded"):
             self.assertIn(s, source)
+
+
+class TestWebhookNotificationOutbox(unittest.IsolatedAsyncioTestCase):
+    """#307 + #466: payment events publish inside handle_webhook's db.tx() only when
+    the order is actually marked paid; flagged late captures never publish success."""
+
+    async def test_flagged_late_capture_publishes_no_payment_succeeded_event(self):
+        payment = MagicMock(id="payment-1", orderId="order-1", intentId="fake_1", amount=150000, eventId=None)
+        outcome = WebhookOutcome(intent_id="fake_1", event_id="evt_late_flag", result="captured", amount_paise=150000)
+        fake = FakeProvider(outcome=outcome)
+        alert = AsyncMock()
+        process_mock = AsyncMock()
+
+        with patch("app.services.payments.service.db") as mock_db, \
+             patch("app.services.payments.service.get_provider", return_value=fake), \
+             patch("app.services.payments.service._alert_staff_payment_issue", alert), \
+             patch("app.services.notifications.process_event", process_mock):
+            mock_db.payment.find_first = AsyncMock(return_value=payment)
+            mock_db.payment.update = AsyncMock()
+            mock_db.order.update_many = AsyncMock(return_value=0)
+            mock_db.activitylog.create = AsyncMock()
+            _in_one_tx(mock_db)
+            mock_db.order.find_unique = AsyncMock(return_value=make_mock_order(status="cancelled"))
+
+            await handle_webhook("fake", b"{}", Headers({}))
+
+        mock_db.notificationevent.create.assert_not_awaited()
+        process_mock.assert_not_awaited()
+        alert.assert_awaited_once()
+
+    async def test_publish_failure_inside_webhook_tx_rolls_back_transaction(self):
+        payment = MagicMock(id="payment-1", orderId="order-1", intentId="fake_1", amount=150000, eventId=None)
+        outcome = WebhookOutcome(intent_id="fake_1", event_id="evt_rb", result="captured", amount_paise=150000)
+        fake = FakeProvider(outcome=outcome)
+        alert = AsyncMock()
+        process_mock = AsyncMock()
+
+        with patch("app.services.payments.service.db") as mock_db, \
+             patch("app.services.payments.service.get_provider", return_value=fake), \
+             patch("app.services.payments.service._alert_staff_payment_issue", alert), \
+             patch("app.services.notifications.process_event", process_mock):
+            mock_db.payment.find_first = AsyncMock(return_value=payment)
+            mock_db.payment.update = AsyncMock()
+            mock_db.order.update_many = AsyncMock(return_value=1)
+            _in_one_tx(mock_db)
+            mock_db.notificationevent.create = AsyncMock(side_effect=RuntimeError("outbox insert failed"))
+
+            with self.assertRaises(RuntimeError):
+                await handle_webhook("fake", b"{}", Headers({}))
+
+            exc_type = mock_db.tx.return_value.__aexit__.await_args.args[0]
+            self.assertIs(exc_type, RuntimeError)
+        process_mock.assert_not_awaited()
+        alert.assert_not_awaited()
+
+    async def test_late_failed_webhook_on_succeeded_payment_publishes_no_event(self):
+        """#551 + #466: late payment.failed matching no row (already succeeded) must not create a notificationevent."""
+        payment = MagicMock(id="payment-1", orderId="order-1", intentId="fake_1", amount=150000, eventId=None)
+        outcome = WebhookOutcome(intent_id="fake_1", event_id="evt_late_fail", result="failed", amount_paise=150000)
+        fake = FakeProvider(outcome=outcome)
+        alert = AsyncMock()
+        process_mock = AsyncMock()
+
+        with patch("app.services.payments.service.db") as mock_db, \
+             patch("app.services.payments.service.get_provider", return_value=fake), \
+             patch("app.services.payments.service._alert_staff_payment_issue", alert), \
+             patch("app.services.notifications.process_event", process_mock):
+            mock_db.payment.find_first = AsyncMock(return_value=payment)
+            mock_db.payment.update_many = AsyncMock(return_value=0)
+            mock_db.order.update_many = AsyncMock(return_value=0)
+            mock_db.activitylog.create = AsyncMock()
+            _in_one_tx(mock_db)
+
+            await handle_webhook("fake", b"{}", Headers({}))
+
+        mock_db.notificationevent.create.assert_not_awaited()
+        process_mock.assert_not_awaited()
 
 
 if __name__ == "__main__":

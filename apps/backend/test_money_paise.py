@@ -121,6 +121,8 @@ class TestRecordPaymentAtConfirmed(unittest.IsolatedAsyncioTestCase):
         tx.payment.create = AsyncMock(return_value=SimpleNamespace(id="pay-1"))
         tx.order.update = AsyncMock()
         tx.activitylog.create = AsyncMock()
+        tx.notificationevent.find_unique = AsyncMock(return_value=None)
+        tx.notificationevent.create = AsyncMock(return_value=SimpleNamespace(id="evt-1"))
         # The order lock and re-read inside the transaction (#549).
         tx.query_raw = AsyncMock(return_value=[])
         tx.order.find_unique = AsyncMock(return_value=order)
@@ -134,12 +136,15 @@ class TestRecordPaymentAtConfirmed(unittest.IsolatedAsyncioTestCase):
                                 paymentMethod="card", totalAmount=618.94, totalAmountPaise=61894)
         mock_db, tx = self._db(order)
         body = customer.ManualPayment(method="upi", reference="UTR123456", amount=618.94)
-        with patch.object(customer, "db", mock_db):
+        with patch.object(customer, "db", mock_db), \
+             patch.object(customer, "process_event", AsyncMock()):
             r = await customer.record_manual_payment("o1", body, current_user={"id": "s1", "role": "internal"})
         self.assertEqual(r["status"], "confirmed")
         data = tx.order.update.await_args.kwargs["data"]
         self.assertIn("paidAt", data)
         self.assertNotIn("status", data)
+        tx.notificationevent.create.assert_awaited_once()
+        self.assertEqual(tx.notificationevent.create.await_args.kwargs["data"]["eventType"], "payment.succeeded")
 
     async def test_quote_approved_still_moves_to_paid(self):
         from app.api.routes import customer
@@ -147,10 +152,13 @@ class TestRecordPaymentAtConfirmed(unittest.IsolatedAsyncioTestCase):
                                 paymentMethod="pay_later", totalAmount=618.94, totalAmountPaise=61894)
         mock_db, tx = self._db(order)
         body = customer.ManualPayment(method="bank_transfer", reference="UTR123456", amount=618.94)
-        with patch.object(customer, "db", mock_db):
+        with patch.object(customer, "db", mock_db), \
+             patch.object(customer, "process_event", AsyncMock()):
             r = await customer.record_manual_payment("o1", body, current_user={"id": "s1", "role": "internal"})
         self.assertEqual(r["status"], "paid")
         self.assertEqual(tx.order.update.await_args.kwargs["data"]["status"], "paid")
+        tx.notificationevent.create.assert_awaited_once()
+        self.assertEqual(tx.notificationevent.create.await_args.kwargs["data"]["eventType"], "payment.succeeded")
 
     async def test_an_unblocked_bank_transfer_order_at_confirmed_also_records_and_stays(self):
         """The server accepts any unpaid Confirmed order (the page offers the
@@ -160,10 +168,13 @@ class TestRecordPaymentAtConfirmed(unittest.IsolatedAsyncioTestCase):
                                 paymentMethod="bank_transfer", totalAmount=618.94, totalAmountPaise=61894)
         mock_db, tx = self._db(order)
         body = customer.ManualPayment(method="bank_transfer", reference="UTR123456", amount=618.94)
-        with patch.object(customer, "db", mock_db):
+        with patch.object(customer, "db", mock_db), \
+             patch.object(customer, "process_event", AsyncMock()):
             r = await customer.record_manual_payment("o1", body, current_user={"id": "s1", "role": "internal"})
         self.assertEqual(r["status"], "confirmed")
         self.assertEqual(list(tx.order.update.await_args.kwargs["data"]), ["paidAt"])
+        tx.notificationevent.create.assert_awaited_once()
+        self.assertEqual(tx.notificationevent.create.await_args.kwargs["data"]["eventType"], "payment.succeeded")
 
     async def test_a_paid_order_at_confirmed_is_refused(self):
         from datetime import datetime, timezone
@@ -242,6 +253,10 @@ class TestRecordPaymentConcurrently(unittest.IsolatedAsyncioTestCase):
             order=dict(id="o1", orderNumber="FW-1", status="pending_payment", paidAt=None,
                        paymentMethod="card", totalAmount=618.94, totalAmountPaise=61894),
             payments=[], lock=asyncio.Lock(),
+            events=SimpleNamespace(
+                find_unique=AsyncMock(return_value=None),
+                create=AsyncMock(return_value=SimpleNamespace(id="evt-1")),
+            ),
         )
 
         async def read_order(**kwargs):
@@ -276,6 +291,7 @@ class TestRecordPaymentConcurrently(unittest.IsolatedAsyncioTestCase):
                 order=SimpleNamespace(find_unique=tx_read, update=update),
                 payment=SimpleNamespace(create=create),
                 activitylog=SimpleNamespace(create=AsyncMock()),
+                notificationevent=store.events,
             )
 
             class Transaction:
@@ -304,7 +320,8 @@ class TestRecordPaymentConcurrently(unittest.IsolatedAsyncioTestCase):
         from app.api.routes import customer
         store, db = self._store()
         staff = {"id": "s1", "role": "internal"}
-        with patch.object(customer, "db", db):
+        with patch.object(customer, "db", db), \
+             patch.object(customer, "process_event", AsyncMock()):
             results = await asyncio.gather(
                 customer.record_manual_payment(
                     "o1", customer.ManualPayment(method="upi", reference="UTR111111", amount=618.94), staff),
@@ -318,6 +335,7 @@ class TestRecordPaymentConcurrently(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r.status_code for r in refused], [409])
         self.assertEqual(len(store.payments), 1)
         self.assertEqual(store.order["status"], "paid")
+        self.assertEqual(store.events.create.await_count, 1)
 
 
 if __name__ == "__main__":

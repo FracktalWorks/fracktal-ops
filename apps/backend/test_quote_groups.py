@@ -655,6 +655,10 @@ class SingleItemSendCompletenessTests(_Base):
         group_items = [item1, item2]
         writes = []
 
+        from test_quote_email_totals import _durable_notif_db
+
+        updated_lines = []
+
         class Tx:
             async def __aenter__(self):
                 tx = MagicMock()
@@ -662,7 +666,9 @@ class SingleItemSendCompletenessTests(_Base):
                 async def update(where, data, include=None):
                     writes.append((where["id"], data))
                     src = next(i for i in group_items if i.id == where["id"])
-                    return SimpleNamespace(**{**vars(src), **data, "customer": customer, "order": order_obj, "project": None})
+                    upd = SimpleNamespace(**{**vars(src), **data, "customer": customer, "order": order_obj, "project": None})
+                    updated_lines.append(upd)
+                    return upd
 
                 tx.quotelineitem.update = update
                 tx.quotelineitem.update_many = AsyncMock()
@@ -680,9 +686,10 @@ class SingleItemSendCompletenessTests(_Base):
 
         with (
             patch("app.api.routes.quotes.db", db),
+            _durable_notif_db(updated_lines, order=order_obj),
             patch("app.api.routes.quotes._sync_order_pricing_from_quotes", AsyncMock()) as sync_mock,
             patch("app.api.routes.quotes._serialize_line_item", side_effect=lambda i, **k: {"id": i.id, "status": str(i.status), "quoteGroupId": i.quoteGroupId}),
-            patch("app.services.email.send_email_async", new_callable=AsyncMock) as send_email,
+            patch("app.services.notifications.channels.send_email_async", new_callable=AsyncMock, return_value=True) as send_email,
             patch("app.services.email_identity.support_identity", AsyncMock(return_value=("s@example.com", "Support", "s@example.com"))),
         ):
             r = await self.call("POST", f"/api/quotes/{item1.id}/send")
@@ -691,7 +698,7 @@ class SingleItemSendCompletenessTests(_Base):
         self.assertEqual({wid for wid, _ in writes}, {item1.id, item2.id})
         sync_mock.assert_awaited_once_with("ord-1")
         send_email.assert_awaited_once()
-        email_kw = send_email.await_args.kwargs
+        email_kw = send_email.await_args_list[0].kwargs
         self.assertEqual(email_kw["to"], "asha@example.com")
         self.assertIn("Rs.335.00", email_kw["body"])
         self.assertIn(f"/quote/{GID}", email_kw["body"])
@@ -738,11 +745,14 @@ class SingleItemSendCompletenessTests(_Base):
         db.quotelineitem.find_many = AsyncMock(return_value=[])
         db.quotelineitem.update = AsyncMock(return_value=updated_item)
 
+        from test_quote_email_totals import _durable_notif_db
+
         with (
             patch("app.api.routes.quotes.db", db),
+            _durable_notif_db(updated_item, order=order_obj),
             patch("app.api.routes.quotes._sync_order_pricing_from_quotes", AsyncMock()) as sync_mock,
             patch("app.api.routes.quotes._serialize_line_item_required", return_value={"id": item1.id, "status": "sent"}),
-            patch("app.services.email.send_email_async", new_callable=AsyncMock) as send_email,
+            patch("app.services.notifications.channels.send_email_async", new_callable=AsyncMock, return_value=True) as send_email,
             patch("app.services.email_identity.support_identity", AsyncMock(return_value=("s@example.com", "Support", "s@example.com"))),
         ):
             r = await self.call("POST", f"/api/quotes/{item1.id}/send")

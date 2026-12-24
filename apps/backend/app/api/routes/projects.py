@@ -771,6 +771,31 @@ async def request_project_help(
         except Exception as log_err:
             logger.warning(f"Failed to record activity log for project {project_id}: {log_err}")
 
+        # Note: No dedicated Lead model exists in schema.prisma; the Project record
+        # with status="needs_help" and customer contact fields serves as the lead/request record.
+        try:
+            from app.services.notifications import process_event, publish_project_help_event
+
+            request_key = (target_item.id if target_item else body.itemId) or "project"
+            payload = {
+                "projectId": project_id,
+                "projectName": updated_project.name,
+                "customerEmail": updated_project.customerEmail,
+                "customerName": updated_project.customerName,
+                "description": body.description,
+                "itemId": target_item.id if target_item else body.itemId,
+            }
+            help_evt = await publish_project_help_event(
+                project_id=project_id,
+                request_id=request_key,
+                payload=payload,
+                actor_user_id=user_id,
+            )
+            if help_evt:
+                await process_event(help_evt.id)
+        except Exception as notif_err:
+            logger.warning(f"Failed to process project help requested notification event: {notif_err}")
+
         return {
             "message": "Help request recorded successfully. Our team will review this part.",
             "project": updated_project,

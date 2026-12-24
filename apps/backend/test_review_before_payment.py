@@ -288,15 +288,14 @@ class ReviewEmail(unittest.IsolatedAsyncioTestCase):
         db.customer.find_unique = AsyncMock(return_value=None)
         db.customer.create = AsyncMock(return_value=customer)
         db.orderitem.count = AsyncMock(return_value=4)
-        send = AsyncMock(return_value=False)
+        mock_publish = AsyncMock()
         invoice = MagicMock()
         with patch("app.api.routes.customer.db", db), \
              patch("app.api.routes.customer.review_before_payment", AsyncMock(return_value=True)), \
              patch("app.services.orders.create_order_from_quote_lines", AsyncMock(return_value={
                  "order": order, "orderId": "o1", "orderNumber": "FW-R1",
                  "subtotal": 5732.98, "taxAmount": 1031.94, "totalAmount": 6764.92})), \
-             patch("app.services.email.send_email_async", send), \
-             patch("app.services.email_identity.support_identity", AsyncMock(return_value=("s@f.in", "F", None))), \
+             patch("app.api.routes.customer.publish_order_event", mock_publish), \
              patch("app.services.invoice.generate_invoice_pdf", invoice):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
                 r = await c.post("/api/customers/checkout", json={
@@ -304,12 +303,11 @@ class ReviewEmail(unittest.IsolatedAsyncioTestCase):
                     "delivery": {"method": "pickup"}, "payment": {"method": "card"},
                     "cart": [{"quoteLineId": QID, "quantity": 1}]})
         self.assertEqual(r.status_code, 201, r.text)
-        kw = send.await_args.kwargs
-        self.assertEqual(kw["subject"], "Received for review — FW-R1")
-        self.assertIn("received your 4 parts for review", kw["body"])
-        self.assertIn("Nothing is charged now", kw["body"])
-        self.assertNotIn("Rs.", kw["body"])
-        self.assertIsNone(kw["attachments"])
+        mock_publish.assert_called_once()
+        kw = mock_publish.call_args.kwargs
+        self.assertEqual(kw["event_type"], "order.submitted_for_review")
+        self.assertTrue(kw["payload"]["reviewBeforePayment"])
+        self.assertEqual(kw["payload"]["partCount"], 4)
         invoice.assert_not_called()
 
     async def test_existing_order_checkout_recomputes_totals_from_items_not_stale_subtotal(self):

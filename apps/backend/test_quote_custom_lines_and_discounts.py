@@ -28,6 +28,21 @@ test_app = FastAPI()
 test_app.include_router(quotes_router, prefix="/api/quotes")
 
 
+
+def _quote_sent_capture():
+    """#466: the quote-ready email goes out as a quote.sent notification event,
+    whose priceText is the line the email shows. Capture it instead of SMTP."""
+    from app.services.notifications import STATUS_SENT
+    publish = AsyncMock(return_value=SimpleNamespace(id="ev-1"))
+    process = AsyncMock(return_value={"results": {"d-1": STATUS_SENT}})
+    return publish, process
+
+
+def _sent_price_text(publish):
+    sent = [c.kwargs for c in publish.await_args_list if c.kwargs.get("event_type") == "quote.sent"]
+    assert len(sent) == 1, publish.await_args_list
+    return sent[0]["payload"]["priceText"]
+
 class _FakeRow(SimpleNamespace):
     def __iter__(self):
         return iter(self.__dict__.items())
@@ -340,10 +355,11 @@ class TestQuoteCustomLinesAndDiscountsAPI(unittest.IsolatedAsyncioTestCase):
         self.cust_token = create_access_token(data={"sub": self.cust_user_id, "role": "customer", "email": "buyer@acme.test"})
 
     async def test_end_to_end_create_reload_send_and_accept_with_custom_lines_and_discount(self):
-        email_mock = AsyncMock()
+        publish, process = _quote_sent_capture()
         with patch("app.api.routes.quotes.db", self.fake_db), \
              patch("app.api.routes.auth.db", self.fake_db), \
-             patch("app.services.email.send_email_async", email_mock), \
+             patch("app.services.notifications.publish_quote_event", publish), \
+             patch("app.services.notifications.process_event", process), \
              patch("app.services.email_identity.support_identity", AsyncMock(return_value=("noreply@test", "Fracktal", "reply@test"))):
             async with AsyncClient(transport=ASGITransport(app=test_app), base_url="http://test") as client:
                 # 1. Invalid discount returns 422, not 500
@@ -398,8 +414,7 @@ class TestQuoteCustomLinesAndDiscountsAPI(unittest.IsolatedAsyncioTestCase):
                 )
                 self.assertEqual(send_res.status_code, 200, send_res.text)
                 self.assertTrue(send_res.json()["emailSent"])
-                sent_email_body = email_mock.call_args.kwargs["body"]
-                self.assertIn("Rs.1314.40", sent_email_body)
+                self.assertIn("Rs.1314.40", _sent_price_text(publish))
 
                 # 4. Customer GET /api/quotes/groups/{group_id} sees breakdown without leaking staff-only configJson
                 get_res = await client.get(
@@ -514,10 +529,11 @@ class TestQuoteCustomLinesAndDiscountsAPI(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snap["totalAmount"], 866.0)
 
     async def test_single_line_send_email_matches_discounted_standalone_quote_total(self):
-        email_mock = AsyncMock()
+        publish, process = _quote_sent_capture()
         with patch("app.api.routes.quotes.db", self.fake_db), \
              patch("app.api.routes.auth.db", self.fake_db), \
-             patch("app.services.email.send_email_async", email_mock), \
+             patch("app.services.notifications.publish_quote_event", publish), \
+             patch("app.services.notifications.process_event", process), \
              patch("app.services.email_identity.support_identity", AsyncMock(return_value=("noreply@test", "Fracktal", "reply@test"))):
             async with AsyncClient(transport=ASGITransport(app=test_app), base_url="http://test") as client:
                 create_res = await client.post(
@@ -551,8 +567,7 @@ class TestQuoteCustomLinesAndDiscountsAPI(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(group_res.json()["shippingIfDelivered"])
                 self.assertEqual(group_res.json()["pickupTotal"], 1062.0)
 
-        email_mock.assert_awaited_once()
-        body = email_mock.await_args.kwargs["body"]
+        body = _sent_price_text(publish)
         self.assertIn("Rs.1102.00 delivered", body)
         self.assertIn("Rs.1062.00 if you collect it", body)
         self.assertIn("Rs.1062.00", body)
@@ -859,7 +874,8 @@ class TestOrderAdjustmentsMatchTheOrderTotals(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(quotes_mod, "db", fake_db), \
              patch("app.api.routes.auth.db", fake_db), \
-             patch("app.services.email.send_email_async", AsyncMock(return_value=True)) as email_mock, \
+             patch("app.services.notifications.publish_quote_event", AsyncMock(return_value=SimpleNamespace(id="ev-1"))) as publish, \
+             patch("app.services.notifications.process_event", AsyncMock(return_value={"results": {}})), \
              patch("app.services.email_identity.support_identity", AsyncMock(return_value=("s@f.test", "Fracktal", None))):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
                 create_res = await client.post(
@@ -891,7 +907,7 @@ class TestOrderAdjustmentsMatchTheOrderTotals(unittest.IsolatedAsyncioTestCase):
                     headers={"Authorization": f"Bearer {staff_token}"},
                 )
                 self.assertEqual(send_res.status_code, 200, send_res.text)
-                body = email_mock.call_args.kwargs["body"]
+                body = _sent_price_text(publish)
                 self.assertIn("Rs.1314.40 delivered, including Rs.40.00 shipping, or Rs.1274.40 if you collect it from us", body)
 
                 get_res = await client.get(

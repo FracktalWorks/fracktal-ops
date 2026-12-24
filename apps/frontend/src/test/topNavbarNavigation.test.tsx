@@ -1,7 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { getBreadcrumbs, TopNavbar } from '@/components/layout/TopNavbar';
+import { useStaffAuthStore } from '@/store/authStore';
 
 vi.mock('@/components/ui/theme-toggle', () => ({
   ThemeToggle: () => <button type="button" aria-label="Toggle theme" />,
@@ -106,12 +108,20 @@ describe('TopNavbar — Breadcrumb navigation safety (Issue #166)', () => {
     ]);
   });
 
-  it('does not render an inactive Notifications bell placeholder before notification support is wired (#623)', () => {
+  // #623 removed a dead bell placeholder; #307 wires a real one in its place.
+  it('renders the working notification bell, not the old dead placeholder (#623, #307)', () => {
+    // The bell shows for a signed-in user of the page's own portal (#466).
+    useStaffAuthStore.setState({ isAuthenticated: true, token: 'staff-token' } as never);
+    window.history.pushState({}, '', '/dashboard');
     render(
-      <MemoryRouter initialEntries={['/dashboard']}>
-        <TopNavbar />
-      </MemoryRouter>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter initialEntries={['/dashboard']}>
+          <TopNavbar />
+        </MemoryRouter>
+      </QueryClientProvider>
     );
-    expect(screen.queryByTitle('Notifications')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Open notifications' })).toHaveLength(1);
+    useStaffAuthStore.setState({ isAuthenticated: false, token: null } as never);
+    window.history.pushState({}, '', '/');
   });
 });

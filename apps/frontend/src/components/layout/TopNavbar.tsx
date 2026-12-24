@@ -6,6 +6,7 @@ import { dashboardRouteLabels } from "@/config/navigation";
 import { useCustomerAuthStore } from "@/store/authStore";
 import { useProjectStore } from "@/store/projectStore";
 import { SaveSessionModal } from "@/components/customer/SaveSessionModal";
+import { NotificationBell } from "@/components/notifications/NotificationBell";
 import { useState } from "react";
 
 interface TopNavbarProps {
@@ -141,6 +142,12 @@ export function TopNavbar({ className, onMenuClick }: TopNavbarProps) {
             <div className="h-5 w-px bg-border/60 mx-1 hidden sm:block" />
           </>
         )}
+        {/* Notification bell */}
+        <NotificationBell />
+
+        {/* Divider */}
+        <div className="h-5 w-px bg-border/60" />
+
         {/* Theme Toggle */}
         <ThemeToggle />
       </div>
