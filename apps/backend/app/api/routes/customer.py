@@ -1694,6 +1694,7 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
         # offers only these, and PATCH .../status enforces the same rule.
         o_dict["allowedNextStatuses"] = allowed_next_order_statuses(
             order.status, production_blocked=blocked_reason is not None,
+            pickup=str(getattr(order, "deliveryMethod", "") or "") == "pickup",
         )
         o_dict["paymentRecord"] = await _latest_payment_record(order.id)
         if is_staff:
@@ -2644,7 +2645,7 @@ async def approve_order_quote(
                 order_id, new_status="quote_approved", accepted_lines=accepted, client=tx,
             )
 
-        await alert_team(order_id, "accepted")
+        await alert_team(order_id, "accepted", by_staff=current_user.get("role") in ("internal", "admin"))
         return {
             "success": True,
             "message": f"Quote for order {order.orderNumber} approved.",
@@ -3014,6 +3015,7 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate, current_us
         blocked_reason = None if getattr(existing, "sentToProductionAt", None) else production_block_reason(existing)
         allowed = allowed_next_order_statuses(
             existing.status, production_blocked=blocked_reason is not None,
+            pickup=str(getattr(existing, "deliveryMethod", "") or "") == "pickup",
         )
         if body.status not in allowed:
             allowed_msg = f"Allowed next: {', '.join(allowed)}." if allowed else "This order is closed."

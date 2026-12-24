@@ -351,11 +351,13 @@ export default function OrderPage() {
         'delivered',
       ].includes(order.status),
   );
-  // 'paid' hasn't reached a fulfillment stage yet -- show it at the same
-  // point as 'placed' rather than -1 (not found).
-  // An approved quote (#321) sits at the same point as a staff confirmation.
+  // Same mapping as the staff tracker (InternalOrderDetail): accepted but
+  // unpaid is still "Order Placed" (it showed "Confirmed", then paying moved
+  // the tracker back to "Order Placed"); paid is "Confirmed".
   const effectiveStatus =
-    order.status === 'paid' ? 'placed' : order.status === 'quote_approved' ? 'confirmed' : order.status;
+    order.status === 'paid' ? 'confirmed'
+      : order.status === 'quote_approved' || order.status === 'pending_payment' ? 'placed'
+      : order.status;
   const currentStepIndex = statusSteps.findIndex((s) => s.key === effectiveStatus);
 
   const copyOrderNumber = () => {

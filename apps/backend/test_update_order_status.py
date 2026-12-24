@@ -274,6 +274,15 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
 class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
     """#377: the API enforces the order lifecycle."""
 
+    def test_a_pickup_order_goes_from_ready_straight_to_delivered(self):
+        # Audit 2026-12-23: pickup orders had to be marked "shipped" first,
+        # and the customer was told their collect-in-person order shipped.
+        from app.services.workflow_service import allowed_next_order_statuses
+        self.assertIn("delivered", allowed_next_order_statuses("ready", pickup=True))
+        self.assertNotIn("delivered", allowed_next_order_statuses("ready"))
+        self.assertIn("shipped", allowed_next_order_statuses("ready", pickup=True))
+        self.assertNotIn("delivered", allowed_next_order_statuses("in_production", pickup=True))
+
     def test_allowed_next_statuses(self):
         from app.services.workflow_service import allowed_next_order_statuses as nxt
         # Never "paid": that is the webhook or a recorded payment (2026-10-23).
