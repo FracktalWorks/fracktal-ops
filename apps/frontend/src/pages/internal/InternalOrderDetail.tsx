@@ -332,7 +332,7 @@ export default function InternalOrderDetail() {
       }
       refetchOrder();
     } catch (err: any) {
-      alert(`Failed to update status: ${err.message}`);
+      toast({ title: "Couldn't update the status", description: extractErrorMessage(err, 'Please try again.'), variant: 'destructive' });
     } finally {
       setUpdating(false);
     }
@@ -366,7 +366,7 @@ export default function InternalOrderDetail() {
       // Production. An email copy goes out only when one is configured.
       refetchOrder();
     } catch (err: any) {
-      alert(`Failed to send to production: ${err.message}`);
+      toast({ title: "Couldn't send to production", description: extractErrorMessage(err, 'Please try again.'), variant: 'destructive' });
     } finally {
       setSending(false);
     }
@@ -536,7 +536,7 @@ export default function InternalOrderDetail() {
       }
       refetchOrder();
     } catch (err: any) {
-      alert(err.message || 'Failed to send quote');
+      toast({ title: "Couldn't send the quote", description: extractErrorMessage(err, 'Please try again.'), variant: 'destructive' });
     } finally {
       setSendingQuote(false);
     }
@@ -545,7 +545,7 @@ export default function InternalOrderDetail() {
   const handleDirectApproveQuote = async () => {
     if (!id) return;
     if (!isOrderPriced) {
-      alert("Cannot approve order: The order subtotal is ₹0 or printable parts have no price. Please price the parts or cancel the order.");
+      toast({ title: "Can't mark it accepted yet", description: 'The order subtotal is ₹0 or some printable parts have no price. Price the parts, or cancel the order.', variant: 'destructive' });
       return;
     }
     setAgreedVia('');
@@ -569,7 +569,7 @@ export default function InternalOrderDetail() {
       setIsAgreedOpen(false);
       refetchOrder();
     } catch (err: any) {
-      alert(err.message || 'Failed to approve quote');
+      toast({ title: "Couldn't mark the quote accepted", description: extractErrorMessage(err, 'Please try again.'), variant: 'destructive' });
     } finally {
       setApprovingQuote(false);
     }
@@ -594,7 +594,7 @@ export default function InternalOrderDetail() {
       }
       refetchOrder();
     } catch (err: any) {
-      alert(err.message || 'Failed to recall quote');
+      toast({ title: "Couldn't recall the quote", description: extractErrorMessage(err, 'Please try again.'), variant: 'destructive' });
     } finally {
       setRecallingQuote(false);
     }

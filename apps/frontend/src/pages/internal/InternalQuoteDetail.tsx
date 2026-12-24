@@ -5,7 +5,8 @@ import {
   ArrowLeft, Package, IndianRupee,
   Loader2, AlertCircle
 } from "lucide-react";
-import { sendQuote } from "@/lib/api";
+import { sendQuote, extractErrorMessage } from "@/lib/api";
+import { toast } from "@/hooks/use-toast";
 import { useQuoteDetailQuery, useInvalidateInternalData } from "@/hooks/useInternalData";
 import { formatINR } from "@/lib/money";
 
@@ -99,10 +100,10 @@ export default function InternalQuoteDetail() {
       // delivered if no customer/order/project had a resolvable address —
       // see quotes.py's emailSent field. Previously silent here.
       if (result && result.emailSent === false) {
-        alert('Marked sent, but this quote has no customer email on file — nothing was actually emailed. Set a customer and resend.');
+        toast({ title: 'Marked sent, but nothing was emailed', description: 'This quote has no customer email on file, so nothing was emailed. Set a customer and resend.', variant: 'destructive', duration: Infinity });
       }
     } catch (err: any) {
-      alert(`Failed to send quote: ${err.response?.data?.detail || err.message || 'Unknown error'}`);
+      toast({ title: "Couldn't send the quote", description: extractErrorMessage(err, 'Please try again.'), variant: 'destructive' });
     } finally {
       setSending(false);
     }
