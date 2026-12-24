@@ -1052,7 +1052,8 @@ export interface paths {
         /**
          * Recall Order Quote
          * @description Recall a declared quote from the customer to adjust pricing or part notes.
-         *     Cancels the active sent quote lines and returns the order to review/pricing mode ('needs_quote').
+         *     Cancels the quote's lines (sent, viewed, or accepted but unpaid) and returns
+         *     the order to review/pricing mode ('needs_quote').
          *     Cannot be recalled if the order is already paid or in production.
          */
         post: operations["recall_order_quote_api_customers_orders__order_id__recall_quote_post"];
@@ -1783,6 +1784,28 @@ export interface paths {
         head?: never;
         /** Update Machine Material */
         patch: operations["update_machine_material_api_internal_machine_materials__id__patch"];
+        trace?: never;
+    };
+    "/api/internal/app-settings/test-email": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send Test Email
+         * @description Send one test email through the real sending path (#395), so an admin can
+         *     check the email settings (SMTP_* on the server, support address here) right
+         *     after changing them. Goes to the admin's own address unless another is given.
+         */
+        post: operations["send_test_email_api_internal_app_settings_test_email_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/internal/app-settings/": {
@@ -3594,6 +3617,11 @@ export interface components {
             status: string;
             /** Note */
             note?: string | null;
+        };
+        /** TestEmailRequest */
+        TestEmailRequest: {
+            /** To */
+            to?: string | null;
         };
         /** TotpEnableRequest */
         TotpEnableRequest: {
@@ -6720,6 +6748,39 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["MachineMaterialUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    send_test_email_api_internal_app_settings_test_email_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestEmailRequest"];
             };
         };
         responses: {
