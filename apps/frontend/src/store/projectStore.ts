@@ -104,7 +104,13 @@ interface ProjectActions {
   markProjectOrdered: (id: string) => void;
   clearProjects: () => void;
   setActiveSessionProject: (id: string | null) => void;
-  /** POST to backend — called when user clicks Get Help */
+  /**
+   * The local id of the project known by this local id or backend id, or
+   * undefined if no local project matches. A resume link carries the
+   * backend id; the store keys projects by their local id.
+   */
+  localIdFor: (idOrBackendId: string) => string | undefined;
+  /** POST to backend: creates the project. A no-op once it has a backendId. */
   syncToBackend: (id: string) => Promise<void>;
   /** PATCH to backend — update status etc. */
   patchBackend: (id: string, updates: Record<string, unknown>) => Promise<void>;
@@ -310,9 +316,16 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
 
       setActiveSessionProject: (id) => set({ activeSessionProjectId: id }),
 
+      localIdFor: (idOrBackendId) =>
+        get().projects.find((p) => p.id === idOrBackendId || p.backendId === idOrBackendId)?.id,
+
       syncToBackend: async (id) => {
         const project = get().projects.find((p) => p.id === id);
-        if (!project || _creating.has(id)) return;
+        // A create, not an upsert: a project that already has a backendId is
+        // saved by patchBackend. POSTing again made a second backend project
+        // and repointed backendId at it (see #415, the 5,331 duplicate
+        // projects). The 404 re-create paths clear backendId before calling.
+        if (!project || project.backendId || _creating.has(id)) return;
         _creating.add(id);
         try {
           const res = await axios.post(`${BACKEND_BASE_URL}/projects/`, {
@@ -554,9 +567,15 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
       requestItemHelp: async (projectId, itemId, description) => {
         const project = get().projects.find((p) => p.id === projectId);
         const backendId = project?.backendId || projectId;
+        // The server gives its items their own ids and never sees the client
+        // item id, so also send the fields it can match the item on.
+        const item = project?.items.find((i) => i.id === itemId);
         try {
           const res = await axios.post(`${BACKEND_BASE_URL}/projects/${backendId}/request-help`, {
             itemId,
+            ...(item?.fileId ? { fileId: item.fileId } : {}),
+            ...(item?.quoteLineId ? { quoteLineId: item.quoteLineId } : {}),
+            ...(item?.fileName ? { fileName: item.fileName } : {}),
             description,
           }, {
             headers: projectHeaders(project?.accessToken),

@@ -105,6 +105,58 @@ describe('projectStore re-create loop (2026-10-05: 5,332 duplicate projects)', (
   });
 });
 
+describe('projectStore create is not an upsert (manual-review continue)', () => {
+  beforeEach(() => {
+    mocked.post.mockReset();
+    // The block above leaves PATCH refusing with 404; saves here succeed.
+    mocked.patch.mockReset().mockResolvedValue({ data: {} });
+    useProjectStore.setState({ projects: [], activeSessionProjectId: null });
+  });
+
+  it('does not POST a project that already has a backendId', async () => {
+    useProjectStore.setState({ projects: [{ ...base, backendId: 'backend-1', accessToken: 'tok-1' }] });
+    mocked.post.mockResolvedValue({ data: { project: { id: 'backend-2' }, accessToken: 'tok-2' } });
+
+    await useProjectStore.getState().syncToBackend('local-1');
+    expect(mocked.post).not.toHaveBeenCalled();
+    expect(useProjectStore.getState().projects[0].backendId).toBe('backend-1');
+    expect(useProjectStore.getState().projects[0].accessToken).toBe('tok-1');
+  });
+
+  it('still POSTs a project without a backendId, once', async () => {
+    useProjectStore.setState({ projects: [{ ...base }] });
+    mocked.post.mockResolvedValue({ data: { project: { id: 'backend-1' }, accessToken: 'tok-1' } });
+
+    await useProjectStore.getState().syncToBackend('local-1');
+    await useProjectStore.getState().syncToBackend('local-1');
+    const creates = mocked.post.mock.calls.filter(([url]) => /\/projects\/$/.test(String(url)));
+    expect(creates).toHaveLength(1);
+    expect(useProjectStore.getState().projects[0].backendId).toBe('backend-1');
+  });
+
+  it('sends the item fileId, quoteLineId and fileName with a help request', async () => {
+    useProjectStore.setState({
+      projects: [{
+        ...base,
+        backendId: 'backend-1',
+        accessToken: 'tok-1',
+        items: [{ id: 'client-item-1', fileId: 'file-1', quoteLineId: 'ql-1', fileName: 'bracket.stl', quantity: 1 }],
+      }],
+    });
+    mocked.post.mockResolvedValue({ data: { project: { id: 'backend-1' } } });
+
+    await useProjectStore.getState().requestItemHelp('local-1', 'client-item-1');
+    const [url, body] = mocked.post.mock.calls.at(-1)!;
+    expect(url).toMatch(/\/projects\/backend-1\/request-help$/);
+    expect(body).toMatchObject({
+      itemId: 'client-item-1',
+      fileId: 'file-1',
+      quoteLineId: 'ql-1',
+      fileName: 'bracket.stl',
+    });
+  });
+});
+
 describe('projectStore DFM fields (#326)', () => {
   beforeEach(() => {
     mocked.post.mockReset();
