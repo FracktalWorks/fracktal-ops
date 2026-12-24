@@ -363,8 +363,8 @@ export default function CheckoutPage() {
         } catch (err) {
           console.error('Failed to fetch order', err);
           toast({
-            title: 'Error',
-            description: 'Failed to load order details.',
+            title: "Couldn't load this order",
+            description: 'Refresh the page to try again.',
             variant: 'destructive',
           });
         } finally {
@@ -898,8 +898,8 @@ export default function CheckoutPage() {
 
 
       toast({
-        title: 'Error',
-        description: 'Something went wrong while placing the order.',
+        title: "Couldn't submit your order",
+        description: 'Your parts are saved. Please try again.',
         variant: 'destructive',
       });
       setIsSubmitting(false);
@@ -909,8 +909,8 @@ export default function CheckoutPage() {
         setEstimateRetryNonce((n) => n + 1);
       }
       toast({
-        title: 'Error',
-        description: extractErrorMessage(err, 'Something went wrong while placing the order.'),
+        title: "Couldn't submit your order",
+        description: extractErrorMessage(err, 'Your parts are saved. Please try again.'),
         variant: 'destructive',
       });
       setIsSubmitting(false);
@@ -1412,7 +1412,7 @@ export default function CheckoutPage() {
 
               {!isFormValid && (
                 <p className="mt-2 text-center text-xs text-amber-800 dark:text-amber-500/90 font-medium">
-                  Please complete all required customer &amp; delivery fields to enable Place Order.
+                  Please complete all required customer &amp; delivery fields to continue.
                 </p>
               )}
 

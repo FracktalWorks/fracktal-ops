@@ -122,9 +122,17 @@ export function extractErrorMessage(err: any, fallback = 'Something went wrong.'
       .filter((m: string | null): m is string => !!m);
     if (messages.length > 0) return messages.join('; ');
   }
-  if (typeof err?.message === 'string' && err.message.trim()) return err.message;
+  // Transport errors carry no reason a customer can act on: say what to do instead.
+  if (!err?.response && (err?.code === 'ERR_NETWORK' || err?.message === 'Network Error' || err?.message === 'Failed to fetch')) {
+    return "We couldn't reach the server. Check your connection and try again.";
+  }
+  if (typeof err?.message === 'string' && err.message.trim() && !RAW_HTTP_MESSAGE.test(err.message.trim())) return err.message;
   return fallback;
 }
+
+// Axios / fetch status text ("Request failed with status code 500", "HTTP 409")
+// and stringified objects are never shown to a person; the caller's fallback is.
+const RAW_HTTP_MESSAGE = /^(Request failed with status code \d+|HTTP \d+|\[object Object\])$/;
 
 // ── Auth Headers helper (for raw fetch() calls) ───────────────────────────
 export const getAuthHeaders = (): Record<string, string> => {

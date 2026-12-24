@@ -299,7 +299,7 @@ class TestQuoteApprovalValidation(unittest.IsolatedAsyncioTestCase):
                     current_user=self.owner_user
                 )
             self.assertEqual(ctx.exception.status_code, 400)
-            self.assertIn("cannot approve quote for order in 'cancelled'", ctx.exception.detail.lower())
+            self.assertIn("can no longer be accepted. order status: cancelled", ctx.exception.detail.lower())
 
     async def test_valid_approval_flow_succeeds(self):
         """Valid quote approval transitions quote lines and syncs order pricing."""

@@ -62,27 +62,27 @@ const CANNOT_PRINT_PRESETS = [
   {
     id: 'thin-walls',
     label: 'Thin walls (< 0.8mm)',
-    text: 'Wall thickness is below the 0.8mm minimum manufacturing threshold for FDM printing; features may collapse or fail slicing.',
+    text: 'Some walls are thinner than 0.8 mm, the minimum we can print reliably, so they may break or not print. Thicken them to at least 0.8 mm and upload the file again.',
   },
   {
     id: 'non-manifold',
     label: 'Non-manifold mesh',
-    text: 'Mesh contains non-manifold edges, inverted surface normals, or open boundaries that prevent slicing into valid toolpaths.',
+    text: "The 3D file has holes or broken surfaces, so we can't prepare it for printing. Run a mesh repair in your CAD tool (or export it again as a closed solid) and upload it again.",
   },
   {
     id: 'build-volume',
     label: 'Exceeds build volume',
-    text: 'Part dimensions exceed the printable build envelope of the selected machine profile.',
+    text: 'The part is larger than our printers can build. Reduce its size or split it into smaller parts and upload them again.',
   },
   {
     id: 'overhangs',
     label: 'Extreme overhangs',
-    text: 'Geometry contains severe steep overhangs (> 65°) without feasible anchor points for support material.',
+    text: 'Some areas overhang too steeply (more than 65°) with nothing underneath to support them while printing. Add a chamfer or support feature, or change the design, and upload it again.',
   },
   {
     id: 'slice-timeout',
     label: 'Mesh too complex / timeout',
-    text: 'Pathological mesh complexity or micro-lattice density caused slicing timeout; model needs decimation or simplification.',
+    text: 'The model is too detailed for us to prepare in time (very fine lattice or texture). Reduce its detail or simplify the mesh and upload it again.',
   },
 ];
 

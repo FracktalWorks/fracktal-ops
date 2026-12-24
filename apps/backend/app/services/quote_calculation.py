@@ -759,7 +759,7 @@ async def _evaluate_dfm_and_charges(
                 "action": "consult",
                 "severity": "hard",
                 "code": "DFM_TRIANGLE_LIMIT",
-                "message": "Automatic DFM analysis was skipped because this mesh exceeds the DFM complexity limit. Manual engineering review required.",
+                "message": "This model is too detailed for our automatic printability check, so an engineer will review it.",
             }]
         else:
             dfm_violations = dfm_violations + [{
@@ -767,7 +767,7 @@ async def _evaluate_dfm_and_charges(
                 "action": "consult",
                 "severity": "hard",
                 "code": dfm_error_code or "DFM_UNAVAILABLE",
-                "message": "DFM analysis failed or timed out. Manual review required.",
+                "message": "We could not finish the automatic printability check, so an engineer will review this part.",
             }]
 
     return dfm_score, dfm_verdict, dfm_violations, dfm_charges

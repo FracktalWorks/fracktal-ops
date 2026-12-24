@@ -84,7 +84,7 @@ function ProjectCard({ project, displayName }: { project: SavedProject; displayN
 
     if (project.status === 'ordered' || project.status === 'needs_help' || project.status === 'in_review') {
       toast({
-        title: 'Action Not Allowed',
+        title: 'This project is with our team',
         description: project.status === 'ordered'
           ? 'This project has already been ordered.'
           : 'This project is currently under review by our support team.',
@@ -355,7 +355,7 @@ function ProjectCard({ project, displayName }: { project: SavedProject; displayN
               ? "Under Review - support team is analyzing your project"
               : project.status === 'ordered'
               ? "Order Completed - project already ordered"
-              : "Please configure and confirm this project on the Home Page first"
+              : "Please configure and confirm this project on Upload Parts first"
           }
         >
           {(() => {

@@ -406,17 +406,17 @@ async def _authenticated_user(request: Request, *, allow_purpose: Optional[str] 
         if not user_id:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid token",
+                detail="Your session is no longer valid. Please log in again.",
             )
     except jwt.ExpiredSignatureError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token expired",
+            detail="Your session has ended. Please log in again.",
         )
     except jwt.InvalidTokenError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token",
+            detail="Your session is no longer valid. Please log in again.",
         )
 
     purpose = payload.get("purpose")
@@ -470,7 +470,7 @@ async def _authenticated_user(request: Request, *, allow_purpose: Optional[str] 
         if issued_at is None or datetime.utcnow() - issued_at > max_age:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Token expired",
+                detail="Your session has ended. Please log in again.",
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
@@ -505,7 +505,7 @@ def require_role(allowed_roles: List[str]):
         if current_user["role"] not in allowed_roles:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Access denied. Required role: {', '.join(allowed_roles)}",
+                detail="Your account doesn't have access to this.",
             )
         return current_user
     return role_checker

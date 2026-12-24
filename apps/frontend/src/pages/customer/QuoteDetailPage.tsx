@@ -1,7 +1,7 @@
 import { useEffect, useState, useMemo, lazy, Suspense } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { toast } from '@/hooks/use-toast';
-import { getAuthHeaders } from '@/lib/api';
+import { getAuthHeaders, extractErrorMessage } from '@/lib/api';
 import { openRazorpayCheckout, pollForOrderPaid } from '@/lib/razorpay';
 import { getCleanModelUrl, fileCacheKey, withDownloadName } from '@/lib/blobRegistry';
 import axios from 'axios';
@@ -176,7 +176,7 @@ export default function QuoteDetailPage() {
       const data = await res.json();
       setQuoteGroup(data);
     } catch (err: any) {
-      if (!silent) setError(err.message || 'Failed to load this quote.');
+      if (!silent) setError(extractErrorMessage(err, "We couldn't load this quote. Refresh the page to try again."));
     } finally {
       if (!silent) setLoading(false);
     }
@@ -219,8 +219,8 @@ export default function QuoteDetailPage() {
       if (target === 'rejected') navigate('/quotes');
     } catch (err: any) {
       toast({
-        title: 'Something went wrong',
-        description: err.message || 'Could not update this quote. Please try again.',
+        title: "Couldn't update the quote",
+        description: extractErrorMessage(err, 'Please try again.'),
         variant: 'destructive',
       });
     } finally {
@@ -900,9 +900,9 @@ export default function QuoteDetailPage() {
             {status === 'accepted' && quote.order && PAID_ORDER_STATUSES.has(quote.order.status) && (
               <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-center">
                 <CheckCircle className="h-6 w-6 text-emerald-700 dark:text-emerald-500 mx-auto mb-1.5" />
-                <p className="text-sm font-semibold text-emerald-800 dark:text-emerald-400">Payment Received</p>
+                <p className="text-sm font-semibold text-emerald-800 dark:text-emerald-400">{quote.order.status === 'paid' ? 'Payment received' : 'Order confirmed'}</p>
                 <p className="text-xs text-emerald-900 dark:text-emerald-400/80 mt-1">
-                  Order <span className="font-mono font-semibold">{quote.order.orderNumber}</span> is paid. We'll update its status here as it goes into production.
+                  Order <span className="font-mono font-semibold">{quote.order.orderNumber}</span>{quote.order.status === 'paid' ? ' is paid' : ' is confirmed'}. We'll update its status here as it goes into production.
                 </p>
               </div>
             )}

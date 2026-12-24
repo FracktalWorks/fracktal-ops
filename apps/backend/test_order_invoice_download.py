@@ -226,7 +226,7 @@ class TestOrderInvoiceDownload(unittest.IsolatedAsyncioTestCase):
             response = await self._get_invoice("nonexistent-order", user=CUSTOMER_OWNER)
 
         self.assertEqual(response.status_code, 404)
-        self.assertIn("not found", response.json()["detail"].lower())
+        self.assertIn("couldn't find this order", response.json()["detail"].lower())
 
     async def test_unsafe_order_number_is_sanitized_in_header(self):
         mock_order = make_mock_order(

@@ -25,6 +25,7 @@ import typing
 import inspect
 from fastapi.concurrency import run_in_threadpool
 from app.services.checkout_mode import review_before_payment, online_payments_enabled
+from app.services.status_labels import order_status_label, delivery_method_label, is_pickup
 from app.services.file_links import StoredFileUrl
 from app.services.project_lifecycle import settle_project_after_order
 from app.services.project_names import project_display_name
@@ -872,9 +873,9 @@ async def place_order(
                         f"Hi {order_recipient_name or 'there'},\n\n"
                         f"We've received your {part_count} part{'s' if part_count != 1 else ''} "
                         f"for review (reference {order.orderNumber}).\n\n"
-                        "Each part is checked by hand and you will get one quote, usually "
-                        "within 1 business day. Nothing is charged now; you pay only after "
-                        "you accept the quote.\n\n"
+                        "Our team checks your order and sends you one quote, usually "
+                        "within 1 business day; parts that already have a price keep it. "
+                        "Nothing is charged now; you pay only after you accept the quote.\n\n"
                         f"Follow your submission here: {frontend_url}/order/{order.id}\n\n"
                         "— Fracktal Works"
                     )
@@ -891,7 +892,7 @@ async def place_order(
                         logger.error(
                             f"Order {order.orderNumber} placed, but invoice PDF generation failed: {invoice_err}"
                         )
-                    subject = f"Order confirmed — {order.orderNumber}"
+                    subject = f"Order received — {order.orderNumber}"
                     body = (
                         f"Hi {order_recipient_name or 'there'},\n\n"
                         f"Your order {order.orderNumber} has been placed.\n\n"
@@ -899,7 +900,7 @@ async def place_order(
                         f"Tax: Rs.{tax_amount:.2f}\n"
                         f"Delivery: Rs.{delivery_cost:.2f}\n"
                         f"Total: Rs.{total_amount:.2f}\n\n"
-                        f"Delivery method: {delivery_method_enum}\n\n"
+                        f"Delivery method: {delivery_method_label(delivery_method_enum)}\n\n"
                         f"Track your order here: {frontend_url}/order/{order.id}\n\n"
                         "— Fracktal Works"
                     )
@@ -1578,7 +1579,7 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
         if not order:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Order '{order_id}' not found.",
+                detail="We couldn't find this order.",
             )
         is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
         if order.userId:
@@ -1777,7 +1778,7 @@ async def get_order_invoice(
         if not order:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Order '{order_id}' not found.",
+                detail="We couldn't find this order.",
             )
 
         is_staff = bool(current_user.get("role") in ("admin", "internal"))
@@ -1911,7 +1912,7 @@ async def remove_item_from_order(order_id: str, item_id: str, current_user: Opti
         if not order:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Order '{order_id}' not found.",
+                detail="We couldn't find this order.",
             )
 
         if order.userId:
@@ -2038,7 +2039,7 @@ async def update_order_item_review(
     try:
         order = await db.order.find_unique(where={"id": order_id}, include={"items": True, "quoteLineItems": True})
         if not order:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="We couldn't find this order.")
 
         # Guard 1: Cannot change prices on paid or fulfilling orders
         PAID_OR_LOCKED_STATUSES = {
@@ -2053,7 +2054,7 @@ async def update_order_item_review(
         if already_paid:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"Cannot change prices on order {order_number}: order is already {order_status}."
+                detail=f"Prices on order {order_number} can't change now. Order status: {order_status_label(order_status)}."
             )
 
         # Guard 2: Once a price is declared to the customer (quote_sent or quote_approved),
@@ -2219,7 +2220,7 @@ async def send_order_quote(
     try:
         order = await db.order.find_unique(where={"id": order_id}, include={"items": True, "customer": True})
         if not order:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="We couldn't find this order.")
 
         # Status check: order must be awaiting review (status == 'placed') and not already paid / in-production / terminal
         PAID_OR_TERMINAL_STATUSES = {
@@ -2436,7 +2437,7 @@ async def approve_order_quote(
     try:
         order = await db.order.find_unique(where={"id": order_id}, include={"items": True, "customer": True})
         if not order:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="We couldn't find this order.")
 
         # Permission check: staff can always approve; customer can only approve their own order
         user_role = current_user.get("role") or ""
@@ -2462,7 +2463,7 @@ async def approve_order_quote(
         except ValueError as e:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Cannot approve quote for order in '{order.status}' status: {e}",
+                detail=f"This quote can no longer be accepted. Order status: {order_status_label(order.status)}. Refresh the page.",
             )
 
         # Guard: Prevent approving an order with ₹0 subtotal or unpriced/unprintable-only parts
@@ -2698,7 +2699,7 @@ async def reject_order_quote(
     try:
         order = await db.order.find_unique(where={"id": order_id}, include={"items": True, "customer": True})
         if not order:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="We couldn't find this order.")
 
         # Permission check: staff can always decline; customer can only decline their own order
         user_role = current_user.get("role") or ""
@@ -2722,7 +2723,7 @@ async def reject_order_quote(
         if already_paid:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"Cannot decline quote for order {order_number}: order is already {order_status}."
+                detail=f"This quote can no longer be declined. Order {order_number} status: {order_status_label(order_status)}. Refresh the page."
             )
 
         from app.services.workflow_service import (
@@ -2803,7 +2804,7 @@ async def reject_order_quote(
                 if isinstance(moved, int) and moved == 0:
                     raise HTTPException(
                         status_code=status.HTTP_409_CONFLICT,
-                        detail=f"Order {order_number} status changed concurrently; cannot decline quote.",
+                        detail=f"Order {order_number} changed while you were viewing it. Refresh the page and try again.",
                     )
 
             for line in sent_lines:
@@ -2875,7 +2876,7 @@ async def recall_order_quote(
     try:
         order = await db.order.find_unique(where={"id": order_id}, include={"quoteLineItems": True})
         if not order:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="We couldn't find this order.")
 
         PAID_OR_LOCKED_STATUSES = {
             "paid", "confirmed", "in_production", "quality_check", "ready", "shipped", "delivered"
@@ -2889,7 +2890,7 @@ async def recall_order_quote(
         if already_paid:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"Cannot recall quote for order {order_number}: order is already {order_status}."
+                detail=f"The quote on order {order_number} can't be recalled now. Order status: {order_status_label(order_status)}."
             )
 
         from app.services.payments import verify_no_captured_payment
@@ -2916,7 +2917,7 @@ async def recall_order_quote(
             await _lock_order(tx, order_id)
             tx_order = await tx.order.find_unique(where={"id": order_id})
             if not tx_order:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Order '{order_id}' not found.")
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="We couldn't find this order.")
             tx_status = str(getattr(tx_order, "status", "") or "placed")
             if tx_status in PAID_OR_LOCKED_STATUSES or is_paid(tx_order):
                 raise HTTPException(
@@ -3019,7 +3020,7 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate, current_us
         if not existing:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Order '{order_id}' not found.",
+                detail="We couldn't find this order.",
             )
 
         if existing.status == body.status:
@@ -3084,7 +3085,7 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate, current_us
         if not order:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
-                detail=f"Order '{order_id}' not found.",
+                detail="We couldn't find this order.",
             )
 
         # Audit log for status change preserving customer notes
@@ -3116,7 +3117,7 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate, current_us
                 _from_addr, _from_name, _reply_to = await support_identity()
                 
                 frontend_url = _os.environ.get("FRONTEND_URL", "http://localhost:5173")
-                display_status = body.status.replace("_", " ").title()
+                display_status = order_status_label(body.status, pickup=is_pickup(getattr(order, "deliveryMethod", None)))
 
                 if body.status == "cancelled":
                     # Collect strictly unprintable items using canonical helper
@@ -3176,7 +3177,7 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate, current_us
                             f"— Fracktal Works"
                         )
                 else:
-                    email_subject = f"Order Update — {order.orderNumber} is now {display_status}"
+                    email_subject = f"Order update — {order.orderNumber}: {display_status}"
                     email_body = (
                         f"Hi {identity['name'] or 'there'},\n\n"
                         f"The status of your order {order.orderNumber} has been updated to: {display_status}.\n\n"

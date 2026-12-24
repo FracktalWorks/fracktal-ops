@@ -411,13 +411,13 @@ async def request_information(
             customer_email = cust_user.email
 
     if customer_email:
-        subject = f"Information Requested: Support Request #{project.id[:8]}"
+        subject = f"We need a few details about {display_name_of(project)}"
         email_body = (
             f"Hello,\n\n"
             f"Our team needs some more information to proceed with your support request ({display_name_of(project)}).\n\n"
             f"Message from staff:\n{body.message}\n\n"
             f"Please reply to this email or update your request on the portal.\n\n"
-            f"Thank you,\nFracktal Support"
+            f"Thank you,\nFracktal Works"
         )
         try:
             await send_email_async(

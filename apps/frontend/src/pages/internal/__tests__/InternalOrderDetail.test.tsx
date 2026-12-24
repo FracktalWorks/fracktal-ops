@@ -54,7 +54,7 @@ vi.mock('@/hooks/useInternalData', () => ({
   }),
 }));
 
-vi.mock('@/lib/api', () => ({
+vi.mock('@/lib/api', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/api')>()),
   getAuthHeaders: () => ({ Authorization: 'Bearer mock-token' }),
 }));
 

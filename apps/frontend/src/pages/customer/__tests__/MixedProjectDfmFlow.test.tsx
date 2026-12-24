@@ -34,7 +34,7 @@ vi.mock('@/hooks/useReferenceData', () => ({
   useAllReferenceData: () => mockRefData,
 }));
 
-vi.mock('@/lib/api', () => ({
+vi.mock('@/lib/api', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/api')>()),
   uploadFiles: vi.fn().mockResolvedValue({ files: [] }),
   analyzeDFM: vi.fn().mockResolvedValue({}),
   getAuthHeaders: vi.fn(() => ({ Authorization: 'Bearer test-token' })),

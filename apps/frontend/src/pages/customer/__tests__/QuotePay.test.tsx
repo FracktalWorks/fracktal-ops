@@ -5,8 +5,9 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 const { mockPost, openRazorpay, pollPaid } = vi.hoisted(() => ({
   mockPost: vi.fn(), openRazorpay: vi.fn(), pollPaid: vi.fn(),
 }));
-vi.mock('axios', () => ({ default: { post: mockPost, get: vi.fn() } }));
-vi.mock('@/lib/api', () => ({ getAuthHeaders: () => ({ Authorization: 'Bearer t' }) }));
+// create(): the real @/lib/api builds its clients at import.
+vi.mock('axios', () => ({ default: { post: mockPost, get: vi.fn(), create: () => ({ interceptors: { request: { use: vi.fn() }, response: { use: vi.fn() } } }) } }));
+vi.mock('@/lib/api', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/api')>()), getAuthHeaders: () => ({ Authorization: 'Bearer t' }) }));
 vi.mock('@/lib/razorpay', () => ({ openRazorpayCheckout: openRazorpay, pollForOrderPaid: pollPaid }));
 vi.mock('@/components/quote/ModelViewer', () => ({ ModelViewer: () => null }));
 vi.mock('@/components/parts/ModelThumbnail', () => ({ ModelThumbnail: () => null }));
@@ -47,9 +48,17 @@ describe('paying an accepted quote (2026-10-16 flow review)', () => {
     expect(pollPaid.mock.calls[0][1]).toMatch(/\/api$/);
   });
 
-  it('once paid and in production, it never asks to pay again', async () => {
+  it('a paid order says the payment was received', async () => {
+    renderWith('paid');
+    expect(await screen.findByText('Payment received')).toBeInTheDocument();
+    expect(screen.getByText(/is paid/i)).toBeInTheDocument();
+  });
+
+  it('once in production, it never asks to pay again and does not claim it was paid', async () => {
     renderWith('in_production');
-    expect(await screen.findByText(/is paid/i)).toBeInTheDocument();
+    // Staff may start an unpaid order (#479 override), so only "confirmed" is safe to say.
+    expect(await screen.findByText(/is confirmed/i)).toBeInTheDocument();
+    expect(screen.queryByText(/is paid/i)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /pay ₹/i })).not.toBeInTheDocument();
   });
 });
