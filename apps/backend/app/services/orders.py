@@ -23,6 +23,7 @@ from prisma.types import OrderWhereInput
 
 from app.api.core.db import db
 from app.services.money import to_paise, DEFAULT_GST_RATE
+from app.services.order_money import compute_order_money
 from app.services.provisional_quotes import provisional_review_reason, review_threshold
 from app.services.storage_service import storage_service, key_from_file_url, order_key_for
 from app.services.file_names import resolve_file_names
@@ -553,8 +554,8 @@ async def create_order_from_quote_lines(
     else:
         if price_as_quoted:
             subtotal = round(subtotal, 2)  # as _quote_totals rounds it
-        tax_amount = round(subtotal * DEFAULT_GST_RATE, 2)
-        total_amount = round(subtotal + tax_amount + delivery_cost, 2)
+        money = compute_order_money(subtotal, delivery_cost, gst_rate=DEFAULT_GST_RATE)
+        tax_amount, total_amount = money.tax, money.total
 
     # A single Project (all its files/parts, confirmed together in the UI
     # as one customer session) was silently fragmenting into multiple
@@ -613,15 +614,18 @@ async def create_order_from_quote_lines(
                     f"Order {existing_order.id} was not found during subtotal increment — "
                     "it may have been deleted concurrently."
                 )
-            new_subtotal = round(bumped.subtotal, 2)
-            new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
-            new_total = round(new_subtotal + new_tax + (existing_order.deliveryCost or 0), 2)
+            merged = compute_order_money(
+                round(bumped.subtotal, 2),
+                existing_order.deliveryCost or 0,
+                gst_rate=DEFAULT_GST_RATE,
+            )
+            new_subtotal, new_tax, new_total = merged.subtotal, merged.tax, merged.total
             update_fields: typing.Dict[str, typing.Any] = {
-                "subtotalPaise": to_paise(new_subtotal),
+                "subtotalPaise": merged.subtotal_paise,
                 "taxAmount": new_tax,
-                "taxAmountPaise": to_paise(new_tax),
+                "taxAmountPaise": merged.tax_paise,
                 "totalAmount": new_total,
-                "totalAmountPaise": to_paise(new_total),
+                "totalAmountPaise": merged.total_paise,
                 **({"reviewBeforePayment": True} if for_review else {}),
             }
             if customer_snapshot:
