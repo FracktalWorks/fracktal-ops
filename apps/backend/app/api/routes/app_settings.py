@@ -9,6 +9,7 @@ seed script, since it's the only row that exists so far.
 
 import logging
 import os
+import time
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -58,6 +59,28 @@ class TestEmailRequest(BaseModel):
     to: Optional[str] = None
 
 
+# A soft per-admin limit (per instance) so repeated tests to bad addresses
+# can't push up the SES bounce rate, which can get the account paused.
+TEST_EMAIL_LIMIT = 5
+TEST_EMAIL_WINDOW_SECONDS = 600
+_recent_test_emails: dict[str, list[float]] = {}
+
+
+def _take_test_email_slot(user_id: str) -> bool:
+    now = time.monotonic()
+    recent = [t for t in _recent_test_emails.get(user_id, []) if now - t < TEST_EMAIL_WINDOW_SECONDS]
+    if len(recent) >= TEST_EMAIL_LIMIT:
+        _recent_test_emails[user_id] = recent
+        return False
+    _recent_test_emails[user_id] = recent + [now]
+    return True
+
+
+def _sender_address(from_address: Optional[str]) -> str:
+    """Exactly the From that send_email() uses (email.py), so the page reports it truly."""
+    return from_address or os.environ.get("SMTP_FROM", os.environ.get("SMTP_USER") or "noreply@fracktal.in")
+
+
 def _safe_send_error(err: Exception) -> str:
     """The SMTP failure in words an admin can act on, never the password."""
     text = f"{type(err).__name__}: {err}"
@@ -73,7 +96,7 @@ async def send_test_email(body: TestEmailRequest, current_user: dict = Depends(r
     check the email settings (SMTP_* on the server, support address here) right
     after changing them. Goes to the admin's own address unless another is given."""
     to = (body.to or current_user.get("email") or "").strip()
-    if not to or "," in to or ";" in to:
+    if not to or len(to) > 254 or any(c in to for c in ",;\r\n\t"):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Give one email address to send the test to.")
     _check_addresses("to", to)
 
@@ -83,11 +106,17 @@ async def send_test_email(body: TestEmailRequest, current_user: dict = Depends(r
             "error": "Email isn't set up on this server yet (SMTP_HOST is not set), so nothing can be sent.",
         }
 
+    if not _take_test_email_slot(str(current_user.get("id"))):
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            f"You've sent {TEST_EMAIL_LIMIT} test emails in the last {TEST_EMAIL_WINDOW_SECONDS // 60} minutes. Try again in a few minutes.",
+        )
+
     from app.services.email import send_email_async
     from app.services.email_identity import support_identity
 
     from_address, from_name, reply_to = await support_identity()
-    sender = from_address or os.environ.get("SMTP_FROM") or os.environ.get("SMTP_USER")
+    sender = _sender_address(from_address)
     try:
         await send_email_async(
             to=to,

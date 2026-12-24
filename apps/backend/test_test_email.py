@@ -34,6 +34,10 @@ async def _post(body, *, user=ADMIN, env=None, send=None, identity=(None, None, 
 
 
 class TestEmailButton(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from app.api.routes import app_settings
+        app_settings._recent_test_emails.clear()
+
     async def test_without_smtp_it_says_email_is_not_set_up_and_sends_nothing(self):
         r, send = await _post({})
         self.assertEqual(r.status_code, 200)
@@ -73,6 +77,32 @@ class TestEmailButton(unittest.IsolatedAsyncioTestCase):
                 r, send = await _post({"to": bad}, env=SMTP_ENV)
                 self.assertEqual(r.status_code, 422)
                 send.assert_not_called()
+
+    async def test_line_breaks_and_overlong_addresses_are_refused_before_sending(self):
+        for bad in ("a@b.com\r\nBcc: c@d.com", "a@b.com\nx", "a@b\t.com", "a" * 250 + "@b.com"):
+            with self.subTest(to=bad[:20]):
+                r, send = await _post({"to": bad}, env=SMTP_ENV)
+                self.assertEqual(r.status_code, 422)
+                send.assert_not_called()
+
+    async def test_each_admin_gets_five_tests_per_ten_minutes(self):
+        for _ in range(5):
+            r, _send = await _post({}, env=SMTP_ENV)
+            self.assertTrue(r.json()["sent"])
+        r, send = await _post({}, env=SMTP_ENV)
+        self.assertEqual(r.status_code, 429)
+        self.assertIn("5 test emails", r.json()["detail"])
+        send.assert_not_called()
+        # another admin is not held back
+        r, _send = await _post({}, user={"id": "a2", "role": "admin", "email": "b@fracktal.in"}, env=SMTP_ENV)
+        self.assertTrue(r.json()["sent"])
+
+    async def test_it_reports_the_same_from_address_the_email_is_sent_with(self):
+        env = {k: v for k, v in SMTP_ENV.items() if k != "SMTP_FROM"}
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("SMTP_FROM", None)
+            r, _ = await _post({}, env=env)
+        self.assertEqual(r.json()["fromAddress"], "AKIAEXAMPLE")  # email.py falls back to SMTP_USER
 
     async def test_only_admins_can_send_it(self):
         r, send = await _post({}, user={"id": "s1", "role": "internal", "email": "staff@fracktal.in"}, env=SMTP_ENV)
