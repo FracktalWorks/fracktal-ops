@@ -111,7 +111,10 @@ class CustomerInfo(BaseModel):
 
 
 class DeliveryInfo(BaseModel):
-    method: str = "pickup"          # "pickup" | "courier"
+    # Only what checkout offers. A free string let "express" through: it
+    # mapped to an Express order, but only "courier" is charged for, so the
+    # delivery cost was 0.
+    method: typing.Literal["pickup", "courier"] = "pickup"
     address: Optional[AddressInfo] = None
 
 
