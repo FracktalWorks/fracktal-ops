@@ -2368,11 +2368,20 @@ async def send_order_quote(
                 if excluded:
                     body += f"• Parts Excluded: {len(excluded)} (see notes on your order tracking page)\n"
 
-                body += (
-                    f"\nPlease review and accept your quote to proceed to payment:\n"
-                    f"{frontend_url}/order/{order.id}\n\n"
-                    f"— Fracktal Works"
-                )
+                if await online_payments_enabled():
+                    body += (
+                        f"\nPlease review and accept your quote to proceed to payment:\n"
+                        f"{frontend_url}/order/{order.id}\n\n"
+                        f"— Fracktal Works"
+                    )
+                else:
+                    # Online payment is off: no payment step follows acceptance.
+                    body += (
+                        f"\nReview your quote and accept or decline it here:\n"
+                        f"{frontend_url}/order/{order.id}\n\n"
+                        f"Once you accept, our team will send you payment details.\n\n"
+                        f"— Fracktal Works"
+                    )
 
                 await send_email_async(
                     to=recipient_email,

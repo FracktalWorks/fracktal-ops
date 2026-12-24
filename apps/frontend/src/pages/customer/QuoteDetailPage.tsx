@@ -211,7 +211,9 @@ export default function QuoteDetailPage() {
         title: target === 'accepted' ? 'Quote Approved' : 'Quote Rejected',
         description:
           target === 'accepted'
-            ? 'Your order has been created. You can pay for it on this page.'
+            ? (onlinePayments
+              ? 'Your order has been created. You can pay for it on this page.'
+              : 'Your order has been created. Our team will send you payment details.')
             : "Thanks for telling us why. Our team will follow up with a revised quote if we can.",
       });
       if (target === 'rejected') navigate('/quotes');

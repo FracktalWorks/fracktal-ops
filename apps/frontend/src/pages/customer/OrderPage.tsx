@@ -494,7 +494,7 @@ export default function OrderPage() {
               <div>
                 <p className="font-semibold text-base text-foreground">Custom Quote Ready for Approval</p>
                 <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
-                  Our engineering team has reviewed and priced your CAD models. Total: <span className="font-semibold font-mono text-foreground">₹{(order.totalAmount || 0).toLocaleString('en-IN')}</span>. Accept the quote to proceed directly to payment.
+                  Our engineering team has reviewed and priced your CAD models. Total: <span className="font-semibold font-mono text-foreground">₹{(order.totalAmount || 0).toLocaleString('en-IN')}</span>. {onlinePayments ? 'Accept the quote to proceed directly to payment.' : 'Accept the quote to place your order. Our team will then send you payment details.'}
                 </p>
               </div>
             </div>
