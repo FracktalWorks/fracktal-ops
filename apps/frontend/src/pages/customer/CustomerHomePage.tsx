@@ -42,7 +42,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { analyzeSTLFile } from '@/lib/stlAnalyzer';
-import { uploadFiles, getAuthHeaders } from '@/lib/api';
+import { uploadFiles, getAuthHeaders, extractErrorMessage } from '@/lib/api';
 import { LocalFileCache } from '@/lib/blobRegistry';
 import { PROCESS_LABELS, type ProcessKey } from '@/lib/applicationMapping';
 import { getMaterialsForProcess, type ProcessId } from '@/lib/processConfig';
@@ -179,7 +179,7 @@ export function extractDfmReasons(item: any): string[] {
   const dfm = item.file?.dfm;
 
   if (verdict === 'block') {
-    reasons.push('Model geometry violates automated manufacturing rules.');
+    reasons.push("This part needs an engineer's review before we can price it.");
   }
   if (dfm?.thin_wall && dfm.thin_wall.thin_wall_percentage > 0) {
     reasons.push(`Thin walls detected (${dfm.thin_wall.thin_wall_percentage.toFixed(1)}% of surface)`);
@@ -188,7 +188,7 @@ export function extractDfmReasons(item: any): string[] {
     reasons.push(`Significant overhangs detected (${dfm.overhang.overhang_percentage.toFixed(1)}% requiring support)`);
   }
   if (dfm?.manifold?.is_manifold === false) {
-    reasons.push('Mesh is non-manifold (has holes or self-intersections)');
+    reasons.push('The mesh has holes or broken surfaces');
   }
   if (reasons.length === 0) {
     reasons.push('This geometry requires engineering review before manufacturing');
@@ -624,7 +624,7 @@ export default function CustomerHomePage() {
       setFiles((prev) =>
         prev.map((f) =>
           f.id === fileWithStatus.id
-            ? { ...f, status: 'error', error: 'Analysis failed' }
+            ? { ...f, status: 'error', error: "We couldn't read this file" }
             : f
         )
       );
@@ -1135,10 +1135,10 @@ export default function CustomerHomePage() {
     } catch (err: any) {
       console.error('Failed to confirm order:', err);
       toast({
-        title: 'Order Failed',
+        title: "Couldn't confirm your parts",
         description: err?.message && !err.message.startsWith('Server returned')
           ? err.message
-          : 'There was an error confirming your order.',
+          : 'Please try again.',
         variant: 'destructive',
       });
     } finally {
@@ -1235,7 +1235,7 @@ export default function CustomerHomePage() {
         console.error('Failed to send parts for engineering review:', err);
         toast({
           title: 'Could not send parts for review',
-          description: err?.message || 'Please try again.',
+          description: extractErrorMessage(err, 'Please try again.'),
           variant: 'destructive',
         });
         setIsSubmittingProject(false);
@@ -1696,10 +1696,10 @@ export default function CustomerHomePage() {
               <div className="flex items-center justify-between">
                 <div>
                   <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground tracking-tight bg-gradient-to-r from-foreground via-foreground to-primary/80 bg-clip-text">
-                    Get Instant Quote
+                    Get a quote
                   </h1>
                   <p className="text-sm text-muted-foreground mt-1 font-sans flex items-center gap-2">
-                    Upload your 3D files, configure parameters, and order directly
+                    Upload your 3D files, choose your settings, and submit
                   </p>
                 </div>
               </div>
@@ -2172,7 +2172,7 @@ export default function CustomerHomePage() {
                       No Files Uploaded Yet
                     </h3>
                     <p className="text-sm text-muted-foreground max-w-sm">
-                      Upload your STL files above to begin instant AI manufacturing analysis and pricing.
+                      Upload your STL files above to check printability and get a price.
                     </p>
                   </div>
                 </div>

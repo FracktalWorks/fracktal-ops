@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Package, Clock, CheckCircle, Truck, XCircle, RefreshCw, AlertCircle, Loader2, ChevronRight, FileText, ShoppingCart } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useCustomerAuthStore } from '@/store/authStore';
-import { getAuthHeaders } from '@/lib/api';
+import { getAuthHeaders, extractErrorMessage } from '@/lib/api';
 import { guestOrderIdsQueryParam } from '@/lib/guestOrders';
 import { openRazorpayCheckout, pollForOrderPaid, processPaymentRetry } from '@/lib/razorpay';
 import { toast } from '@/hooks/use-toast';
@@ -151,7 +151,7 @@ export default function OrdersListPage() {
       setOrders(placed.filter((o) => o.status !== 'draft'));
       setAwaitingOrders(awaiting);
     } catch (err: any) {
-      setError(err.message || 'Failed to load orders');
+      setError(extractErrorMessage(err, "We couldn't load your orders. Refresh the page to try again."));
     } finally {
       setLoading(false);
     }

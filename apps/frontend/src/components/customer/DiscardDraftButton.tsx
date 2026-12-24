@@ -10,7 +10,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { getAuthHeaders } from '@/lib/api';
+import { getAuthHeaders, extractErrorMessage } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 
@@ -54,7 +54,7 @@ export function DiscardDraftButton({ orderId, orderNumber, onDiscarded, classNam
     } catch (err: any) {
       toast({
         title: "Couldn't discard",
-        description: err?.message || 'Please try again.',
+        description: extractErrorMessage(err, 'Please try again.'),
         variant: 'destructive',
       });
     } finally {

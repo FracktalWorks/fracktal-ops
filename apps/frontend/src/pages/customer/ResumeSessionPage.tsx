@@ -15,7 +15,7 @@ export function ResumeSessionPage() {
 
   useEffect(() => {
     if (!token) {
-      setError('No resume token found in the URL.');
+      setError('This link is incomplete. Open the full link from your email.');
       return;
     }
 

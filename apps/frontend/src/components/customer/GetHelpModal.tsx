@@ -115,7 +115,7 @@ export function GetHelpModal({
 
               {partDetails.dfmScore !== undefined && (
                 <div>
-                  <span className="block text-[10px] uppercase font-semibold text-muted-foreground/70">DFM Score</span>
+                  <span className="block text-[10px] uppercase font-semibold text-muted-foreground/70">Printability score</span>
                   <span className={cn('font-mono font-bold', partDetails.dfmScore >= 80 ? 'text-emerald-700 dark:text-emerald-400' : partDetails.dfmScore >= 30 ? 'text-amber-700 dark:text-amber-400' : 'text-red-600 dark:text-red-400')}>
                     {partDetails.dfmScore}/100
                   </span>

@@ -5,7 +5,7 @@ import {
   ArrowRight, Loader2, AlertCircle, Package, RefreshCw, Info, ChevronRight,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { getAuthHeaders } from '@/lib/api';
+import { getAuthHeaders, extractErrorMessage } from '@/lib/api';
 import { useOnlinePayments } from '@/lib/checkoutMode';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
@@ -55,7 +55,7 @@ export default function CustomerQuotesPage() {
       const data = await res.json();
       setQuotes(data.quotes || []);
     } catch (err: any) {
-      setError(err.message || 'Failed to load your quotes');
+      setError(extractErrorMessage(err, "We couldn't load your quotes. Refresh the page to try again."));
     } finally {
       setLoading(false);
     }

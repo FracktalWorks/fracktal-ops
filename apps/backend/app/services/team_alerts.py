@@ -18,6 +18,7 @@ import os
 from typing import List, Literal, Optional
 
 from app.api.core.db import db
+from app.services.status_labels import delivery_method_label
 
 logger = logging.getLogger(__name__)
 
@@ -81,7 +82,7 @@ async def alert_team(order_id: str, event: AlertEvent, *, by_staff: bool = False
         email = getattr(order, "contactEmail", None) or getattr(customer, "email", None) or "—"
         phone = getattr(order, "contactPhone", None) or getattr(customer, "phone", None) or "—"
         parts = len(getattr(order, "items", None) or [])
-        delivery = str(getattr(order, "deliveryMethod", "") or "—")
+        delivery = delivery_method_label(getattr(order, "deliveryMethod", None))
         method = str(getattr(getattr(order, "paymentMethod", None), "value", getattr(order, "paymentMethod", "")) or "")
         payment = _PAYMENT_LABELS.get(method, method or "—")
         total = "to be quoted" if event == "review" else _money(getattr(order, "totalAmount", 0.0))

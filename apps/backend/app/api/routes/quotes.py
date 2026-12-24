@@ -11,6 +11,7 @@ import uuid
 from fastapi import APIRouter, HTTPException, status, Depends, Query
 from pydantic import BaseModel, BeforeValidator, Field
 from app.services.email_claims import may_claim_by_email
+from app.services.status_labels import order_status_label
 from app.services.customer_snapshot import resolve_order_customer_identity
 from app.services.file_links import StoredFileUrl, canonical_file_url
 from app.api.core.db import db
@@ -393,7 +394,7 @@ async def _order_ready_for_accept(order_id: str, current_user: dict, user_role: 
     except (ValueError, KeyError):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=f"This quote can't be accepted while the order is '{order.status}'.",
+            detail=f"This quote can no longer be accepted: the order is {order_status_label(order.status).lower()}. Refresh the page.",
         )
     return order
 

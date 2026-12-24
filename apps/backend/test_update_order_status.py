@@ -63,8 +63,8 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
         mock_send_email.assert_called_once()
         call_kwargs = mock_send_email.call_args[1]
         self.assertEqual(call_kwargs["to"], "test@example.com")
-        self.assertIn("In Production", call_kwargs["subject"])
-        self.assertIn("In Production", call_kwargs["body"])
+        self.assertIn("In production", call_kwargs["subject"])
+        self.assertIn("In production", call_kwargs["body"])
         
     @patch("app.api.routes.customer.db.order")
     @patch("app.services.email.send_email_async")

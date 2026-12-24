@@ -241,7 +241,7 @@ export default function OrderPage() {
     } catch (err: any) {
       toast({
         title: 'Could not approve quote',
-        description: err.message || 'Please try again',
+        description: extractErrorMessage(err, 'Please try again.'),
         variant: 'destructive',
       });
     } finally {
@@ -283,7 +283,7 @@ export default function OrderPage() {
     } catch (err: any) {
       toast({
         title: 'Could not decline quote',
-        description: err.message || 'Please try again',
+        description: extractErrorMessage(err, 'Please try again.'),
         variant: 'destructive',
       });
     } finally {

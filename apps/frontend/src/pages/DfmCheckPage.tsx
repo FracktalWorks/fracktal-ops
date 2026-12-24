@@ -24,6 +24,9 @@ const ModelViewer = lazy(() =>
 
 import { PROCESS_FAMILIES } from '@/config/processFamilies';
 
+// We print FDM only, so the public checker offers only FDM.
+const PUBLIC_PROCESSES = PROCESS_FAMILIES.filter((f) => f.value === 'fdm');
+
 
 const VERDICT_STYLES: Record<Verdict, { icon: any; color: string; bg: string }> = {
   pass: { icon: CheckCircle2, color: 'text-success', bg: 'bg-success/10' },
@@ -404,7 +407,7 @@ export default function DfmCheckPage() {
                 onChange={(e) => setProcessFamily(e.target.value)}
                 className="input-field text-sm flex-1"
               >
-                {PROCESS_FAMILIES.map((f) => (
+                {PUBLIC_PROCESSES.map((f) => (
                   <option key={f.value} value={f.value}>{f.label}</option>
                 ))}
               </select>
@@ -495,7 +498,7 @@ export default function DfmCheckPage() {
                     disabled={loading}
                     className="input-field text-xs py-1 flex-1"
                   >
-                    {PROCESS_FAMILIES.map((f) => (
+                    {PUBLIC_PROCESSES.map((f) => (
                       <option key={f.value} value={f.value}>{f.label}</option>
                     ))}
                   </select>

@@ -47,9 +47,17 @@ describe('paying an accepted quote (2026-10-16 flow review)', () => {
     expect(pollPaid.mock.calls[0][1]).toMatch(/\/api$/);
   });
 
-  it('once paid and in production, it never asks to pay again', async () => {
+  it('a paid order says the payment was received', async () => {
+    renderWith('paid');
+    expect(await screen.findByText('Payment received')).toBeInTheDocument();
+    expect(screen.getByText(/is paid/i)).toBeInTheDocument();
+  });
+
+  it('once in production, it never asks to pay again and does not claim it was paid', async () => {
     renderWith('in_production');
-    expect(await screen.findByText(/is paid/i)).toBeInTheDocument();
+    // Staff may start an unpaid order (#479 override), so only "confirmed" is safe to say.
+    expect(await screen.findByText(/is confirmed/i)).toBeInTheDocument();
+    expect(screen.queryByText(/is paid/i)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /pay ₹/i })).not.toBeInTheDocument();
   });
 });

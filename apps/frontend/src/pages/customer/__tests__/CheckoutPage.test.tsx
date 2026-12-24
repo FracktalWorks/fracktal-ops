@@ -90,7 +90,7 @@ describe('CheckoutPage — field-level validation errors & disabled submit gate'
     const placeOrderBtn = screen.getByRole('button', { name: /place order/i });
     expect(placeOrderBtn).toBeDisabled();
     expect(
-      screen.getByText('Please complete all required customer & delivery fields to enable Place Order.')
+      screen.getByText('Please complete all required customer & delivery fields to continue.')
     ).toBeInTheDocument();
     const checkoutCalls = mockPost.mock.calls.filter(
       ([url]) => String(url).includes('/customers/checkout') && !String(url).includes('shipping-estimate'),
