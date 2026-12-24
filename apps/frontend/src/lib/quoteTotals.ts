@@ -6,8 +6,21 @@
  * The old totals summed per-unit margins against quantity-inclusive prices
  * (so 5 pcs showed a fifth of the margin), divided by price instead of cost,
  * and ignored that a discount comes straight out of the margin.
+ *
+ * The money itself is a preview only. The source of truth is
+ * apps/backend/app/services/quote_totals.py (compute_quote_group_snapshot),
+ * which works in integer paise and rounds half up with Decimal. This file
+ * follows its steps in the same order, so the builder shows the same GST as
+ * the quote the customer receives:
+ *   1. each part's total in paise;
+ *   2. plus the custom lines in paise;
+ *   3. discount = half_up(gross x pct / 100);
+ *   4. discounted = max(gross - discount, 0);
+ *   5. tax = half_up(discounted x GST rate).
+ * Float rounding (Math.round(n * 100) / 100) drifted from it: for a
+ * ₹1,003.25 subtotal it showed GST ₹180.58, the server ₹180.59.
  */
-import { GST_RATE } from '@/lib/money';
+import { GST_RATE, halfUpPaise, halfUpProduct } from '@/lib/money';
 
 export interface TotalsItem {
   quantity: number;
@@ -33,32 +46,40 @@ export interface QuoteTotals {
   handPricedTotal: number;
 }
 
-const round2 = (n: number) => Math.round(n * 100) / 100;
+const rupees = (paise: number) => paise / 100;
 
 export function computeQuoteTotals(
   items: TotalsItem[],
   customLineTotal: number,
   discountPercent: number,
 ): QuoteTotals {
-  const partsTotal = round2(items.reduce((s, i) => s + round2(i.finalPrice || 0), 0));
+  // Steps 1-2: integer paise from here on.
+  const linePaise = (i: TotalsItem) => halfUpPaise(Math.max(i.finalPrice || 0, 0));
+  const partsPaise = items.reduce((s, i) => s + linePaise(i), 0);
   const auto = items.filter((i) => !i.pricedByHand);
-  const autoTotal = round2(auto.reduce((s, i) => s + round2(i.finalPrice || 0), 0));
-  const partsMargin = auto.reduce((s, i) => s + (i.marginPerUnit || 0) * (i.quantity || 1), 0);
-  const customTotal = round2(customLineTotal || 0);
-  const subtotal = round2(partsTotal + customTotal);
-  const discount = round2(subtotal * ((discountPercent || 0) / 100));
-  const afterDiscount = round2(subtotal - discount);
-  const tax = round2(afterDiscount * GST_RATE);
-  const margin = partsMargin - discount;
+  const autoPaise = auto.reduce((s, i) => s + linePaise(i), 0);
+  const customPaise = halfUpPaise(Math.max(customLineTotal || 0, 0));
+  const grossPaise = partsPaise + customPaise;
+  // Steps 3-5.
+  const discountPaise = halfUpProduct(grossPaise, discountPercent || 0, -2);
+  const discountedPaise = Math.max(grossPaise - discountPaise, 0);
+  const taxPaise = halfUpProduct(discountedPaise, GST_RATE);
+
+  // Margin: per-unit margin x quantity, less the discount.
+  const partsMarginPaise = auto.reduce(
+    (s, i) => s + halfUpProduct(i.quantity || 1, i.marginPerUnit || 0, 2),
+    0,
+  );
+  const marginPaise = partsMarginPaise - discountPaise;
   // A hand price is not cost: counting it as cost showed a 25% markup as 20%.
-  const cost = autoTotal - partsMargin;
+  const costPaise = autoPaise - partsMarginPaise;
   return {
-    subtotal,
-    discount,
-    tax,
-    total: round2(afterDiscount + tax),
-    margin: round2(margin),
-    marginPercent: cost > 0 ? (margin / cost) * 100 : 0,
-    handPricedTotal: round2(partsTotal - autoTotal),
+    subtotal: rupees(grossPaise),
+    discount: rupees(discountPaise),
+    tax: rupees(taxPaise),
+    total: rupees(discountedPaise + taxPaise),
+    margin: rupees(marginPaise),
+    marginPercent: costPaise > 0 ? (marginPaise / costPaise) * 100 : 0,
+    handPricedTotal: rupees(partsPaise - autoPaise),
   };
 }
