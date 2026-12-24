@@ -8,7 +8,7 @@ from pydantic import BaseModel, field_validator
 from app.api.core.db import db      # shared connected Prisma instance
 from app.api.routes.auth import require_role, get_current_user_optional
 from app.api.routes.engine_shared import write_audit
-from app.services import reference_cache
+from app.services import access, reference_cache
 from prisma.enums import ProcessFamily
 from prisma.types import MaterialWhereInput
 from app.api.core.errors import server_error
@@ -21,18 +21,14 @@ router = APIRouter()
 public_router = APIRouter()
 
 # Shop-floor/business internals — never belonged on the public catalog
-# response. Mirrors pricing.py's PriceResponse redaction pattern (see
-# _is_staff_caller there): margin is the shop's own markup, never sent to
+# response. Mirrors pricing.py's PriceResponse redaction pattern (both use
+# app.services.access.is_staff): margin is the shop's own markup, never sent to
 # an anonymous/customer caller regardless of what the frontend renders,
 # since a network-inspecting visitor could otherwise read it straight off
 # this "public" response body. Found live 2026-08-20 — this endpoint was
 # returning every one of these fields, unredacted, to anyone, no auth at
 # all required to call it.
 _STAFF_ONLY_FIELDS = ("marginPercent", "pricePerArea", "startupCostBase", "machineCostPerHour")
-
-
-def _is_staff_caller(current_user: Optional[dict]) -> bool:
-    return bool(current_user) and current_user.get("role") in ("internal", "admin")
 
 
 @public_router.get("/")
@@ -50,7 +46,7 @@ async def get_materials_public(current_user: Optional[dict] = Depends(get_curren
     unfiltered where clause instead; non-staff keep the isActive filter.
     """
     try:
-        is_staff = _is_staff_caller(current_user)
+        is_staff = access.is_staff(current_user)
         where_clause = typing.cast(MaterialWhereInput, {} if is_staff else {"isActive": True})
         # Alphabetical, the same for every caller. Newest-first put whatever
         # was added last at the top of the customer's list (ULTEM-1010 on
