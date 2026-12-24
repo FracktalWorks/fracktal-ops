@@ -64,12 +64,24 @@ from app.services.dfm_findings import summarize as summarize_dfm
 from app.services.file_names import resolve_file_names
 from app.api.core.errors import server_error
 from app.services.customer_snapshot import (
+    email_match_filter,
     normalize_customer_email,
     build_order_customer_snapshot,
     resolve_order_customer_identity,
 )
 
 router = APIRouter()
+
+
+async def _is_only_account_for_email(current_user: dict, email: typing.Optional[str]) -> bool:
+    """True when the caller's own account has this email (any case) and no
+    other account does. Accounts that differ only by letter case could be
+    made before emails were normalised; neither of them owns the address."""
+    wanted = normalize_customer_email(email)
+    if not wanted or normalize_customer_email(current_user.get("email")) != wanted:
+        return False
+    accounts = await db.user.find_many(where={"email": email_match_filter(wanted)}, take=2)
+    return len(accounts) == 1 and str(accounts[0].id) == str(current_user.get("id"))
 
 
 def order_display_name(order: typing.Any) -> str:
@@ -505,9 +517,10 @@ async def place_order(
 
         if existing_customer:
             customer = existing_customer
-            if current_user:
+            if current_user and (is_staff or await _is_only_account_for_email(current_user, existing_customer.email)):
                 # An authenticated user is checking out under their own email;
                 # they are authorized to update their own Customer profile.
+                # Not when another account has the address in another case.
                 customer = await db.customer.update(
                     where={"id": existing_customer.id},
                     data={
@@ -793,7 +806,7 @@ async def place_order(
         if body.password:
             from app.api.routes.auth import create_user_account
 
-            existing_user_for_email = await db.user.find_unique(where={"email": customer.email})
+            existing_user_for_email = await db.user.find_first(where={"email": email_match_filter(customer.email)})
             if existing_user_for_email:
                 account_exists = True
             else:
@@ -1118,20 +1131,26 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
         if caller_id:
             ownership_conditions.append({"project": {"is": {"userId": str(caller_id)}}})
             ownership_conditions.append({"order": {"is": {"userId": str(caller_id)}}})
-        # By email only for quotes made since the account (email_claims.py).
+        # By email only for quotes made since the account (email_claims.py),
+        # and, as in _assert_quote_owner, never through an order or project
+        # that belongs to an account: those are matched by userId above.
         claim_window = email_claim_window(current_user)
         if caller_email and claim_window:
+            order_unlinked = {"OR": [{"orderId": None}, {"order": {"is": {"userId": None}}}]}
+            project_unlinked = {"OR": [{"projectId": None}, {"project": {"is": {"userId": None}}}]}
             ownership_conditions.append({
                 "createdAt": claim_window,
                 "customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}},
+                "AND": [order_unlinked, project_unlinked],
             })
             ownership_conditions.append({
                 "createdAt": claim_window,
-                "order": {"is": {"customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}}}},
+                "order": {"is": {"userId": None, "customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}}}},
             })
             ownership_conditions.append({
                 "createdAt": claim_window,
-                "project": {"is": {"customerEmail": {"equals": caller_email, "mode": "insensitive"}}},
+                "project": {"is": {"userId": None, "customerEmail": {"equals": caller_email, "mode": "insensitive"}}},
+                "AND": [order_unlinked],
             })
         if not ownership_conditions:
             return {"quotes": []}

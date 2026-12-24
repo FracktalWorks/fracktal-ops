@@ -21,6 +21,8 @@ from main import app  # noqa: E402
 def _db():
     db = MagicMock()
     db.user.find_unique = AsyncMock(return_value=None)
+    db.user.find_first = AsyncMock(return_value=None)
+    db.user.find_many = AsyncMock(return_value=[])
     db.user.create = AsyncMock(side_effect=lambda data: SimpleNamespace(
         id="u-new", createdAt=datetime(2026, 12, 23), **data))
     return db

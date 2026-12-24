@@ -17,6 +17,7 @@ from prisma import Json
 
 from app.api.core.db import db
 from app.services import totp
+from app.services.customer_snapshot import email_match_filter, normalize_customer_email
 
 logger = logging.getLogger(__name__)
 
@@ -315,7 +316,12 @@ async def create_user_account(
     because it's always creating a genuinely new user.
 
     Returns (new_user, access_token).
+
+    The email is stored normalised (stripped, lower-case): users.email's
+    unique index is case-sensitive, so `Jane@x.com` and `jane@x.com` could
+    otherwise be two accounts, while every email-ownership check ignores case.
     """
+    email = normalize_customer_email(email)
     hashed_password = get_password_hash(password)
     new_user = await db.user.create(
         data={
@@ -329,6 +335,11 @@ async def create_user_account(
     )
     access_token = issue_access_token(new_user.id, role, hashed_password)
     return new_user, access_token
+
+
+async def email_is_registered(email: str) -> bool:
+    """True when any account has this email in any letter case."""
+    return await db.user.find_first(where={"email": email_match_filter(email)}) is not None
 
 
 # ──────────────────────────────────────────────
@@ -621,8 +632,7 @@ async def register(body: RegisterRequest, request: Request):
         )
     check_new_password(body.password)
 
-    existing_user = await db.user.find_unique(where={"email": str(body.email)})
-    if existing_user:
+    if await email_is_registered(str(body.email)):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Email is already registered."
@@ -657,8 +667,17 @@ async def register(body: RegisterRequest, request: Request):
 @router.post("/login", status_code=status.HTTP_200_OK, response_model=LoginResponse)
 async def login(body: LoginRequest, request: Request):
     await enforce_login_rate_limit(request, str(body.email))
-    user = await db.user.find_unique(where={"email": str(body.email)})
-    
+    # Any letter case, so accounts stored before emails were normalised still
+    # sign in. Two accounts that differ only by case (made before the fix)
+    # can't be told apart, so neither signs in until staff merge them.
+    matches = await db.user.find_many(where={"email": email_match_filter(str(body.email))}, take=5)
+    user = matches[0] if len(matches) == 1 else None
+    if len(matches) > 1:
+        logger.warning(
+            "Login refused: %d accounts share one email in different letter cases (user ids %s)",
+            len(matches), ", ".join(str(u.id) for u in matches),
+        )
+
     if not user or not user.passwordHash:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -807,8 +826,7 @@ async def staff_register(body: StaffRegisterRequest):
         )
     check_new_password(body.password)
 
-    existing_user = await db.user.find_unique(where={"email": str(body.email)})
-    if existing_user:
+    if await email_is_registered(str(body.email)):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Email is already registered."

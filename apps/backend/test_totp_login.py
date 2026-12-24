@@ -54,6 +54,11 @@ class FakeUsers:
     async def find_unique(self, where):
         return self._get(where)
 
+    async def find_many(self, where, take=None):
+        wanted = where["email"]["equals"].lower()  # login: any letter case
+        found = [u for u in self.rows.values() if u.email.lower() == wanted]
+        return found[:take] if take else found
+
     async def update(self, where, data):
         user = self._get(where)
         for k, v in data.items():

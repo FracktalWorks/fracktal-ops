@@ -54,6 +54,8 @@ class FakeAttempts:
 def _db(attempts):
     db = MagicMock()
     db.user.find_unique = AsyncMock(return_value=None)  # every login: wrong email/password
+    db.user.find_first = AsyncMock(return_value=None)
+    db.user.find_many = AsyncMock(return_value=[])
     db.loginattempt = attempts
     return db
 
@@ -126,6 +128,8 @@ class SharedLimit(unittest.IsolatedAsyncioTestCase):
     async def test_if_the_table_fails_the_instance_limit_still_applies(self):
         db = MagicMock()
         db.user.find_unique = AsyncMock(return_value=None)
+        db.user.find_first = AsyncMock(return_value=None)
+        db.user.find_many = AsyncMock(return_value=[])
         db.loginattempt.create = AsyncMock(side_effect=RuntimeError("database unavailable"))
         for _ in range(5):
             self.assertEqual((await _login(db)).status_code, 401)
@@ -163,6 +167,8 @@ class SharedLimit(unittest.IsolatedAsyncioTestCase):
     async def test_a_broken_table_raises_one_error_alert_per_ten_minutes(self):
         db = MagicMock()
         db.user.find_unique = AsyncMock(return_value=None)
+        db.user.find_first = AsyncMock(return_value=None)
+        db.user.find_many = AsyncMock(return_value=[])
         db.loginattempt.count = AsyncMock(side_effect=RuntimeError("relation login_attempts does not exist"))
         with patch.object(auth, "logger") as log:
             for _ in range(3):

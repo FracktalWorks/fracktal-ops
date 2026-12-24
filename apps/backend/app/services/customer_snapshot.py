@@ -21,6 +21,14 @@ def normalize_customer_email(value: Optional[str]) -> str:
     return value.strip().lower()
 
 
+def email_match_filter(value: Optional[str]) -> Any:
+    """A Prisma string filter for `value` in any letter case. The unique
+    indexes on users.email and customers.email are case-sensitive, so an
+    exact lookup misses `Jane@x.com` when `jane@x.com` is stored. (Typed Any:
+    Prisma's StringFilter is a TypedDict a plain dict return can't satisfy.)"""
+    return {"equals": normalize_customer_email(value), "mode": "insensitive"}
+
+
 def _get_val(obj: Any, key: str, default: Any = None) -> Any:
     """Safely get attribute or dictionary value."""
     if obj is None:
