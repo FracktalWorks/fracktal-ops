@@ -10,6 +10,15 @@ from prisma import Json
 
 _STAFF_USER = {"id": "staff-1", "role": "internal"}
 
+
+def _reads(existing, updated):
+    """db.order.find_unique for update_order_status: the first read (no
+    include) is the order it validates against; the re-read after the
+    conditional write (include=...) is the order as written."""
+    async def read(*args, **kwargs):
+        return updated if "include" in kwargs else existing
+    return read
+
 class DummyCustomer:
     def __init__(self, email, name):
         self.email = email
@@ -50,11 +59,12 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
         mock_support_identity.return_value = ("support@example.com", "Support", "support@example.com")
         
         customer = DummyCustomer(email="test@example.com", name="Test User")
-        existing_order = DummyOrder(id="ord_123", status="placed", orderNumber="ORD-001", customer=customer)
+        # From quality_check (rework): placed -> in_production is Send to Production's, not the menu's.
+        existing_order = DummyOrder(id="ord_123", status="quality_check", orderNumber="ORD-001", customer=customer)
         updated_order = DummyOrder(id="ord_123", status="in_production", orderNumber="ORD-001", customer=customer)
         
-        mock_db_order.find_unique = AsyncMock(return_value=existing_order)
-        mock_db_order.update = AsyncMock(return_value=updated_order)
+        mock_db_order.find_unique = AsyncMock(side_effect=_reads(existing_order, updated_order))
+        mock_db_order.update_many = AsyncMock(return_value=1)
         
         body = OrderStatusUpdate(status="in_production")
         res = await update_order_status(order_id="ord_123", body=body, current_user=_STAFF_USER)
@@ -77,7 +87,7 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
         
         self.assertEqual(res["message"], "Order status is already 'placed'")
         mock_send_email.assert_not_called()
-        mock_db_order.update.assert_not_called()
+        mock_db_order.update_many.assert_not_called()
 
     @patch("app.api.routes.customer.db.order")
     @patch("app.services.email.send_email_async")
@@ -106,8 +116,8 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
             customer=customer,
             items=[unprintable_item],
         )
-        mock_db_order.find_unique = AsyncMock(return_value=existing_order)
-        mock_db_order.update = AsyncMock(return_value=updated_order)
+        mock_db_order.find_unique = AsyncMock(side_effect=_reads(existing_order, updated_order))
+        mock_db_order.update_many = AsyncMock(return_value=1)
 
         body = OrderStatusUpdate(status="cancelled")
         res = await update_order_status(order_id="ord_cancelled_1", body=body, current_user=_STAFF_USER)
@@ -138,10 +148,11 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
         for items in ([unprintable], []):  # the feasibility email and the plain one
             with self.subTest(unprintable=bool(items)):
                 mock_send_email.reset_mock()
-                mock_db_order.find_unique = AsyncMock(return_value=DummyOrder(
-                    id="ord_c", status="placed", orderNumber="FW-C", customer=customer, items=items))
-                mock_db_order.update = AsyncMock(return_value=DummyOrder(
-                    id="ord_c", status="cancelled", orderNumber="FW-C", customer=customer, items=items))
+                mock_db_order.find_unique = AsyncMock(side_effect=_reads(
+                    DummyOrder(id="ord_c", status="placed", orderNumber="FW-C", customer=customer, items=items),
+                    DummyOrder(id="ord_c", status="cancelled", orderNumber="FW-C", customer=customer, items=items),
+                ))
+                mock_db_order.update_many = AsyncMock(return_value=1)
                 await update_order_status(order_id="ord_c", body=OrderStatusUpdate(status="cancelled"), current_user=_STAFF_USER)
                 email_body = mock_send_email.call_args[1]["body"]
                 self.assertNotIn("None", email_body)
@@ -174,8 +185,8 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
             customer=customer,
             items=[unprintable_item],
         )
-        mock_db_order.find_unique = AsyncMock(return_value=existing_order)
-        mock_db_order.update = AsyncMock(return_value=updated_order)
+        mock_db_order.find_unique = AsyncMock(side_effect=_reads(existing_order, updated_order))
+        mock_db_order.update_many = AsyncMock(return_value=1)
 
         body = OrderStatusUpdate(status="cancelled")
         res = await update_order_status(order_id="ord_cancelled_paid", body=body, current_user=_STAFF_USER)
@@ -211,8 +222,8 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
             customer=customer,
             items=[generic_review_item],
         )
-        mock_db_order.find_unique = AsyncMock(return_value=existing_order)
-        mock_db_order.update = AsyncMock(return_value=updated_order)
+        mock_db_order.find_unique = AsyncMock(side_effect=_reads(existing_order, updated_order))
+        mock_db_order.update_many = AsyncMock(return_value=1)
 
         body = OrderStatusUpdate(status="cancelled", note="Generic manual review cancelled")
         res = await update_order_status(order_id="ord_cancelled_generic", body=body, current_user=_STAFF_USER)
@@ -245,14 +256,14 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
             customer=customer,
             notes="Please leave package at the front porch door.",
         )
-        mock_db_order.find_unique = AsyncMock(return_value=existing_order)
-        mock_db_order.update = AsyncMock(return_value=updated_order)
+        mock_db_order.find_unique = AsyncMock(side_effect=_reads(existing_order, updated_order))
+        mock_db_order.update_many = AsyncMock(return_value=1)
 
         body = OrderStatusUpdate(status="confirmed", note="Staff internal transition note")
         await update_order_status(order_id="ord_notes", body=body, current_user=_STAFF_USER)
 
         # Verify update call data does NOT write note into Order.notes
-        update_data = mock_db_order.update.call_args[1]["data"]
+        update_data = mock_db_order.update_many.call_args[1]["data"]
         self.assertNotIn("notes", update_data)
 
     @patch("app.api.routes.customer.db.order")
@@ -277,8 +288,8 @@ class TestUpdateOrderStatus(unittest.IsolatedAsyncioTestCase):
             items=[],
             notes="Customer called to cancel.",
         )
-        mock_db_order.find_unique = AsyncMock(return_value=existing_order)
-        mock_db_order.update = AsyncMock(return_value=updated_order)
+        mock_db_order.find_unique = AsyncMock(side_effect=_reads(existing_order, updated_order))
+        mock_db_order.update_many = AsyncMock(return_value=1)
 
         body = OrderStatusUpdate(status="cancelled", note="Customer called to cancel.")
         res = await update_order_status(order_id="ord_cancelled_2", body=body, current_user=_STAFF_USER)
@@ -307,11 +318,12 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
     def test_allowed_next_statuses(self):
         from app.services.workflow_service import allowed_next_order_statuses as nxt
         # Never "paid": that is the webhook or a recorded payment (2026-10-23).
-        self.assertEqual(nxt("placed"), ["confirmed", "in_production", "pending_payment", "cancelled"])
+        # Never "in_production" before production: that is Send to Production (handoff logged).
+        self.assertEqual(nxt("placed"), ["confirmed", "pending_payment", "cancelled"])
         # Unpaid review/card order: no factory before payment.
         self.assertEqual(nxt("placed", production_blocked=True), ["pending_payment", "cancelled"])
         self.assertEqual(nxt("quote_approved", production_blocked=True), ["pending_payment", "cancelled"])
-        self.assertIn("in_production", nxt("paid"))
+        self.assertNotIn("in_production", nxt("paid"))
         self.assertEqual(nxt("delivered"), [])
         self.assertEqual(nxt("not-a-status"), [])
 
@@ -319,35 +331,35 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
     async def test_an_invalid_move_is_refused(self, mock_db_order):
         existing = DummyOrder(id="ord_1", status="delivered", orderNumber="ORD-9")
         mock_db_order.find_unique = AsyncMock(return_value=existing)
-        mock_db_order.update = AsyncMock()
+        mock_db_order.update_many = AsyncMock()
         with self.assertRaises(HTTPException) as e:
             await update_order_status(order_id="ord_1", body=OrderStatusUpdate(status="in_production"), current_user=_STAFF_USER)
         self.assertEqual(e.exception.status_code, 409)
         self.assertIn("This order is closed", e.exception.detail)
-        mock_db_order.update.assert_not_called()
+        mock_db_order.update_many.assert_not_called()
 
     @patch("app.api.routes.customer.db.order")
     async def test_an_unpaid_review_order_cannot_go_to_production(self, mock_db_order):
         existing = DummyOrder(id="ord_2", status="placed", orderNumber="ORD-10")
         existing.reviewBeforePayment = True
         mock_db_order.find_unique = AsyncMock(return_value=existing)
-        mock_db_order.update = AsyncMock()
+        mock_db_order.update_many = AsyncMock()
         with self.assertRaises(HTTPException) as e:
             await update_order_status(order_id="ord_2", body=OrderStatusUpdate(status="in_production"), current_user=_STAFF_USER)
         self.assertEqual(e.exception.status_code, 409)
         self.assertIn("Allowed next: pending_payment, cancelled", e.exception.detail)
-        mock_db_order.update.assert_not_called()
+        mock_db_order.update_many.assert_not_called()
 
     def test_allowed_next_statuses_blocks_production_when_production_blocked(self):
         from app.services.workflow_service import allowed_next_order_statuses as nxt
         self.assertEqual(nxt("placed", production_blocked=True), ["pending_payment", "cancelled"])
         self.assertEqual(nxt("quote_approved", production_blocked=True), ["pending_payment", "cancelled"])
-        self.assertEqual(nxt("placed", production_blocked=False), ["confirmed", "in_production", "pending_payment", "cancelled"])
+        self.assertEqual(nxt("placed", production_blocked=False), ["confirmed", "pending_payment", "cancelled"])
 
     def test_a_blocked_order_at_confirmed_cannot_go_to_production_545(self):
         from app.services.workflow_service import allowed_next_order_statuses as nxt
         self.assertEqual(nxt("confirmed", production_blocked=True), ["cancelled", "refunded"])
-        self.assertEqual(nxt("confirmed"), ["in_production", "cancelled", "refunded"])
+        self.assertEqual(nxt("confirmed"), ["cancelled", "refunded"])
 
     @patch("app.api.routes.customer.db.order")
     async def test_unpaid_card_order_at_confirmed_cannot_move_to_in_production_545(self, mock_db_order):
@@ -358,12 +370,12 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
             existing.paidAt = None
             existing.sentToProductionAt = None
             mock_db_order.find_unique = AsyncMock(return_value=existing)
-            mock_db_order.update = AsyncMock()
+            mock_db_order.update_many = AsyncMock()
             with self.assertRaises(HTTPException) as e:
                 await update_order_status(order_id="ord_c", body=OrderStatusUpdate(status="in_production"), current_user=_STAFF_USER)
             self.assertEqual(e.exception.status_code, 409)
             self.assertIn("once the payment is confirmed", e.exception.detail)
-            mock_db_order.update.assert_not_called()
+            mock_db_order.update_many.assert_not_called()
 
     @patch("app.api.routes.customer.db.order")
     async def test_an_unpaid_bank_transfer_order_at_confirmed_cannot_move_to_in_production(self, mock_db_order):
@@ -379,12 +391,12 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
         existing.trackingNumber = None
         existing.deliveredAt = None
         mock_db_order.find_unique = AsyncMock(return_value=existing)
-        mock_db_order.update = AsyncMock()
+        mock_db_order.update_many = AsyncMock()
         with self.assertRaises(HTTPException) as e:
             await update_order_status(order_id="ord_bt", body=OrderStatusUpdate(status="in_production"), current_user=_STAFF_USER)
         self.assertEqual(e.exception.status_code, 409)
         self.assertIn("no payment is recorded", e.exception.detail)
-        mock_db_order.update.assert_not_called()
+        mock_db_order.update_many.assert_not_called()
 
     @patch("app.api.routes.customer.db.order")
     async def test_a_paid_review_order_in_placed_or_quote_approved_can_move_forward_545(self, mock_db_order):
@@ -399,8 +411,8 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
             existing.deliveryMethod = "pickup"
             existing.trackingNumber = None
             existing.deliveredAt = None
-            mock_db_order.find_unique = AsyncMock(return_value=existing)
-            mock_db_order.update = AsyncMock(return_value=DummyOrder(id="ord_r", status="confirmed", orderNumber="ORD-R"))
+            mock_db_order.find_unique = AsyncMock(side_effect=_reads(existing, DummyOrder(id="ord_r", status="confirmed", orderNumber="ORD-R")))
+            mock_db_order.update_many = AsyncMock(return_value=1)
             with patch("app.api.routes.customer.resolve_order_customer_identity", return_value={"email": None, "name": None}):
                 res = await update_order_status(order_id="ord_r", body=OrderStatusUpdate(status="confirmed"), current_user=_STAFF_USER)
             self.assertEqual(res["message"], "Order status updated to 'confirmed'")
@@ -413,12 +425,12 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
                 existing.paymentMethod = method
                 existing.reviewBeforePayment = False
                 mock_db_order.find_unique = AsyncMock(return_value=existing)
-                mock_db_order.update = AsyncMock()
+                mock_db_order.update_many = AsyncMock()
                 with self.assertRaises(HTTPException) as e:
                     await update_order_status(order_id="ord_gw", body=OrderStatusUpdate(status=target_status), current_user=_STAFF_USER)
                 self.assertEqual(e.exception.status_code, 409)
                 self.assertIn(method, e.exception.detail)
-                mock_db_order.update.assert_not_called()
+                mock_db_order.update_many.assert_not_called()
 
     @patch("app.api.routes.customer.db.order")
     @patch("app.services.email.send_email_async")
@@ -435,12 +447,12 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
         from datetime import datetime, timezone
         existing.paidAt = datetime(2026, 12, 3, tzinfo=timezone.utc)
         updated = DummyOrder(id="ord_paid", status="confirmed", orderNumber="ORD-PAID", customer=customer)
-        mock_db_order.find_unique = AsyncMock(return_value=existing)
-        mock_db_order.update = AsyncMock(return_value=updated)
+        mock_db_order.find_unique = AsyncMock(side_effect=_reads(existing, updated))
+        mock_db_order.update_many = AsyncMock(return_value=1)
 
         res = await update_order_status(order_id="ord_paid", body=OrderStatusUpdate(status="confirmed"), current_user=_STAFF_USER)
         self.assertEqual(res["message"], "Order status updated to 'confirmed'")
-        mock_db_order.update.assert_awaited_once()
+        mock_db_order.update_many.assert_awaited_once()
 
     @patch("app.api.routes.customer.db.order")
     @patch("app.services.email.send_email_async")
@@ -458,8 +470,8 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
         existing.reviewBeforePayment = False
         existing.sentToProductionAt = datetime(2026, 12, 3, tzinfo=timezone.utc)
         updated = DummyOrder(id="ord_sent", status="confirmed", orderNumber="ORD-SENT", customer=customer)
-        mock_db_order.find_unique = AsyncMock(return_value=existing)
-        mock_db_order.update = AsyncMock(return_value=updated)
+        mock_db_order.find_unique = AsyncMock(side_effect=_reads(existing, updated))
+        mock_db_order.update_many = AsyncMock(return_value=1)
 
         res = await update_order_status(order_id="ord_sent", body=OrderStatusUpdate(status="confirmed"), current_user=_STAFF_USER)
         self.assertEqual(res["message"], "Order status updated to 'confirmed'")
@@ -481,19 +493,19 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
         existing.paidAt = None
         existing.sentToProductionAt = None
         updated = DummyOrder(id="ord_bt", status="confirmed", orderNumber="ORD-BT", customer=customer)
-        mock_db_order.find_unique = AsyncMock(return_value=existing)
-        mock_db_order.update = AsyncMock(return_value=updated)
+        mock_db_order.find_unique = AsyncMock(side_effect=_reads(existing, updated))
+        mock_db_order.update_many = AsyncMock(return_value=1)
 
         with self.assertRaises(HTTPException) as e:
             await update_order_status(order_id="ord_bt", body=OrderStatusUpdate(status="confirmed"), current_user=_STAFF_USER)
         self.assertEqual(e.exception.status_code, 409)
         self.assertIn("no payment is recorded", e.exception.detail)
-        mock_db_order.update.assert_not_called()
+        mock_db_order.update_many.assert_not_called()
 
         existing.paidAt = datetime(2026, 12, 11, tzinfo=timezone.utc)
         res = await update_order_status(order_id="ord_bt", body=OrderStatusUpdate(status="confirmed"), current_user=_STAFF_USER)
         self.assertEqual(res["message"], "Order status updated to 'confirmed'")
-        mock_db_order.update.assert_awaited_once()
+        mock_db_order.update_many.assert_awaited_once()
 
     async def test_get_order_allowed_next_statuses_excludes_production_for_unpaid_card_order(self):
         from types import SimpleNamespace
@@ -554,7 +566,8 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
              patch("app.api.routes.customer._latest_payment_record", AsyncMock(return_value=None)):
             res_paid = await get_order("ord_get_1", current_user=staff)
             self.assertIn("confirmed", res_paid["allowedNextStatuses"])
-            self.assertIn("in_production", res_paid["allowedNextStatuses"])
+            # Paid, it may be confirmed; it enters production only through Send to Production.
+            self.assertNotIn("in_production", res_paid["allowedNextStatuses"])
 
 
 if __name__ == "__main__":
@@ -574,27 +587,27 @@ class TestShippingNeedsTracking(unittest.IsolatedAsyncioTestCase):
     @patch("app.api.routes.customer.db.order")
     @patch("app.services.email.send_email_async", new_callable=AsyncMock)
     async def test_shipped_with_a_tracking_number_saves_it(self, _send, db_order):
-        db_order.find_unique = AsyncMock(return_value=self._order())
-        db_order.update = AsyncMock(return_value=self._order())
+        db_order.find_unique = AsyncMock(side_effect=_reads(self._order(), self._order()))
+        db_order.update_many = AsyncMock(return_value=1)
         await update_order_status(order_id="ord_1", body=OrderStatusUpdate(status="shipped", trackingNumber=" DTDC123 "), current_user=_STAFF_USER)
-        self.assertEqual(db_order.update.await_args.kwargs["data"]["trackingNumber"], "DTDC123")
+        self.assertEqual(db_order.update_many.await_args.kwargs["data"]["trackingNumber"], "DTDC123")
 
     @patch("app.api.routes.customer.db.order")
     async def test_shipped_without_one_is_refused(self, db_order):
         db_order.find_unique = AsyncMock(return_value=self._order())
-        db_order.update = AsyncMock()
+        db_order.update_many = AsyncMock()
         with self.assertRaises(HTTPException) as ctx:
             await update_order_status(order_id="ord_1", body=OrderStatusUpdate(status="shipped"), current_user=_STAFF_USER)
         self.assertEqual(ctx.exception.status_code, 400)
-        db_order.update.assert_not_called()
+        db_order.update_many.assert_not_called()
 
     @patch("app.api.routes.customer.db.order")
     @patch("app.services.email.send_email_async", new_callable=AsyncMock)
     async def test_pickup_needs_none(self, _send, db_order):
-        db_order.find_unique = AsyncMock(return_value=self._order(delivery="pickup"))
-        db_order.update = AsyncMock(return_value=self._order(delivery="pickup"))
+        db_order.find_unique = AsyncMock(side_effect=_reads(self._order(delivery="pickup"), self._order(delivery="pickup")))
+        db_order.update_many = AsyncMock(return_value=1)
         await update_order_status(order_id="ord_1", body=OrderStatusUpdate(status="shipped"), current_user=_STAFF_USER)
-        db_order.update.assert_awaited_once()
+        db_order.update_many.assert_awaited_once()
 
 
 class TestStatusEmailUsesTheOrderCopy(unittest.IsolatedAsyncioTestCase):
@@ -610,8 +623,8 @@ class TestStatusEmailUsesTheOrderCopy(unittest.IsolatedAsyncioTestCase):
                               customer=DummyCustomer(email="asha@example.com", name="Renamed Later"))
         updated = DummyOrder(id="o1", status="confirmed", orderNumber="ORD-9", customer=existing.customer)
         updated.billingName, updated.contactEmail = "Asha Rao", "asha@example.com"
-        db_order.find_unique = AsyncMock(return_value=existing)
-        db_order.update = AsyncMock(return_value=updated)
+        db_order.find_unique = AsyncMock(side_effect=_reads(existing, updated))
+        db_order.update_many = AsyncMock(return_value=1)
         await update_order_status(order_id="o1", body=OrderStatusUpdate(status="confirmed"), current_user=_STAFF_USER)
         kw = send.call_args.kwargs
         self.assertEqual(kw["to"], "asha@example.com")
@@ -638,8 +651,8 @@ class TestOrderStatusActivityLogActor(unittest.IsolatedAsyncioTestCase):
                     patch("app.services.email.send_email_async", new_callable=AsyncMock),
                     patch("app.services.email_identity.support_identity", new_callable=AsyncMock, return_value=("s@example.com", "Support", "s@example.com")),
                 ):
-                    mock_db.order.find_unique = AsyncMock(return_value=existing)
-                    mock_db.order.update = AsyncMock(return_value=updated)
+                    mock_db.order.find_unique = AsyncMock(side_effect=_reads(existing, updated))
+                    mock_db.order.update_many = AsyncMock(return_value=1)
                     mock_db.activitylog.create = AsyncMock()
 
                     app.dependency_overrides[get_current_user] = lambda r=role, uid=actor_id: {"id": uid, "role": r}
@@ -690,3 +703,95 @@ class TestOrderStatusActivityLogActor(unittest.IsolatedAsyncioTestCase):
             finally:
                 app.dependency_overrides.clear()
             self.assertEqual(forbidden_res.status_code, 403)
+
+
+class TestStatusChangeRaces(unittest.IsolatedAsyncioTestCase):
+    """A status change is written only if the order is still in the status it
+    was validated against: a payment or a Send to Production committed in
+    between is never overwritten (a cancel from a stale read used to leave
+    a cancelled order holding paidAt and a succeeded payment)."""
+
+    def setUp(self):
+        p = patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _db(self, existing, updated, changed):
+        from unittest.mock import MagicMock
+        db = MagicMock()
+        db.order.find_unique = AsyncMock(side_effect=_reads(existing, updated))
+        db.order.update_many = AsyncMock(return_value=changed)
+        db.order.update = AsyncMock(return_value=updated)
+        db.activitylog.create = AsyncMock()
+        return db
+
+    @patch("app.services.email.send_email_async", new_callable=AsyncMock)
+    @patch("app.services.email_identity.support_identity", new_callable=AsyncMock)
+    async def test_a_cancel_from_a_stale_read_does_not_overwrite_a_payment(self, identity, send):
+        identity.return_value = ("s@example.com", "Support", "s@example.com")
+        customer = DummyCustomer(email="c@example.com", name="C")
+        # Staff read it as placed; a payment moved it to paid before the write.
+        existing = DummyOrder(id="ord_r", status="placed", orderNumber="ORD-R", customer=customer)
+        paid_meanwhile = DummyOrder(id="ord_r", status="paid", orderNumber="ORD-R", customer=customer)
+        db = self._db(existing, paid_meanwhile, changed=0)
+        with patch("app.api.routes.customer.db", db):
+            with self.assertRaises(HTTPException) as e:
+                await update_order_status(order_id="ord_r", body=OrderStatusUpdate(status="cancelled"), current_user=_STAFF_USER)
+        self.assertEqual(e.exception.status_code, 409)
+        self.assertIn("changed while you were editing", e.exception.detail)
+        db.order.update.assert_not_called()
+        self.assertEqual(db.order.update_many.await_args.kwargs["where"], {"id": "ord_r", "status": "placed"})
+        db.activitylog.create.assert_not_called()
+        send.assert_not_called()
+
+    @patch("app.services.email.send_email_async", new_callable=AsyncMock)
+    @patch("app.services.email_identity.support_identity", new_callable=AsyncMock)
+    async def test_an_unchanged_order_is_updated_as_before(self, identity, send):
+        identity.return_value = ("s@example.com", "Support", "s@example.com")
+        customer = DummyCustomer(email="c@example.com", name="C")
+        existing = DummyOrder(id="ord_ok", status="placed", orderNumber="ORD-OK", customer=customer)
+        cancelled = DummyOrder(id="ord_ok", status="cancelled", orderNumber="ORD-OK", customer=customer)
+        db = self._db(existing, cancelled, changed=1)
+        with patch("app.api.routes.customer.db", db):
+            res = await update_order_status(order_id="ord_ok", body=OrderStatusUpdate(status="cancelled"), current_user=_STAFF_USER)
+        self.assertEqual(res, {"message": "Order status updated to 'cancelled'", "order": cancelled})
+        self.assertEqual(db.order.update_many.await_args.kwargs,
+                         {"where": {"id": "ord_ok", "status": "placed"}, "data": {"status": "cancelled"}})
+        # The re-read has the include the old update() returned.
+        self.assertEqual(db.order.find_unique.await_args.kwargs,
+                         {"where": {"id": "ord_ok"}, "include": {"customer": True, "items": True}})
+        db.activitylog.create.assert_awaited_once()
+        send.assert_awaited_once()
+
+
+class TestInProductionOnlyViaSendToProduction(unittest.IsolatedAsyncioTestCase):
+    """Owner decision 2026-10-24: the production handoff is Send to Production,
+    and it is logged. The status menu set in_production with no
+    sentToProductionAt, no handoff log and no email, and Send to Production
+    then refused the order."""
+
+    def test_the_menu_never_offers_in_production_before_production(self):
+        from app.services.workflow_service import allowed_next_order_statuses as nxt
+        for state in ("paid", "confirmed", "placed"):
+            self.assertNotIn("in_production", nxt(state), state)
+
+    def test_rework_after_quality_check_still_goes_back_to_in_production(self):
+        from app.services.workflow_service import allowed_next_order_statuses as nxt
+        self.assertIn("in_production", nxt("quality_check"))
+
+    @patch("app.api.routes.customer.db.order")
+    async def test_patching_a_paid_order_to_in_production_is_refused(self, mock_db_order):
+        from datetime import datetime, timezone
+        existing = DummyOrder(id="ord_p", status="paid", orderNumber="ORD-P")
+        existing.paymentMethod = "card"
+        existing.reviewBeforePayment = False
+        existing.paidAt = datetime(2026, 12, 20, tzinfo=timezone.utc)
+        existing.sentToProductionAt = None
+        mock_db_order.find_unique = AsyncMock(return_value=existing)
+        mock_db_order.update = AsyncMock()
+        mock_db_order.update_many = AsyncMock(return_value=1)
+        with self.assertRaises(HTTPException) as e:
+            await update_order_status(order_id="ord_p", body=OrderStatusUpdate(status="in_production"), current_user=_STAFF_USER)
+        self.assertEqual(e.exception.status_code, 409)
+        mock_db_order.update.assert_not_called()
+        mock_db_order.update_many.assert_not_called()

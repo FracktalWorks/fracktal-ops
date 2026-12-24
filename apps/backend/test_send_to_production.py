@@ -140,7 +140,19 @@ class TheHandoff(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException) as ctx:
             await h.send()
         self.assertEqual(ctx.exception.status_code, 409)
-        self.assertEqual(h.update["where"], {"id": "order-1", "sentToProductionAt": None})
+        self.assertEqual(h.update["where"], {"id": "order-1", "sentToProductionAt": None, "status": "paid"})
+        h.tx.activitylog.create.assert_not_called()
+        h.email.assert_not_called()
+
+    async def test_an_order_cancelled_meanwhile_is_not_revived_into_production(self):
+        # Read as paid; a cancel committed before the write. The write is
+        # conditional on the status it read, so it changes nothing.
+        h = Handoff(make_order(status="paid"), already_sent_meanwhile=True)
+        with self.assertRaises(HTTPException) as ctx:
+            await h.send()
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertEqual(h.update["where"].get("status"), "paid")
+        self.assertIn("status changed", ctx.exception.detail)
         h.tx.activitylog.create.assert_not_called()
         h.email.assert_not_called()
 
