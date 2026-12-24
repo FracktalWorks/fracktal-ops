@@ -925,7 +925,10 @@ async def place_order(
             "message":     "Order placed successfully",
             "orderId":     order.id,
             "orderNumber": order.orderNumber,
-            "customerId":  customer.id,
+            # A guest gets back what they typed (the order's own snapshot),
+            # never the stored Customer row: that row may be someone else's,
+            # found by the email alone, and is deliberately not overwritten.
+            "customerId":  customer.id if current_user else None,
             "projectId":   resolved_project_id,
             "subtotal":    subtotal,
             "tax":         tax_amount,
@@ -937,6 +940,12 @@ async def place_order(
                 "email":   customer.email,
                 "phone":   customer.phone,
                 "company": customer.company,
+            } if current_user else {
+                "id":      None,
+                "name":    order_snapshot["billingName"],
+                "email":   order_snapshot["contactEmail"],
+                "phone":   order_snapshot["contactPhone"],
+                "company": order_snapshot["billingCompany"],
             },
             "accountCreated": account_created,
             "accountExists":  account_exists,
@@ -1553,6 +1562,28 @@ async def list_needs_quote_orders():
 # GET /api/customers/orders/{order_id}  — single order detail
 # ──────────────────────────────────────────────────────────────────────────────
 
+def _customer_safe_quote_lines(order: typing.Any, o_dict: typing.Dict[str, typing.Any]) -> None:
+    """Show a customer the order's quote lines the way GET /api/quotes/{id}
+    does: through quotes.py's customer serialiser (no cost breakdown, staff
+    notes or engine/slicer/config snapshots) and never a draft, which is
+    staff work in progress. Rebuilt from the Prisma rows, not o_dict, so the
+    serialiser sees the same objects it does in quotes.py."""
+    from app.api.routes.quotes import _serialize_line_item
+
+    def view(line: typing.Any) -> typing.Optional[typing.Dict[str, typing.Any]]:
+        if line is None or getattr(line, "status", None) == "draft":
+            return None
+        return _serialize_line_item(line, for_customer=True)
+
+    o_dict["quoteLineItems"] = [
+        v for v in (view(q) for q in (getattr(order, "quoteLineItems", None) or [])) if v is not None
+    ]
+    lines_by_item = {getattr(it, "id", None): getattr(it, "quoteLine", None) for it in (getattr(order, "items", None) or [])}
+    for item_dict in o_dict.get("items") or []:
+        if isinstance(item_dict, dict) and "quoteLine" in item_dict:
+            item_dict["quoteLine"] = view(lines_by_item.get(item_dict.get("id")))
+
+
 @router.get("/orders/{order_id}")
 async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_current_user_optional)):
     """Fetch one order by UUID including customer info and line items.
@@ -1715,6 +1746,8 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
             except Exception as e:
                 logger.warning(f"Could not load payment reconciliation for order {order.id}: {e}")
                 o_dict["paymentReconciliation"] = []
+        if not is_staff:
+            _customer_safe_quote_lines(order, o_dict)
         if order.userId is None and not is_staff and not is_guest_order_owner(order, current_user):
             return mask_order_response(o_dict)
         return o_dict

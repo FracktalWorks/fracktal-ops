@@ -126,6 +126,16 @@ def _serialize_support_request(project: Any, is_staff: bool = False) -> Dict[str
     # Strip staff-only data for customer / guest
     if not is_staff:
         d["internalNotes"] = None
+        # Quote lines as the customer sees them in GET /api/quotes/{id}: no
+        # cost breakdown, staff notes or snapshots, and never a draft.
+        raw_lines = project.get("quoteLineItems") if isinstance(project, dict) else getattr(project, "quoteLineItems", None)
+        if raw_lines is not None:
+            from app.api.routes.quotes import _serialize_line_item
+            d["quoteLineItems"] = [
+                _serialize_line_item(q, for_customer=True)
+                for q in raw_lines
+                if q is not None and (q.get("status") if isinstance(q, dict) else getattr(q, "status", None)) != "draft"
+            ]
 
     # Filter activity logs
     raw_logs = d.get("activityLogs") or []

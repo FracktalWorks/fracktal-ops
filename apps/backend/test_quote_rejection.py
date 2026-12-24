@@ -495,7 +495,18 @@ class PendingPaymentQuoteDeclineTests(unittest.IsolatedAsyncioTestCase):
         from app.api.routes import customer
         from datetime import datetime, timezone
 
+        class _Row(SimpleNamespace):
+            """A row that dict() can read, like a Prisma model."""
+            def __iter__(self):
+                return iter(vars(self).items())
+
         def _make_order(order_id, status, review, quote_lines, paid_at=None):
+            # get_order serialises a customer's quote lines from the Prisma
+            # rows, so give it rows as Prisma returns them (sentAt a datetime).
+            quote_lines = [
+                _Row(**{**vars(q), "sentAt": datetime.fromisoformat(q.sentAt.replace("Z", "+00:00")) if q.sentAt else None})
+                for q in quote_lines
+            ]
             # Paid is orders.paidAt (#503).
             m = MagicMock(
                 id=order_id, orderNumber=f"FW-{order_id}", status=status,
