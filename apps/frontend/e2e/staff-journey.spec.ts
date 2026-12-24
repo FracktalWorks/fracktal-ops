@@ -70,6 +70,50 @@ async function referenceData(page: Page) {
   await page.route('**/api/files/quote/**', (route) => route.fulfill({ status: 404, body: '' }));
 }
 
+// The customer's side of a sent quote, with online payment on or off.
+async function customerQuote(page: Page, onlinePayments: boolean) {
+  await signIn(page, 'fracktal-auth-customer', { id: 'c1', name: 'Asha Rao', email: 'asha@example.com', role: 'customer' });
+  await referenceData(page);
+  await json(page, '**/api/customers/checkout-mode', { reviewBeforePayment: true, onlinePaymentsEnabled: onlinePayments });
+  let orderStatus = 'placed';
+  let quoteStatus = 'sent';
+  const myOrder = () => ({ ...order(orderStatus), reviewStage: orderStatus === 'placed' ? 'quote_sent' : null });
+  await page.route('**/api/customers/orders/all**', (route: Route) => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify({ orders: route.request().url().includes('status_filter=model_confirmed') ? [] : [myOrder()] }),
+  }));
+  await page.route(`**/api/customers/orders/${ORDER_ID}`, (route) => route.fulfill({
+    status: 200, contentType: 'application/json', body: JSON.stringify(myOrder()) }));
+  const group = () => ({
+    id: GROUP_ID, status: quoteStatus, subtotal: 2800, taxAmount: 504, shippingPrice: 0, createdAt: '2026-10-22T06:00:00Z',
+    items: [
+      { id: 'q-1', status: quoteStatus, quantity: 2, calculatedPrice: 1250, taxAmount: 450, shippingPrice: 0,
+        fileName: 'croc.stl', createdAt: '2026-10-22T06:00:00Z', pricedByHand: true,
+        excludedParts: [{ fileName: 'ratata.stl', reason: 'The mesh has gaps we cannot print.' }],
+        order: { id: ORDER_ID, orderNumber: 'FW-REVIEW', status: orderStatus } },
+      { id: 'q-2', status: quoteStatus, quantity: 1, calculatedPrice: 300, taxAmount: 54, shippingPrice: 0,
+        fileName: 'bracket.stl', createdAt: '2026-10-22T06:00:00Z',
+        order: { id: ORDER_ID, orderNumber: 'FW-REVIEW', status: orderStatus } },
+    ],
+  });
+  await page.route(`**/api/quotes/groups/${GROUP_ID}`, (route) => route.fulfill({
+    status: 200, contentType: 'application/json', body: JSON.stringify(group()) }));
+  await page.route(`**/api/quotes/groups/${GROUP_ID}/status`, async (route) => {
+    expect(route.request().postDataJSON()).toEqual({ status: 'accepted' });
+    quoteStatus = 'accepted';
+    orderStatus = 'quote_approved';
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [] }) });
+  });
+  let intentCalls = 0;
+  await page.route(`**/api/orders/${ORDER_ID}/payment-intent`, async (route) => {
+    intentCalls++;
+    orderStatus = 'paid';  // the webhook confirms the payment
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+      intentId: 'order_rzp_1', amount: 330400, currency: 'INR', orderId: ORDER_ID, orderNumber: 'FW-REVIEW', keyId: 'rzp_test_key' }) });
+  });
+  return { intentCalls: () => intentCalls };
+}
+
 test.describe('Review before payment: staff and customer hand-offs (#398)', () => {
   test('staff find the submitted order, see why it needs review, price the unpriced part and send the quote', async ({ page }) => {
     await signIn(page, 'fracktal-auth-staff', { id: 'staff-1', name: 'Ravi', email: 'ravi@fracktal.in', role: 'internal' });
@@ -196,8 +240,6 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
   });
 
   test('the customer sees "Quote ready", accepts it and pays', async ({ page }) => {
-    await signIn(page, 'fracktal-auth-customer', { id: 'c1', name: 'Asha Rao', email: 'asha@example.com', role: 'customer' });
-    await referenceData(page);
     await page.addInitScript(() => {
       (window as any).Razorpay = class {
         options: any;
@@ -208,42 +250,7 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
       };
     });
 
-    let orderStatus = 'placed';
-    let quoteStatus = 'sent';
-    const myOrder = () => ({ ...order(orderStatus), reviewStage: orderStatus === 'placed' ? 'quote_sent' : null });
-    await page.route('**/api/customers/orders/all**', (route: Route) => route.fulfill({
-      status: 200, contentType: 'application/json',
-      body: JSON.stringify({ orders: route.request().url().includes('status_filter=model_confirmed') ? [] : [myOrder()] }),
-    }));
-    await page.route(`**/api/customers/orders/${ORDER_ID}`, (route) => route.fulfill({
-      status: 200, contentType: 'application/json', body: JSON.stringify(myOrder()) }));
-    const group = () => ({
-      id: GROUP_ID, status: quoteStatus, subtotal: 2800, taxAmount: 504, shippingPrice: 0, createdAt: '2026-10-22T06:00:00Z',
-      items: [
-        { id: 'q-1', status: quoteStatus, quantity: 2, calculatedPrice: 1250, taxAmount: 450, shippingPrice: 0,
-          fileName: 'croc.stl', createdAt: '2026-10-22T06:00:00Z', pricedByHand: true,
-          excludedParts: [{ fileName: 'ratata.stl', reason: 'The mesh has gaps we cannot print.' }],
-          order: { id: ORDER_ID, orderNumber: 'FW-REVIEW', status: orderStatus } },
-        { id: 'q-2', status: quoteStatus, quantity: 1, calculatedPrice: 300, taxAmount: 54, shippingPrice: 0,
-          fileName: 'bracket.stl', createdAt: '2026-10-22T06:00:00Z',
-          order: { id: ORDER_ID, orderNumber: 'FW-REVIEW', status: orderStatus } },
-      ],
-    });
-    await page.route(`**/api/quotes/groups/${GROUP_ID}`, (route) => route.fulfill({
-      status: 200, contentType: 'application/json', body: JSON.stringify(group()) }));
-    await page.route(`**/api/quotes/groups/${GROUP_ID}/status`, async (route) => {
-      expect(route.request().postDataJSON()).toEqual({ status: 'accepted' });
-      quoteStatus = 'accepted';
-      orderStatus = 'quote_approved';
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [] }) });
-    });
-    let intentCalls = 0;
-    await page.route(`**/api/orders/${ORDER_ID}/payment-intent`, async (route) => {
-      intentCalls++;
-      orderStatus = 'paid';  // the webhook confirms the payment
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
-        intentId: 'order_rzp_1', amount: 330400, currency: 'INR', orderId: ORDER_ID, orderNumber: 'FW-REVIEW', keyId: 'rzp_test_key' }) });
-    });
+    const mocks = await customerQuote(page, true);
 
     // Without email (#395) the app says the quote is ready.
     await page.goto('/orders');
@@ -265,8 +272,22 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
     await expect(pay).toBeVisible();
     await pay.click();
     await expect(page.getByText(/is paid/)).toBeVisible();
-    expect(intentCalls).toBe(1);
+    expect(mocks.intentCalls()).toBe(1);
     await expect(page.getByRole('button', { name: /pay ₹/i })).toHaveCount(0);
+  });
+
+  test('while online payment is off, accepting the quote shows how payment happens and opens no checkout', async ({ page }) => {
+    const mocks = await customerQuote(page, false);
+
+    await page.goto('/orders');
+    await expect(page.getByText('Quote ready')).toBeVisible();
+
+    await page.goto(`/quote/${GROUP_ID}`);
+    await page.getByRole('button', { name: /approve quote/i }).click();
+    await expect(page.getByTestId('quote-offline-payment')).toBeVisible();
+    await expect(page.getByTestId('quote-offline-payment')).toContainText('payment details');
+    await expect(page.getByRole('button', { name: /pay ₹/i })).toHaveCount(0);
+    expect(mocks.intentCalls()).toBe(0);
   });
 
   test('approved but unpaid: staff see why, record the bank transfer, then production opens', async ({ page }) => {

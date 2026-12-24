@@ -27,6 +27,7 @@ import { cn } from '@/lib/utils';
 import axios from 'axios';
 import { getAuthHeaders, extractErrorMessage, downloadOrderInvoice } from '@/lib/api';
 import { getOrderStatusCopy, type OrderStatusIcon, type OrderStatusTone } from '@/lib/orderStatusCopy';
+import { useOnlinePayments, OFFLINE_PAYMENT_NOTE } from '@/lib/checkoutMode';
 import {
   Dialog,
   DialogContent,
@@ -92,6 +93,7 @@ const TONE_CLASSES: Record<OrderStatusTone, { circle: string; icon: string }> = 
 };
 
 export default function OrderPage() {
+  const onlinePayments = useOnlinePayments();
   const { id } = useParams();
   const navigate = useNavigate();
 
@@ -225,11 +227,16 @@ export default function OrderPage() {
       if (!res.ok) {
         throw new Error(data.detail || `HTTP ${res.status}`);
       }
+      await refreshOrder();
+      if (!onlinePayments) {
+        // Online payment paused: staff collect it and record it here.
+        toast({ title: 'Quote accepted', description: OFFLINE_PAYMENT_NOTE });
+        return;
+      }
       toast({
         title: 'Quote Approved!',
         description: 'Launching payment checkout...',
       });
-      await refreshOrder();
       await handleRetryPayment();
     } catch (err: any) {
       toast({
@@ -416,7 +423,7 @@ export default function OrderPage() {
     );
   }
 
-  const statusCopy = getOrderStatusCopy(order);
+  const statusCopy = getOrderStatusCopy(order, { onlinePayments });
   const HeaderIcon = STATUS_ICONS[statusCopy.icon];
   const tone = TONE_CLASSES[statusCopy.tone];
 
@@ -487,7 +494,7 @@ export default function OrderPage() {
               <div>
                 <p className="font-semibold text-base text-foreground">Custom Quote Ready for Approval</p>
                 <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
-                  Our engineering team has reviewed and priced your CAD models. Total: <span className="font-semibold font-mono text-foreground">₹{(order.totalAmount || 0).toLocaleString('en-IN')}</span>. Accept the quote to proceed directly to payment.
+                  Our engineering team has reviewed and priced your CAD models. Total: <span className="font-semibold font-mono text-foreground">₹{(order.totalAmount || 0).toLocaleString('en-IN')}</span>. {onlinePayments ? 'Accept the quote to proceed directly to payment.' : 'Accept the quote to place your order. Our team will then send you payment details.'}
                 </p>
               </div>
             </div>
@@ -508,7 +515,7 @@ export default function OrderPage() {
                 className="btn-primary shrink-0 flex items-center gap-2 shadow-md px-5 py-2.5"
               >
                 {isApprovingQuote ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle className="h-4 w-4" />}
-                Accept Quote & Pay
+                {onlinePayments ? 'Accept Quote & Pay' : 'Accept Quote'}
               </button>
             </div>
           </div>
@@ -554,7 +561,10 @@ export default function OrderPage() {
                 <span className="font-semibold font-mono text-foreground">
                   ₹{(order.totalAmount || 0).toLocaleString('en-IN')}
                 </span>
-                . Complete payment below to begin manufacturing, or decline the quote to return it for revision or cancellation.
+                .{' '}
+                {onlinePayments
+                  ? 'Complete payment below to begin manufacturing, or decline the quote to return it for revision or cancellation.'
+                  : 'Accept it to go ahead: our team will then send you payment details, and production starts as soon as your payment is received. You can also decline it to ask for changes or to cancel.'}
               </p>
             </div>
           </div>
@@ -565,11 +575,13 @@ export default function OrderPage() {
             <div className="flex items-center gap-3 text-warning">
               <CreditCard className="h-6 w-6 shrink-0" />
               <div>
-                <p className="font-semibold text-sm">Payment Pending</p>
+                <p className="font-semibold text-sm">{onlinePayments ? 'Payment Pending' : 'Next: payment'}</p>
                 <p className="text-xs text-warning/80 mt-0.5">
-                  {isQuoteBacked
-                    ? "Payment hasn't been completed for this quote yet. Retry payment or decline the quote."
-                    : "Payment hasn't been completed for this order yet."}
+                  {!onlinePayments
+                    ? OFFLINE_PAYMENT_NOTE
+                    : isQuoteBacked
+                      ? "Payment hasn't been completed for this quote yet. Retry payment or decline the quote."
+                      : "Payment hasn't been completed for this order yet."}
                 </p>
               </div>
             </div>
@@ -585,7 +597,7 @@ export default function OrderPage() {
                   Decline Quote
                 </button>
               )}
-              <button
+              {onlinePayments && <button
                 onClick={handleRetryPayment}
                 disabled={isRetrying || isRejectingQuote}
                 className="btn-primary shrink-0 bg-warning hover:bg-warning/90 text-warning-foreground border-none"
@@ -595,7 +607,7 @@ export default function OrderPage() {
                 ) : (
                   'Retry Payment'
                 )}
-              </button>
+              </button>}
             </div>
           </div>
         )}

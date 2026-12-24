@@ -5,6 +5,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Label } from '@/components/ui/label';
 import { Input } from '@/components/ui/input';
 import { formatINR, toPaise } from '@/lib/money';
+import { useOnlinePayments } from '@/lib/checkoutMode';
 
 export interface AcceptAddress {
   line1: string;
@@ -48,6 +49,7 @@ const EMPTY: AcceptAddress = { line1: '', line2: '', city: '', state: '', postal
 export function AcceptQuoteDialog({
   open, onOpenChange, shipping, pickupTotal, deliveredTotal, savedAddress, submitting, onConfirm,
 }: Props) {
+  const onlinePayments = useOnlinePayments();
   const [method, setMethod] = useState<'courier' | 'pickup' | ''>('');
   const [address, setAddress] = useState<AcceptAddress>(EMPTY);
   const [touched, setTouched] = useState(false);
@@ -116,7 +118,9 @@ export function AcceptQuoteDialog({
         <DialogHeader>
           <DialogTitle>How should we get your parts to you?</DialogTitle>
           <DialogDescription>
-            Accepting creates your order for the total below. You pay on the next step.
+            {onlinePayments
+              ? 'Accepting creates your order for the total below. You pay on the next step.'
+              : 'Accepting creates your order for the total below. Our team will then send you payment details.'}
           </DialogDescription>
         </DialogHeader>
 

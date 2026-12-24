@@ -270,10 +270,11 @@ class Setting(unittest.IsolatedAsyncioTestCase):
 
     async def test_the_customer_page_can_read_the_mode(self):
         from main import app
-        with patch("app.api.routes.customer.review_before_payment", AsyncMock(return_value=True)):
+        with patch("app.api.routes.customer.review_before_payment", AsyncMock(return_value=True)), \
+             patch("app.api.routes.customer.online_payments_enabled", AsyncMock(return_value=False)):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
                 r = await c.get("/api/customers/checkout-mode")
-        self.assertEqual(r.json(), {"reviewBeforePayment": True})
+        self.assertEqual(r.json(), {"reviewBeforePayment": True, "onlinePaymentsEnabled": False})
 
 
 class ReviewEmail(unittest.IsolatedAsyncioTestCase):

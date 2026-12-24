@@ -12,6 +12,15 @@ test.describe('Issue #192: Self-service payment retry flow', () => {
     await page.route('**/api/precision/**', async (route) => {
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) });
     });
+    // These tests cover the online retry flow, so online payment must be on.
+    // With it off (the default), Pay and Retry are hidden on purpose.
+    await page.route('**/api/customers/checkout-mode', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ reviewBeforePayment: false, onlinePaymentsEnabled: true }),
+      });
+    });
   });
 
   const createMockOrder = (orderId: string, status: string = 'pending_payment') => ({

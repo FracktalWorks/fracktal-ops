@@ -25,6 +25,11 @@ class AppSettingValueUpdate(BaseModel):
 # created) their row. Without this the first save was a 404: the alert inbox
 # only got a row when the first order came in. {key: (description, is_address_list)}
 KNOWN_APP_SETTINGS = {
+    "online_payments_enabled": (
+        "true = customers can pay online (Pay buttons, Razorpay). false (default) = "
+        "online payment is paused: staff collect payment and record it on the order page.",
+        False,
+    ),
     "order_alert_email": (
         "Who is emailed when a customer places an order, submits parts for review or "
         "accepts a quote (comma-separated addresses, e.g. the sales inbox). Empty = no alert.",

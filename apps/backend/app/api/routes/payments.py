@@ -53,6 +53,15 @@ async def create_order_payment_intent(
             status.HTTP_409_CONFLICT,
             "Order is no longer pending payment."
         )
+    # Online payment paused (app setting online_payments_enabled): nothing is
+    # started and the order stays as it is; staff record the payment by hand.
+    from app.services.checkout_mode import online_payments_enabled
+    if not await online_payments_enabled():
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            {"code": "online_payment_paused",
+             "message": "Online payment isn't available for this order. Our team will send you payment details."},
+        )
 
     return await payments_service.create_payment_intent(order_id)
 
