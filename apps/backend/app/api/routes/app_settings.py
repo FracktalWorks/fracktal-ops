@@ -7,6 +7,11 @@ same shape, for config that isn't a number. Starts with
 seed script, since it's the only row that exists so far.
 """
 
+import logging
+import os
+import time
+from typing import Optional
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 
@@ -15,6 +20,7 @@ from app.api.routes.auth import require_role
 from app.api.routes.engine_shared import write_audit
 
 router = APIRouter(dependencies=[Depends(require_role(["admin"]))])
+logger = logging.getLogger(__name__)
 
 
 class AppSettingValueUpdate(BaseModel):
@@ -47,6 +53,85 @@ def _check_addresses(key: str, value: str) -> None:
     for part in (p.strip() for p in value.replace(";", ",").split(",")):
         if part and ("@" not in part or " " in part or part.startswith("@") or part.endswith("@")):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"'{part}' is not an email address ({key}).")
+
+
+class TestEmailRequest(BaseModel):
+    to: Optional[str] = None
+
+
+# A soft per-admin limit (per instance) so repeated tests to bad addresses
+# can't push up the SES bounce rate, which can get the account paused.
+TEST_EMAIL_LIMIT = 5
+TEST_EMAIL_WINDOW_SECONDS = 600
+_recent_test_emails: dict[str, list[float]] = {}
+
+
+def _take_test_email_slot(user_id: str) -> bool:
+    now = time.monotonic()
+    recent = [t for t in _recent_test_emails.get(user_id, []) if now - t < TEST_EMAIL_WINDOW_SECONDS]
+    if len(recent) >= TEST_EMAIL_LIMIT:
+        _recent_test_emails[user_id] = recent
+        return False
+    _recent_test_emails[user_id] = recent + [now]
+    return True
+
+
+def _sender_address(from_address: Optional[str]) -> str:
+    """Exactly the From that send_email() uses (email.py), so the page reports it truly."""
+    return from_address or os.environ.get("SMTP_FROM", os.environ.get("SMTP_USER") or "noreply@fracktal.in")
+
+
+def _safe_send_error(err: Exception) -> str:
+    """The SMTP failure in words an admin can act on, never the password."""
+    text = f"{type(err).__name__}: {err}"
+    password = os.environ.get("SMTP_PASSWORD")
+    if password:
+        text = text.replace(password, "<hidden>")
+    return text[:300]
+
+
+@router.post("/test-email")
+async def send_test_email(body: TestEmailRequest, current_user: dict = Depends(require_role(["admin"]))):
+    """Send one test email through the real sending path (#395), so an admin can
+    check the email settings (SMTP_* on the server, support address here) right
+    after changing them. Goes to the admin's own address unless another is given."""
+    to = (body.to or current_user.get("email") or "").strip()
+    if not to or len(to) > 254 or any(c in to for c in ",;\r\n\t"):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Give one email address to send the test to.")
+    _check_addresses("to", to)
+
+    if not os.environ.get("SMTP_HOST"):
+        return {
+            "configured": False, "sent": False, "to": to, "fromAddress": None,
+            "error": "Email isn't set up on this server yet (SMTP_HOST is not set), so nothing can be sent.",
+        }
+
+    if not _take_test_email_slot(str(current_user.get("id"))):
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            f"You've sent {TEST_EMAIL_LIMIT} test emails in the last {TEST_EMAIL_WINDOW_SECONDS // 60} minutes. Try again in a few minutes.",
+        )
+
+    from app.services.email import send_email_async
+    from app.services.email_identity import support_identity
+
+    from_address, from_name, reply_to = await support_identity()
+    sender = _sender_address(from_address)
+    try:
+        await send_email_async(
+            to=to,
+            subject="Test email from Fracktal Quotes",
+            body=(
+                "This is a test email from the Fracktal Quotes staff portal.\n\n"
+                "If you can read this, order and quote emails can be sent from this server.\n\n"
+                "— Fracktal Works"
+            ),
+            from_address=from_address, from_name=from_name, reply_to=reply_to,
+        )
+    except Exception as err:  # the reason is the point of this endpoint
+        logger.warning("Test email to %s failed: %s", to, _safe_send_error(err))
+        return {"configured": True, "sent": False, "to": to, "fromAddress": sender, "error": _safe_send_error(err)}
+    return {"configured": True, "sent": True, "to": to, "fromAddress": sender, "error": None}
 
 
 @router.get("/")

@@ -712,6 +712,20 @@ export const updateAppSettingApi = async (key: string, value: string): Promise<{
   return response.data;
 };
 
+export interface TestEmailResult {
+  configured: boolean;
+  sent: boolean;
+  to: string;
+  fromAddress: string | null;
+  error: string | null;
+}
+
+/** Admin only: send one test email through the real sending path (#395). */
+export const sendTestEmailApi = async (to?: string): Promise<TestEmailResult> => {
+  const response = await apiClient.post('/internal/app-settings/test-email', to ? { to } : {});
+  return response.data;
+};
+
 /**
  * Request and trigger download of an order summary PDF as a browser blob download.
  */

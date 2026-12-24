@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { Mail, Save, Loader2 } from 'lucide-react';
-import { fetchAppSettingsApi, updateAppSettingApi, extractErrorMessage, type AppSetting } from '@/lib/api';
+import { Mail, Save, Loader2, Send } from 'lucide-react';
+import { fetchAppSettingsApi, updateAppSettingApi, sendTestEmailApi, extractErrorMessage, type AppSetting, type TestEmailResult } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 
 // Admin-editable sender identities for transactional email, added
@@ -55,6 +55,9 @@ export function EmailIdentitySettings() {
   const [descriptions, setDescriptions] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [savingKey, setSavingKey] = useState<string | null>(null);
+  const [testTo, setTestTo] = useState('');
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<TestEmailResult | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -83,7 +86,7 @@ export function EmailIdentitySettings() {
     try {
       const { setting } = await updateAppSettingApi(key, values[key] ?? '');
       setValues((prev) => ({ ...prev, [key]: setting.value }));
-      toast({ title: 'Saved', description: `${key} updated.` });
+      toast({ title: 'Saved', description: `${FIELDS.find((f) => f.key === key)?.label ?? 'Setting'} saved.` });
     } catch (err: any) {
       toast({ title: 'Save failed', description: extractErrorMessage(err), variant: 'destructive' });
     } finally {
@@ -91,11 +94,23 @@ export function EmailIdentitySettings() {
     }
   };
 
+  const handleTestEmail = async () => {
+    setTesting(true);
+    setTestResult(null);
+    try {
+      setTestResult(await sendTestEmailApi(testTo.trim() || undefined));
+    } catch (err: any) {
+      toast({ title: "Couldn't send the test email", description: extractErrorMessage(err), variant: 'destructive' });
+    } finally {
+      setTesting(false);
+    }
+  };
+
   return (
     <div className="card-industrial p-5 space-y-4">
       <h2 className="font-semibold text-foreground flex items-center gap-2">
         <Mail className="h-4 w-4 text-primary" />
-        Email Identities
+        Email identities
       </h2>
       <p className="text-sm text-muted-foreground">
         Who transactional email is sent from. Changes apply immediately — no redeploy needed.
@@ -137,10 +152,44 @@ export function EmailIdentitySettings() {
         </div>
       )}
 
+      <div className="border-t border-border pt-4 space-y-2">
+        <h3 className="text-sm font-medium text-foreground">Check that email works</h3>
+        <p className="text-xs text-muted-foreground">
+          Sends one test email the same way order and quote emails are sent. Leave the address empty to send it to yourself.
+        </p>
+        <div className="flex gap-2">
+          <input
+            id="test-email-to"
+            type="email"
+            aria-label="Send the test email to"
+            value={testTo}
+            placeholder="Your own address"
+            onChange={(e) => setTestTo(e.target.value)}
+            className="input-field flex-1"
+          />
+          <button type="button" className="btn-secondary shrink-0 inline-flex items-center gap-2" disabled={testing} onClick={handleTestEmail}>
+            {testing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+            Send a test email
+          </button>
+        </div>
+        {testResult && (
+          <p
+            role="status"
+            data-testid="test-email-result"
+            className={`text-xs ${testResult.sent ? 'text-success' : 'text-destructive'}`}
+          >
+            {testResult.sent
+              ? `Sent to ${testResult.to}${testResult.fromAddress ? ` from ${testResult.fromAddress}` : ''}. Check that inbox, and the spam folder.`
+              : testResult.configured
+                ? `Couldn't send: ${testResult.error}`
+                : `${testResult.error} Ask whoever manages the server to add the SMTP settings.`}
+          </p>
+        )}
+      </div>
+
       <p className="text-xs text-muted-foreground border-t border-border pt-3">
-        "Send to Production" emails are not configured here — they always go
-        out as whichever internal staff member is logged in and clicks the
-        button, so Fracktory can reply to the real person handling the order.
+        "Send to Production" emails go to the production handoff address above, and are sent as
+        the staff member who clicks the button, so the factory can reply to the person handling the order.
       </p>
     </div>
   );
