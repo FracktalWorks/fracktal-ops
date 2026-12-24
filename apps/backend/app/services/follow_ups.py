@@ -18,10 +18,9 @@ Customer reminder emails will reuse this list once #466 lands.
 import typing
 from datetime import datetime, timedelta, timezone
 
+from app.services.local_time import as_ist
 from app.services.review_stage import QUOTE_SENT, review_stage
 
-# India has no daylight saving, so a fixed offset is exact.
-IST = timezone(timedelta(hours=5, minutes=30))
 DEFAULT_FOLLOW_UP_BUSINESS_DAYS = 3
 LIMIT = 500
 
@@ -43,8 +42,8 @@ def business_days_between(start: datetime, end: datetime) -> int:
     time: the day it happened doesn't count, every later weekday up to and
     including `end`'s does. Sent Monday, it is 1 on Tuesday and 3 on
     Thursday; sent Friday, it is 1 on Monday."""
-    first = _aware(start).astimezone(IST).date()
-    last = _aware(end).astimezone(IST).date()
+    first = as_ist(start).date()
+    last = as_ist(end).date()
     if last <= first:
         return 0
     days = (last - first).days

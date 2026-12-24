@@ -28,6 +28,7 @@ from app.services.checkout_mode import review_before_payment, online_payments_en
 from app.services.status_labels import order_status_label, delivery_method_label, is_pickup
 from app.services.money import format_rupees
 from app.services.file_links import StoredFileUrl
+from app.services.local_time import format_ist_date
 from app.services.project_lifecycle import settle_project_after_order
 from app.services.project_names import project_display_name
 import re
@@ -578,7 +579,7 @@ async def place_order(
             if expired:
                 raise HTTPException(
                     status.HTTP_409_CONFLICT,
-                    f"The prices in this order expired on {expired:%d %b %Y}. "
+                    f"The prices in this order expired on {format_ist_date(expired)}. "
                     "Open your project and press Calculate to get current prices, then confirm again.",
                 )
         initial_order_status = "pending_payment" if is_gateway_method(payment_method_enum) else "placed"
@@ -3568,7 +3569,7 @@ async def _email_production_handoff(
     # when staff sent it anyway with a reason (#479), which the email repeats.
     # Paid or not comes from paidAt: the status has moved on by now (#449 H2).
     paid = is_paid(order)
-    paid_on = f" on {order.paidAt:%d %b %Y}" if getattr(order, "paidAt", None) else ""
+    paid_on = f" on {format_ist_date(order.paidAt)}" if getattr(order, "paidAt", None) else ""
     payment_status_line = f"Payment status: {'PAID' + paid_on if paid else 'NOT PAID'}"
     if not paid and override_reason:
         sender = current_user.get("name") or current_user.get("email") or "staff"

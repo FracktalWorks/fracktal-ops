@@ -262,6 +262,15 @@ class TheEmailCopy(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Payment status: PAID on 20 Oct 2026", h.email_body)
         self.assertNotIn("confirm payment separately", h.email_body)
 
+    async def test_the_paid_on_date_is_the_day_in_india(self):
+        # Paid at 00:30 IST on 24 Dec: the database has 19:00 UTC on the 23rd,
+        # which the factory email used to print as 23 Dec.
+        order = make_order(status="paid", payment_method="bank_transfer")
+        order.paidAt = datetime.datetime(2026, 12, 23, 19, 0, tzinfo=datetime.timezone.utc)
+        h = Handoff(order)
+        await h.send()
+        self.assertIn("Payment status: PAID on 24 Dec 2026", h.email_body)
+
     async def test_unpaid_bank_transfer_says_not_paid_and_why_it_was_sent(self):
         h = Handoff(make_order(status="placed", payment_method="bank_transfer"))
         await h.send(override_reason="Acme Ltd, net-30 terms agreed by Pavan")
