@@ -6,21 +6,9 @@ and the known-gap test below change with it, on purpose.
 """
 import unittest
 
-from app.services.money import DEFAULT_GST_RATE, to_paise
+from app.services.money import DEFAULT_GST_RATE
 from app.services.order_money import OrderMoney, compute_order_money
 from app.services.quote_totals import compute_quote_group_snapshot
-
-
-def _old_inline(subtotal, delivery):
-    """Reference: the inline expressions services/orders.py used before this
-    module (new-order and merge-into-open-order sites, identical), copied
-    verbatim apart from the variable names."""
-    tax_amount = round(subtotal * DEFAULT_GST_RATE, 2)
-    total_amount = round(subtotal + tax_amount + delivery, 2)
-    return (
-        subtotal, tax_amount, delivery, total_amount,
-        to_paise(subtotal), to_paise(tax_amount), to_paise(delivery), to_paise(total_amount),
-    )
 
 
 def _as_tuple(m: OrderMoney):
@@ -49,6 +37,15 @@ GOLDEN = [
     ((100.1 + 200.2, 40.0), (300.29999999999995, 54.05, 40.0, 394.35, 30030, 5405, 4000, 39435)),
     ((100.1 + 200.2, 0.0), (300.29999999999995, 54.05, 0.0, 354.35, 30030, 5405, 0, 35435)),
     ((1234.5 + 678.9, 40.0), (1913.4, 344.41, 40.0, 2297.81, 191340, 34441, 4000, 229781)),
+    # Half-paisa boundaries: subtotals ending in .25 or .75 are the only
+    # ones where 18% GST lands on exactly half a paisa, so they are where
+    # float rounding and quote_totals' half-up paise disagree (about 1.5%
+    # of cent values, all of them on these boundaries). Pinned to TODAY's
+    # float results; they change in the #596 half-up switch.
+    ((0.75, 40.0), (0.75, 0.14, 40.0, 40.89, 75, 14, 4000, 4089)),
+    ((12.25, 40.0), (12.25, 2.21, 40.0, 54.46, 1225, 221, 4000, 5446)),
+    ((2499.75, 40.0), (2499.75, 449.95, 40.0, 2989.7, 249975, 44995, 4000, 298970)),
+    ((4999.25, 40.0), (4999.25, 899.87, 40.0, 5939.12, 499925, 89987, 4000, 593912)),
 ]
 
 
@@ -95,28 +92,13 @@ class KnownGapWithQuoteTotalsTests(unittest.TestCase):
         self.assertEqual(quote_tax, 180.59)
 
 
-class EquivalenceSweepTests(unittest.TestCase):
-    def test_matches_old_inline_formula_over_sweep(self):
-        # Every subtotal from 0.00 to 5000.00 in 0.01 steps (p / 100 is the
-        # nearest float to each cent value, as a stored rupee value is), plus
-        # a few large and odd values. Tax does not depend on delivery, so the
-        # full cent sweep runs at Rs 40 delivery; the other deliveries (none,
-        # the merge site's int 0, an odd amount) run on every 7th cent.
-        large = [
-            9_999.99, 12_345.67, 99_999.995, 100_000.0, 250_000.25,
-            1_000_000.01, 9_876_543.21, 0.1 + 0.2, 100.1 + 200.2,
-        ]
-        cents = [p / 100 for p in range(0, 500_001)]
-        cases = [(s, 40.0) for s in cents + large]
-        cases += [(s, d) for s in cents[::7] + large for d in (0.0, 0, 123.45)]
-        mismatches = []
-        for s, d in cases:
-            got = _as_tuple(compute_order_money(s, d, gst_rate=DEFAULT_GST_RATE))
-            want = _old_inline(s, d)
-            if got != want:
-                mismatches.append((s, d, got, want))
-        self.assertGreater(len(cases), 700_000)
-        self.assertEqual(mismatches[:5], [], f"{len(mismatches)} mismatches")
+# No sweep against a copy of the old formula: compute_order_money IS that
+# formula, so such a sweep compares the function with itself and cannot
+# fail. What proves phase A is the call-site diff, the golden vectors
+# above, and the unchanged orders.py suites (test_orders_service,
+# test_order_file_promotion and the others that exercise
+# create_order_from_quote_lines). The parity sweep that matters is the
+# phase-B one: the half-paisa boundary set checked against quote_totals.
 
 
 if __name__ == "__main__":

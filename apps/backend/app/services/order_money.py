@@ -11,9 +11,13 @@ came to charge a different amount from the one the quote page showed
 The plan, in order:
 
 1. Every order-money computation moves here, one call site per PR.
-   Today services/orders.py uses it; the routes/quotes.py and
-   routes/customer.py sites follow once the open PRs that edit those
-   files have landed.
+   Today create_order_from_quote_lines in services/orders.py uses it (the
+   new-order and merge-into-open-order paths). Still inline:
+   _release_open_review_draft in services/orders.py (resets an order to
+   subtotal 0, tax 0, total = delivery; moving it needs care, because
+   compute_order_money(0, d).total is round(d, 2), not d), and the
+   routes/quotes.py and routes/customer.py sites, which follow once the
+   open PRs that edit those files have landed.
 2. Until that move is complete, this module reproduces the existing
    float semantics EXACTLY: tax is Python ``round(subtotal * gst_rate, 2)``
    on a float and the total is ``round(subtotal + tax + delivery, 2)``.
