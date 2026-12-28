@@ -6,10 +6,12 @@ existing `victim@corp.com`. Every email-ownership check (My Quotes, checkout's
 Customer update) ignores case, so the second account was treated as owning
 the first one's address. These tests go through the real routes; only the
 database and the rate limiter are mocked. The fake user table below keeps
-Postgres's behaviour: find_unique is exact, `mode: insensitive` is not.
+Postgres's behaviour: find_unique is exact, and `mode: insensitive` is ILIKE,
+as Prisma renders it: `%` and `_` are wildcards unless escaped with `\\`.
 """
 
 import os
+import re
 import unittest
 import uuid
 from datetime import datetime, timezone
@@ -36,11 +38,25 @@ def _user(email, role="customer"):
     )
 
 
+def _ilike(stored, pattern):
+    """Postgres ILIKE with its default escape character, backslash."""
+    out, i = [], 0
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == "\\" and i + 1 < len(pattern):
+            out.append(re.escape(pattern[i + 1]))
+            i += 2
+            continue
+        out.append(".*" if ch == "%" else "." if ch == "_" else re.escape(ch))
+        i += 1
+    return re.fullmatch("".join(out), stored or "", re.IGNORECASE | re.DOTALL) is not None
+
+
 def _email_matches(stored, flt):
     if isinstance(flt, str):
         return stored == flt
     if flt.get("mode") == "insensitive":
-        return (stored or "").lower() == flt["equals"].lower()
+        return _ilike(stored, flt["equals"])
     return stored == flt["equals"]
 
 
@@ -324,6 +340,117 @@ class Checkout(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.status_code, 201, res.text)
         self.assertTrue(res.json().get("accountExists"), res.json())
         self.assertEqual(users.created, [])
+
+
+# ── LIKE wildcards ───────────────────────────────────────────────────────────
+# Prisma renders an insensitive `equals` as ILIKE on Postgres and escapes
+# nothing; EmailStr allows `%` and `_` before the @. Unescaped, one spelling
+# matched other accounts: a free rate-limit key per spelling, and a lockout
+# for `john_doe@` once `johnxdoe@` registered.
+
+class Wildcards(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.client = AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver")
+        self.limit = patch("app.api.routes.auth.enforce_login_rate_limit", AsyncMock())
+        self.limit.start()
+
+    async def asyncTearDown(self):
+        self.limit.stop()
+        await self.client.aclose()
+
+    def test_the_filter_escapes_like_wildcards(self):
+        from app.services.customer_snapshot import email_match_filter
+        self.assertEqual(email_match_filter("A_b%c@x.com"), {"equals": "a\\_b\\%c@x.com", "mode": "insensitive"})
+        self.assertEqual(email_match_filter("a\\b@x.com")["equals"], "a\\\\b@x.com")
+
+    async def test_a_wildcard_spelling_does_not_reach_another_account(self):
+        from app.api.routes import auth
+        victim = _user("victim@corp.com")
+        checked = MagicMock(side_effect=auth.verify_password)
+        with patch("app.api.routes.auth.db", _db_with(FakeUsers(victim))), \
+             patch("app.api.routes.auth.verify_password", checked):
+            res = await self.client.post("/api/auth/login", json={"email": "v%@corp.com", "password": PASSWORD})
+        self.assertEqual(res.status_code, 401, res.text)
+        checked.assert_not_called()
+
+    async def test_an_underscore_address_still_signs_in_next_to_its_look_alike(self):
+        owner, other = _user("john_doe@x.com"), _user("johnxdoe@x.com")
+        with patch("app.api.routes.auth.db", _db_with(FakeUsers(owner, other))):
+            res = await self.client.post("/api/auth/login", json={"email": "john_doe@x.com", "password": PASSWORD})
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()["user"]["id"], owner.id)
+
+    async def test_addresses_that_only_look_alike_to_like_can_both_register(self):
+        users = FakeUsers(_user("john_doe@x.com"))
+        with patch("app.api.routes.auth.db", _db_with(users)):
+            res = await self.client.post("/api/auth/register", json={**REGISTER, "email": "johnxdoe@x.com"})
+        self.assertEqual(res.status_code, 201, res.text)
+        users = FakeUsers(_user("johnxdoe@x.com"))
+        with patch("app.api.routes.auth.db", _db_with(users)):
+            res = await self.client.post("/api/auth/register", json={**REGISTER, "email": "john_doe@x.com"})
+        self.assertEqual(res.status_code, 201, res.text)
+        self.assertEqual([d["email"] for d in users.created], ["john_doe@x.com"])
+
+    async def test_a_percent_address_is_not_refused_over_another_account(self):
+        users = FakeUsers(_user("victim@corp.com"))
+        with patch("app.api.routes.auth.db", _db_with(users)):
+            res = await self.client.post("/api/auth/register", json={**REGISTER, "email": "%@corp.com"})
+        self.assertEqual(res.status_code, 201, res.text)
+        self.assertEqual([d["email"] for d in users.created], ["%@corp.com"])
+
+    async def test_a_percent_account_claims_no_one_elses_quotes(self):
+        db = MagicMock()
+        db.quotelineitem.find_many = AsyncMock(return_value=[])
+        with patch.object(customer, "db", db):
+            await customer.list_my_quotes(current_user={"id": "u-pct", "email": "%@corp.com", "createdAt": ACCOUNT_CREATED})
+        where = db.quotelineitem.find_many.await_args.kwargs["where"]
+        guest_order = {"userId": None, "customer": {"email": "victim@corp.com"}}
+        for quote in (
+            _quote(customer_email="victim@corp.com"),
+            _quote(order=guest_order),
+            _quote(project={"userId": None, "customerEmail": "victim@corp.com"}),
+        ):
+            self.assertFalse(_matches(quote, where), quote)
+        self.assertTrue(_matches(_quote(customer_email="%@corp.com"), where))
+
+    async def test_my_quotes_filters_carry_the_escaped_address(self):
+        db = MagicMock()
+        db.quotelineitem.find_many = AsyncMock(return_value=[])
+        with patch.object(customer, "db", db):
+            await customer.list_my_quotes(current_user={"id": "u1", "email": "vi_tim@corp.com", "createdAt": ACCOUNT_CREATED})
+        values = re.findall(r"'equals': '([^']*)'", str(db.quotelineitem.find_many.await_args.kwargs["where"]))
+        self.assertEqual(len(values), 3)
+        self.assertEqual(set(values), {"vi\\\\_tim@corp.com"})  # str() of a dict doubles the backslash
+
+    async def test_order_history_filters_carry_the_escaped_address(self):
+        db = MagicMock()
+        db.order.find_many = AsyncMock(return_value=[])
+        db.order.count = AsyncMock(return_value=0)
+        db.activitylog.find_many = AsyncMock(return_value=[])
+        with patch.object(customer, "db", db):
+            await customer.list_orders(status_filter=None, ids=None, limit=50, offset=0, current_user={
+                "id": "u1", "role": "customer", "email": "vi_tim@corp.com", "createdAt": ACCOUNT_CREATED})
+        where = db.order.find_many.await_args.kwargs["where"]
+        values = re.findall(r"'equals': '([^']*)'", str(where))
+        self.assertEqual(len(values), 2)
+        self.assertEqual(set(values), {"vi\\\\_tim@corp.com"})
+        # and, evaluated as ILIKE, a look-alike's guest order is not matched
+        lookalike = {"userId": None, "createdAt": datetime(2026, 6, 1, tzinfo=timezone.utc),
+                     "status": "placed", "customer": {"email": "vixtim@corp.com"}, "contactEmail": "vixtim@corp.com"}
+        self.assertFalse(_matches(lookalike, {"OR": where["OR"]}))
+
+    async def test_checkout_account_check_ignores_a_wildcard_look_alike(self):
+        ck = Checkout()
+        ck.victim_customer = SimpleNamespace(
+            id="c1", name="J", email="john_doe@x.com", phone=None, company=None,
+            address=None, city=None, state=None, pincode=None,
+        )
+        ck.client = self.client
+        users = FakeUsers(_user("johnxdoe@x.com"))
+        res, _ = await ck._checkout(users, _checkout_body("john_doe@x.com", password=PASSWORD))
+        self.assertEqual(res.status_code, 201, res.text)
+        self.assertTrue(res.json().get("accountCreated"), res.json())
+        self.assertEqual([d["email"] for d in users.created], ["john_doe@x.com"])
 
 
 if __name__ == "__main__":

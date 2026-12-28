@@ -66,6 +66,7 @@ from app.api.core.errors import server_error
 from app.services.customer_snapshot import (
     email_match_filter,
     normalize_customer_email,
+    same_email,
     build_order_customer_snapshot,
     resolve_order_customer_identity,
 )
@@ -80,7 +81,8 @@ async def _is_only_account_for_email(current_user: dict, email: typing.Optional[
     wanted = normalize_customer_email(email)
     if not wanted or normalize_customer_email(current_user.get("email")) != wanted:
         return False
-    accounts = await db.user.find_many(where={"email": email_match_filter(wanted)}, take=2)
+    rows = await db.user.find_many(where={"email": email_match_filter(wanted)}, take=10)
+    accounts = [u for u in rows if same_email(u.email, wanted)]
     return len(accounts) == 1 and str(accounts[0].id) == str(current_user.get("id"))
 
 
@@ -505,7 +507,7 @@ async def place_order(
             find_res = None
             if hasattr(db.customer, "find_first"):
                 res = db.customer.find_first(
-                    where={"email": {"equals": normalized_email, "mode": "insensitive"}}
+                    where={"email": email_match_filter(normalized_email)}
                 )
                 if inspect.isawaitable(res):
                     find_res = await res
@@ -513,6 +515,9 @@ async def place_order(
                 res_uniq = db.customer.find_unique(where={"email": normalized_email})
                 if inspect.isawaitable(res_uniq):
                     find_res = await res_uniq
+            # The filter only narrows; the exact normalised address decides.
+            if find_res is not None and not same_email(getattr(find_res, "email", None), normalized_email):
+                find_res = None
             existing_customer = find_res
 
         if existing_customer:
@@ -806,7 +811,10 @@ async def place_order(
         if body.password:
             from app.api.routes.auth import create_user_account
 
-            existing_user_for_email = await db.user.find_first(where={"email": email_match_filter(customer.email)})
+            existing_user_for_email = [
+                u for u in await db.user.find_many(where={"email": email_match_filter(customer.email)}, take=10)
+                if same_email(u.email, customer.email)
+            ]
             if existing_user_for_email:
                 account_exists = True
             else:
@@ -1140,16 +1148,16 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
             project_unlinked = {"OR": [{"projectId": None}, {"project": {"is": {"userId": None}}}]}
             ownership_conditions.append({
                 "createdAt": claim_window,
-                "customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}},
+                "customer": {"is": {"email": email_match_filter(caller_email)}},
                 "AND": [order_unlinked, project_unlinked],
             })
             ownership_conditions.append({
                 "createdAt": claim_window,
-                "order": {"is": {"userId": None, "customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}}}},
+                "order": {"is": {"userId": None, "customer": {"is": {"email": email_match_filter(caller_email)}}}},
             })
             ownership_conditions.append({
                 "createdAt": claim_window,
-                "project": {"is": {"userId": None, "customerEmail": {"equals": caller_email, "mode": "insensitive"}}},
+                "project": {"is": {"userId": None, "customerEmail": email_match_filter(caller_email)}},
                 "AND": [order_unlinked],
             })
         if not ownership_conditions:
@@ -1371,12 +1379,12 @@ async def list_orders(
                 ownership_conditions.append({
                     "userId": None,
                     "createdAt": claim_window,
-                    "customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}},
+                    "customer": {"is": {"email": email_match_filter(caller_email)}},
                 })
                 ownership_conditions.append({
                     "userId": None,
                     "createdAt": claim_window,
-                    "contactEmail": {"equals": caller_email, "mode": "insensitive"},
+                    "contactEmail": email_match_filter(caller_email),
                 })
             where["OR"] = ownership_conditions
         else:

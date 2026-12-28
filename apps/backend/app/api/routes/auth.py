@@ -17,7 +17,7 @@ from prisma import Json
 
 from app.api.core.db import db
 from app.services import totp
-from app.services.customer_snapshot import email_match_filter, normalize_customer_email
+from app.services.customer_snapshot import email_match_filter, normalize_customer_email, same_email
 
 logger = logging.getLogger(__name__)
 
@@ -337,9 +337,16 @@ async def create_user_account(
     return new_user, access_token
 
 
+async def accounts_with_email(email: str) -> list:
+    """Accounts whose email is this one in any letter case. The database
+    filter only narrows the search; the exact normalised comparison decides."""
+    rows = await db.user.find_many(where={"email": email_match_filter(email)}, take=10)
+    return [u for u in rows if same_email(u.email, email)]
+
+
 async def email_is_registered(email: str) -> bool:
     """True when any account has this email in any letter case."""
-    return await db.user.find_first(where={"email": email_match_filter(email)}) is not None
+    return bool(await accounts_with_email(email))
 
 
 # ──────────────────────────────────────────────
@@ -670,7 +677,7 @@ async def login(body: LoginRequest, request: Request):
     # Any letter case, so accounts stored before emails were normalised still
     # sign in. Two accounts that differ only by case (made before the fix)
     # can't be told apart, so neither signs in until staff merge them.
-    matches = await db.user.find_many(where={"email": email_match_filter(str(body.email))}, take=5)
+    matches = await accounts_with_email(str(body.email))
     user = matches[0] if len(matches) == 1 else None
     if len(matches) > 1:
         logger.warning(

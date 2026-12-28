@@ -672,10 +672,13 @@ async def create_order_from_quote_lines(
                 # customer_id (checkout always knows its own upserted
                 # Customer row directly and that must win).
                 if not customer_id:
-                    from app.services.customer_snapshot import normalize_customer_email
+                    from app.services.customer_snapshot import email_match_filter, same_email
                     resolved_customer = await db.customer.find_first(
-                        where={"email": {"equals": normalize_customer_email(user_exists.email), "mode": "insensitive"}}
+                        where={"email": email_match_filter(user_exists.email)}
                     )
+                    # The filter only narrows; the exact normalised address decides.
+                    if resolved_customer and not same_email(resolved_customer.email, user_exists.email):
+                        resolved_customer = None
                     if resolved_customer:
                         order_data["customerId"] = resolved_customer.id
 
