@@ -391,7 +391,8 @@ export default function InternalQuoteBuilder() {
 
   const handleAnalyzeItem = async (itemId: string, url: string, filename: string) => {
     try {
-      const item = currentInternalQuote?.items.find((i) => i.id === itemId);
+      const latestQuote = useInternalQuoteStore.getState().currentInternalQuote;
+      const item = latestQuote?.items.find((i) => i.id === itemId);
       if (!item) throw new Error('Item not found in the current quote.');
 
       // Strip query params and extract the stored filename from the Supabase URL
