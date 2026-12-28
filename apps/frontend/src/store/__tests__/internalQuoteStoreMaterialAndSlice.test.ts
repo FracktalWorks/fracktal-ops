@@ -50,6 +50,19 @@ describe('internalQuoteStore: a new part (Metorite 1559)', () => {
     expect(vi.mocked(calculatePrice).mock.calls[0][0].config.materialId).toBe('mat-pla');
   });
 
+  // Staff see inactive materials too. An inactive or non-FDM default made
+  // every new part's automatic price fail with a 400.
+  it('starts on the cheapest active FDM material, never an inactive or non-FDM one', () => {
+    queryClient.setQueryData(QUERY_KEYS.materials, [
+      { id: 'mat-old', name: 'Old PLA', pricePerGram: 2, colors: [], family: 'fdm', isActive: false },
+      { id: 'mat-resin', name: 'Grey resin', pricePerGram: 3, colors: [], family: 'sla', isActive: true },
+      { id: 'mat-petg', name: 'PETG', pricePerGram: 9, colors: [], family: 'fdm', isActive: true },
+      { id: 'mat-pla', name: 'PLA', pricePerGram: 8, colors: [], family: 'fdm' },
+    ]);
+    useInternalQuoteStore.getState().addItemsToQuote([file('a')], { price: false });
+    expect(item('a').config.materialId).toBe('mat-pla');
+  });
+
   it('keeps the slice its price was made from, not the pre-slice estimate', async () => {
     useInternalQuoteStore.getState().addItemsToQuote([file('a')]);
     expect(item('a').slicerOutput?.estimate).toBe(true);

@@ -4,7 +4,7 @@ import { QUERY_KEYS } from '@/hooks/useReferenceData';
 import { calculatePrice } from '@/lib/api';
 import { GST_RATE } from '@/lib/money';
 import { computeQuoteTotals } from '@/lib/quoteTotals';
-import { defaultMaterial } from '@/lib/defaultMaterial';
+import { defaultQuoteMaterial } from '@/lib/defaultMaterial';
 import type {
   InternalQuote,
   InternalQuoteItem,
@@ -293,10 +293,10 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
       // A real material id, the same default the builder gives an order's
       // parts. The name 'PLA' priced fine (pricing matches names too) but the
       // quote line was saved with no material (Metorite 1559). 'PLA' is left
-      // only for when the materials list has not loaded yet; the server
-      // links that name to its material.
+      // only for when the materials list has not loaded yet (or has no
+      // active FDM material); the server links that name to its material.
       const materials = queryClient.getQueryData<MaterialOption[]>(QUERY_KEYS.materials) ?? [];
-      const startMaterialId = materials.length > 0 ? defaultMaterial(materials).id : 'PLA';
+      const startMaterialId = defaultQuoteMaterial(materials)?.id ?? 'PLA';
 
       const newItems: InternalQuoteItem[] = files.map((file) => {
         const config: InternalJobItemConfig = {

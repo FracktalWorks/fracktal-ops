@@ -10,3 +10,16 @@ export function defaultMaterial<T extends { name: string; pricePerGram?: number 
   const price = (m: T) => (typeof m.pricePerGram === 'number' && m.pricePerGram > 0 ? m.pricePerGram : Infinity);
   return [...materials].sort((a, b) => price(a) - price(b) || a.name.trim().localeCompare(b.name.trim()))[0];
 }
+
+/**
+ * The material a staff quote's part starts on: defaultMaterial() of the
+ * active FDM materials only. Staff see inactive materials too, and an
+ * inactive or non-FDM default made every new part's price fail with a 400
+ * (Metorite 1559). Undefined when there is none.
+ */
+export function defaultQuoteMaterial<
+  T extends { name: string; pricePerGram?: number | null; isActive?: boolean; family?: string | null },
+>(materials: T[]): T | undefined {
+  const usable = materials.filter((m) => m.isActive !== false && (m.family || 'fdm').toLowerCase() === 'fdm');
+  return usable.length > 0 ? defaultMaterial(usable) : undefined;
+}
