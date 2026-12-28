@@ -1,8 +1,8 @@
 """Forgot / reset password (Metorite 1557): POST /api/auth/forgot-password and
 POST /api/auth/reset-password.
 
-A forgotten password is recovered by an emailed link that works once, for an
-hour. A reset never signs anyone in: the person signs in afterwards on their
+A forgotten password is recovered by an emailed link that works once, for 15
+minutes. A reset never signs anyone in: the person signs in afterwards on their
 usual page, so a staff account's two-factor login still applies.
 
 Through the real routes; only the users table (and the email send) is faked.
@@ -273,15 +273,19 @@ class ResetPassword(unittest.IsolatedAsyncioTestCase):
         self.assertIn("expired or was already used", r.json()["detail"])
         self.assertEqual(user.passwordHash, after_first)
 
-    async def test_an_expired_link_is_refused(self):
+    async def test_a_link_lasts_15_minutes(self):
         user = _user()
         before = user.passwordHash
         db = _db(user)
-        token = _tokens().issue(user, now=datetime.now(timezone.utc) - timedelta(hours=2))
+        token = _tokens().issue(user, now=datetime.now(timezone.utc) - timedelta(minutes=16))
         r = await _reset(db, token)
-        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.status_code, 400, "16 minutes old: refused")
         self.assertEqual(user.passwordHash, before)
         db.user.update_many.assert_not_awaited()
+
+        token = _tokens().issue(user, now=datetime.now(timezone.utc) - timedelta(minutes=14))
+        r = await _reset(db, token)
+        self.assertEqual(r.status_code, 200, f"14 minutes old: still works. {r.text}")
 
     async def test_a_link_stops_working_once_the_password_is_changed_another_way(self):
         user = _user()

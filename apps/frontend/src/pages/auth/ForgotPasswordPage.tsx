@@ -51,7 +51,7 @@ export default function ForgotPasswordPage() {
             <MailCheck className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
             <span>
               If <strong>{sentTo}</strong> has an account, we've sent it a link to set a new password.
-              The link works once, for 1 hour.
+              The link works once, for 15 minutes.
             </span>
           </p>
           <p className="text-muted-foreground">

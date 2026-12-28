@@ -50,7 +50,7 @@ async def send_password_reset_email(user: Any) -> bool:
         "Reset your Fracktal password",
         f"Hi {user.name or 'there'},\n\n"
         "We got a request to reset the password for your Fracktal account.\n\n"
-        f"Choose a new password here. The link works once, for 1 hour:\n{link}\n\n"
+        f"Choose a new password here. The link works once, for 15 minutes:\n{link}\n\n"
         "Then sign in with the new password as usual.\n\n"
         "If you didn't ask for this, ignore this email. Your password stays as it is.\n\n"
         "— Fracktal Works",

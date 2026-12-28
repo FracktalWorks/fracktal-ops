@@ -62,7 +62,7 @@ describe('Forgot password', { timeout: 20000 }, () => {
       unmount();
     }
     expect(shown[0]).toBe(shown[1]);
-    expect(shown[0]).toContain('The link works once, for 1 hour.');
+    expect(shown[0]).toContain('The link works once, for 15 minutes.');
   });
 
   it("says what to do when the link can't be sent, e.g. too many requests", async () => {

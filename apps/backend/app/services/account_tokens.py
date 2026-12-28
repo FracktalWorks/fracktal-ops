@@ -62,7 +62,7 @@ class AccountLinkToken:
 
 class PasswordResetToken(AccountLinkToken):
     audience = "password-reset"
-    lifetime = timedelta(hours=1)
+    lifetime = timedelta(minutes=15)
 
     def claims_for(self, user: Any) -> dict:
         return {"pwf": password_fingerprint(user.passwordHash)}
