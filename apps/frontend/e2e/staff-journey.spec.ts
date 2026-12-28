@@ -466,6 +466,67 @@ test.describe('Orders & quotes: one list for every request', () => {
     await expect(page).toHaveURL(/\/dashboard\/quote\/aaaa1111-0000-4000-8000-000000000001$/);
   });
 
+  test('fits a 1280 px screen with real-world wide rows', async ({ page }) => {
+    await signIn(page, 'fracktal-auth-staff', { id: 'staff-1', name: 'Ravi', email: 'ravi@fracktal.in', role: 'internal' });
+    await referenceData(page);
+    const part = (totalPrice: number) => [{ id: 'p1', quantity: 1, unitPrice: totalPrice, totalPrice, fileName: 'part.stl', materialName: 'PLA' }];
+    const wideCustomer = { id: 'c9', name: 'Venkataraghavan Subramaniam', company: 'Venkataraghavan Precision Engineering Pvt Ltd', email: 'v@x.in' };
+    const orders = [
+      // A 14-character order number, a declined quote, a six-figure total, a long company.
+      { ...order('placed'), id: 'o-rej', orderNumber: 'FW-1A287C278F7', reviewStage: 'quote_rejected',
+        productionBlockedReason: 'submitted for review', totalAmount: 123456.78, items: part(123456.78), customer: wideCustomer },
+      { ...order('quote_approved'), id: 'o-acc', orderNumber: 'FW-9C61D04E2B3', reviewStage: null, totalAmount: 123456.78,
+        items: part(123456.78), productionBlockedReason: 'waiting for the customer to pay',
+        customer: { id: 'c2', name: 'Meera Iyer', company: 'Iyer Labs', email: 'm@x.in' } },
+      { ...order('paid'), id: 'o-paid', orderNumber: 'FW-4E0B9A7731C', reviewBeforePayment: false, productionBlockedReason: null,
+        totalAmount: 1234567.89, items: part(1234567.89), customer: wideCustomer },
+      { ...order('placed'), id: 'o-bank', orderNumber: 'FW-77D2E0A1B9F', reviewBeforePayment: false, reviewStage: null,
+        productionBlockedReason: 'no payment is recorded yet', totalAmount: 98765.43, items: part(98765.43), customer: wideCustomer },
+    ];
+    // And a walk-in quote, whose part name sub-line is the widest first column.
+    await json(page, '**/api/quotes/?limit=200**', { quotes: [
+      { id: 'bbbb2222-0000-4000-8000-000000000001', quoteGroupId: 'g-wide', customer: { name: 'Walk-in Wanda', company: 'Wanda Works' },
+        order: null, project: null, calculatedPrice: 123456.78, quantity: 1, createdAt: '2026-10-22T07:00:00Z',
+        material: { name: 'PETG' }, status: 'sent', sentAt: '2026-10-22T07:00:00Z', fileName: 'gearbox-housing-left-v3-final.stl' },
+      { id: 'bbbb2222-0000-4000-8000-000000000002', quoteGroupId: 'g-wide', customer: { name: 'Walk-in Wanda', company: 'Wanda Works' },
+        order: null, project: null, calculatedPrice: 100, quantity: 1, createdAt: '2026-10-22T07:00:00Z',
+        material: { name: 'PETG' }, status: 'sent', sentAt: '2026-10-22T07:00:00Z', fileName: 'cover.stl' },
+    ] });
+    await page.route('**/api/customers/orders/all**', (route: Route) => route.fulfill({
+      status: 200, contentType: 'application/json',
+      body: JSON.stringify({ orders: route.request().url().includes('status_filter=model_confirmed') ? [] : orders }),
+    }));
+    await json(page, '**/api/customers/orders/needs-quote**', { orders: [orders[0]], count: 1 });
+    await page.setViewportSize({ width: 1280, height: 800 });
+
+    const fits = async () => {
+      const fit = await page.locator('table').evaluate((t) => {
+        const wrap = t.parentElement!;
+        const scroll = wrap.scrollWidth;
+        const client = wrap.clientWidth;
+        // Still fits 15 px narrower, the width a Windows scrollbar takes.
+        wrap.style.width = `${client - 15}px`;
+        const narrowScroll = wrap.scrollWidth;
+        const narrowClient = wrap.clientWidth;
+        wrap.style.width = '';
+        return { scroll, client, narrowScroll, narrowClient };
+      });
+      expect(fit.scroll, `table ${fit.scroll}px in a ${fit.client}px wrapper`).toBeLessThanOrEqual(fit.client);
+      expect(fit.narrowScroll, `15 px narrower: table ${fit.narrowScroll}px in ${fit.narrowClient}px`).toBeLessThanOrEqual(fit.narrowClient);
+    };
+
+    await page.goto('/dashboard/orders');
+    await expect(page.getByTestId('tab-count-open')).toHaveText('5');
+    await expect(page.getByText('Loading...', { exact: true })).toHaveCount(0, { timeout: 5_000 });
+    await expect(page.getByText('₹12,34,567.89')).toBeVisible();
+    await fits();
+    await expect(page.getByRole('link', { name: 'Create revised quote for FW-1A287C278F7' })).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: 'test-results/orders-and-quotes-wide-rows.png', fullPage: true });
+    await page.getByTestId('tab-needs_quote').click();
+    await expect(page.getByText('FW-1A287C278F7')).toBeVisible();
+    await fits();
+  });
+
   test('Save Draft on a new walk-in quote, and it is under Needs a quote as "Quote not sent"', async ({ page }) => {
     await signIn(page, 'fracktal-auth-staff', { id: 'staff-1', name: 'Ravi', email: 'ravi@fracktal.in', role: 'internal' });
     await referenceData(page);
@@ -512,6 +573,9 @@ test.describe('Orders & quotes: one list for every request', () => {
     // The builder lands on the Needs a quote tab, and the draft is there.
     await expect(page).toHaveURL(/\/dashboard\/orders\?stage=needs_quote$/);
     expect(saved).toHaveLength(1);
+    // A walk-in draft: saved as a draft, with no order.
+    expect(saved![0].status).toBe('draft');
+    expect(saved![0].orderId ?? null).toBeNull();
     const row = page.getByRole('row').filter({ hasText: 'QI-CCCC3333' });
     await expect(row).toHaveCount(1);
     await expect(row).toContainText('Quote not sent');

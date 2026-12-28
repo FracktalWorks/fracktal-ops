@@ -136,7 +136,7 @@ describe('Orders & quotes: filters', () => {
     await user.click(screen.getByTestId('waiting-us'));
     expect(screen.getByTestId('waiting-us')).toHaveAttribute('aria-pressed', 'true');
     expect(numbers().sort()).toEqual(['FW-nq', 'FW-paid', 'FW-prod', 'FW-qc', 'FW-rej']);
-    for (const r of bodyRows()) expect(within(r).getByText('Us')).toBeInTheDocument();
+    for (const r of bodyRows()) expect(within(r).getByTestId('waiting-on')).toHaveTextContent(/^Waiting on us$/);
     await user.click(screen.getByTestId('waiting-courier'));
     expect(numbers()).toEqual(['FW-ship']);
   });
@@ -150,7 +150,7 @@ describe('Orders & quotes: filters', () => {
     await user.click(toggle);
     const cart = screen.getByText('FW-cart').closest('tr')!;
     expect(within(cart).getByText('Awaiting checkout')).toBeInTheDocument();
-    expect(within(cart).getByText('Customer')).toBeInTheDocument();
+    expect(within(cart).getByTestId('waiting-on')).toHaveTextContent('Waiting on customer');
     expect(count('open')).toBe('10');
   });
 
@@ -203,7 +203,7 @@ describe('Orders & quotes: one row per request', () => {
     // Parts follow the sent quote, like the total: 2 parts, not the order's 1.
     expect(row.querySelectorAll('td')[2]).toHaveTextContent(/^2$/);
     expect(within(row).getByTestId('review-stage-quote_sent')).toBeInTheDocument();
-    expect(within(row).getByText('Customer')).toBeInTheDocument();
+    expect(within(row).getByTestId('waiting-on')).toHaveTextContent('Waiting on customer');
   });
 
   it('parts with no price: "N need a quote", a total "so far", and "—" when none is priced', () => {
@@ -249,10 +249,10 @@ describe('Orders & quotes: one row per request', () => {
     q.quotes = ok([]);
     renderList('/dashboard/orders?stage=awaiting_payment');
     const bank = screen.getByText('FW-bank').closest('tr')!;
-    expect(bank.querySelectorAll('td')[5]).toHaveTextContent(/^Us$/);
+    expect(within(bank).getByTestId('waiting-on')).toHaveTextContent(/^Waiting on us$/);
     expect(within(bank).getByRole('link', { name: 'Record payment for FW-bank' })).toBeInTheDocument();
     const acc = screen.getByText('FW-acc').closest('tr')!;
-    expect(acc.querySelectorAll('td')[5]).toHaveTextContent(/^Customer$/);
+    expect(within(acc).getByTestId('waiting-on')).toHaveTextContent(/^Waiting on customer$/);
     // Ours first.
     expect(numbers()).toEqual(['FW-bank', 'FW-acc']);
   });

@@ -320,7 +320,7 @@ export default function InternalOrdersList() {
           <Link
             to={r.href}
             onClick={(e) => e.stopPropagation()}
-            className="font-mono text-sm font-semibold text-foreground hover:text-primary"
+            className="font-mono text-sm font-semibold text-foreground hover:text-primary whitespace-nowrap"
           >
             {r.number}
           </Link>
@@ -334,8 +334,12 @@ export default function InternalOrdersList() {
       className: 'px-2',
       render: (r) => (
         <>
-          <p className="text-sm font-medium text-foreground">{r.customerName}</p>
-          {r.customerCompany && <p className="text-xs text-muted-foreground">{r.customerCompany}</p>}
+          {/* A long name or company is cut with an ellipsis (full text on
+              hover), so it never widens the table. */}
+          <p className="text-sm font-medium text-foreground max-w-[11rem] truncate" title={r.customerName}>{r.customerName}</p>
+          {r.customerCompany && (
+            <p className="text-xs text-muted-foreground max-w-[11rem] truncate" title={r.customerCompany}>{r.customerCompany}</p>
+          )}
         </>
       ),
     },
@@ -373,16 +377,18 @@ export default function InternalOrdersList() {
       key: 'stage',
       header: 'Stage',
       className: 'px-2 whitespace-nowrap',
-      render: (r) => <RequestStagePill stage={r.stage} status={r.status} />,
-    },
-    {
-      key: 'waiting',
-      header: 'Waiting on',
-      className: 'px-2',
-      render: (r) => {
-        const w = r.waitingOn;
-        return <span className="text-sm text-foreground">{w ? WAITING_LABELS[w] : '—'}</span>;
-      },
+      // Who has to act next sits under the pill, not in a column of its own:
+      // it keeps the table inside a 1280 px screen.
+      render: (r) => (
+        <>
+          <RequestStagePill stage={r.stage} status={r.status} />
+          {r.waitingOn && (
+            <p className="mt-1 text-xs text-muted-foreground" data-testid="waiting-on">
+              Waiting on {WAITING_LABELS[r.waitingOn].toLowerCase()}
+            </p>
+          )}
+        </>
+      ),
     },
     {
       key: 'since',
