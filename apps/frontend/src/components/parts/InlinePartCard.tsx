@@ -1323,25 +1323,29 @@ export function InlinePartCard({
               )}
             </div>
 
-            {/* Info below thumbnail: Dimensions and Volume combined */}
-            <div className="w-full px-4 py-3 flex items-center justify-between bg-card/60 backdrop-blur-md relative overflow-hidden border-t border-border/40">
+            {/* Info below thumbnail: Filename, Dimensions and Volume combined */}
+            <div className="w-full px-4 py-3 bg-card/60 backdrop-blur-md relative overflow-hidden border-t border-border/40">
               {/* Subtle top glow */}
               <div className="absolute top-0 inset-x-0 h-[1px] bg-gradient-to-r from-transparent via-primary/30 to-transparent"></div>
+              <p className="truncate font-mono text-xs font-medium text-foreground mb-1" title={name}>
+                {name}
+              </p>
+              <div className="flex items-center justify-between">
+                {boundingBox && (
+                  <div className="text-[10px] sm:text-[11px] text-muted-foreground font-mono tracking-wider flex-1">
+                    {boundingBox[0].toFixed(1)} <span className="text-muted-foreground/50 mx-0.5">×</span> {boundingBox[1].toFixed(1)} <span className="text-muted-foreground/50 mx-0.5">×</span> {boundingBox[2].toFixed(1)} mm
+                  </div>
+                )}
 
-              {boundingBox && (
-                <div className="text-[10px] sm:text-[11px] text-muted-foreground font-mono tracking-wider flex-1">
-                  {boundingBox[0].toFixed(1)} <span className="text-muted-foreground/50 mx-0.5">×</span> {boundingBox[1].toFixed(1)} <span className="text-muted-foreground/50 mx-0.5">×</span> {boundingBox[2].toFixed(1)} mm
-                </div>
-              )}
-
-              {status === 'ready' && (
-                <div className="flex items-center gap-1.5 pl-2 border-l border-border/50">
-                  <span className="text-[8px] uppercase tracking-[0.1em] text-muted-foreground">Vol:</span>
-                  <span className="font-mono text-foreground font-bold text-[11px] tracking-tight">
-                    {volumeCm3 > 0 ? volumeCm3.toFixed(2) : '0.00'} <span className="text-[9px] text-muted-foreground font-normal">cm³</span>
-                  </span>
-                </div>
-              )}
+                {status === 'ready' && (
+                  <div className="flex items-center gap-1.5 pl-2 border-l border-border/50">
+                    <span className="text-[8px] uppercase tracking-[0.1em] text-muted-foreground">Vol:</span>
+                    <span className="font-mono text-foreground font-bold text-[11px] tracking-tight">
+                      {volumeCm3 > 0 ? volumeCm3.toFixed(2) : '0.00'} <span className="text-[9px] text-muted-foreground font-normal">cm³</span>
+                    </span>
+                  </div>
+                )}
+              </div>
             </div>
             <div className="px-4 pb-3">
                 {/* ── DFM Analysis ── */}

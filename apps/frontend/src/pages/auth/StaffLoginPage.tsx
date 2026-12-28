@@ -246,14 +246,16 @@ export default function StaffLoginPage() {
 
             {step === 'password' && (<>
             <div>
-              <label className="block text-sm font-medium text-foreground">Email address</label>
+              <label htmlFor="staff-login-email" className="block text-sm font-medium text-foreground">Email address</label>
               <div className="mt-2 relative">
                 <div className="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none text-muted-foreground">
                   <Mail className="h-5 w-5" />
                 </div>
                 <input
                   id="staff-login-email"
+                  name="email"
                   type="email"
+                  autoComplete="email"
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
@@ -264,14 +266,16 @@ export default function StaffLoginPage() {
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-foreground">Password</label>
+              <label htmlFor="staff-login-password" className="block text-sm font-medium text-foreground">Password</label>
               <div className="mt-2 relative">
                 <div className="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none text-muted-foreground">
                   <Lock className="h-5 w-5" />
                 </div>
                 <input
                   id="staff-login-password"
+                  name="password"
                   type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}

@@ -1032,10 +1032,13 @@ export default function CheckoutPage() {
               </div>
 
               <div className="grid gap-4 sm:grid-cols-2">
-                <label className="space-y-2 sm:col-span-2">
+                <label htmlFor="checkout-full-name" className="space-y-2 sm:col-span-2">
                   <span className={labelClass}>Full name</span>
                   <input
+                    id="checkout-full-name"
+                    name="fullName"
                     type="text"
+                    autoComplete="name"
                     value={customer.fullName}
                     onChange={(e) => {
                       setCustomer({ ...customer, fullName: e.target.value });
@@ -1047,10 +1050,13 @@ export default function CheckoutPage() {
                   {errors.fullName && <p className="text-xs text-destructive">{errors.fullName}</p>}
                 </label>
 
-                <label className="space-y-2 sm:col-span-2">
+                <label htmlFor="checkout-company" className="space-y-2 sm:col-span-2">
                   <span className={labelClass}>Company</span>
                   <input
+                    id="checkout-company"
+                    name="company"
                     type="text"
+                    autoComplete="organization"
                     value={customer.company}
                     onChange={(e) => setCustomer({ ...customer, company: e.target.value })}
                     className={inputShellClass}
@@ -1058,10 +1064,13 @@ export default function CheckoutPage() {
                   />
                 </label>
 
-                <label className="space-y-2">
+                <label htmlFor="checkout-email" className="space-y-2">
                   <span className={labelClass}>Email</span>
                   <input
+                    id="checkout-email"
+                    name="email"
                     type="email"
+                    autoComplete="email"
                     value={customer.email}
                     onChange={(e) => {
                       setCustomer({ ...customer, email: e.target.value });
@@ -1073,10 +1082,13 @@ export default function CheckoutPage() {
                   {errors.email && <p className="text-xs text-destructive">{errors.email}</p>}
                 </label>
 
-                <label className="space-y-2">
+                <label htmlFor="checkout-phone" className="space-y-2">
                   <span className={labelClass}>Phone</span>
                   <input
+                    id="checkout-phone"
+                    name="phone"
                     type="tel"
+                    autoComplete="tel"
                     value={customer.phone}
                     onChange={(e) => {
                       setCustomer({ ...customer, phone: e.target.value });
@@ -1114,10 +1126,13 @@ export default function CheckoutPage() {
 
                   {createAccount && (
                     <div className="space-y-2 pl-7">
-                      <span className={labelClass}>Password</span>
+                      <label htmlFor="checkout-password" className={labelClass}>Password</label>
                       <div className="relative">
                         <input
+                          id="checkout-password"
+                          name="password"
                           type={showPassword ? 'text' : 'password'}
+                          autoComplete="new-password"
                           value={password}
                           onChange={(e) => setPassword(e.target.value)}
                           className={cn(inputShellClass, 'pr-10')}
@@ -1169,10 +1184,13 @@ export default function CheckoutPage() {
               </div>
 
               <div className="grid gap-4">
-                <label className="space-y-2">
+                <label htmlFor="checkout-address-line1" className="space-y-2">
                   <span className={labelClass}>Address line 1</span>
                   <input
+                    id="checkout-address-line1"
+                    name="addressLine1"
                     type="text"
+                    autoComplete="address-line1"
                     value={delivery.address?.line1}
                     onChange={(e) => {
                       setDelivery({
@@ -1187,10 +1205,13 @@ export default function CheckoutPage() {
                   {errors.addressLine1 && <p className="text-xs text-destructive">{errors.addressLine1}</p>}
                 </label>
 
-                <label className="space-y-2">
+                <label htmlFor="checkout-address-line2" className="space-y-2">
                   <span className={labelClass}>Address line 2</span>
                   <input
+                    id="checkout-address-line2"
+                    name="addressLine2"
                     type="text"
+                    autoComplete="address-line2"
                     value={delivery.address?.line2}
                     onChange={(e) =>
                       setDelivery({
@@ -1204,10 +1225,13 @@ export default function CheckoutPage() {
                 </label>
 
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  <label className="space-y-2">
+                  <label htmlFor="checkout-city" className="space-y-2">
                     <span className={labelClass}>City</span>
                     <input
+                      id="checkout-city"
+                      name="city"
                       type="text"
+                      autoComplete="address-level2"
                       value={delivery.address?.city}
                       onChange={(e) => {
                         setDelivery({
@@ -1222,10 +1246,13 @@ export default function CheckoutPage() {
                     {errors.city && <p className="text-xs text-destructive">{errors.city}</p>}
                   </label>
 
-                  <label className="space-y-2">
+                  <label htmlFor="checkout-state" className="space-y-2">
                     <span className={labelClass}>State</span>
                     <input
+                      id="checkout-state"
+                      name="state"
                       type="text"
+                      autoComplete="address-level1"
                       value={delivery.address?.state}
                       onChange={(e) => {
                         setDelivery({
@@ -1240,10 +1267,13 @@ export default function CheckoutPage() {
                     {errors.state && <p className="text-xs text-destructive">{errors.state}</p>}
                   </label>
 
-                  <label className="space-y-2 sm:col-span-2 lg:col-span-1">
+                  <label htmlFor="checkout-postal-code" className="space-y-2 sm:col-span-2 lg:col-span-1">
                     <span className={labelClass}>PIN code</span>
                     <input
+                      id="checkout-postal-code"
+                      name="postalCode"
                       type="text"
+                      autoComplete="postal-code"
                       value={delivery.address?.postalCode}
                       onChange={(e) => {
                         setDelivery({
