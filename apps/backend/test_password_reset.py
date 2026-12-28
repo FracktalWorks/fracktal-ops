@@ -533,6 +533,33 @@ class StaffSelfReset(unittest.IsolatedAsyncioTestCase):
                 db.user.update.assert_not_awaited()
                 db.activitylog.create.assert_not_awaited()
 
+    async def test_two_factor_that_cannot_be_used_counts_as_off(self):
+        # Switched on, but the secret is missing or no longer decrypts (the
+        # key changed): login would clear it and let the password alone in.
+        for role in ("internal", "admin"):
+            for name, secret in (("undecryptable", "not-a-fernet-token"), ("empty", ""), ("missing", None)):
+                with self.subTest(role=role, secret=name):
+                    user = _user(role, totp_on=True)
+                    user.totpSecret = secret
+                    self.assertIsNotNone(user.totpEnabledAt)
+
+                    (status, body), send = await self._forgot(user)
+                    self.assertEqual((status, body), (200, {"message": auth._RESET_LINK_SENT}))
+                    self.assertEqual(send.await_count, 1)
+                    self.assertIn("Ask an admin to help you sign in.", send.await_args.kwargs["body"])
+                    self.assertNotIn("token=", send.await_args.kwargs["body"])
+
+                    before = user.passwordHash
+                    db = _db(user)
+                    r = await _reset(db, _tokens().issue(user))
+                    self.assertEqual(r.status_code, 400)
+                    self.assertEqual(r.json()["detail"], auth._RESET_LINK_BAD)
+                    self.assertEqual(user.passwordHash, before)
+                    db.user.update_many.assert_not_awaited()
+                    db.user.update.assert_not_awaited()
+                    db.activitylog.create.assert_not_awaited()
+
+
 class RateLimits(unittest.IsolatedAsyncioTestCase):
     async def test_forgot_is_limited_per_ip_and_email(self):
         db = _db(_user())

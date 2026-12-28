@@ -1124,9 +1124,16 @@ def may_self_reset(user: Any) -> bool:
     one rule, used by /forgot-password and /reset-password alike. Customers
     may. Staff may only with two-factor login on (owner decision,
     2026-12-28): an email inbox alone must not be enough to take over a
-    staff account. Staff without it ask an admin instead."""
+    staff account. Staff without it ask an admin instead.
+
+    "On" means usable: switched on AND a secret that still decrypts. With an
+    unreadable secret, the next login clears it (_check_second_factor), so
+    internal staff would sign in with the password alone and an admin would
+    get a setup token: no second factor would stand behind the reset."""
     if user.role in STAFF_ROLES:
-        return bool(getattr(user, "totpEnabledAt", None))
+        return bool(getattr(user, "totpEnabledAt", None)) and (
+            totp.decrypt_secret(getattr(user, "totpSecret", None)) is not None
+        )
     return True
 
 
