@@ -80,6 +80,11 @@ describe('public/_headers', () => {
     expect(csp.get('script-src')).not.toContain("'unsafe-eval'");
     expect(csp.get('connect-src')).toContain('https://backend-317797157742.asia-south1.run.app');
     expect(csp.get('connect-src')).toContain('blob:');
+    // drei's <Environment preset="city"> HDR: raw.githack.com 301-redirects to
+    // raw.githubusercontent.com, and CSP checks every hop, so both must be
+    // allowed or the viewer's lighting breaks once this policy is enforced.
+    expect(csp.get('connect-src')).toContain('https://raw.githack.com');
+    expect(csp.get('connect-src')).toContain('https://raw.githubusercontent.com');
     expect(csp.get('font-src')).toContain('https://fonts.gstatic.com');
     expect(csp.get('style-src')).toContain('https://fonts.googleapis.com');
   });
