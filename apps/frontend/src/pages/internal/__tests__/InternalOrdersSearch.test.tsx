@@ -54,9 +54,11 @@ const mockOrders = [
 ];
 
 vi.mock('@/hooks/useInternalData', () => ({
-  useOrdersQuery: () => ({ data: mockOrders, isLoading: false, error: null }),
-  useAwaitingCheckoutOrdersQuery: () => ({ data: [], isLoading: false, error: null }),
-  useNeedsQuoteOrdersQuery: () => ({ data: [], isLoading: false, error: null }),
+  useOrdersQuery: () => ({ data: mockOrders, isLoading: false, isError: false }),
+  useWorkQueueOrdersQuery: () => ({ data: { orders: mockOrders, total: mockOrders.length }, isLoading: false, isError: false }),
+  useAwaitingCheckoutOrdersQuery: () => ({ data: [], isLoading: false, isError: false }),
+  useNeedsQuoteOrdersQuery: () => ({ data: [], isLoading: false, isError: false }),
+  useQuotesQuery: () => ({ data: [], isLoading: false, isError: false }),
 }));
 
 import InternalOrdersList from '../InternalOrdersList';
@@ -70,7 +72,7 @@ describe('InternalOrdersList material search (#619)', () => {
       </MemoryRouter>
     );
 
-    const searchInput = screen.getByPlaceholderText('Search orders...');
+    const searchInput = screen.getByPlaceholderText('Search by order no., customer, company or part...');
     expect(screen.getByText('FW-ABS-1')).toBeInTheDocument();
     expect(screen.getByText('FW-ABS-2')).toBeInTheDocument();
     expect(screen.getByText('FW-PLA-3')).toBeInTheDocument();
@@ -99,7 +101,7 @@ describe('InternalOrdersList material search (#619)', () => {
     expect(screen.queryByText('No results match your search')).not.toBeInTheDocument();
   });
 
-  it('treats whitespace-only search as empty and combines material search with status filter', async () => {
+  it('treats whitespace-only search as empty and combines material search with the stage tab', async () => {
     const user = userEvent.setup();
     render(
       <MemoryRouter>
@@ -107,23 +109,23 @@ describe('InternalOrdersList material search (#619)', () => {
       </MemoryRouter>
     );
 
-    const searchInput = screen.getByPlaceholderText('Search orders...');
+    const searchInput = screen.getByPlaceholderText('Search by order no., customer, company or part...');
     await user.type(searchInput, '   ');
     expect(screen.getByText('FW-ABS-1')).toBeInTheDocument();
     expect(screen.getByText('FW-ABS-2')).toBeInTheDocument();
     expect(screen.getByText('FW-PLA-3')).toBeInTheDocument();
     expect(screen.queryByText('No results match your search')).not.toBeInTheDocument();
 
-    // Filter to in_production and search ABS
-    await user.clear(searchInput);
-    await user.selectOptions(screen.getByLabelText('Filter orders by status'), 'in_production');
-    await user.type(searchInput, 'ABS');
+    // The In production tab, searched for ABS
+    await user.click(screen.getByTestId('tab-in_production'));
+    const tabSearch = screen.getByPlaceholderText('Search by order no., customer, company or part...');
+    await user.type(tabSearch, 'ABS');
     expect(screen.getByText('FW-ABS-1')).toBeInTheDocument();
     expect(screen.queryByText('FW-ABS-2')).not.toBeInTheDocument();
     expect(screen.queryByText('FW-PLA-3')).not.toBeInTheDocument();
 
-    // Clearing restores all orders in the active status filter
-    await user.clear(searchInput);
+    // Clearing restores all orders in the active tab
+    await user.clear(tabSearch);
     expect(screen.getByText('FW-ABS-1')).toBeInTheDocument();
     expect(screen.getByText('FW-PLA-3')).toBeInTheDocument();
     expect(screen.queryByText('FW-ABS-2')).not.toBeInTheDocument();
