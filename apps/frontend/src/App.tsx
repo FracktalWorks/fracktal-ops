@@ -77,6 +77,8 @@ import NotFound from "@/pages/NotFound";
 import LoginPage from "@/pages/auth/LoginPage";
 import RegisterPage from "@/pages/auth/RegisterPage";
 import StaffLoginPage from "@/pages/auth/StaffLoginPage";
+import ForgotPasswordPage from "@/pages/auth/ForgotPasswordPage";
+import ResetPasswordPage from "@/pages/auth/ResetPasswordPage";
 import ChangePasswordPage from "@/pages/auth/ChangePasswordPage";
 
 /** Redirects an old /internal or /admin :id route to its /dashboard equivalent, carrying the param. */
@@ -101,6 +103,11 @@ const router = createBrowserRouter(
         { path: "/quotes", element: <CustomerQuotesPage /> },
         { path: "/login", element: <LoginPage /> },
         { path: "/register", element: <RegisterPage /> },
+        // Forgot / reset password: one pair of pages for customers and staff,
+        // open to anyone signed out, like /login. The reset says which sign-in
+        // page to go to next.
+        { path: "/forgot-password", element: <ForgotPasswordPage /> },
+        { path: "/reset-password", element: <ResetPasswordPage /> },
         { path: "/quote/:id", element: <QuoteDetailPage /> },
         { path: "/projects", element: <ProjectsPage /> },
         { path: "/resume", element: <ResumeSessionPage /> },
