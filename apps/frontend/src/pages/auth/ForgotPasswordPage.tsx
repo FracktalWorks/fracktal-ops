@@ -85,7 +85,7 @@ export default function ForgotPasswordPage() {
         </div>
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <Button type="submit" disabled={sending} className="w-full rounded-md">
-          {sending ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : 'Send reset link'}
+          {sending ? <><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Sending reset link…</> : 'Send reset link'}
         </Button>
         <p className="text-center">{backLink}</p>
       </form>

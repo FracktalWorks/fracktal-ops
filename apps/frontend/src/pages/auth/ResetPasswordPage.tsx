@@ -90,7 +90,7 @@ export default function ResetPasswordPage() {
         {field('reset-confirm', 'Repeat the new password', confirm, setConfirm)}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <Button type="submit" disabled={saving} className="w-full rounded-md">
-          {saving ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : 'Set new password'}
+          {saving ? <><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Setting new password…</> : 'Set new password'}
         </Button>
       </form>
     </AuthCard>

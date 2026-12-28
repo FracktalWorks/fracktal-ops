@@ -80,6 +80,18 @@ describe('Forgot password', { timeout: 20000 }, () => {
     expect(screen.getByRole('link', { name: 'Back to sign in' })).toHaveAttribute('href', '/staff/login');
   });
 
+  it('keeps a name on the button while the link is being sent', async () => {
+    let finish: (v: unknown) => void = () => {};
+    requestPasswordReset.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const user = userEvent.setup();
+    renderAt('/forgot-password');
+    await user.type(screen.getByLabelText('Email address'), 'asha@example.com');
+    await user.click(screen.getByRole('button', { name: 'Send reset link' }));
+    expect(screen.getByRole('button', { name: 'Sending reset link…' })).toBeDisabled();
+    finish({ message: 'sent' });
+    expect(await screen.findByText('Check your email')).toBeInTheDocument();
+  });
+
   it('goes back to the customer sign-in page by default', () => {
     renderAt('/forgot-password');
     expect(screen.getByRole('link', { name: 'Back to sign in' })).toHaveAttribute('href', '/login');
@@ -149,6 +161,17 @@ describe('Reset password', { timeout: 20000 }, () => {
     await fill(user, 'new-password-2', 'new-password-2');
     expect(await screen.findByRole('alert')).toHaveTextContent('expired or was already used');
     expect(screen.getByRole('link', { name: 'Send a new reset link' })).toHaveAttribute('href', '/forgot-password');
+  });
+
+  it('keeps a name on the button while the password is being set', async () => {
+    let finish: (v: unknown) => void = () => {};
+    resetPassword.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+    const user = userEvent.setup();
+    renderAt('/reset-password?token=tok-123');
+    await fill(user, 'new-password-2', 'new-password-2');
+    expect(screen.getByRole('button', { name: 'Setting new password…' })).toBeDisabled();
+    finish({ message: 'ok', signIn: 'customer' });
+    expect(await screen.findByRole('heading', { name: 'Sign in to your account' })).toBeInTheDocument();
   });
 
   it('says the link is incomplete when it has no token', () => {
