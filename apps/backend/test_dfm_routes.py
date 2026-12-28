@@ -77,18 +77,88 @@ class TestDfmRoutes(unittest.TestCase):
         self.assertTrue(detail["requiresManualReview"])
 
     @patch("app.api.routes.dfm.analyze_with_dfm_engine")
-    def test_dfm_analyze_route_runtime_error_returns_502(self, mock_analyze):
-        mock_analyze.side_effect = RuntimeError("DFM service connection refused")
-
-        response = client.post(
-            "/api/dfm/analyze",
-            files={"file": ("error.stl", b"solid test\nendsolid test\n", "application/octet-stream")},
+    def test_dfm_analyze_route_runtime_error_returns_502_without_its_text(self, mock_analyze):
+        # The engine's RuntimeError names the DFM service's address and can
+        # carry its response body: logged, never sent.
+        mock_analyze.side_effect = RuntimeError(
+            "DFM service unreachable: http://internal-host:8006 refused"
         )
 
+        with patch("app.api.core.errors.logger") as log:
+            response = client.post(
+                "/api/dfm/analyze",
+                files={"file": ("error.stl", b"solid test\nendsolid test\n", "application/octet-stream")},
+            )
+
         self.assertEqual(response.status_code, 502)
-        data = response.json()
-        self.assertIn("detail", data)
-        self.assertIn("DFM service connection refused", data["detail"])
+        self.assertEqual(
+            response.json()["detail"],
+            "Could not check this part for printing problems. Please try again.",
+        )
+        self.assertNotIn("internal-host", response.text)
+        self.assertNotIn("8006", response.text)
+        log.exception.assert_called_once()
+
+
+class TestDfmEngineFailuresThroughTheRoute(unittest.TestCase):
+    """The real dfm_engine call path, with only the HTTP client mocked: an
+    engine 400 means the file itself can't be read (retrying can't help);
+    anything else is a service fault."""
+
+    def _post(self, response=None, error=None, breaker=None):
+        from unittest.mock import AsyncMock, MagicMock
+        import uuid
+
+        http = AsyncMock()
+        http.post = AsyncMock(return_value=response, side_effect=error)
+        cm = AsyncMock()
+        cm.__aenter__ = AsyncMock(return_value=http)
+        cm.__aexit__ = AsyncMock(return_value=False)
+        breaker = breaker or MagicMock()
+        # Unique bytes per call, so the engine's report cache never answers.
+        body = f"solid {uuid.uuid4().hex}\nfoo bar\nendsolid\n".encode()
+        with patch("app.services.dfm_engine.httpx.AsyncClient", return_value=cm), \
+             patch("app.services.dfm_engine.DFM_SERVICE_BREAKER", breaker), \
+             patch("app.services.dfm_engine.get_cloud_run_identity_token", return_value=None):
+            res = client.post(
+                "/api/dfm/analyze",
+                data={"raw": "true"},
+                files={"file": ("part.stl", body, "application/octet-stream")},
+            )
+        return res, breaker
+
+    @staticmethod
+    def _engine_response(status_code, detail):
+        from unittest.mock import MagicMock
+        r = MagicMock(status_code=status_code, text=detail)
+        r.json = MagicMock(return_value={"detail": detail})
+        return r
+
+    def test_an_unreadable_stl_is_a_400_with_a_fixed_message(self):
+        res, breaker = self._post(self._engine_response(400, "Invalid or unparseable STL file."))
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(
+            res.json()["detail"],
+            "This file couldn't be read as an STL. Check that it's a valid STL and upload it again.",
+        )
+        # The service is up and rejecting this file: not a breaker failure.
+        breaker.record_failure.assert_not_called()
+
+    def test_an_engine_5xx_is_a_502_without_its_text(self):
+        res, breaker = self._post(self._engine_response(500, "Traceback at /app/main.py line 9"))
+        self.assertEqual(res.status_code, 502)
+        self.assertEqual(
+            res.json()["detail"],
+            "Could not check this part for printing problems. Please try again.",
+        )
+        self.assertNotIn("/app/", res.text)
+        breaker.record_failure.assert_called_once()
+
+    def test_a_network_error_is_a_502_without_its_text(self):
+        import httpx
+        res, _ = self._post(error=httpx.ConnectError("http://internal-host:8006 refused"))
+        self.assertEqual(res.status_code, 502)
+        self.assertNotIn("internal-host", res.text)
 
 
 if __name__ == "__main__":
