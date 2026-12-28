@@ -12,6 +12,7 @@ import { useAllReferenceData } from "@/hooks/useReferenceData";
 import { SplashScreen } from "@/components/ui/splash-screen";
 import { ErrorBoundary, DefaultFallback } from "@/components/shared/ErrorBoundary";
 import { RouteLoadingFallback } from "@/components/shared/RouteLoadingFallback";
+import { ordersAndQuotesRedirects } from "@/config/listRedirects";
 import { useRouteError } from "react-router-dom";
 
 function RouterErrorBoundary() {
@@ -51,7 +52,6 @@ const DashboardLayout = lazy(() =>
 const InternalDashboard = lazy(() => import("@/pages/internal/InternalDashboard"));
 const InternalQuoteBuilder = lazy(() => import("@/pages/internal/InternalQuoteBuilder"));
 const InternalQuoteDetail = lazy(() => import("@/pages/internal/InternalQuoteDetail"));
-const InternalQuotesList = lazy(() => import("@/pages/internal/InternalQuotesList"));
 const InternalOrdersList = lazy(() => import("@/pages/internal/InternalOrdersList"));
 const InternalOrderDetail = lazy(() => import("@/pages/internal/InternalOrderDetail"));
 
@@ -140,7 +140,6 @@ const router = createBrowserRouter(
         { index: true, element: <InternalDashboard /> },
         { path: "quote/new", element: <InternalQuoteBuilder /> },
         { path: "quote/:id", element: <InternalQuoteDetail /> },
-        { path: "quotes", element: <InternalQuotesList /> },
         { path: "orders", element: <InternalOrdersList /> },
         { path: "orders/:id", element: <InternalOrderDetail /> },
         { path: "account/password", element: <ChangePasswordPage portal="staff" /> },
@@ -224,7 +223,8 @@ const router = createBrowserRouter(
     { path: "/internal", element: <Navigate to="/dashboard" replace /> },
     { path: "/internal/quote/new", element: <Navigate to="/dashboard/quote/new" replace /> },
     { path: "/internal/quote/:id", element: <ParamRedirect to="/dashboard/quote/:id" /> },
-    { path: "/internal/quotes", element: <Navigate to="/dashboard/quotes" replace /> },
+    // All Quotes is the Needs a quote tab of Orders & quotes now (task 1537).
+    ...ordersAndQuotesRedirects,
     { path: "/internal/orders", element: <Navigate to="/dashboard/orders" replace /> },
     { path: "/internal/orders/:id", element: <ParamRedirect to="/dashboard/orders/:id" /> },
     { path: "/internal/projects", element: <Navigate to="/dashboard/orders" replace /> },

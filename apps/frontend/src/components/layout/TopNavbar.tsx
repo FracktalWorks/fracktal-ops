@@ -29,8 +29,8 @@ const routeLabels: Record<string, string> = {
 // raw UUID, so the crumb names the kind of record under its list instead
 // (#628). The page's own heading shows the readable quote ID / order number.
 const detailRoutes: Record<string, { label: string; parent: { label: string; path: string } }> = {
-  "/dashboard/quote": { label: "Quote", parent: { label: "All quotes", path: "/dashboard/quotes" } },
-  "/dashboard/orders": { label: "Order", parent: { label: "Orders", path: "/dashboard/orders" } },
+  "/dashboard/quote": { label: "Quote", parent: { label: "Orders & quotes", path: "/dashboard/orders" } },
+  "/dashboard/orders": { label: "Order", parent: { label: "Orders & quotes", path: "/dashboard/orders" } },
   "/order": { label: "Order", parent: { label: "My orders", path: "/orders" } },
   "/quote": { label: "Quote", parent: { label: "My quotes", path: "/quotes" } },
 };
