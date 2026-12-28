@@ -851,7 +851,9 @@ export default function InternalQuoteBuilder() {
             supportTimeSeconds: priceData.supportTimeSeconds,
             engineSnapshotJson: priceData.engineSnapshotJson,
             engineVersion: priceData.engineVersion,
-          }, configKey);
+            // With the slice this price came from, so the part saves its
+            // layers and print time, not the earlier slice's (Metorite 1559).
+          }, configKey, priceData.slicer);
         } catch (err) {
           console.warn(`Could not re-price "${item.file.name}":`, err);
           failed.push(item.file.name);

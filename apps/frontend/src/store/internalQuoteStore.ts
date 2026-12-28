@@ -55,7 +55,9 @@ interface InternalQuoteActions {
   // provisional: priced by the retired estimator (12-14 Oct 2026), not a
   // real slice; left out of date so Calculate slices it before it is sent.
   setItemAnalysis: (itemId: string, slicerOutput: SlicerOutput, pricing: InternalPricing, options?: { provisional?: boolean }) => void;
-  updateItemPricing: (itemId: string, pricing: InternalPricing, pricedConfigKey?: string) => void;
+  // slicer: a /pricing/calculate response's slice (raw), kept as the part's
+  // slice when it is one; otherwise the part keeps its current slice.
+  updateItemPricing: (itemId: string, pricing: InternalPricing, pricedConfigKey?: string, slicer?: unknown) => void;
   overrideItemPrice: (itemId: string, price: number) => void;
   setCannotPrint: (itemId: string, cannotPrint: boolean, reason?: string) => void;
 
@@ -509,14 +511,19 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
       get().recalculateTotals();
     },
 
-    updateItemPricing: (itemId, pricing, pricedConfigKey) => {
+    updateItemPricing: (itemId, pricing, pricedConfigKey, slicer) => {
       const { currentInternalQuote } = get();
       if (!currentInternalQuote) return;
 
+      // The slice the new price came from, so a re-priced part saves its
+      // figures, not the earlier slice's (Metorite 1559).
+      const pricedSlice = realSliceOf(slicer);
       const updatedQuote = {
         ...currentInternalQuote,
         items: currentInternalQuote.items.map((i) =>
-          i.id === itemId ? { ...i, pricing, ...(pricedConfigKey ? { pricedConfigKey } : {}) } : i
+          i.id === itemId
+            ? { ...i, pricing, ...(pricedConfigKey ? { pricedConfigKey } : {}), ...(pricedSlice ? { slicerOutput: pricedSlice } : {}) }
+            : i
         ),
         updatedAt: new Date(),
       };
