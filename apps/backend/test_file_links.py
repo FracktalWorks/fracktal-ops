@@ -112,6 +112,43 @@ class MiddlewareAndRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("sig=", res.json()["fileUrl"])
         self.assertEqual(int(res.headers["content-length"]), len(res.content))
 
+    async def test_error_responses_are_not_signed(self):
+        # A 422 echoes the rejected input; signing it would mint a valid
+        # link for any key a caller types into a request.
+        from pydantic import BaseModel
+
+        app = FastAPI()
+        app.add_middleware(SignedFileUrlMiddleware)
+
+        class Body(BaseModel):
+            quantity: int
+
+        @app.post("/thing")
+        async def thing(body: Body):
+            return {"ok": True}
+
+        @app.get("/missing")
+        async def missing():
+            from fastapi import HTTPException
+            raise HTTPException(404, detail={"fileUrl": URL})
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            invalid = await c.post("/thing", json={"quantity": "/api/files/quote/x.stl"})
+            not_found = await c.get("/missing")
+        self.assertEqual(invalid.status_code, 422)
+        self.assertIn("/api/files/quote/x.stl", invalid.text)
+        self.assertNotIn("sig=", invalid.text)
+        self.assertEqual(not_found.status_code, 404)
+        self.assertEqual(not_found.json()["detail"]["fileUrl"], URL)
+
+    async def test_a_public_routes_422_is_not_signed(self):
+        from main import app
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as c:
+            res = await c.post("/api/projects/", json={"name": "p", "items": "/api/files/quote/x.stl"})
+        self.assertEqual(res.status_code, 422)
+        self.assertIn("/api/files/quote/x.stl", res.text)
+        self.assertNotIn("sig=", res.text)
+
     async def _get(self, path, headers=None):
         from main import app
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as c:

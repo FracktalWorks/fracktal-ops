@@ -77,18 +77,27 @@ class TestDfmRoutes(unittest.TestCase):
         self.assertTrue(detail["requiresManualReview"])
 
     @patch("app.api.routes.dfm.analyze_with_dfm_engine")
-    def test_dfm_analyze_route_runtime_error_returns_502(self, mock_analyze):
-        mock_analyze.side_effect = RuntimeError("DFM service connection refused")
-
-        response = client.post(
-            "/api/dfm/analyze",
-            files={"file": ("error.stl", b"solid test\nendsolid test\n", "application/octet-stream")},
+    def test_dfm_analyze_route_runtime_error_returns_502_without_its_text(self, mock_analyze):
+        # The engine's RuntimeError names the DFM service's address and can
+        # carry its response body: logged, never sent.
+        mock_analyze.side_effect = RuntimeError(
+            "DFM service unreachable: http://internal-host:8006 refused"
         )
 
+        with patch("app.api.core.errors.logger") as log:
+            response = client.post(
+                "/api/dfm/analyze",
+                files={"file": ("error.stl", b"solid test\nendsolid test\n", "application/octet-stream")},
+            )
+
         self.assertEqual(response.status_code, 502)
-        data = response.json()
-        self.assertIn("detail", data)
-        self.assertIn("DFM service connection refused", data["detail"])
+        self.assertEqual(
+            response.json()["detail"],
+            "Could not check this part for printing problems. Please try again.",
+        )
+        self.assertNotIn("internal-host", response.text)
+        self.assertNotIn("8006", response.text)
+        log.exception.assert_called_once()
 
 
 if __name__ == "__main__":

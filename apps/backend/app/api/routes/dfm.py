@@ -19,6 +19,7 @@ from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status, Re
 from app.services.dfm_engine import analyze_with_dfm_engine, analyze_raw_with_dfm_engine, DfmComplexityNotice
 from app.api.core.rate_limit import ComputeRateLimit
 from app.api.core.upload_limits import read_upload_capped
+from app.api.core.errors import server_error
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -100,6 +101,8 @@ async def analyze_dfm(
                 "requiresManualReview": True,
             },
         )
-    except RuntimeError as e:
-        logger.error(f"DFM analysis failed for {file.filename}: {e}")
-        raise HTTPException(status_code=502, detail=str(e))
+    except RuntimeError:
+        # The exception names the DFM service's address and can carry its
+        # response body: log it, send the caller a fixed message.
+        logger.error(f"DFM analysis failed for {file.filename}")
+        raise server_error(502, "Could not check this part for printing problems")
