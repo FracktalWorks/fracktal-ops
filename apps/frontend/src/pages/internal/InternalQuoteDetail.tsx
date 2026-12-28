@@ -267,7 +267,7 @@ export default function InternalQuoteDetail() {
                   // it: accepting creates one (quotes.py). A rejected or
                   // cancelled one never gets an order.
                   <p className="text-muted-foreground" data-testid="quote-no-order">
-                    {item.status === 'draft' || item.status === 'sent' ? 'Created when the customer accepts' : 'None'}
+                    {item.status === 'draft' || item.status === 'sent' ? 'Created when the customer accepts' : 'No order'}
                   </p>
                 )}
               </div>

@@ -111,6 +111,11 @@ describe('InternalQuoteDetail: every part of a quote (Metorite 1559)', () => {
     expect(screen.getByTestId('quote-no-order')).toHaveTextContent('Created when the customer accepts');
   });
 
+  it('says "No order" for a rejected quote that never got one', () => {
+    renderWith({ ...current, status: 'rejected' }, undefined);
+    expect(screen.getByTestId('quote-no-order')).toHaveTextContent(/^No order$/);
+  });
+
   it('shows no parts section for a one-part quote', () => {
     renderWith(current, { ...group, items: [current] });
     expect(screen.queryByTestId('quote-group-parts')).not.toBeInTheDocument();
