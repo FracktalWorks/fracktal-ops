@@ -92,9 +92,14 @@ describe('Forgot password', { timeout: 20000 }, () => {
     expect(await screen.findByText('Check your email')).toBeInTheDocument();
   });
 
-  it('tells staff without two-factor login to ask an admin', () => {
+  it('tells staff without two-factor login to ask an admin, on the staff page only', () => {
     renderAt('/forgot-password?portal=staff');
-    expect(screen.getByText('Staff without two-factor login: ask an admin to reset your password.')).toBeInTheDocument();
+    expect(screen.getByText('Staff without two-factor login: ask an admin to help you sign in.')).toBeInTheDocument();
+  });
+
+  it('shows customers nothing about staff accounts', () => {
+    renderAt('/forgot-password');
+    expect(screen.queryByText(/Staff without two-factor login/)).not.toBeInTheDocument();
   });
 
   it('goes back to the customer sign-in page by default', () => {

@@ -72,7 +72,7 @@ async def send_ask_an_admin_email(user: Any) -> bool:
         f"Hi {user.name or 'there'},\n\n"
         "We got a request to reset the password for your Fracktal staff account.\n\n"
         "Staff accounts without two-factor login can't reset their password by email. "
-        "Ask an admin to set a temporary password for you.\n\n"
+        "Ask an admin to help you sign in.\n\n"
         "If you didn't ask for this, ignore this email. Your password stays as it is.\n\n"
         "— Fracktal Works",
     )

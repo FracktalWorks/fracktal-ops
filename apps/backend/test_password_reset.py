@@ -487,7 +487,8 @@ class StaffSelfReset(unittest.IsolatedAsyncioTestCase):
                 mail = send.await_args.kwargs
                 self.assertEqual(mail["to"], EMAIL)
                 self.assertIn("Staff accounts without two-factor login can't reset their password by email.", mail["body"])
-                self.assertIn("Ask an admin to set a temporary password for you.", mail["body"])
+                self.assertIn("Ask an admin to help you sign in.", mail["body"])
+                self.assertNotIn("temporary password", mail["body"])
                 self.assertNotIn("token=", mail["body"])
                 self.assertNotIn("reset-password", mail["body"])
 

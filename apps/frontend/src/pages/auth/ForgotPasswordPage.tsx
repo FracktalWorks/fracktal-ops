@@ -87,9 +87,11 @@ export default function ForgotPasswordPage() {
         <Button type="submit" disabled={sending} className="w-full rounded-md">
           {sending ? <><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> Sending reset link…</> : 'Send reset link'}
         </Button>
-        <p className="text-sm text-muted-foreground">
-          Staff without two-factor login: ask an admin to reset your password.
-        </p>
+        {portal === 'staff' && (
+          <p className="text-sm text-muted-foreground">
+            Staff without two-factor login: ask an admin to help you sign in.
+          </p>
+        )}
         <p className="text-center">{backLink}</p>
       </form>
     </AuthCard>
