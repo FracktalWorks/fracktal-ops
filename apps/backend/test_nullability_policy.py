@@ -411,7 +411,9 @@ class TestRouteInvariantEnforcement(unittest.IsolatedAsyncioTestCase):
                 try:
                     res = await client.patch(
                         "/api/customers/orders/order-1/status",
-                        json={"status": "in_production"},
+                        # confirmed, not in_production: from placed that one is
+                        # Send to Production's only, refused (409) before this check.
+                        json={"status": "confirmed"},
                     )
                     self.assertEqual(res.status_code, 400)
                     self.assertIn("without an attached customerId or customer record", res.json()["detail"])

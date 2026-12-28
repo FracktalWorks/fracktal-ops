@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { toPaise, fromPaise, formatINR, normalizeNumericInput, formatCurrencyInput } from '../money';
+import { toPaise, fromPaise, formatINR, normalizeNumericInput, formatCurrencyInput, halfUpPaise, halfUpProduct } from '../money';
 
 describe('money.ts utilities', () => {
   it('converts rupees to paise correctly', () => {
@@ -46,5 +46,41 @@ describe('money.ts utilities', () => {
     expect(formatCurrencyInput(120000)).toBe('120000.00');
     expect(formatCurrencyInput(0)).toBe('0.00');
     expect(formatCurrencyInput(Number.NaN)).toBe('0.00');
+  });
+});
+
+describe('halfUpPaise / halfUpProduct (backend money.to_paise parity)', () => {
+  // Expected values are the backend's to_paise() on the same inputs
+  // (apps/backend/app/services/money.py: Decimal(str(x)) * 100, ROUND_HALF_UP).
+  // Math.round(x * 100) gets 1.005, 0.285, 1.015 and -1.005 wrong.
+  it.each([
+    [1.005, 101],
+    [2.675, 268],
+    [0.285, 29],
+    [1.015, 102],
+    [8.345, 835],
+    [10.005, 1001],
+    [0.125, 13],
+    [1003.255, 100326],
+    [259.69, 25969],
+    [0.004, 0],
+    [0.005, 1],
+    [-1.005, -101],
+    [1e-7, 0],
+    [123456789.125, 12345678913],
+  ])('halfUpPaise(%s) = %s', (rupees, paise) => {
+    expect(halfUpPaise(rupees)).toBe(paise);
+  });
+
+  it('rounds a paise product half up, exactly', () => {
+    expect(halfUpProduct(100325, 0.18)).toBe(18059); // 18058.5
+    expect(halfUpProduct(25, 0.18)).toBe(5); // 4.5
+    expect(halfUpProduct(100325, 10, -2)).toBe(10033); // 10% of 100325 = 10032.5
+    expect(halfUpProduct(100000, 0.18)).toBe(18000);
+  });
+
+  it('gives NaN for a non-finite input', () => {
+    expect(halfUpPaise(NaN)).toBeNaN();
+    expect(halfUpPaise(Infinity)).toBeNaN();
   });
 });

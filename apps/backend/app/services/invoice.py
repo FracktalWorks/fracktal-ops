@@ -24,7 +24,7 @@ email.py's plain-text bodies and customer.py's confirmation email.
 """
 
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from io import BytesIO
 from typing import Optional
 
@@ -35,6 +35,7 @@ from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, 
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.enums import TA_RIGHT
 
+from app.services.local_time import format_ist_date
 from app.services.money import rupees_of
 
 COMPANY_NAME = "Fracktal Works"
@@ -101,7 +102,7 @@ def generate_invoice_pdf(
     identity = resolve_order_customer_identity(order)
     order_number = getattr(order, "orderNumber", "") or ""
     created_at = getattr(order, "createdAt", None)
-    date_str = created_at.strftime("%d %b %Y") if isinstance(created_at, datetime) else datetime.utcnow().strftime("%d %b %Y")
+    date_str = format_ist_date(created_at if isinstance(created_at, datetime) else datetime.now(timezone.utc))
 
     resolved_name = customer_name or identity["name"] or "N/A"
     resolved_email = customer_email or identity["email"]

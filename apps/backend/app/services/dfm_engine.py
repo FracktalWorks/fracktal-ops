@@ -146,6 +146,11 @@ class DfmComplexityNotice(RuntimeError):
             self.code = code
 
 
+class DfmFileRejected(RuntimeError):
+    """The DFM engine answered 400: it could not read this file. Subclasses
+    RuntimeError so callers that treat any DFM failure alike are unchanged."""
+
+
 async def analyze_with_dfm_engine(*args, **kwargs) -> dict:
     """analyze_raw_with_dfm_engine(), adapted to the legacy quote-flow shape
     (pricing.py and the legacy /api/dfm/analyze response). Same arguments."""
@@ -302,6 +307,10 @@ async def analyze_raw_with_dfm_engine(
                 limit=50 * 1000 * 1000,
                 code="FILE_TOO_LARGE",
             )
+        if response.status_code == 400:
+            # The engine could not read the file itself (unparseable STL,
+            # unreadable upload). Not a service fault; retrying can't help.
+            raise DfmFileRejected(f"DFM service returned 400: {detail}")
         raise RuntimeError(f"DFM service returned {response.status_code}: {detail}")
 
     DFM_SERVICE_BREAKER.record_success()

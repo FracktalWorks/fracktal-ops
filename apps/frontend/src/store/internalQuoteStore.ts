@@ -672,6 +672,10 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
           .map((item) => ({
             quantity: item.config.quantity || 1,
             finalPrice: item.pricing.finalPrice,
+            // The same unit price InternalQuoteBuilder saves on the quote
+            // line (calculatedPrice || finalPrice), so the preview builds
+            // each line exactly as quote_totals.py does.
+            unitPrice: item.pricing.calculatedPrice || item.pricing.finalPrice,
             marginPerUnit: item.pricing.margin_price,
             pricedByHand: item.pricing.overridePrice != null,
           })),
