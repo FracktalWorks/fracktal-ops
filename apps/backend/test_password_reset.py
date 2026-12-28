@@ -1,0 +1,329 @@
+"""Forgot / reset password (Metorite 1557): POST /api/auth/forgot-password and
+POST /api/auth/reset-password.
+
+A forgotten password is recovered by an emailed link that works once, for an
+hour. A reset never signs anyone in: the person signs in afterwards on their
+usual page, so a staff account's two-factor login still applies.
+
+Through the real routes; only the users table (and the email send) is faked.
+"""
+
+import os
+import re
+import unittest
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+os.environ.setdefault("JWT_SECRET_KEY", "local-test")
+
+import jwt  # noqa: E402
+from fastapi import BackgroundTasks  # noqa: E402
+from httpx import ASGITransport, AsyncClient  # noqa: E402
+
+from app.api.routes import auth  # noqa: E402
+from app.services import totp  # noqa: E402
+from main import app  # noqa: E402
+
+OLD = "old-password-1"
+NEW = "new-password-2"
+EMAIL = "asha@example.com"
+
+
+def _tokens():
+    # Imported here, not at the top, so each test fails on its own (rather
+    # than the whole file failing to import) where this module doesn't exist.
+    from app.services.account_tokens import password_reset_tokens
+    return password_reset_tokens
+
+
+def _user(role="customer", *, totp_on=False, password=OLD):
+    secret = totp.generate_secret() if totp_on else None
+    return SimpleNamespace(
+        id="u1", name="Asha", email=EMAIL, phone=None, company=None, role=role,
+        passwordHash=auth.get_password_hash(password) if password else None,
+        createdAt=datetime(2026, 1, 1),
+        totpSecret=totp.encrypt_secret(secret) if secret else None,
+        totpEnabledAt=datetime(2026, 6, 1) if totp_on else None,
+        totpLastStep=None, totpFailedCount=0, totpLockedUntil=None,
+    )
+
+
+def _db(user):
+    """One account; find_unique by email or id, writes land on the object."""
+    db = MagicMock()
+
+    async def find_unique(where):
+        if user is None:
+            return None
+        if where.get("id") == user.id or where.get("email") == user.email:
+            return user
+        return None
+
+    async def update(where, data):
+        for k, v in data.items():
+            setattr(user, k, v)
+        return user
+
+    async def update_many(where, data):
+        if where.get("id") != user.id or ("passwordHash" in where and where["passwordHash"] != user.passwordHash):
+            return 0
+        for k, v in data.items():
+            setattr(user, k, v)
+        return 1
+
+    db.user.find_unique = AsyncMock(side_effect=find_unique)
+    db.user.update = AsyncMock(side_effect=update)
+    db.user.update_many = AsyncMock(side_effect=update_many)
+    db.activitylog.create = AsyncMock()
+    # Login's shared limit; counting nothing keeps it out of the way here.
+    db.loginattempt.count = AsyncMock(return_value=0)
+    db.loginattempt.create = AsyncMock()
+    db.loginattempt.delete_many = AsyncMock()
+    return db
+
+
+async def _call(db, method, path, *, token=None, json=None, ip="10.0.0.1", reset_limits=True):
+    if reset_limits:
+        auth._login_attempts.clear()
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    with patch("app.api.routes.auth.db", db):
+        transport = ASGITransport(app=app, client=(ip, 5000))
+        async with AsyncClient(transport=transport, base_url="http://t") as c:
+            return await c.request(method, path, headers=headers, json=json)
+
+
+def _reset(db, token, password=NEW, **kw):
+    return _call(db, "POST", "/api/auth/reset-password", json={"token": token, "password": password}, **kw)
+
+
+class ForgotPassword(unittest.IsolatedAsyncioTestCase):
+    async def test_known_and_unknown_emails_get_the_same_answer(self):
+        answers = {}
+        for name, user in (("known", _user()), ("unknown", None)):
+            sent = AsyncMock(return_value=True)
+            with patch("app.services.account_mail.send_password_reset_email", sent):
+                r = await _call(_db(user), "POST", "/api/auth/forgot-password", json={"email": EMAIL})
+            answers[name] = (r.status_code, r.json())
+            if user is not None:
+                self.assertEqual(sent.await_count, 1, "a known account gets exactly one email")
+                self.assertIs(sent.await_args.args[0], user)
+            else:
+                self.assertEqual(sent.await_count, 0, "an unknown email gets none")
+        self.assertEqual(answers["known"], answers["unknown"])
+        self.assertEqual(answers["known"][0], 200)
+
+    async def test_the_email_goes_out_after_the_response(self):
+        # Sending before answering made a real account's answer slower.
+        for user, scheduled in ((_user(), 1), (None, 0), (_user("internal", password=None), 0)):
+            sent = AsyncMock(return_value=True)
+            tasks = BackgroundTasks()
+            request = SimpleNamespace(client=SimpleNamespace(host="10.0.0.9"))
+            auth._login_attempts.clear()
+            with patch("app.api.routes.auth.db", _db(user)), \
+                 patch("app.services.account_mail.send_password_reset_email", sent):
+                body = await auth.forgot_password(auth.ForgotPasswordRequest(email=EMAIL), request, tasks)
+            self.assertEqual(body, {"message": auth._RESET_LINK_SENT})
+            self.assertEqual(sent.await_count, 0, "nothing is sent while the request is being answered")
+            self.assertEqual(len(tasks.tasks), scheduled)
+
+    async def test_the_email_carries_a_link_that_resets_the_password(self):
+        user = _user()
+        send = AsyncMock(return_value=True)
+        with patch.dict(os.environ, {"FRONTEND_URL": "https://quotes.example.com/"}), \
+             patch("app.services.account_mail.send_email_async", send), \
+             patch("app.services.account_mail.no_reply_identity", AsyncMock(return_value=(None, None, None))):
+            from app.services.account_mail import send_password_reset_email
+            self.assertTrue(await send_password_reset_email(user))
+        body = send.await_args.kwargs["body"]
+        self.assertEqual(send.await_args.kwargs["to"], EMAIL)
+        match = re.search(r"https://quotes\.example\.com/reset-password\?token=(\S+)", body)
+        self.assertIsNotNone(match, body)
+        r = await _reset(_db(user), match.group(1))
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertTrue(auth.verify_password(NEW, user.passwordHash))
+
+    async def test_a_failed_send_never_raises(self):
+        with patch("app.services.account_mail.send_email_async", AsyncMock(side_effect=OSError("smtp down"))), \
+             patch("app.services.account_mail.no_reply_identity", AsyncMock(return_value=(None, None, None))):
+            from app.services.account_mail import send_password_reset_email
+            self.assertFalse(await send_password_reset_email(_user()))
+
+    async def test_a_disabled_account_gets_no_link(self):
+        sent = AsyncMock(return_value=True)
+        with patch("app.services.account_mail.send_password_reset_email", sent):
+            r = await _call(_db(_user("internal", password=None)), "POST", "/api/auth/forgot-password", json={"email": EMAIL})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(sent.await_count, 0)
+
+    async def test_the_email_lookup_is_the_one_login_uses(self):
+        typed = "Asha@Example.COM"
+        login_db, forgot_db = _db(_user()), _db(_user())
+        with patch.object(auth, "ADMIN_TOTP_REQUIRED", False):
+            await _call(login_db, "POST", "/api/auth/login", json={"email": typed, "password": OLD})
+        with patch("app.services.account_mail.send_password_reset_email", AsyncMock()):
+            await _call(forgot_db, "POST", "/api/auth/forgot-password", json={"email": typed})
+        self.assertEqual(
+            forgot_db.user.find_unique.await_args_list[0].kwargs,
+            login_db.user.find_unique.await_args_list[0].kwargs,
+        )
+
+
+class ResetPassword(unittest.IsolatedAsyncioTestCase):
+    async def test_a_link_resets_the_password_once(self):
+        user = _user()
+        db = _db(user)
+        token = _tokens().issue(user)
+        r = await _reset(db, token)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertTrue(auth.verify_password(NEW, user.passwordHash))
+        after_first = user.passwordHash
+
+        r = await _reset(db, token, password="third-password-3")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("expired or was already used", r.json()["detail"])
+        self.assertEqual(user.passwordHash, after_first)
+
+    async def test_an_expired_link_is_refused(self):
+        user = _user()
+        before = user.passwordHash
+        db = _db(user)
+        token = _tokens().issue(user, now=datetime.now(timezone.utc) - timedelta(hours=2))
+        r = await _reset(db, token)
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(user.passwordHash, before)
+        db.user.update_many.assert_not_awaited()
+
+    async def test_a_link_stops_working_once_the_password_is_changed_another_way(self):
+        user = _user()
+        db = _db(user)
+        link = _tokens().issue(user)
+        session = auth.issue_access_token(user.id, user.role, user.passwordHash)
+        r = await _call(db, "POST", "/api/auth/password", token=session,
+                        json={"currentPassword": OLD, "newPassword": "changed-password-9"})
+        self.assertEqual(r.status_code, 200, r.text)
+        r = await _reset(db, link)
+        self.assertEqual(r.status_code, 400)
+        self.assertTrue(auth.verify_password("changed-password-9", user.passwordHash))
+
+    async def test_a_link_issued_while_an_account_had_a_password_cannot_revive_it_once_disabled(self):
+        user = _user("internal")
+        link = _tokens().issue(user)
+        user.passwordHash = None  # an admin disabled the account
+        r = await _reset(_db(user), link)
+        self.assertEqual(r.status_code, 400)
+        self.assertIsNone(user.passwordHash)
+
+    async def test_tokens_of_another_kind_are_refused_both_ways(self):
+        user = _user()
+        db = _db(user)
+        session = auth.issue_access_token(user.id, user.role, user.passwordHash)
+        r = await _reset(db, session)
+        self.assertEqual(r.status_code, 400, "a login token is not a reset link")
+        forged = jwt.encode({"sub": user.id, "aud": "something-else", "exp": datetime.now(timezone.utc) + timedelta(hours=1),
+                             "pwf": auth.password_fingerprint(user.passwordHash)}, auth.SECRET_KEY, algorithm=auth.ALGORITHM)
+        self.assertEqual((await _reset(db, forged)).status_code, 400, "another audience is not a reset link")
+        self.assertEqual((await _reset(db, "not-a-token")).status_code, 400)
+        db.user.update_many.assert_not_awaited()
+
+        link = _tokens().issue(user)
+        r = await _call(db, "GET", "/api/auth/me", token=link)
+        self.assertEqual(r.status_code, 401, "a reset link is not a login")
+
+    async def test_a_short_password_is_refused_and_nothing_is_written(self):
+        user = _user()
+        before = user.passwordHash
+        db = _db(user)
+        r = await _reset(db, _tokens().issue(user), password="short")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn(f"at least {auth.MIN_PASSWORD_LENGTH} characters", r.json()["detail"])
+        self.assertEqual(user.passwordHash, before)
+        db.user.update_many.assert_not_awaited()
+        db.user.update.assert_not_awaited()
+
+    async def test_a_reset_never_signs_anyone_in(self):
+        cases = (("admin", True, "staff"), ("internal", True, "staff"), ("admin", False, "staff"), ("customer", False, "customer"))
+        for role, totp_on, sign_in in cases:
+            with self.subTest(role=role, totp=totp_on):
+                user = _user(role, totp_on=totp_on)
+                db = _db(user)
+                r = await _reset(db, _tokens().issue(user))
+                self.assertEqual(r.status_code, 200, r.text)
+                body = r.json()
+                self.assertEqual(set(body), {"message", "signIn"})
+                self.assertEqual(body["signIn"], sign_in)
+                self.assertNotIn("access_token", r.text)
+                self.assertNotIn("setupToken", r.text)
+
+    async def test_two_factor_login_still_applies_after_a_reset(self):
+        user = _user("admin", totp_on=True)
+        db = _db(user)
+        self.assertEqual((await _reset(db, _tokens().issue(user))).status_code, 200)
+        r = await _call(db, "POST", "/api/auth/login", json={"email": EMAIL, "password": NEW})
+        self.assertEqual(r.status_code, 401, r.text)
+        self.assertEqual(r.json()["detail"]["code"], "totp_required")
+
+    async def test_every_older_session_ends(self):
+        user = _user()
+        db = _db(user)
+        old_session = auth.issue_access_token(user.id, user.role, user.passwordHash)
+        self.assertEqual((await _call(db, "GET", "/api/auth/me", token=old_session)).status_code, 200)
+        self.assertEqual((await _reset(db, _tokens().issue(user))).status_code, 200)
+        r = await _call(db, "GET", "/api/auth/me", token=old_session)
+        self.assertEqual(r.status_code, 401)
+
+    async def test_the_reset_is_logged_without_the_link(self):
+        user = _user()
+        db = _db(user)
+        token = _tokens().issue(user)
+        self.assertEqual((await _reset(db, token)).status_code, 200)
+        data = db.activitylog.create.await_args.kwargs["data"]
+        self.assertEqual(data["action"], "password_reset")
+        self.assertNotIn(token, repr(data))
+
+
+class RateLimits(unittest.IsolatedAsyncioTestCase):
+    async def test_forgot_is_limited_per_ip_and_email(self):
+        db = _db(_user())
+        auth._login_attempts.clear()
+        with patch("app.services.account_mail.send_password_reset_email", AsyncMock()):
+            for _ in range(auth._LOGIN_MAX_ATTEMPTS):
+                r = await _call(db, "POST", "/api/auth/forgot-password", json={"email": EMAIL}, reset_limits=False)
+                self.assertEqual(r.status_code, 200)
+            r = await _call(db, "POST", "/api/auth/forgot-password", json={"email": EMAIL}, reset_limits=False)
+            self.assertEqual(r.status_code, 429)
+            self.assertIn("Wait a minute", r.json()["detail"])
+            # Not one bucket for everyone: another email, or another address, still works.
+            r = await _call(db, "POST", "/api/auth/forgot-password", json={"email": "other@example.com"}, reset_limits=False)
+            self.assertEqual(r.status_code, 200)
+            r = await _call(db, "POST", "/api/auth/forgot-password", json={"email": EMAIL}, ip="10.0.0.2", reset_limits=False)
+            self.assertEqual(r.status_code, 200)
+
+    async def test_reset_is_limited_per_ip(self):
+        db = _db(_user())
+        auth._login_attempts.clear()
+        for _ in range(auth._LOGIN_MAX_ATTEMPTS):
+            r = await _reset(db, "not-a-token", reset_limits=False)
+            self.assertEqual(r.status_code, 400)
+        r = await _reset(db, "not-a-token", reset_limits=False)
+        self.assertEqual(r.status_code, 429)
+        r = await _reset(db, "not-a-token", ip="10.0.0.2", reset_limits=False)
+        self.assertEqual(r.status_code, 400, "another address has its own count")
+
+    async def test_resets_do_not_use_up_logins(self):
+        user = _user()
+        db = _db(user)
+        # Login on the in-memory count, the one forgot/reset share with it.
+        db.loginattempt.count = AsyncMock(side_effect=RuntimeError("no table"))
+        auth._login_attempts.clear()
+        for _ in range(auth._LOGIN_MAX_ATTEMPTS):
+            await _reset(db, "not-a-token", reset_limits=False)
+        with patch("app.services.account_mail.send_password_reset_email", AsyncMock()):
+            for _ in range(auth._LOGIN_MAX_ATTEMPTS):
+                await _call(db, "POST", "/api/auth/forgot-password", json={"email": EMAIL}, reset_limits=False)
+        r = await _call(db, "POST", "/api/auth/login", json={"email": EMAIL, "password": OLD}, reset_limits=False)
+        self.assertEqual(r.status_code, 200, r.text)
+
+
+if __name__ == "__main__":
+    unittest.main()

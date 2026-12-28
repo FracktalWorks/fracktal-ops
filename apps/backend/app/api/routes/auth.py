@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, status, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, status, Depends, Request
 from pydantic import BaseModel, EmailStr
 import bcrypt
 import hashlib
@@ -1012,3 +1012,86 @@ async def change_password(
     updated = await db.user.update(where={"id": user.id}, data={"passwordHash": get_password_hash(new)})
     await _log_security_event("password_changed", user.id, {"userId": user.id, "email": user.email})
     return _login_response(updated)
+
+
+# ──────────────────────────────────────────────
+# Forgot / reset password (Metorite 1557)
+# ──────────────────────────────────────────────
+# A forgotten password is recovered by email: /forgot-password sends a link
+# (account_tokens.py, account_mail.py), /reset-password sets the new password.
+# A reset never signs anyone in. The person signs in afterwards on their usual
+# page, so two-factor login and its required setup still apply to staff.
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str
+    password: str
+
+
+class ForgotPasswordResponse(BaseModel):
+    message: str
+
+
+class ResetPasswordResponse(BaseModel):
+    message: str
+    # Which sign-in page to go to next: staff (/staff/login) or customer (/login).
+    signIn: Literal["staff", "customer"]
+
+
+_RESET_LINK_SENT = "If an account uses that email, we've sent a link to reset its password."
+_RESET_LINK_BAD = "This reset link has expired or was already used. Ask for a new one."
+_TOO_MANY_RESETS = "Too many requests. Wait a minute, then try again."
+
+
+def _check_reset_rate_limit(request: Request, key: str) -> None:
+    """The login limit's (client IP, key) window, with words that fit here."""
+    try:
+        _check_login_rate_limit(request, key)
+    except HTTPException as err:
+        if err.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _TOO_MANY_RESETS)
+        raise
+
+
+@router.post("/forgot-password", response_model=ForgotPasswordResponse)
+async def forgot_password(body: ForgotPasswordRequest, request: Request, background_tasks: BackgroundTasks):
+    # The same answer, in the same time, whether or not the account exists:
+    # the email goes out after the response, so this can't tell anyone who
+    # has an account. Limited per (IP, email), apart from login's count.
+    _check_reset_rate_limit(request, f"<forgot>:{body.email}")
+    # The lookup login uses, so a reset finds exactly the accounts login finds.
+    user = await db.user.find_unique(where={"email": str(body.email)})
+    if user and user.passwordHash:
+        from app.services.account_mail import send_password_reset_email
+        background_tasks.add_task(send_password_reset_email, user)
+    return {"message": _RESET_LINK_SENT}
+
+
+@router.post("/reset-password", response_model=ResetPasswordResponse)
+async def reset_password(body: ResetPasswordRequest, request: Request):
+    from app.services.account_tokens import password_reset_tokens
+
+    # Per IP: the request names no account until the token is read.
+    _check_reset_rate_limit(request, "<reset>")
+    check_new_password(body.password)
+    user_id = password_reset_tokens.user_id(body.token)
+    user = await db.user.find_unique(where={"id": user_id}) if user_id else None
+    if not user or not password_reset_tokens.verify(body.token, user):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, _RESET_LINK_BAD)
+    # Only if the password is still the one the link was issued for, in one
+    # write, so two requests with the same link can't both set a password.
+    changed = await db.user.update_many(
+        where={"id": user.id, "passwordHash": user.passwordHash},
+        data={"passwordHash": get_password_hash(body.password)},
+    )
+    if not changed:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, _RESET_LINK_BAD)
+    # The new hash ends every older session (get_current_user's `pwv` check).
+    await _log_security_event("password_reset", user.id, {"userId": user.id, "email": user.email})
+    return {
+        "message": "Your password is changed. Sign in with the new one.",
+        "signIn": "staff" if user.role in STAFF_ROLES else "customer",
+    }
