@@ -369,24 +369,32 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
       if (!item) return;
 
       let pricing: InternalPricing;
+      let pricedSlice: SlicerOutput | undefined;
+      let pricingError: string | undefined;
       try {
-        pricing = (await calculateRealInternalPricing(item.file, item.config, slicerOutput)).pricing;
-      } catch (err) {
+        ({ pricing, slice: pricedSlice } = await calculateRealInternalPricing(item.file, item.config, slicerOutput));
+      } catch (err: any) {
         console.error(`Failed to price "${item.file.name}":`, err);
         // Keep the slicerOutput update even if pricing failed — don't lose the real analysis.
         pricing = item.pricing;
+        // The reason, so staff see why and price it by hand (as calculateItemPricing does).
+        const detail = err?.response?.data?.detail;
+        pricingError = (typeof detail === 'string' ? detail : detail?.message) || err?.message || 'Automatic pricing failed';
       }
 
       const latest = get().currentInternalQuote;
       if (!latest) return;
 
+      // The slice the price came from, not /analyze's: that one runs on
+      // analyzeFile's default printer, the price on the machine the server
+      // picks, so their print times differ (Metorite 1559).
       const updatedQuote = {
         ...latest,
-        items: latest.items.map((i) =>
-          i.id === itemId
-            ? withSlicedPrice(i, slicerOutput, pricing, pricingConfigKey(item.config))
-            : i
-        ),
+        items: latest.items.map((i) => {
+          if (i.id !== itemId) return i;
+          const updated = withSlicedPrice(i, pricedSlice ?? slicerOutput, pricing, pricingConfigKey(item.config));
+          return pricingError ? { ...updated, pricingError } : updated;
+        }),
         updatedAt: new Date(),
       };
 

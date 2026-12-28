@@ -363,12 +363,16 @@ export default function InternalQuoteBuilder() {
         isManifold: true,
         analysisStatus: 'ready' as const,
       }));
-      addItemsToQuote(newFiles);
+      // Not priced here: Analyse prices each part once, with its slice.
+      // Pricing here too cost a second /pricing/calculate per part, and the
+      // two results raced (Metorite 1559, #372).
+      addItemsToQuote(newFiles, { price: false });
       // Immediately run a real slice for each new part — matching how an
       // order/project-loaded item is always handled, not left on
       // addItemsToQuote's instant mock estimate.
       for (const f of newFiles) {
-        handleAnalyzeItem(f.id, f.url, f.name);
+        // If Analyse fails, price the part once on its own instead.
+        handleAnalyzeItem(f.id, f.url, f.name).then((analysed) => { if (!analysed) calculateItemPricing(f.id); });
       }
     } catch (err: any) {
       toast({ title: 'Upload failed', description: extractErrorMessage(err, 'Please try again.'), variant: 'destructive' });
@@ -479,9 +483,11 @@ export default function InternalQuoteBuilder() {
 
       // Update item with actual slicer output to fix UI display
       updateItemSlicerOutput(itemId, result.slicer);
+      return true;
     } catch (err: any) {
       console.error('Analyze failed:', err);
       toast({ title: "Couldn't analyze this file", description: extractErrorMessage(err, 'Try again, or price it by hand.'), variant: 'destructive' });
+      return false;
     }
   };
 
@@ -1131,7 +1137,7 @@ export default function InternalQuoteBuilder() {
                       updateItemConfig(item.id, config);
                       calculateItemPricing(item.id);
                     }}
-                    onAnalyze={() => handleAnalyzeItem(item.id, item.file.url || '', item.file.name)}
+                    onAnalyze={async () => { await handleAnalyzeItem(item.id, item.file.url || '', item.file.name); }}
                     onOverridePrice={(unitPrice) => overrideItemPrice(item.id, unitPrice)}
                     onToggleCannotPrint={(cannotPrint) =>
                       useInternalQuoteStore.getState().setCannotPrint(item.id, cannotPrint)
