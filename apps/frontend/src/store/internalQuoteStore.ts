@@ -392,7 +392,12 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
         ...latest,
         items: latest.items.map((i) => {
           if (i.id !== itemId) return i;
-          const updated = withSlicedPrice(i, pricedSlice ?? slicerOutput, pricing, pricingConfigKey(item.config));
+          // A failed price leaves the part on its old price, so it keeps the
+          // settings that price was made with: stamping the current ones
+          // made a changed part look up to date and let Send go out at the
+          // old settings' price.
+          const configKey = pricingError ? i.pricedConfigKey : pricingConfigKey(item.config);
+          const updated = withSlicedPrice(i, pricedSlice ?? slicerOutput, pricing, configKey);
           return pricingError ? { ...updated, pricingError } : updated;
         }),
         updatedAt: new Date(),

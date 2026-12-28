@@ -36,7 +36,7 @@ vi.mock('@/components/quote/ModelViewer', () => ({ ModelViewer: () => null }));
 vi.mock('@/components/parts/ModelThumbnail', () => ({ ModelThumbnail: () => null }));
 
 import { calculatePrice, uploadFiles, analyzeFile } from '@/lib/api';
-import { useInternalQuoteStore } from '@/store/internalQuoteStore';
+import { useInternalQuoteStore, isPriceStale } from '@/store/internalQuoteStore';
 import InternalQuoteBuilder from '../InternalQuoteBuilder';
 
 const slice = {
@@ -149,3 +149,73 @@ function renderBuilder() {
     </QueryClientProvider>,
   );
 }
+
+const upload = async (container: HTMLElement, names: string[]) => {
+  await act(async () => {
+    fireEvent.change(container.querySelector('input[type="file"]')!, {
+      target: { files: names.map((n) => new File(['solid x'], n)) },
+    });
+  });
+};
+
+describe('quote builder: Analyse priced but the price failed (Metorite 1559)', () => {
+  it('keeps the reason, and prices the part once', async () => {
+    vi.mocked(calculatePrice).mockRejectedValue({
+      response: { status: 422, data: { detail: 'This part takes too long to slice automatically, so it needs a manual review.' } },
+    });
+    useInternalQuoteStore.getState().createQuote();
+    const { container } = renderBuilder();
+    await upload(container, ['gear.stl']);
+
+    await waitFor(() => expect(useInternalQuoteStore.getState().currentInternalQuote!.items[0]?.pricingError).toMatch(/too long to slice/));
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(analyzeFile).toHaveBeenCalledTimes(1);
+    expect(calculatePrice).toHaveBeenCalledTimes(1);
+  });
+
+  // The part keeps its old price, so it must keep the settings that price was
+  // made with: stamping the new ones made it look up to date and unblocked Send.
+  it('leaves a changed part out of date, with Send blocked, when its new price fails', async () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote({ existingCustomerId: '', name: 'Asha', email: 'asha@example.com' } as any);
+    store.addItemsToQuote([{
+      id: 'p1', name: 'gear.stl', size: 1, type: '.stl', url: 'https://x/api/files/quote/p1.stl', uploadedAt: new Date(),
+      geometryHash: '', volumeMm3: 5000, surfaceAreaMm2: 0, boundingBox: [10, 10, 10], triangleCount: 0, isManifold: true,
+      analysisStatus: 'ready',
+    }], { price: false });
+    store.setItemAnalysis('p1', slice as any, {
+      calculatedPrice: 300, finalPrice: 300, margin_price: 0, marginPercent: 0,
+      breakdown: { material_cost: 1, machineTime_price: 1, support_cost: 0, post_processing_cost: 0 },
+    });
+    store.updateItemConfig('p1', { infillPercent: 60 });
+    vi.mocked(calculatePrice).mockRejectedValue(new Error('slicer down'));
+
+    // Analyse succeeded (its slice), the price did not.
+    await act(async () => { await useInternalQuoteStore.getState().updateItemSlicerOutput('p1', { ...slice, layers: 300 } as any); });
+
+    const part = useInternalQuoteStore.getState().currentInternalQuote!.items[0];
+    expect(part.pricing.calculatedPrice).toBe(300);
+    expect(part.pricingError).toBeTruthy();
+    renderBuilder();
+    expect(screen.getByRole('button', { name: /save & send to customer/i })).toBeDisabled();
+    expect(isPriceStale(part)).toBe(true);
+  });
+});
+
+describe('quote builder: several files in one upload (Metorite 1559)', () => {
+  it('prices each part exactly once', async () => {
+    vi.mocked(uploadFiles).mockResolvedValue({
+      message: 'ok',
+      files: ['a', 'b', 'c'].map((n) => ({ original_name: `${n}.stl`, stored_name: n, url: `https://x/api/files/quote/${n}.stl`, size: 1, analysis: null })),
+    } as any);
+    useInternalQuoteStore.getState().createQuote();
+    const { container } = renderBuilder();
+    await upload(container, ['a.stl', 'b.stl', 'c.stl']);
+
+    await waitFor(() => expect(useInternalQuoteStore.getState().currentInternalQuote!.items.every((i) => i.pricing.calculatedPrice === 480)).toBe(true));
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+    expect(analyzeFile).toHaveBeenCalledTimes(3);
+    const priced = vi.mocked(calculatePrice).mock.calls.map((c) => c[0].uploadedFileId).sort();
+    expect(priced).toEqual(['https://x/api/files/quote/a.stl', 'https://x/api/files/quote/b.stl', 'https://x/api/files/quote/c.stl']);
+  });
+});
