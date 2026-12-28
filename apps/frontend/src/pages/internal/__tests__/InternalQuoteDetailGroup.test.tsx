@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, within, fireEvent, act } from '@testing-library/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import InternalQuoteDetail from '../InternalQuoteDetail';
 import * as useInternalDataModule from '@/hooks/useInternalData';
+import { sendQuote, sendQuoteGroup } from '@/lib/api';
 
 // Metorite 1559: a 3-part quote made with New quote showed one part, Order "-",
 // Material "-" and "- layers". A New-quote quote has no order page, so its
@@ -11,11 +12,12 @@ import * as useInternalDataModule from '@/hooks/useInternalData';
 vi.mock('@/hooks/useInternalData', () => ({
   useQuoteDetailQuery: vi.fn(),
   useQuoteGroupQuery: vi.fn(),
-  useInvalidateInternalData: () => ({ invalidateQuote: vi.fn(), invalidateQuotes: vi.fn() }),
+  useInvalidateInternalData: () => ({ invalidateQuote: vi.fn(), invalidateQuotes: vi.fn(), invalidateOrder: vi.fn(), invalidateOrders: vi.fn() }),
 }));
 
 vi.mock('@/lib/api', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/api')>()),
   sendQuote: vi.fn(),
+  sendQuoteGroup: vi.fn(),
 }));
 
 const GROUP = 'g-1';
@@ -128,5 +130,47 @@ describe('InternalQuoteDetail: every part of a quote (Metorite 1559)', () => {
     const layers = screen.getByText('Layers').closest('div')!;
     // Only the label says "Layers"; the value is a bare dash.
     expect(layers.textContent).toBe('Layers—');
+  });
+});
+
+// A quote with no order is accepted as a whole on the customer's page, so it
+// must be sent as a whole: Send used to send this one part only.
+describe('InternalQuoteDetail: sending a quote (Metorite 1559)', () => {
+  const draft = { ...current, status: 'draft' };
+  const draftGroup = { ...group, items: group.items.map((p) => ({ ...p, status: 'draft' })) };
+
+  beforeEach(() => {
+    vi.mocked(sendQuote).mockReset().mockResolvedValue({ emailSent: true });
+    vi.mocked(sendQuoteGroup).mockReset().mockResolvedValue({ emailSent: true });
+  });
+
+  it('sends every part of a no-order quote through the group endpoint', async () => {
+    renderWith(draft, draftGroup);
+    const send = screen.getByRole('button', { name: /send/i });
+    await act(async () => { fireEvent.click(send); });
+    expect(sendQuoteGroup).toHaveBeenCalledWith(GROUP);
+    expect(sendQuote).not.toHaveBeenCalled();
+    expect(send).toHaveTextContent('Send all 3 parts to customer');
+  });
+
+  it('sends a one-part quote the single-part way, as before', async () => {
+    renderWith(draft, { ...draftGroup, items: [draft] });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send to Customer' })); });
+    expect(sendQuote).toHaveBeenCalledWith('ql-2');
+    expect(sendQuoteGroup).not.toHaveBeenCalled();
+  });
+
+  it('sends a part of an order with its order, as before', async () => {
+    renderWith({ ...draft, order: { id: 'ord-1', orderNumber: 'FW-1', status: 'placed' } }, draftGroup);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send Order Quote to Customer' })); });
+    expect(sendQuote).toHaveBeenCalledWith('ql-2');
+    expect(sendQuoteGroup).not.toHaveBeenCalled();
+  });
+
+  it('sends a part saved before quote groups the single-part way, as before', async () => {
+    renderWith({ ...draft, quoteGroupId: null }, undefined);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send to Customer' })); });
+    expect(sendQuote).toHaveBeenCalledWith('ql-2');
+    expect(sendQuoteGroup).not.toHaveBeenCalled();
   });
 });

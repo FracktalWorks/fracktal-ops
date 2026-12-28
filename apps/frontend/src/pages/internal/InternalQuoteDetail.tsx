@@ -5,7 +5,7 @@ import {
   ArrowLeft, Package, IndianRupee,
   Loader2, AlertCircle
 } from "lucide-react";
-import { sendQuote, extractErrorMessage } from "@/lib/api";
+import { sendQuote, sendQuoteGroup, extractErrorMessage } from "@/lib/api";
 import { toast } from "@/hooks/use-toast";
 import { useQuoteDetailQuery, useQuoteGroupQuery, useInvalidateInternalData } from "@/hooks/useInternalData";
 import { formatINR } from "@/lib/money";
@@ -107,14 +107,22 @@ export default function InternalQuoteDetail() {
     item?.project?.customerEmail?.trim() ||
     null;
   const hasCustomerEmail = Boolean(recipientEmail);
+  // A quote with no order is sent as a whole: sending one part marked only
+  // that part sent and emailed a link to it, leaving the others as drafts and
+  // the customer unable to accept. Only a group known to have one part (or a
+  // part of an order, sent with its order) is sent the single-part way.
+  const groupPartCount = group && Array.isArray(group.items) ? group.items.length : null;
+  const sendsGroup = Boolean(item?.quoteGroupId && !item?.order && groupPartCount !== 1);
 
   const handleSend = async () => {
     if (!item?.id || !hasCustomerEmail) return;
     try {
       setSending(true);
-      const result = await sendQuote(item.id);
-      // Refetch this item (status changed), the quotes list, and any linked order.
+      const result = sendsGroup ? await sendQuoteGroup(item.quoteGroupId!) : await sendQuote(item.id);
+      // Refetch this item (status changed), the quotes list (and the group
+      // under it), every part of the group, and any linked order.
       invalidateQuote(item.id);
+      if (sendsGroup) group?.items?.forEach((p) => { if (p.id !== item.id) invalidateQuote(p.id); });
       invalidateQuotes();
       if (item.order?.id) {
         invalidateOrder(item.order.id);
@@ -201,11 +209,19 @@ export default function InternalQuoteDetail() {
                       ? "Cannot send: this quote has no customer email"
                       : item.order
                         ? "Sends the complete quote for this order to the customer"
-                        : undefined
+                        : sendsGroup
+                          ? "Sends every part of this quote to the customer"
+                          : undefined
                   }
                 >
                   {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
-                  {sending ? "Sending..." : item.order ? "Send Order Quote to Customer" : "Send to Customer"}
+                  {sending
+                    ? "Sending..."
+                    : item.order
+                      ? "Send Order Quote to Customer"
+                      : sendsGroup && groupPartCount && groupPartCount > 1
+                        ? `Send all ${groupPartCount} parts to customer`
+                        : "Send to Customer"}
                 </button>
                 {!hasCustomerEmail && (
                   <p className="text-xs text-muted-foreground">
