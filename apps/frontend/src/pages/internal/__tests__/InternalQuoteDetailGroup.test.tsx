@@ -155,11 +155,15 @@ describe('InternalQuoteDetail: sending a quote (Metorite 1559)', () => {
     expect(send).toHaveTextContent('Send all 3 parts to customer');
   });
 
-  it('sends a one-part quote the single-part way, as before', async () => {
+  // Sent one part at a time, the customer's Accept (PATCH /groups/{lineId}/status)
+  // answered 404, so a one-part quote goes through the group endpoint too.
+  it('sends a one-part no-order quote through the group endpoint', async () => {
     renderWith(draft, { ...draftGroup, items: [draft] });
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Send to Customer' })); });
-    expect(sendQuote).toHaveBeenCalledWith('ql-2');
-    expect(sendQuoteGroup).not.toHaveBeenCalled();
+    const send = screen.getByRole('button', { name: /send/i });
+    await act(async () => { fireEvent.click(send); });
+    expect(sendQuoteGroup).toHaveBeenCalledWith(GROUP);
+    expect(sendQuote).not.toHaveBeenCalled();
+    expect(send).toHaveTextContent('Send to Customer');
   });
 
   it('sends a part of an order with its order, as before', async () => {

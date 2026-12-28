@@ -107,12 +107,14 @@ export default function InternalQuoteDetail() {
     item?.project?.customerEmail?.trim() ||
     null;
   const hasCustomerEmail = Boolean(recipientEmail);
-  // A quote with no order is sent as a whole: sending one part marked only
-  // that part sent and emailed a link to it, leaving the others as drafts and
-  // the customer unable to accept. Only a group known to have one part (or a
-  // part of an order, sent with its order) is sent the single-part way.
+  // A quote with no order is sent as a whole, one part or many, as the
+  // builder's Save & Send does. Sending a part on its own marked only that
+  // part sent and emailed /quote/{lineId}; the customer's Accept
+  // (PATCH /groups/{lineId}/status) then answered 404, for a one-part quote
+  // too. A part of an order is sent with its order, and a line with no group
+  // id the single-part way.
   const groupPartCount = group && Array.isArray(group.items) ? group.items.length : null;
-  const sendsGroup = Boolean(item?.quoteGroupId && !item?.order && groupPartCount !== 1);
+  const sendsGroup = Boolean(item?.quoteGroupId && !item?.order);
 
   const handleSend = async () => {
     if (!item?.id || !hasCustomerEmail) return;
