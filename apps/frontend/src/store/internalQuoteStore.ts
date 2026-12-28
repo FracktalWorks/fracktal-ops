@@ -4,6 +4,7 @@ import { QUERY_KEYS } from '@/hooks/useReferenceData';
 import { calculatePrice } from '@/lib/api';
 import { GST_RATE } from '@/lib/money';
 import { computeQuoteTotals } from '@/lib/quoteTotals';
+import { defaultMaterial } from '@/lib/defaultMaterial';
 import type {
   InternalQuote,
   InternalQuoteItem,
@@ -167,11 +168,20 @@ const ZERO_PRICING: InternalPricing = {
 // into the InternalPricing shape consumers already expect — this replaces what used
 // to be an independent JS reimplementation of the cost formula, so internal quotes and
 // customer quotes always price off the same server-side calculation.
+// The slice a /pricing/calculate response was priced from: the backend
+// slices the part itself and returns its figures. Undefined when it sent none.
+const realSliceOf = (slicer: unknown): SlicerOutput | undefined => {
+  const s = slicer as Partial<SlicerOutput> | null | undefined;
+  return s && typeof s.printTimeSeconds === 'number' && typeof s.layers === 'number'
+    ? { ...(s as SlicerOutput), estimate: false }
+    : undefined;
+};
+
 const calculateRealInternalPricing = async (
   file: AnalyzedFile,
   config: InternalJobItemConfig,
   slicerOutput: SlicerOutput
-): Promise<InternalPricing> => {
+): Promise<{ pricing: InternalPricing; slice?: SlicerOutput }> => {
   const result = await calculatePrice({
     uploadedFileId: file.url || file.name,
     config: {
@@ -193,7 +203,7 @@ const calculateRealInternalPricing = async (
   // To the paisa, as the customer is quoted: whole rupees here made a
   // re-sliced ₹1,478.35 part save as ₹1,478.
   const paise = (rupees: number) => Math.round(rupees * 100) / 100;
-  return {
+  const pricing: InternalPricing = {
     quoteLineId: result.quoteLineId,
     calculatedPrice: paise(result.unit_price),
     finalPrice: paise(result.total_price),
@@ -217,6 +227,7 @@ const calculateRealInternalPricing = async (
     engineSnapshotJson: result.engineSnapshotJson,
     engineVersion: result.engineVersion,
   };
+  return { pricing, slice: realSliceOf(result.slicer) };
 };
 
 export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteActions>()(
@@ -277,9 +288,17 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
       const { currentInternalQuote } = get();
       if (!currentInternalQuote) return;
 
+      // A real material id, the same default the builder gives an order's
+      // parts. The name 'PLA' priced fine (pricing matches names too) but the
+      // quote line was saved with no material (Metorite 1559). 'PLA' is left
+      // only for when the materials list has not loaded yet; the server
+      // links that name to its material.
+      const materials = queryClient.getQueryData<MaterialOption[]>(QUERY_KEYS.materials) ?? [];
+      const startMaterialId = materials.length > 0 ? defaultMaterial(materials).id : 'PLA';
+
       const newItems: InternalQuoteItem[] = files.map((file) => {
         const config: InternalJobItemConfig = {
-          materialId: 'PLA',
+          materialId: startMaterialId,
           color: 'White',
           infillPercent: 20,
           precisionId: '2',
@@ -349,7 +368,7 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
 
       let pricing: InternalPricing;
       try {
-        pricing = await calculateRealInternalPricing(item.file, item.config, slicerOutput);
+        pricing = (await calculateRealInternalPricing(item.file, item.config, slicerOutput)).pricing;
       } catch (err) {
         console.error(`Failed to price "${item.file.name}":`, err);
         // Keep the slicerOutput update even if pricing failed — don't lose the real analysis.
@@ -416,8 +435,9 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
       const slicerOutput = item.slicerOutput || generateMockSlicerOutput(item.file, item.config);
 
       let pricing: InternalPricing;
+      let pricedSlice: SlicerOutput | undefined;
       try {
-        pricing = await calculateRealInternalPricing(item.file, item.config, slicerOutput);
+        ({ pricing, slice: pricedSlice } = await calculateRealInternalPricing(item.file, item.config, slicerOutput));
       } catch (err: any) {
         // A 4xx is the server declining this part (e.g. too complex to slice):
         // expected, staff price it by hand. Only other failures are errors.
@@ -437,11 +457,15 @@ export const useInternalQuoteStore = create<InternalQuoteState & InternalQuoteAc
       const latest = get().currentInternalQuote;
       if (!latest) return;
 
+      // Keep the slice the price was made from: this kept the pre-slice
+      // estimate, so every new part was saved with no layers, print time or
+      // filament (Metorite 1559). With no slice in the response, keep the
+      // part's current one (a real slice may have arrived meanwhile).
       const updatedQuote = {
         ...latest,
         items: latest.items.map((i) =>
           i.id === itemId
-            ? withSlicedPrice(i, slicerOutput, pricing, pricingConfigKey(item.config))
+            ? withSlicedPrice(i, pricedSlice ?? i.slicerOutput ?? slicerOutput, pricing, pricingConfigKey(item.config))
             : i
         ),
         updatedAt: new Date(),
