@@ -126,6 +126,8 @@ def _serialize_support_request(project: Any, is_staff: bool = False) -> Dict[str
     # Strip staff-only data for customer / guest
     if not is_staff:
         d["internalNotes"] = None
+        # The guest resume link's one-time nonce (projects.py); never needed here.
+        d.pop("resumeTokenNonce", None)
         # Quote lines as the customer sees them in GET /api/quotes/{id}: no
         # cost breakdown, staff notes or snapshots, and never a draft.
         raw_lines = project.get("quoteLineItems") if isinstance(project, dict) else getattr(project, "quoteLineItems", None)

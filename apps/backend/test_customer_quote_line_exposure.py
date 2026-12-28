@@ -23,11 +23,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 os.environ.setdefault("JWT_SECRET_KEY", "ci-test-secret-not-for-production-use")
 
+from fastapi.encoders import jsonable_encoder
 from httpx import ASGITransport, AsyncClient
 
 from app.api.routes.auth import get_current_user, get_current_user_optional
 from app.api.routes.projects import _issue_project_token, PROJECT_TOKEN_HEADER
 from prisma.enums import ProjectStatus
+from prisma.models import UploadedFile
 from main import app
 
 
@@ -42,6 +44,23 @@ OWNER_ID = "user-owner-1"
 SENT_ID = "ql-sent-1"
 DRAFT_ID = "ql-draft-1"
 
+# What the DFM check measured on the draft's part (dfm_findings.summarize turns
+# this into "Mesh is not watertight ..." for the staff order page).
+DRAFT_DFM = {
+    "manifold": {"is_watertight": False, "boundary_edge_count": 214, "hole_count": 3,
+                 "non_manifold_edge_count": 0, "has_inverted_normals": False},
+    "printability_score": 0.61,
+}
+
+
+def _uploaded_file():
+    # A real Prisma row, as get_order's items.quoteLine.uploadedFile include returns it.
+    return UploadedFile.model_construct(
+        id="uf-1", originalName="part.stl", fileUrl="gs://private-bucket/models/abc.stl",
+        fileSizeBytes=1024, fileType="stl", geometryHash="file-hash-secret",
+        analysisStatus="done", uploadedAt=NOW, retentionCheckedAt=NOW,
+    )
+
 
 def _sent_line():
     return _Row(
@@ -52,6 +71,7 @@ def _sent_line():
         engineSnapshotJson={"marginPercent": 30, "machineRate": 450},
         configJson={"rotationXDeg": 0}, slicerJson={"printTimeSeconds": 3600},
         dfmAnalysisJson=None, geometryHash="hash-1",
+        uploadedFileId="uf-1", uploadedFile=_uploaded_file(),
     )
 
 
@@ -62,12 +82,22 @@ def _draft_line():
         materialCost=77.0, machineTimeCost=88.0, supportCost=0.0, laborCost=0.0,
         internalNotes="secret-note", statusActorId="staff-1",
         engineSnapshotJson={"marginPercent": 40},
-        configJson={}, slicerJson={}, dfmAnalysisJson=None, geometryHash="hash-2",
+        configJson={"rotationXDeg": 90, "rotationYDeg": 45, "rotationZDeg": 15},
+        slicerJson={}, dfmAnalysisJson=DRAFT_DFM, geometryHash="hash-2",
     )
 
 
 def _dump(res) -> str:
-    return json.dumps(res, default=str)
+    # What FastAPI sends: jsonable_encoder, as for the route's plain-dict return.
+    return json.dumps(jsonable_encoder(res))
+
+
+def _dumped(line):
+    # Prisma's model_dump turns nested relations into dicts too.
+    d = dict(line)
+    if getattr(line, "uploadedFile", None) is not None:
+        d["uploadedFile"] = line.uploadedFile.model_dump()
+    return d
 
 
 def _order():
@@ -82,8 +112,10 @@ def _order():
             "billingName": "Owner", "contactEmail": "owner@example.com",
             "customer": {"id": "cust-1", "name": "Owner", "email": "owner@example.com"},
             "items": [
-                {"id": "item-1", "quantity": 1, "unitPrice": 1500.0, "totalPrice": 1500.0, "quoteLine": dict(_sent_line())},
-                {"id": "item-2", "quantity": 1, "unitPrice": 999.0, "totalPrice": 999.0, "quoteLine": dict(_draft_line())},
+                {"id": "item-1", "quantity": 1, "unitPrice": 1500.0, "totalPrice": 1500.0,
+                 "quoteLineId": SENT_ID, "quoteLine": _dumped(_sent_line())},
+                {"id": "item-2", "quantity": 1, "unitPrice": 999.0, "totalPrice": 999.0,
+                 "quoteLineId": DRAFT_ID, "quoteLine": _dumped(_draft_line())},
             ],
             "quoteLineItems": [dict(_sent_line()), dict(_draft_line())],
         }
@@ -130,6 +162,28 @@ class GetOrderQuoteLinesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(items["item-1"]["quoteLine"]["id"], SENT_ID)
         self.assertIsNone(items["item-2"]["quoteLine"])
 
+    async def test_owner_gets_no_uploaded_file_row(self):
+        res = await self._get({"id": OWNER_ID, "role": "customer", "email": "owner@example.com"})
+        text = _dump(res)
+        for leaked in ("file-hash-secret", "gs://", "retentionCheckedAt"):
+            self.assertNotIn(leaked, text, leaked)
+        line = {i["id"]: i for i in res["items"]}["item-1"]["quoteLine"]
+        self.assertNotIn("uploadedFile", line)
+
+    async def test_item_linked_to_a_draft_shows_nothing_of_the_draft(self):
+        res = await self._get({"id": OWNER_ID, "role": "customer", "email": "owner@example.com"})
+        item = {i["id"]: i for i in jsonable_encoder(res)["items"]}["item-2"]
+        # As if the item had no line: no rotation, no DFM summary, no line id.
+        self.assertIsNone(item["quoteLine"])
+        self.assertIsNone(item["quoteLineId"])
+        self.assertIsNone(item["rotationXDeg"])
+        self.assertIsNone(item["rotationYDeg"])
+        self.assertIsNone(item["rotationZDeg"])
+        self.assertNotIn("dfmFindings", item)
+        self.assertNotIn("watertight", _dump(res))
+        # The sent line's item still carries its own id.
+        self.assertEqual({i["id"]: i for i in res["items"]}["item-1"]["quoteLineId"], SENT_ID)
+
     async def test_staff_still_see_everything(self):
         res = await self._get({"id": "staff-1", "role": "internal", "email": "staff@example.com"})
         text = _dump(res)
@@ -138,6 +192,11 @@ class GetOrderQuoteLinesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({q["id"] for q in res["quoteLineItems"]}, {SENT_ID, DRAFT_ID})
         items = {i["id"]: i for i in res["items"]}
         self.assertEqual(items["item-2"]["quoteLine"]["internalNotes"], "secret-note")
+        self.assertEqual(items["item-2"]["quoteLineId"], DRAFT_ID)
+        self.assertEqual(items["item-2"]["rotationXDeg"], 90)
+        self.assertTrue(items["item-2"]["dfmFindings"])
+        self.assertIn("file-hash-secret", text)
+        self.assertIn("uploadedFile", items["item-1"]["quoteLine"])
 
 
 PID = "11111111-1111-1111-1111-111111111111"
@@ -149,7 +208,7 @@ def _project(user_id=None):
         customerEmail="guest@example.com", notes=None, internalNotes="staff only",
         assignedToId=None, assignedTo=None, user=None, items=[],
         quoteLineItems=[_sent_line(), _draft_line()], activityLogs=[],
-        createdAt=NOW, updatedAt=NOW,
+        createdAt=NOW, updatedAt=NOW, resumeTokenNonce="nonce-secret",
     )
 
 
@@ -176,6 +235,8 @@ class SupportRequestQuoteLinesTests(unittest.IsolatedAsyncioTestCase):
         lines = r.json()["quoteLineItems"]
         self.assertEqual([q["id"] for q in lines], [SENT_ID])
         self.assertEqual(lines[0]["calculatedPrice"], 1500.0)
+        self.assertNotIn("resumeTokenNonce", r.json())
+        self.assertNotIn("nonce-secret", r.text)
 
     async def test_staff_still_see_everything(self):
         r = await self._get({"id": "staff-1", "role": "internal", "email": "staff@example.com"})
@@ -183,6 +244,7 @@ class SupportRequestQuoteLinesTests(unittest.IsolatedAsyncioTestCase):
         for kept in ("secret-note", "sent-staff-note", "marginPercent", "materialCost", DRAFT_ID):
             self.assertIn(kept, r.text, kept)
         self.assertEqual({q["id"] for q in r.json()["quoteLineItems"]}, {SENT_ID, DRAFT_ID})
+        self.assertEqual(r.json()["resumeTokenNonce"], "nonce-secret")
 
 
 def _stored_customer():

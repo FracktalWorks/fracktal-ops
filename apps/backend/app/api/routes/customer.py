@@ -1570,18 +1570,35 @@ def _customer_safe_quote_lines(order: typing.Any, o_dict: typing.Dict[str, typin
     serialiser sees the same objects it does in quotes.py."""
     from app.api.routes.quotes import _serialize_line_item
 
+    def is_draft(line: typing.Any) -> bool:
+        return getattr(line, "status", None) == "draft"
+
     def view(line: typing.Any) -> typing.Optional[typing.Dict[str, typing.Any]]:
-        if line is None or getattr(line, "status", None) == "draft":
+        if line is None or is_draft(line):
             return None
-        return _serialize_line_item(line, for_customer=True)
+        d = _serialize_line_item(line, for_customer=True)
+        # The included UploadedFile row (storage URL, geometry hash,
+        # retention bookkeeping) is for the staff quote builder only.
+        d.pop("uploadedFile", None)
+        return d
 
     o_dict["quoteLineItems"] = [
         v for v in (view(q) for q in (getattr(order, "quoteLineItems", None) or [])) if v is not None
     ]
     lines_by_item = {getattr(it, "id", None): getattr(it, "quoteLine", None) for it in (getattr(order, "items", None) or [])}
     for item_dict in o_dict.get("items") or []:
-        if isinstance(item_dict, dict) and "quoteLine" in item_dict:
-            item_dict["quoteLine"] = view(lines_by_item.get(item_dict.get("id")))
+        if not isinstance(item_dict, dict):
+            continue
+        line = lines_by_item.get(item_dict.get("id"))
+        if line is not None and is_draft(line):
+            # get_order derived rotation and DFM findings from the raw line;
+            # for a draft the item shows as if it had no line at all.
+            item_dict["quoteLine"] = None
+            item_dict["quoteLineId"] = None
+            item_dict["rotationXDeg"] = item_dict["rotationYDeg"] = item_dict["rotationZDeg"] = None
+            item_dict.pop("dfmFindings", None)
+        elif "quoteLine" in item_dict:
+            item_dict["quoteLine"] = view(line)
 
 
 @router.get("/orders/{order_id}")
