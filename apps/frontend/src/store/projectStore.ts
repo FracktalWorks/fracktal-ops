@@ -191,6 +191,10 @@ function serializeProjectItem(item: SavedProjectItem) {
 
 // Debounce timers for auto-patching backend on updateProject
 const _patchTimers: Record<string, ReturnType<typeof setTimeout>> = {};
+// The save each pending timer will run, so flushPatches can run it now.
+const _pendingPatch: Record<string, () => void> = {};
+// The create each in-flight syncToBackend is running, so a caller can wait.
+const _createPromises: Record<string, Promise<void>> = {};
 
 // Tail promise per project id so overlapping patchBackend calls serialize
 // instead of running concurrently. Without this, a slow backend response
@@ -218,6 +222,30 @@ function mayRecreate(id: string): boolean {
   }
   _recreatedOnce.add(id);
   return true;
+}
+
+/**
+ * Sends a project's pending debounced save now and waits for every save and
+ * create in flight for it. A PATCH with items deletes and recreates the
+ * server's items in one transaction, so a request that names an item (e.g.
+ * request-help) must not run while one is pending or in flight: it would
+ * 404 on a part not saved yet, or 500 on an item id the PATCH just deleted.
+ */
+async function flushPatches(id: string): Promise<void> {
+  clearTimeout(_patchTimers[id]);
+  delete _patchTimers[id];
+  const fire = _pendingPatch[id];
+  delete _pendingPatch[id];
+  fire?.();
+  // A create that finishes PATCHes the items, and a PATCH refused with 404
+  // starts a create, so wait until neither changes (bounded).
+  for (let i = 0; i < 5; i++) {
+    const create = _createPromises[id];
+    const patch = _inFlightPatches[id];
+    await create;
+    await patch;
+    if (_createPromises[id] === create && _inFlightPatches[id] === patch) return;
+  }
 }
 
 export const useProjectStore = create<ProjectState & ProjectActions>()(
@@ -260,7 +288,9 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
           return;
         }
         clearTimeout(_patchTimers[id]);
-        _patchTimers[id] = setTimeout(() => {
+        const fire = () => {
+          delete _pendingPatch[id];
+          delete _patchTimers[id];
           const project = get().projects.find((p) => p.id === id);
           if (!project?.backendId) return;
           // Send full current items + relevant fields
@@ -276,7 +306,9 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
           if (Object.keys(patchPayload).length > 0) {
             get().patchBackend(id, patchPayload);
           }
-        }, 1000);
+        };
+        _pendingPatch[id] = fire;
+        _patchTimers[id] = setTimeout(fire, 1000);
       },
 
       removeProject: (id) => {
@@ -327,32 +359,42 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
         // projects). The 404 re-create paths clear backendId before calling.
         if (!project || project.backendId || _creating.has(id)) return;
         _creating.add(id);
-        try {
-          const res = await axios.post(`${BACKEND_BASE_URL}/projects/`, {
-            name: project.name,
-            customerEmail: project.customerEmail,
-            status: project.status,
-            totalPrice: project.totalPrice,
-            notes: project.notes,
-            items: project.items.map(item => serializeProjectItem(item)),
-          }, { headers: getAuthHeaders() });
-          const backendId = res.data?.project?.id;
-          const accessToken: string | undefined = res.data?.accessToken;
-          if (backendId) {
-            // Store the token directly, not through updateProject: that
-            // treats a lone { backendId } update as "first sync, push the
-            // items", and an extra key would turn it into a no-op patch.
-            if (accessToken) {
-              set((state) => ({
-                projects: state.projects.map((p) => (p.id === id ? { ...p, accessToken } : p)),
-              }));
+        const run = async () => {
+          try {
+            const res = await axios.post(`${BACKEND_BASE_URL}/projects/`, {
+              name: project.name,
+              customerEmail: project.customerEmail,
+              status: project.status,
+              totalPrice: project.totalPrice,
+              notes: project.notes,
+              items: project.items.map(item => serializeProjectItem(item)),
+            }, { headers: getAuthHeaders() });
+            const backendId = res.data?.project?.id;
+            const accessToken: string | undefined = res.data?.accessToken;
+            if (backendId) {
+              // Store the token directly, not through updateProject: that
+              // treats a lone { backendId } update as "first sync, push the
+              // items", and an extra key would turn it into a no-op patch.
+              if (accessToken) {
+                set((state) => ({
+                  projects: state.projects.map((p) => (p.id === id ? { ...p, accessToken } : p)),
+                }));
+              }
+              get().updateProject(id, { backendId });
             }
-            get().updateProject(id, { backendId });
+          } catch (err) {
+            console.warn('Failed to sync project to backend:', err);
+          } finally {
+            _creating.delete(id);
           }
-        } catch (err) {
-          console.warn('Failed to sync project to backend:', err);
+        };
+        // Recorded before the first await, so flushPatches can wait for it.
+        const create = run();
+        _createPromises[id] = create;
+        try {
+          await create;
         } finally {
-          _creating.delete(id);
+          if (_createPromises[id] === create) delete _createPromises[id];
         }
       },
 
@@ -441,6 +483,10 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
               accessToken,
               items: (projectData.items || []).map((item: any) => ({
                 id: item.id,
+                // Kept so the next PATCH doesn't strip them: quoteLineId is
+                // what stops an ordered part being ordered again.
+                fileId: item.fileId || undefined,
+                quoteLineId: item.quoteLineId || undefined,
                 fileName: item.fileName,
                 fileUrl: item.fileUrl || undefined,
                 materialName: item.materialName || undefined,
@@ -565,17 +611,23 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
       },
 
       requestItemHelp: async (projectId, itemId, description) => {
+        // The server must hold this item, and must not be mid-way through
+        // replacing the project's items, when the help request lands.
+        await flushPatches(projectId);
         const project = get().projects.find((p) => p.id === projectId);
         const backendId = project?.backendId || projectId;
         // The server gives its items their own ids and never sees the client
-        // item id, so also send the fields it can match the item on.
+        // item id, so also send the fields it can match the item on. It
+        // takes the first item matching any of them, so fileName (shared by
+        // two parts cut from one file) goes only when nothing better exists.
         const item = project?.items.find((i) => i.id === itemId);
+        const hasStrongId = Boolean(item?.fileId || item?.quoteLineId);
         try {
           const res = await axios.post(`${BACKEND_BASE_URL}/projects/${backendId}/request-help`, {
             itemId,
             ...(item?.fileId ? { fileId: item.fileId } : {}),
             ...(item?.quoteLineId ? { quoteLineId: item.quoteLineId } : {}),
-            ...(item?.fileName ? { fileName: item.fileName } : {}),
+            ...(!hasStrongId && item?.fileName ? { fileName: item.fileName } : {}),
             description,
           }, {
             headers: projectHeaders(project?.accessToken),

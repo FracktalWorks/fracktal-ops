@@ -134,7 +134,9 @@ describe('projectStore create is not an upsert (manual-review continue)', () => 
     expect(useProjectStore.getState().projects[0].backendId).toBe('backend-1');
   });
 
-  it('sends the item fileId, quoteLineId and fileName with a help request', async () => {
+  it('sends the item fileId and quoteLineId with a help request, and not its fileName', async () => {
+    // The server flags the first item matching ANY field it is sent; two
+    // parts from one file share a fileName, so it must not go with an id.
     useProjectStore.setState({
       projects: [{
         ...base,
@@ -148,11 +150,129 @@ describe('projectStore create is not an upsert (manual-review continue)', () => 
     await useProjectStore.getState().requestItemHelp('local-1', 'client-item-1');
     const [url, body] = mocked.post.mock.calls.at(-1)!;
     expect(url).toMatch(/\/projects\/backend-1\/request-help$/);
-    expect(body).toMatchObject({
-      itemId: 'client-item-1',
-      fileId: 'file-1',
-      quoteLineId: 'ql-1',
-      fileName: 'bracket.stl',
+    expect(body).toMatchObject({ itemId: 'client-item-1', fileId: 'file-1', quoteLineId: 'ql-1' });
+    expect(body).not.toHaveProperty('fileName');
+  });
+
+  it('falls back to the fileName when the item has no fileId or quoteLineId', async () => {
+    useProjectStore.setState({
+      projects: [{
+        ...base,
+        backendId: 'backend-1',
+        items: [{ id: 'client-item-1', fileName: 'bracket.stl', quantity: 1 }],
+      }],
+    });
+    mocked.post.mockResolvedValue({ data: { project: { id: 'backend-1' } } });
+
+    await useProjectStore.getState().requestItemHelp('local-1', 'client-item-1');
+    const [, body] = mocked.post.mock.calls.at(-1)!;
+    expect(body).toMatchObject({ itemId: 'client-item-1', fileName: 'bracket.stl' });
+  });
+});
+
+describe('projectStore request-help waits for saves', () => {
+  const project: SavedProject = {
+    ...base,
+    backendId: 'backend-1',
+    accessToken: 'tok-1',
+    items: [{ id: 'client-item-1', fileId: 'file-1', fileName: 'bracket.stl', quantity: 1 }],
+  };
+
+  // Each test uses its own project id: the store keeps debounce timers and
+  // in-flight saves per id at module level, and earlier tests leave some.
+  const seed = (id: string, extra: Partial<SavedProject> = {}) =>
+    useProjectStore.setState({ projects: [{ ...project, id, ...extra }], activeSessionProjectId: null });
+
+  beforeEach(() => {
+    mocked.post.mockReset();
+    mocked.patch.mockReset();
+  });
+
+  it('sends a pending debounced save before the help request', async () => {
+    seed('wait-a');
+    mocked.patch.mockResolvedValue({ data: {} });
+    mocked.post.mockResolvedValue({ data: { project: { id: 'backend-1' } } });
+
+    // A just-added part: its save is still waiting on the 1s debounce.
+    const items = [...project.items, { id: 'client-item-2', fileId: 'file-2', fileName: 'gear.stl', quantity: 1 }];
+    useProjectStore.getState().updateProject('wait-a', { items });
+    await useProjectStore.getState().requestItemHelp('wait-a', 'client-item-2');
+
+    expect(mocked.patch).toHaveBeenCalledTimes(1);
+    const [patchUrl, patchBody] = mocked.patch.mock.calls[0]!;
+    expect(patchUrl).toMatch(/\/projects\/backend-1$/);
+    expect((patchBody as any).items.map((i: any) => i.fileId)).toEqual(['file-1', 'file-2']);
+    const helpCall = mocked.post.mock.calls.findIndex(([url]) => /request-help$/.test(String(url)));
+    expect(helpCall).toBeGreaterThanOrEqual(0);
+    expect(mocked.patch.mock.invocationCallOrder[0]).toBeLessThan(mocked.post.mock.invocationCallOrder[helpCall]!);
+  });
+
+  it('waits for a save already in flight before the help request', async () => {
+    // The in-flight PATCH replaces the server's items in one transaction; a
+    // help request racing it would name an item id that is being deleted.
+    seed('wait-b');
+    let finishPatch!: () => void;
+    mocked.patch
+      .mockImplementationOnce(() => new Promise((resolve) => { finishPatch = () => resolve({ data: {} }); }))
+      .mockResolvedValue({ data: {} });
+    mocked.post.mockResolvedValue({ data: { project: { id: 'backend-1' } } });
+
+    const saving = useProjectStore.getState().patchBackend('wait-b', { items: [] });
+    const helping = useProjectStore.getState().requestItemHelp('wait-b', 'client-item-1');
+    await vi.waitFor(() => expect(mocked.patch).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(mocked.post).not.toHaveBeenCalled();
+
+    finishPatch();
+    await saving;
+    await helping;
+    expect(mocked.post).toHaveBeenCalledTimes(1);
+    expect(String(mocked.post.mock.calls[0]![0])).toMatch(/\/projects\/backend-1\/request-help$/);
+  });
+
+  it('waits for a first create and sends the help request to the new backend id', async () => {
+    seed('wait-c', { backendId: undefined, accessToken: undefined });
+    mocked.patch.mockResolvedValue({ data: {} });
+    let finishCreate!: () => void;
+    mocked.post.mockImplementation((url: string) => (
+      /\/projects\/$/.test(url)
+        ? new Promise((resolve) => { finishCreate = () => resolve({ data: { project: { id: 'backend-new' }, accessToken: 'tok-new' } }); })
+        : Promise.resolve({ data: { project: { id: 'backend-new' } } })
+    ));
+
+    const creating = useProjectStore.getState().syncToBackend('wait-c');
+    const helping = useProjectStore.getState().requestItemHelp('wait-c', 'client-item-1');
+    await new Promise((r) => setTimeout(r, 20));
+    finishCreate();
+    await creating;
+    await helping;
+
+    const helpUrls = mocked.post.mock.calls.map(([url]) => String(url)).filter((u) => /request-help$/.test(u));
+    expect(helpUrls).toEqual([expect.stringMatching(/\/projects\/backend-new\/request-help$/)]);
+  });
+});
+
+describe('projectStore fetch keeps item ids the server matches on', () => {
+  beforeEach(() => {
+    mocked.get.mockReset();
+    mocked.patch.mockReset().mockResolvedValue({ data: {} });
+    useProjectStore.setState({ projects: [], activeSessionProjectId: null });
+  });
+
+  it('a fetched project keeps fileId and quoteLineId on its items', async () => {
+    useProjectStore.setState({ projects: [{ ...base, backendId: 'backend-1', accessToken: 'tok-1' }] });
+    mocked.get.mockResolvedValue({
+      data: {
+        project: {
+          id: 'backend-1', name: 'Project Kestrel', status: 'configuring',
+          items: [{ id: 'srv-item-1', fileId: 'file-1', quoteLineId: 'ql-1', fileName: 'bracket.stl', quantity: 2 }],
+        },
+      },
+    });
+
+    await useProjectStore.getState().fetchProjectFromBackend('backend-1');
+    expect(useProjectStore.getState().projects[0].items[0]).toMatchObject({
+      id: 'srv-item-1', fileId: 'file-1', quoteLineId: 'ql-1', fileName: 'bracket.stl',
     });
   });
 });
