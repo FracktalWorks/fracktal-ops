@@ -75,9 +75,42 @@ async def analyze_dfm(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    trapped_volume_limit = 1000.0
+    powder_escape_limit = 3.0
     if materialKey is None:
         overhangThreshold = 45.0 if overhangThreshold is None else overhangThreshold
         thinWallLimit = 2.0 if thinWallLimit is None else thinWallLimit
+    elif overhangThreshold is None or thinWallLimit is None:
+        # Resolve admin DfmRule thresholds from the same source /pricing/calculate
+        # uses so both calls share the exact same score and #340 DFM cache key.
+        try:
+            from app.api.core.db import db
+            from app.services.config import get_config
+            from app.services.quote_calculation import _extract_dfm_thresholds
+
+            db_config = await get_config()
+            mat_id = None
+            proc_id = None
+            if db.is_connected():
+                key_norm = materialKey.strip().lower()
+                for mat in await db.material.find_many(where={"isActive": True}):
+                    slicer_key = (getattr(mat, "slicerMaterialKey", None) or "").strip().lower()
+                    name = (getattr(mat, "name", None) or "").strip().lower()
+                    if key_norm and (slicer_key == key_norm or name == key_norm):
+                        mat_id = getattr(mat, "id", None)
+                        proc_id = getattr(mat, "processId", None)
+                        break
+            db_overhang, db_thin_wall, db_trapped, db_powder = _extract_dfm_thresholds(
+                db_config, (processFamily or "fdm").lower(), mat_id, proc_id
+            )
+            if overhangThreshold is None:
+                overhangThreshold = db_overhang
+            if thinWallLimit is None:
+                thinWallLimit = db_thin_wall
+            trapped_volume_limit = db_trapped
+            powder_escape_limit = db_powder
+        except Exception:
+            logger.debug("Skipping DB DfmRule resolution on /api/dfm/analyze", exc_info=True)
 
     analyze = analyze_raw_with_dfm_engine if raw else analyze_with_dfm_engine
     try:
@@ -88,6 +121,8 @@ async def analyze_dfm(
             overhangThreshold,
             thinWallLimit,
             autoOrient,
+            trapped_volume_limit=trapped_volume_limit,
+            powder_escape_limit=powder_escape_limit,
             process_family=processFamily,
             material_key=materialKey,
             rotation_x_deg=rotationXDeg,

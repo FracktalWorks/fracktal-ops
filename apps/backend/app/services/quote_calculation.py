@@ -978,7 +978,7 @@ async def calculate_quote_price(
     dfm_score: Optional[int] = None
     if not dfm_error and dfm_result is not None:
         try:
-            dfm_score = int(float(dfm_result["printability_score"]) * 100.0)
+            dfm_score = round(float(dfm_result["printability_score"]) * 100.0)
         except (KeyError, TypeError, ValueError):
             logger.error(f"Malformed DFM score for {uploaded_file.originalName}; routing to manual review")
 

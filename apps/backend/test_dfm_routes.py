@@ -57,6 +57,47 @@ class TestDfmRoutes(unittest.TestCase):
         _, kwargs = mock_analyze.call_args
         self.assertEqual(kwargs.get("process_family"), "sls")
 
+    @patch("app.api.routes.dfm.analyze_raw_with_dfm_engine")
+    def test_dfm_analyze_route_uses_db_rules_for_cache_and_score_parity(self, mock_analyze):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        mock_analyze.return_value = {"score": 64, "checks": []}
+        fake_cfg = {
+            "settings": {},
+            "processParams": {},
+            "dfmRules": {
+                "fdm": [
+                    {"check": "overhang", "threshold": 50.0, "materialId": "mat-pla", "processId": "proc-fdm"},
+                    {"check": "thin_wall", "threshold": 0.8, "materialId": "mat-pla", "processId": "proc-fdm"},
+                    {"check": "trapped_volume", "threshold": 900.0, "materialId": None, "processId": None},
+                    {"check": "powder_escape", "threshold": 2.5, "materialId": None, "processId": None},
+                ]
+            },
+            "charges": [],
+        }
+        fake_mats = [SimpleNamespace(id="mat-pla", name="PLA", slicerMaterialKey="pla", processId="proc-fdm")]
+        fake_db = SimpleNamespace(
+            is_connected=lambda: True,
+            material=SimpleNamespace(find_many=AsyncMock(return_value=fake_mats)),
+        )
+
+        with patch("app.services.config.get_config", new=AsyncMock(return_value=fake_cfg)), \
+             patch("app.api.core.db.db", fake_db):
+            response = client.post(
+                "/api/dfm/analyze",
+                data={"raw": "true", "materialKey": "pla", "processFamily": "fdm", "autoOrient": "true"},
+                files={"file": ("top.stl", b"solid test\nendsolid test\n", "application/octet-stream")},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        args, kwargs = mock_analyze.call_args
+        self.assertEqual(args[3], 50.0)
+        self.assertEqual(args[4], 0.8)
+        self.assertEqual(kwargs.get("trapped_volume_limit"), 900.0)
+        self.assertEqual(kwargs.get("powder_escape_limit"), 2.5)
+        self.assertEqual(kwargs.get("material_key"), "pla")
+
     @patch("app.api.routes.dfm.analyze_with_dfm_engine")
     def test_dfm_analyze_route_complexity_notice_returns_422(self, mock_analyze):
         from app.services.dfm_engine import DfmComplexityNotice
