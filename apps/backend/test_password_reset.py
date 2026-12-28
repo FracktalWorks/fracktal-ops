@@ -49,6 +49,26 @@ def _user(role="customer", *, totp_on=False, password=OLD):
     )
 
 
+def _attempts_table(db):
+    """A working login_attempts table: rows of (key, createdAt)."""
+    rows = []
+
+    def matching(where):
+        since = where["createdAt"]["gte"]
+        return [r for r in rows if r["key"] == where["key"] and r["createdAt"] >= since]
+
+    async def count(where):
+        return len(matching(where))
+
+    async def create(data):
+        rows.append(dict(data))
+
+    db.loginattempt.count = AsyncMock(side_effect=count)
+    db.loginattempt.create = AsyncMock(side_effect=create)
+    db.loginattempt.delete_many = AsyncMock()
+    db.loginattempt.rows = rows
+
+
 def _db(user):
     """One account; find_unique by email or id, writes land on the object."""
     db = MagicMock()
@@ -76,16 +96,14 @@ def _db(user):
     db.user.update = AsyncMock(side_effect=update)
     db.user.update_many = AsyncMock(side_effect=update_many)
     db.activitylog.create = AsyncMock()
-    # Login's shared limit; counting nothing keeps it out of the way here.
-    db.loginattempt.count = AsyncMock(return_value=0)
-    db.loginattempt.create = AsyncMock()
-    db.loginattempt.delete_many = AsyncMock()
+    _attempts_table(db)
     return db
 
 
 async def _call(db, method, path, *, token=None, json=None, ip="10.0.0.1", reset_limits=True):
     if reset_limits:
         auth._login_attempts.clear()
+        auth._capped_attempts.clear()
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     with patch("app.api.routes.auth.db", db):
         transport = ASGITransport(app=app, client=(ip, 5000))
@@ -286,6 +304,7 @@ class RateLimits(unittest.IsolatedAsyncioTestCase):
     async def test_forgot_is_limited_per_ip_and_email(self):
         db = _db(_user())
         auth._login_attempts.clear()
+        auth._capped_attempts.clear()
         with patch("app.services.account_mail.send_password_reset_email", AsyncMock()):
             for _ in range(auth._LOGIN_MAX_ATTEMPTS):
                 r = await _call(db, "POST", "/api/auth/forgot-password", json={"email": EMAIL}, reset_limits=False)
@@ -298,6 +317,55 @@ class RateLimits(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status_code, 200)
             r = await _call(db, "POST", "/api/auth/forgot-password", json={"email": EMAIL}, ip="10.0.0.2", reset_limits=False)
             self.assertEqual(r.status_code, 200)
+        # Counted in the shared table, so every instance sees it; keys are hashed.
+        self.assertTrue(db.loginattempt.rows)
+        self.assertFalse(any(EMAIL in r["key"] or "10.0.0" in r["key"] for r in db.loginattempt.rows))
+
+    async def _ask_from(self, db, ips, email=EMAIL):
+        sent = AsyncMock(return_value=True)
+        answers = []
+        with patch("app.services.account_mail.send_password_reset_email", sent):
+            for ip in ips:
+                r = await _call(db, "POST", "/api/auth/forgot-password", json={"email": email}, ip=ip, reset_limits=False)
+                answers.append((r.status_code, r.json()))
+        return sent.await_count, answers
+
+    async def test_a_fourth_request_for_one_address_sends_nothing_from_any_ip(self):
+        auth._login_attempts.clear()
+        auth._capped_attempts.clear()
+        db = _db(_user())
+        ips = [f"10.1.0.{n}" for n in range(1, 5)]
+        sent, answers = await self._ask_from(db, ips)
+        self.assertEqual(auth.RESET_EMAILS_PER_ADDRESS, 3)
+        self.assertEqual(sent, 3, "the 4th request in 15 minutes sends nothing")
+        self.assertEqual(len(set(map(repr, answers))), 1, "and gets the identical answer")
+        self.assertEqual(answers[0], (200, {"message": auth._RESET_LINK_SENT}))
+        # Another address has its own cap.
+        sent, _ = await self._ask_from(_db_with_rows(db, _user_with_email("other@example.com")), ["10.1.0.9"], "other@example.com")
+        self.assertEqual(sent, 1)
+
+    async def test_the_cap_holds_without_the_shared_table(self):
+        auth._login_attempts.clear()
+        auth._capped_attempts.clear()
+        db = _db(_user())
+        db.loginattempt.count = AsyncMock(side_effect=RuntimeError("no table"))
+        sent, answers = await self._ask_from(db, [f"10.2.0.{n}" for n in range(1, 5)])
+        self.assertEqual(sent, 3)
+        self.assertEqual(len(set(map(repr, answers))), 1)
+
+    async def test_the_cap_lasts_15_minutes(self):
+        auth._login_attempts.clear()
+        auth._capped_attempts.clear()
+        db = _db(_user())
+        await self._ask_from(db, ["10.3.0.1", "10.3.0.2", "10.3.0.3"])
+        for row in db.loginattempt.rows:
+            row["createdAt"] -= timedelta(minutes=14)
+        sent, _ = await self._ask_from(db, ["10.3.0.4"])
+        self.assertEqual(sent, 0, "14 minutes later it still holds")
+        for row in db.loginattempt.rows:
+            row["createdAt"] -= timedelta(minutes=2)
+        sent, _ = await self._ask_from(db, ["10.3.0.5"])
+        self.assertEqual(sent, 1, "16 minutes later it has lifted")
 
     async def test_reset_is_limited_per_ip(self):
         db = _db(_user())
@@ -323,6 +391,19 @@ class RateLimits(unittest.IsolatedAsyncioTestCase):
                 await _call(db, "POST", "/api/auth/forgot-password", json={"email": EMAIL}, reset_limits=False)
         r = await _call(db, "POST", "/api/auth/login", json={"email": EMAIL, "password": OLD}, reset_limits=False)
         self.assertEqual(r.status_code, 200, r.text)
+
+
+def _user_with_email(email):
+    user = _user()
+    user.id, user.email = "u2", email
+    return user
+
+
+def _db_with_rows(shared, user):
+    """Another account on the same login_attempts table."""
+    db = _db(user)
+    db.loginattempt = shared.loginattempt
+    return db
 
 
 if __name__ == "__main__":

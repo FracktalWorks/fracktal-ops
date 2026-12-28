@@ -104,10 +104,14 @@ _last_fallback_alert: float | None = None
 _TOO_MANY_LOGINS = "Too many login attempts for this account. Try again in a minute."
 
 
+def _hashed_key(raw: str) -> str:
+    """HMAC of a limit key: the table never holds a raw email or IP."""
+    return hmac.new(SECRET_KEY.encode("utf-8"), raw.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
 def _attempt_key(client_ip: str, email: str) -> str:
     """HMAC of IP + email: the table never holds a raw email or IP."""
-    raw = f"{client_ip}:{(email or '').strip().lower()}"
-    return hmac.new(SECRET_KEY.encode("utf-8"), raw.encode("utf-8"), hashlib.sha256).hexdigest()
+    return _hashed_key(f"{client_ip}:{(email or '').strip().lower()}")
 
 
 async def _delete_old_login_attempts(now: datetime) -> None:
@@ -144,19 +148,31 @@ def _log_shared_limit_unavailable() -> None:
         logger.debug("Shared login rate limit still unavailable.", exc_info=True)
 
 
-async def enforce_login_rate_limit(request: Request, email: str) -> None:
-    """429 once (client IP, email) has made _LOGIN_MAX_ATTEMPTS attempts in
-    _LOGIN_WINDOW_SECONDS, counted across every instance."""
+async def _shared_limit_reached(key: str, now: datetime, window_seconds: int, max_attempts: int) -> bool:
+    """Count `key`'s attempts in the window, recording this one if it is
+    allowed. Raises if the login_attempts table can't be used."""
+    window = {"key": key, "createdAt": {"gte": now - timedelta(seconds=window_seconds)}}
+    if await db.loginattempt.count(where=window) >= max_attempts:
+        return True
+    await db.loginattempt.create(data={"key": key, "createdAt": now})
+    return await db.loginattempt.count(where=window) > max_attempts
+
+
+async def enforce_login_rate_limit(
+    request: Request,
+    email: str,
+    *,
+    window_seconds: int = _LOGIN_WINDOW_SECONDS,
+    max_attempts: int = _LOGIN_MAX_ATTEMPTS,
+) -> None:
+    """429 once (client IP, email) has made `max_attempts` attempts in
+    `window_seconds` (login's 5 a minute by default), counted across every
+    instance. The in-memory fallback always counts login's 5 a minute."""
     client_ip = request.client.host if request.client else "unknown"
     key = _attempt_key(client_ip, email)
     now = datetime.now(timezone.utc)
-    window = {"key": key, "createdAt": {"gte": now - timedelta(seconds=_LOGIN_WINDOW_SECONDS)}}
     try:
-        if await db.loginattempt.count(where=window) >= _LOGIN_MAX_ATTEMPTS:
-            over_limit = True
-        else:
-            await db.loginattempt.create(data={"key": key, "createdAt": now})
-            over_limit = await db.loginattempt.count(where=window) > _LOGIN_MAX_ATTEMPTS
+        over_limit = await _shared_limit_reached(key, now, window_seconds, max_attempts)
     except Exception:
         _log_shared_limit_unavailable()
         _check_login_rate_limit(request, email)
@@ -164,6 +180,45 @@ async def enforce_login_rate_limit(request: Request, email: str) -> None:
     await _delete_old_login_attempts(now)
     if over_limit:
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _TOO_MANY_LOGINS)
+
+
+# A cap on one key whatever the IP (e.g. reset emails to one address), in
+# the same table. Its window must stay within _LOGIN_ATTEMPT_RETENTION, or old
+# rows are deleted before they stop counting. If the table can't be used, an
+# in-memory count per instance applies, as for the login limit.
+_capped_attempts: dict = defaultdict(deque)
+_CAPPED_SWEEP_SIZE = 1000
+
+
+def _memory_cap_reached(key: str, window_seconds: int, max_attempts: int) -> bool:
+    now = time.monotonic()
+    with _login_attempts_lock:
+        if len(_capped_attempts) > _CAPPED_SWEEP_SIZE:
+            for stale in [k for k, dq in _capped_attempts.items() if not dq or now - dq[-1] > window_seconds]:
+                del _capped_attempts[stale]
+        hits = _capped_attempts[key]
+        while hits and now - hits[0] > window_seconds:
+            hits.popleft()
+        if len(hits) >= max_attempts:
+            return True
+        hits.append(now)
+        return False
+
+
+async def cap_reached(name: str, *, window_seconds: int, max_attempts: int) -> bool:
+    """True once `name` has been used `max_attempts` times in `window_seconds`,
+    from any IP, counted across every instance. Only allowed uses count."""
+    if timedelta(seconds=window_seconds) > _LOGIN_ATTEMPT_RETENTION:
+        raise ValueError("A cap's window can't outlast login_attempts retention.")
+    key = _hashed_key(f"<cap>:{(name or '').strip().lower()}")
+    now = datetime.now(timezone.utc)
+    try:
+        reached = await _shared_limit_reached(key, now, window_seconds, max_attempts)
+    except Exception:
+        _log_shared_limit_unavailable()
+        return _memory_cap_reached(key, window_seconds, max_attempts)
+    await _delete_old_login_attempts(now)
+    return reached
 
 # ──────────────────────────────────────────────
 # JWT Config
@@ -1046,25 +1101,53 @@ _RESET_LINK_BAD = "This reset link has expired or was already used. Ask for a ne
 _TOO_MANY_RESETS = "Too many requests. Wait a minute, then try again."
 
 
+# At most this many reset emails to one address in the window, whatever the
+# IP: over it the answer is the same and nothing is sent, so the cap tells
+# nobody anything and can't be used to fill someone's inbox.
+RESET_EMAILS_PER_ADDRESS = 3
+RESET_EMAIL_WINDOW_SECONDS = 15 * 60
+
+
+def _friendly_429(err: HTTPException) -> HTTPException:
+    if err.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+        return HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _TOO_MANY_RESETS)
+    return err
+
+
 def _check_reset_rate_limit(request: Request, key: str) -> None:
-    """The login limit's (client IP, key) window, with words that fit here."""
+    """The in-memory (client IP, key) window, with words that fit here."""
     try:
         _check_login_rate_limit(request, key)
     except HTTPException as err:
-        if err.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
-            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _TOO_MANY_RESETS)
-        raise
+        raise _friendly_429(err)
+
+
+def _may_get_reset_link(user: Any) -> bool:
+    """Whether this account is sent a link. The one place to add a rule about
+    who may reset by email. An account without a password (a disabled staff
+    account) never is."""
+    return bool(user and user.passwordHash)
 
 
 @router.post("/forgot-password", response_model=ForgotPasswordResponse)
 async def forgot_password(body: ForgotPasswordRequest, request: Request, background_tasks: BackgroundTasks):
     # The same answer, in the same time, whether or not the account exists:
     # the email goes out after the response, so this can't tell anyone who
-    # has an account. Limited per (IP, email), apart from login's count.
-    _check_reset_rate_limit(request, f"<forgot>:{body.email}")
+    # has an account. Limited per (IP, email) across every instance, apart
+    # from login's count, like /register.
+    try:
+        await enforce_login_rate_limit(request, f"<forgot>:{body.email}")
+    except HTTPException as err:
+        raise _friendly_429(err)
+    if await cap_reached(
+        f"<reset-email>:{body.email}",
+        window_seconds=RESET_EMAIL_WINDOW_SECONDS, max_attempts=RESET_EMAILS_PER_ADDRESS,
+    ):
+        logger.warning("Password reset email not sent: this address reached its limit for now.")
+        return {"message": _RESET_LINK_SENT}
     # The lookup login uses, so a reset finds exactly the accounts login finds.
     user = await db.user.find_unique(where={"email": str(body.email)})
-    if user and user.passwordHash:
+    if _may_get_reset_link(user):
         from app.services.account_mail import send_password_reset_email
         background_tasks.add_task(send_password_reset_email, user)
     return {"message": _RESET_LINK_SENT}
