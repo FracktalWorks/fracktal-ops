@@ -92,6 +92,11 @@ describe('Forgot password', { timeout: 20000 }, () => {
     expect(await screen.findByText('Check your email')).toBeInTheDocument();
   });
 
+  it('tells staff without two-factor login to ask an admin', () => {
+    renderAt('/forgot-password?portal=staff');
+    expect(screen.getByText('Staff without two-factor login: ask an admin to reset your password.')).toBeInTheDocument();
+  });
+
   it('goes back to the customer sign-in page by default', () => {
     renderAt('/forgot-password');
     expect(screen.getByRole('link', { name: 'Back to sign in' })).toHaveAttribute('href', '/login');

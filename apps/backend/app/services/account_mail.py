@@ -63,6 +63,21 @@ async def send_password_reset_email(user: Any) -> bool:
     )
 
 
+async def send_ask_an_admin_email(user: Any) -> bool:
+    """Sent instead of a reset link to a staff account without two-factor
+    login, which can't reset by email (auth.may_self_reset)."""
+    return await _send(
+        user.email,
+        "About your Fracktal password",
+        f"Hi {user.name or 'there'},\n\n"
+        "We got a request to reset the password for your Fracktal staff account.\n\n"
+        "Staff accounts without two-factor login can't reset their password by email. "
+        "Ask an admin to set a temporary password for you.\n\n"
+        "If you didn't ask for this, ignore this email. Your password stays as it is.\n\n"
+        "— Fracktal Works",
+    )
+
+
 async def send_password_changed_email(user: Any, changed_at: datetime) -> bool:
     """Tell the account's stored address that its password was just changed
     (after a reset by email). From the support identity,

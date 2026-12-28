@@ -1150,21 +1150,23 @@ def _check_reset_rate_limit(request: Request, key: str) -> None:
         raise _friendly_429(err)
 
 
-def _may_get_reset_link(user: Any) -> bool:
-    """Whether this account is sent a link. The one place to add a rule about
-    who may reset by email. An account without a password (a disabled staff
-    account) never is."""
-    return bool(user and user.passwordHash)
+def may_self_reset(user: Any) -> bool:
+    """Whether this account may set a new password from an emailed link: the
+    one rule, used by /forgot-password and /reset-password alike. Customers
+    may. Staff may only with two-factor login on (owner decision,
+    2026-12-28): an email inbox alone must not be enough to take over a
+    staff account. Staff without it ask an admin instead."""
+    if user.role in STAFF_ROLES:
+        return bool(getattr(user, "totpEnabledAt", None))
+    return True
 
 
-async def _send_reset_email(user: Any) -> None:
+async def _send_forgot_email(send: Any, user: Any, what: str) -> None:
     """Never raises: the answer is the same whether or not the email went out."""
-    from app.services.account_mail import send_password_reset_email
-
     try:
-        await asyncio.wait_for(send_password_reset_email(user), timeout=FORGOT_SEND_TIMEOUT_SECONDS)
+        await asyncio.wait_for(send(user), timeout=FORGOT_SEND_TIMEOUT_SECONDS)
     except Exception as err:
-        logger.error(f"Password reset email for user {user.id} did not go out ({type(err).__name__})")
+        logger.error(f"{what} email for user {user.id} did not go out ({type(err).__name__})")
 
 
 @router.post("/forgot-password", response_model=ForgotPasswordResponse)
@@ -1196,8 +1198,14 @@ async def _forgot_password(body: ForgotPasswordRequest, request: Request) -> dic
     # login moves to accounts_with_email, switch this too, and send only when
     # there is exactly one match, as login signs in only then.
     user = await db.user.find_unique(where={"email": str(body.email)})
-    if _may_get_reset_link(user):
-        await _send_reset_email(user)
+    from app.services import account_mail
+
+    # Unknown, or no password (a disabled staff account): nothing is sent.
+    if user and user.passwordHash:
+        if may_self_reset(user):
+            await _send_forgot_email(account_mail.send_password_reset_email, user, "Password reset")
+        else:
+            await _send_forgot_email(account_mail.send_ask_an_admin_email, user, "Ask-an-admin")
     return {"message": _RESET_LINK_SENT}
 
 
@@ -1211,6 +1219,10 @@ async def reset_password(body: ResetPasswordRequest, request: Request):
     user_id = password_reset_tokens.user_id(body.token)
     user = await db.user.find_unique(where={"id": user_id}) if user_id else None
     if not user or not password_reset_tokens.verify(body.token, user):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, _RESET_LINK_BAD)
+    # Checked again here: two-factor login may have been turned off since
+    # the link was sent. Same answer as any link that no longer works.
+    if not may_self_reset(user):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, _RESET_LINK_BAD)
     # Only if the password is still the one the link was issued for, in one
     # write, so two requests with the same link can't both set a password.

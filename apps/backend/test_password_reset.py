@@ -185,10 +185,12 @@ class ForgotPassword(unittest.IsolatedAsyncioTestCase):
             "known": _db(_user()),
             "unknown": _db(None),
             "no password": _db(_user("internal", password=None)),
+            "staff without two-factor": _db(_user("internal")),
             "over the address cap": capped_db,
         }
         with patch.object(auth, "FORGOT_MIN_RESPONSE_SECONDS", floor), \
-             patch("app.services.account_mail.send_password_reset_email", AsyncMock(return_value=True)):
+             patch("app.services.account_mail.send_password_reset_email", AsyncMock(return_value=True)), \
+             patch("app.services.account_mail.send_ask_an_admin_email", AsyncMock(return_value=True)):
             for name, db in cases.items():
                 with self.subTest(case=name), patch.object(
                     auth, "RESET_EMAILS_PER_ADDRESS", 0 if db is capped_db else 3,
@@ -359,7 +361,7 @@ class ResetPassword(unittest.IsolatedAsyncioTestCase):
         db.user.update.assert_not_awaited()
 
     async def test_a_reset_never_signs_anyone_in(self):
-        cases = (("admin", True, "staff"), ("internal", True, "staff"), ("admin", False, "staff"), ("customer", False, "customer"))
+        cases = (("admin", True, "staff"), ("internal", True, "staff"), ("customer", False, "customer"))
         for role, totp_on, sign_in in cases:
             with self.subTest(role=role, totp=totp_on):
                 user = _user(role, totp_on=totp_on)
@@ -458,6 +460,74 @@ class PasswordChangedEmail(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(r.status_code, 200, r.text)
                     self.assertTrue(auth.verify_password(NEW, user.passwordHash))
                     self.assertLess(time.monotonic() - started, 3)
+
+class StaffSelfReset(unittest.IsolatedAsyncioTestCase):
+    """Owner decision 2026-12-28: customers may reset by email; staff only
+    with two-factor login on. Staff without it are told to ask an admin."""
+
+    IDENTITY = AsyncMock(return_value=(None, None, None))
+
+    async def _forgot(self, user):
+        send = AsyncMock(return_value=True)
+        with patch("app.services.account_mail.send_email_async", send), \
+             patch("app.services.account_mail.no_reply_identity", self.IDENTITY):
+            r = await _call(_db(user), "POST", "/api/auth/forgot-password", json={"email": EMAIL})
+        return (r.status_code, r.json()), send
+
+    async def test_staff_without_two_factor_get_an_ask_an_admin_email_not_a_link(self):
+        customer_answer, _ = await self._forgot(_user("customer"))
+        for role in ("internal", "admin"):
+            with self.subTest(role=role):
+                answer, send = await self._forgot(_user(role))
+                self.assertEqual(answer, customer_answer, "the same answer on screen")
+                self.assertEqual(send.await_count, 1)
+                mail = send.await_args.kwargs
+                self.assertEqual(mail["to"], EMAIL)
+                self.assertIn("Staff accounts without two-factor login can't reset their password by email.", mail["body"])
+                self.assertIn("Ask an admin to set a temporary password for you.", mail["body"])
+                self.assertNotIn("token=", mail["body"])
+                self.assertNotIn("reset-password", mail["body"])
+
+    async def test_every_kind_of_account_gets_the_same_answer(self):
+        answers = set()
+        for user in (_user("customer"), _user("internal", totp_on=True), _user("admin"), _user("internal"),
+                     _user("internal", password=None), None):
+            answer, _ = await self._forgot(user)
+            answers.add(repr(answer))
+        self.assertEqual(len(answers), 1, answers)
+
+    async def test_staff_with_two_factor_get_a_link_that_works(self):
+        for role in ("internal", "admin"):
+            with self.subTest(role=role):
+                user = _user(role, totp_on=True)
+                (status, _), send = await self._forgot(user)
+                self.assertEqual(status, 200)
+                self.assertEqual(send.await_count, 1)
+                match = re.search(r"/reset-password\?token=(\S+)", send.await_args.kwargs["body"])
+                self.assertIsNotNone(match)
+                db = _db(user)
+                r = await _reset(db, match.group(1))
+                self.assertEqual(r.status_code, 200, r.text)
+                self.assertNotIn("access_token", r.text)
+                r = await _call(db, "POST", "/api/auth/login", json={"email": EMAIL, "password": NEW})
+                self.assertEqual(r.status_code, 401, r.text)
+                self.assertEqual(r.json()["detail"]["code"], "totp_required")
+
+    async def test_a_link_stops_working_if_two_factor_is_turned_off(self):
+        for role in ("internal", "admin"):
+            with self.subTest(role=role):
+                user = _user(role, totp_on=True)
+                link = _tokens().issue(user)
+                user.totpEnabledAt = None  # an admin reset their two-factor login
+                before = user.passwordHash
+                db = _db(user)
+                r = await _reset(db, link)
+                self.assertEqual(r.status_code, 400)
+                self.assertEqual(r.json()["detail"], auth._RESET_LINK_BAD)
+                self.assertEqual(user.passwordHash, before)
+                db.user.update_many.assert_not_awaited()
+                db.user.update.assert_not_awaited()
+                db.activitylog.create.assert_not_awaited()
 
 class RateLimits(unittest.IsolatedAsyncioTestCase):
     async def test_forgot_is_limited_per_ip_and_email(self):
