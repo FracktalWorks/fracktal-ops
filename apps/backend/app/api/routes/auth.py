@@ -1,5 +1,6 @@
-from fastapi import APIRouter, BackgroundTasks, HTTPException, status, Depends, Request
+from fastapi import APIRouter, HTTPException, status, Depends, Request
 from pydantic import BaseModel, EmailStr
+import asyncio
 import bcrypt
 import hashlib
 import hmac
@@ -1107,6 +1108,13 @@ _TOO_MANY_RESETS = "Too many requests. Wait a minute, then try again."
 RESET_EMAILS_PER_ADDRESS = 3
 RESET_EMAIL_WINDOW_SECONDS = 15 * 60
 
+# Every /forgot-password answer takes at least this long from the start of
+# the request, so a sent email (or a lookup that finds nothing) doesn't show
+# in the timing. The email is sent inside the request (Cloud Run may stop
+# the CPU once the response is out), within FORGOT_SEND_TIMEOUT_SECONDS.
+FORGOT_MIN_RESPONSE_SECONDS = 3.0
+FORGOT_SEND_TIMEOUT_SECONDS = 10.0
+
 
 def _friendly_429(err: HTTPException) -> HTTPException:
     if err.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
@@ -1129,11 +1137,29 @@ def _may_get_reset_link(user: Any) -> bool:
     return bool(user and user.passwordHash)
 
 
+async def _send_reset_email(user: Any) -> None:
+    """Never raises: the answer is the same whether or not the email went out."""
+    from app.services.account_mail import send_password_reset_email
+
+    try:
+        await asyncio.wait_for(send_password_reset_email(user), timeout=FORGOT_SEND_TIMEOUT_SECONDS)
+    except Exception as err:
+        logger.error(f"Password reset email for user {user.id} did not go out ({type(err).__name__})")
+
+
 @router.post("/forgot-password", response_model=ForgotPasswordResponse)
-async def forgot_password(body: ForgotPasswordRequest, request: Request, background_tasks: BackgroundTasks):
-    # The same answer, in the same time, whether or not the account exists:
-    # the email goes out after the response, so this can't tell anyone who
-    # has an account. Limited per (IP, email) across every instance, apart
+async def forgot_password(body: ForgotPasswordRequest, request: Request):
+    # The same answer, in the same time, whether or not the account exists,
+    # so this can't tell anyone who has an account.
+    started = time.monotonic()
+    try:
+        return await _forgot_password(body, request)
+    finally:
+        await asyncio.sleep(max(0.0, FORGOT_MIN_RESPONSE_SECONDS - (time.monotonic() - started)))
+
+
+async def _forgot_password(body: ForgotPasswordRequest, request: Request) -> dict:
+    # Limited per (IP, email) across every instance, apart
     # from login's count, like /register.
     try:
         await enforce_login_rate_limit(request, f"<forgot>:{body.email}")
@@ -1148,8 +1174,7 @@ async def forgot_password(body: ForgotPasswordRequest, request: Request, backgro
     # The lookup login uses, so a reset finds exactly the accounts login finds.
     user = await db.user.find_unique(where={"email": str(body.email)})
     if _may_get_reset_link(user):
-        from app.services.account_mail import send_password_reset_email
-        background_tasks.add_task(send_password_reset_email, user)
+        await _send_reset_email(user)
     return {"message": _RESET_LINK_SENT}
 
 

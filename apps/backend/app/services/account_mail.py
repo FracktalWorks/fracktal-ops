@@ -3,8 +3,8 @@ account_mail.py — the password-reset email.
 
 Sent straight away rather than through the notification outbox: the person is
 waiting for this one email, and a lost one is fixed by asking again. The
-route runs it as a background task, after the response has gone, so asking
-for a link takes as long whether or not the account exists.
+route awaits it inside the request (Cloud Run may stop the CPU once the
+response is out) and pads every answer to the same minimum time.
 """
 
 import logging

@@ -17,8 +17,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 os.environ.setdefault("JWT_SECRET_KEY", "local-test")
 
+import asyncio  # noqa: E402
+import time  # noqa: E402
+
 import jwt  # noqa: E402
-from fastapi import BackgroundTasks  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402
 
 from app.api.routes import auth  # noqa: E402
@@ -28,6 +30,18 @@ from main import app  # noqa: E402
 OLD = "old-password-1"
 NEW = "new-password-2"
 EMAIL = "asha@example.com"
+
+# /forgot-password pads every answer to a minimum time (3 s in the app);
+# short here so the suite stays quick. The timing tests set their own.
+_floor = patch.object(auth, "FORGOT_MIN_RESPONSE_SECONDS", 0.01, create=True)
+
+
+def setUpModule():
+    _floor.start()
+
+
+def tearDownModule():
+    _floor.stop()
 
 
 def _tokens():
@@ -131,19 +145,54 @@ class ForgotPassword(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(answers["known"], answers["unknown"])
         self.assertEqual(answers["known"][0], 200)
 
-    async def test_the_email_goes_out_after_the_response(self):
-        # Sending before answering made a real account's answer slower.
-        for user, scheduled in ((_user(), 1), (None, 0), (_user("internal", password=None), 0)):
+    async def test_the_email_is_sent_before_the_answer(self):
+        # Cloud Run may stop the CPU once the response is out, so a send left
+        # for afterwards can stall or be lost.
+        for user, expected in ((_user(), 1), (None, 0), (_user("internal", password=None), 0)):
             sent = AsyncMock(return_value=True)
-            tasks = BackgroundTasks()
             request = SimpleNamespace(client=SimpleNamespace(host="10.0.0.9"))
             auth._login_attempts.clear()
+            auth._capped_attempts.clear()
             with patch("app.api.routes.auth.db", _db(user)), \
                  patch("app.services.account_mail.send_password_reset_email", sent):
-                body = await auth.forgot_password(auth.ForgotPasswordRequest(email=EMAIL), request, tasks)
+                body = await auth.forgot_password(auth.ForgotPasswordRequest(email=EMAIL), request)
+                # Checked before the patch ends: nothing may still be pending.
+                self.assertEqual(sent.await_count, expected)
             self.assertEqual(body, {"message": auth._RESET_LINK_SENT})
-            self.assertEqual(sent.await_count, 0, "nothing is sent while the request is being answered")
-            self.assertEqual(len(tasks.tasks), scheduled)
+
+    async def test_every_answer_takes_at_least_the_minimum_time(self):
+        floor = 0.3
+        capped_db = _db(_user())
+        cases = {
+            "known": _db(_user()),
+            "unknown": _db(None),
+            "no password": _db(_user("internal", password=None)),
+            "over the address cap": capped_db,
+        }
+        with patch.object(auth, "FORGOT_MIN_RESPONSE_SECONDS", floor), \
+             patch("app.services.account_mail.send_password_reset_email", AsyncMock(return_value=True)):
+            for name, db in cases.items():
+                with self.subTest(case=name), patch.object(
+                    auth, "RESET_EMAILS_PER_ADDRESS", 0 if db is capped_db else 3,
+                ):
+                    started = time.monotonic()
+                    r = await _call(db, "POST", "/api/auth/forgot-password", json={"email": EMAIL})
+                    elapsed = time.monotonic() - started
+                    self.assertEqual(r.status_code, 200)
+                    self.assertGreaterEqual(elapsed, floor)
+
+    async def test_a_send_that_fails_or_hangs_gets_the_same_answer(self):
+        async def hang(user):
+            await asyncio.sleep(5)
+
+        for name, send in (("raises", AsyncMock(side_effect=RuntimeError("smtp down"))), ("hangs", hang)):
+            with self.subTest(send=name), \
+                 patch.object(auth, "FORGOT_SEND_TIMEOUT_SECONDS", 0.05), \
+                 patch("app.services.account_mail.send_password_reset_email", send):
+                started = time.monotonic()
+                r = await _call(_db(_user()), "POST", "/api/auth/forgot-password", json={"email": EMAIL})
+                self.assertEqual((r.status_code, r.json()), (200, {"message": auth._RESET_LINK_SENT}))
+                self.assertLess(time.monotonic() - started, 2, "a hung send is cut off")
 
     async def test_the_email_carries_a_link_that_resets_the_password(self):
         user = _user()
