@@ -106,7 +106,21 @@ def _db(user):
             setattr(user, k, v)
         return 1
 
+    async def find_many(where, take=None, **_):
+        # Exact, or Prisma's {"equals": ..., "mode": "insensitive"} filter
+        # (an any-case lookup, as #683 would make login's).
+        wanted = where.get("email")
+        if user is None or wanted is None:
+            return []
+        if isinstance(wanted, dict):
+            value = wanted.get("equals", "").replace("\\%", "%").replace("\\_", "_")
+            hit = value.lower() == (user.email or "").lower() if wanted.get("mode") == "insensitive" else value == user.email
+        else:
+            hit = wanted == user.email
+        return [user] if hit else []
+
     db.user.find_unique = AsyncMock(side_effect=find_unique)
+    db.user.find_many = AsyncMock(side_effect=find_many)
     db.user.update = AsyncMock(side_effect=update)
     db.user.update_many = AsyncMock(side_effect=update_many)
     db.activitylog.create = AsyncMock()
@@ -223,17 +237,25 @@ class ForgotPassword(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(sent.await_count, 0)
 
-    async def test_the_email_lookup_is_the_one_login_uses(self):
-        typed = "Asha@Example.COM"
-        login_db, forgot_db = _db(_user()), _db(_user())
-        with patch.object(auth, "ADMIN_TOTP_REQUIRED", False):
-            await _call(login_db, "POST", "/api/auth/login", json={"email": typed, "password": OLD})
-        with patch("app.services.account_mail.send_password_reset_email", AsyncMock()):
-            await _call(forgot_db, "POST", "/api/auth/forgot-password", json={"email": typed})
-        self.assertEqual(
-            forgot_db.user.find_unique.await_args_list[0].kwargs,
-            login_db.user.find_unique.await_args_list[0].kwargs,
-        )
+    async def test_forgot_finds_exactly_the_accounts_login_finds(self):
+        # Compared by what happens, not by which query runs: for each way of
+        # typing the stored address, login signs in exactly when forgot
+        # sends a link. If login's lookup changes (say to any letter case)
+        # and forgot's doesn't, this fails.
+        for typed in (EMAIL, "Asha@example.com", "ASHA@EXAMPLE.COM", " asha@example.com", "other@example.com"):
+            with self.subTest(typed=typed):
+                with patch.object(auth, "ADMIN_TOTP_REQUIRED", False):
+                    login = await _call(_db(_user()), "POST", "/api/auth/login", json={"email": typed, "password": OLD})
+                sent = AsyncMock(return_value=True)
+                with patch("app.services.account_mail.send_password_reset_email", sent):
+                    forgot = await _call(_db(_user()), "POST", "/api/auth/forgot-password", json={"email": typed})
+                self.assertIn(login.status_code, (200, 401, 422), login.text)
+                self.assertEqual(forgot.status_code, 422 if login.status_code == 422 else 200, forgot.text)
+                self.assertEqual(
+                    login.status_code == 200, sent.await_count == 1,
+                    f"login {'finds' if login.status_code == 200 else 'does not find'} {typed!r}, "
+                    f"forgot {'sends' if sent.await_count else 'does not send'} a link",
+                )
 
 
 class ResetPassword(unittest.IsolatedAsyncioTestCase):

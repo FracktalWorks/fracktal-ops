@@ -1171,7 +1171,10 @@ async def _forgot_password(body: ForgotPasswordRequest, request: Request) -> dic
     ):
         logger.warning("Password reset email not sent: this address reached its limit for now.")
         return {"message": _RESET_LINK_SENT}
-    # The lookup login uses, so a reset finds exactly the accounts login finds.
+    # The lookup login uses, so a reset finds exactly the accounts login finds
+    # (test_forgot_finds_exactly_the_accounts_login_finds). If #683 lands and
+    # login moves to accounts_with_email, switch this too, and send only when
+    # there is exactly one match, as login signs in only then.
     user = await db.user.find_unique(where={"email": str(body.email)})
     if _may_get_reset_link(user):
         await _send_reset_email(user)
