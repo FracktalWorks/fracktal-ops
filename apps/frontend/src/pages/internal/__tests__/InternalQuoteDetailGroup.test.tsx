@@ -106,6 +106,8 @@ describe('InternalQuoteDetail: every part of a quote (Metorite 1559)', () => {
     expect(screen.getByTestId('quote-group-tax')).toHaveTextContent('₹141.11');
     expect(screen.getByTestId('quote-group-shipping')).toHaveTextContent('₹95.00');
     expect(screen.getByTestId('quote-group-total')).toHaveTextContent('₹1,020.01');
+    // Not the parts sum the quotes list shows: say what this total includes.
+    expect(totals).toHaveTextContent('Quote total (incl. GST and delivery)');
   });
 
   it('says the order is created when the customer accepts, instead of "-"', () => {

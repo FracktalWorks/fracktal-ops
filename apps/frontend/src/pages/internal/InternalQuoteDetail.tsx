@@ -412,7 +412,7 @@ export default function InternalQuoteDetail() {
                   <span className="font-mono text-foreground" data-testid="quote-group-shipping">{formatINR(group.shippingPrice, false)}</span>
                 </div>
                 <div className="pt-2 border-t border-border flex justify-between items-center">
-                  <span className="font-semibold text-foreground">Quote total</span>
+                  <span className="font-semibold text-foreground">Quote total (incl. GST and delivery)</span>
                   <span className="font-mono font-bold text-foreground" data-testid="quote-group-total">{formatINR(group.total, false)}</span>
                 </div>
               </div>
