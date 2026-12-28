@@ -417,6 +417,10 @@ test.describe('Orders & quotes: one list for every request', () => {
     }));
     await json(page, '**/api/customers/orders/needs-quote**', { orders: [submitted], count: 1 });
 
+    // The usual staff laptop: every column, the action buttons too, fits
+    // without a sideways scroll (a Windows scrollbar takes about 15 px).
+    await page.setViewportSize({ width: 1280, height: 800 });
+
     // The old All Quotes URL lands on the Needs a quote tab.
     await page.goto('/dashboard/quotes');
     await expect(page).toHaveURL(/\/dashboard\/orders\?stage=needs_quote$/);
@@ -435,6 +439,20 @@ test.describe('Orders & quotes: one list for every request', () => {
     await expect(walk).toContainText('QI-AAAA1111');
     await expect(walk).toContainText('Quote sent');
     await expect(walk).toContainText('₹600.00');
+    const fit = await page.locator('table').evaluate((t) => {
+      const wrap = t.parentElement!;
+      const scroll = wrap.scrollWidth;
+      const client = wrap.clientWidth;
+      // Still fits 15 px narrower, the width a Windows scrollbar takes.
+      wrap.style.width = `${client - 15}px`;
+      const narrowScroll = wrap.scrollWidth;
+      const narrowClient = wrap.clientWidth;
+      wrap.style.width = '';
+      return { scroll, client, narrowScroll, narrowClient };
+    });
+    expect(fit.scroll, `table ${fit.scroll}px in a ${fit.client}px wrapper`).toBeLessThanOrEqual(fit.client);
+    expect(fit.narrowScroll, `15 px narrower: table ${fit.narrowScroll}px in ${fit.narrowClient}px`).toBeLessThanOrEqual(fit.narrowClient);
+    await expect(page.getByRole('link', { name: 'Send to production for FW-PAID' })).toBeInViewport({ ratio: 1 });
     await page.screenshot({ path: 'test-results/orders-and-quotes-open.png', fullPage: true });
 
     // An empty tab says so in one sentence.
@@ -446,5 +464,60 @@ test.describe('Orders & quotes: one list for every request', () => {
     await page.getByTestId('tab-quote_sent').click();
     await page.getByRole('row').filter({ hasText: 'Walk-in Wanda' }).getByText('Wanda Works').click();
     await expect(page).toHaveURL(/\/dashboard\/quote\/aaaa1111-0000-4000-8000-000000000001$/);
+  });
+
+  test('Save Draft on a new walk-in quote, and it is under Needs a quote as "Quote not sent"', async ({ page }) => {
+    await signIn(page, 'fracktal-auth-staff', { id: 'staff-1', name: 'Ravi', email: 'ravi@fracktal.in', role: 'internal' });
+    await referenceData(page);
+    const DRAFT_ID = 'cccc3333-0000-4000-8000-000000000001';
+    const DRAFT_GROUP = 'dddd4444-0000-4000-8000-000000000001';
+    const STL = Buffer.from('solid ascii\nfacet normal 0 0 0\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid');
+    await page.route('**/api/files/upload', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+      message: 'ok',
+      files: [{ original_name: 'gear.stl', stored_name: 'gear.stl', url: PRICED_URL, size: STL.length, geometryHash: 'aa'.repeat(32), analysis: null }],
+    }) }));
+    await json(page, '**/api/pricing/calculate', { detail: 'This part takes too long to slice automatically.' }, 422);
+    let saved: any[] | null = null;
+    await page.route('**/api/quotes/', async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      const raw = route.request().postDataJSON();
+      saved = Array.isArray(raw) ? raw : raw.items;
+      await route.fulfill({ status: 201, contentType: 'application/json',
+        body: JSON.stringify({ items: saved!.map((q: any) => ({ ...q, id: DRAFT_ID, quoteGroupId: DRAFT_GROUP })) }) });
+    });
+    // As the server answers: the default list leaves a staff draft with no
+    // order or project out; includeSelfServeDrafts=true returns it, next to a
+    // customer's own price line (no quote group).
+    await page.route('**/api/quotes/?limit=200**', (route) => {
+      const drafts = route.request().url().includes('includeSelfServeDrafts=true');
+      const now = new Date().toISOString();
+      const quotes = drafts && saved ? [
+        { id: DRAFT_ID, quoteGroupId: DRAFT_GROUP, status: 'draft', sentAt: null, order: null, project: null,
+          customer: { name: 'Walk-in Wanda', company: 'Wanda Works', email: 'w@x.in' }, calculatedPrice: 0, quantity: 1,
+          createdAt: now, material: { name: 'PLA' }, fileName: 'gear.stl' },
+        { id: 'eeee5555-0000-4000-8000-000000000001', quoteGroupId: null, status: 'draft', sentAt: null, order: null, project: null,
+          customer: null, calculatedPrice: 120, quantity: 1, createdAt: now, material: { name: 'PLA' }, fileName: 'self-serve.stl' },
+      ] : [];
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ quotes }) });
+    });
+    await page.route('**/api/customers/orders/all**', (route) => route.fulfill({
+      status: 200, contentType: 'application/json', body: JSON.stringify({ orders: [], total: 0 }) }));
+    await json(page, '**/api/customers/orders/needs-quote**', { orders: [], count: 0 });
+
+    await page.goto('/dashboard/quote/new');
+    await page.locator('input[type="file"]').first().setInputFiles({ name: 'gear.stl', mimeType: 'model/stl', buffer: STL });
+    await expect(page.getByText('Parts (1)')).toBeVisible();
+    await page.getByRole('button', { name: 'Save Draft' }).click();
+
+    // The builder lands on the Needs a quote tab, and the draft is there.
+    await expect(page).toHaveURL(/\/dashboard\/orders\?stage=needs_quote$/);
+    expect(saved).toHaveLength(1);
+    const row = page.getByRole('row').filter({ hasText: 'QI-CCCC3333' });
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText('Quote not sent');
+    await expect(row.getByRole('link', { name: 'Send quote for QI-CCCC3333' })).toHaveAttribute('href', `/dashboard/quote/${DRAFT_ID}`);
+    await expect(page.getByTestId('tab-count-needs_quote')).toHaveText('1');
+    // Not the customer's own price line.
+    await expect(page.getByText('QI-EEEE5555')).toHaveCount(0);
   });
 });
