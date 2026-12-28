@@ -12,12 +12,13 @@ import { PageHeader } from '@/components/shared/PageHeader';
 import { DataTable, type DataTableColumn } from '@/components/shared/DataTable';
 import { RequestStagePill } from '@/components/internal/RequestStagePill';
 import type { OrderItem } from '@/types/internal';
-import { groupQuoteLines, quoteLineName, type QuoteLine, type QuoteRow } from '@/lib/quoteRows';
+import { groupQuoteLines, isStaffWalkInDraft, quoteLineName, type QuoteLine, type QuoteRow } from '@/lib/quoteRows';
 import {
   STAGE_INFO,
   STAGE_TABS,
   byWaitingThenAge,
   orderStage,
+  orderWaitingOn,
   partsNeedingPrice,
   stageInTab,
   stageSince,
@@ -59,6 +60,7 @@ interface RequestRow {
   stage: RequestStage;
   /** The order or quote status, for stages that show it */
   status?: string;
+  waitingOn: WaitingOn | null;
   since: string | null;
   searchKeys: (string | null | undefined)[];
 }
@@ -118,11 +120,13 @@ function orderRow(o: ListOrder, quote: QuoteRow | undefined): RequestRow {
     href: `/dashboard/orders/${o.id}`,
     customerName: o.billingName || o.customer?.name || '—',
     customerCompany: o.billingCompany || o.customer?.company || '',
-    parts: items.length,
+    // The sent quote's parts, like its total: it may leave parts out (#433).
+    parts: sentQuote ? sentQuote.lines.length : items.length,
     unpricedParts,
     total: anyPriced ? (sentQuote ? sentQuote.total : o.totalAmount ?? 0) : null,
     stage,
     status: stage === 'other' ? o.status : undefined,
+    waitingOn: orderWaitingOn(o as TodayOrder, stage),
     since: stageSince(stage, o as TodayOrder, sentQuote ? latestSentAt(sentQuote.lines) : null),
     searchKeys: [
       o.orderNumber,
@@ -164,6 +168,7 @@ function walkInRow(q: QuoteRow): RequestRow {
     total: unpricedParts === q.lines.length ? null : q.total,
     stage,
     status: statuses.size === 1 ? q.lines[0].status : undefined,
+    waitingOn: STAGE_INFO[stage].waitingOn,
     since: stage === 'quote_sent' ? latestSentAt(q.lines) ?? q.updatedAt : q.updatedAt,
     searchKeys: [
       q.title,
@@ -234,6 +239,9 @@ export default function InternalOrdersList() {
   const needsQuoteQuery = useNeedsQuoteOrdersQuery();
   const awaitingQuery = useAwaitingCheckoutOrdersQuery();
   const quotesQuery = useQuotesQuery();
+  // Walk-in quotes staff saved but haven't sent: the default quotes list
+  // leaves them out (isStaffWalkInDraft says why), so they come from here.
+  const draftsQuery = useQuotesQuery(true);
 
   const { rows, cartCount } = useMemo(() => {
     const byId = new Map<string, ListOrder>();
@@ -247,13 +255,16 @@ export default function InternalOrdersList() {
     add(needsQuoteQuery.data, false);
     add(awaitingQuery.data, false);
 
-    const quoteRows = groupQuoteLines((quotesQuery.data || []) as QuoteLine[]);
+    const lines = (quotesQuery.data || []) as QuoteLine[];
+    const seen = new Set(lines.map((l) => l.id));
+    const staffDrafts = ((draftsQuery.data || []) as QuoteLine[]).filter((l) => isStaffWalkInDraft(l) && !seen.has(l.id));
+    const quoteRows = groupQuoteLines([...lines, ...staffDrafts]);
     const quoteForOrder = new Map(quoteRows.filter((r) => r.kind === 'order').map((r) => [r.key, r]));
     const all: RequestRow[] = [...byId.values()].map((o) => orderRow(o, quoteForOrder.get(`order:${o.id}`)));
     // A quote on an order is that order's row; only the rest are walk-ins.
     for (const q of quoteRows) if (q.kind !== 'order' && q.lines.length > 0) all.push(walkInRow(q));
     return { rows: byWaitingThenAge(all), cartCount: all.filter((r) => r.stage === 'awaiting_checkout').length };
-  }, [ordersQuery.data, workQueueQuery.data, needsQuoteQuery.data, awaitingQuery.data, quotesQuery.data]);
+  }, [ordersQuery.data, workQueueQuery.data, needsQuoteQuery.data, awaitingQuery.data, quotesQuery.data, draftsQuery.data]);
 
   // Which queries each count depends on. If the needs-a-quote list fails, the
   // open orders hold the same orders (Today does the same).
@@ -263,8 +274,8 @@ export default function InternalOrdersList() {
     isError: !!needsQuoteQuery.isError && !!workQueueQuery.isError,
   };
   const deps: Record<StageTab, QueryState[]> = {
-    open: [workQ, quotesQuery, ...(includeNotSubmitted ? [awaitingQuery] : [])],
-    needs_quote: [needsQuoteQ, quotesQuery],
+    open: [workQ, quotesQuery, draftsQuery, ...(includeNotSubmitted ? [awaitingQuery] : [])],
+    needs_quote: [needsQuoteQ, quotesQuery, draftsQuery],
     quote_sent: [workQ, quotesQuery],
     awaiting_payment: [workQ],
     ready_for_production: [workQ],
@@ -283,6 +294,7 @@ export default function InternalOrdersList() {
     { q: workQueueQuery, name: 'open orders' },
     { q: ordersQuery, name: 'recent orders' },
     { q: quotesQuery, name: 'staff quotes' },
+    { q: draftsQuery, name: 'unsent staff quotes' },
     // Only when the open orders can't stand in for it.
     { q: needsQuoteQ.isError ? needsQuoteQuery : {}, name: 'the needs-a-quote list' },
     { q: awaitingQuery, name: 'carts awaiting checkout' },
@@ -292,17 +304,17 @@ export default function InternalOrdersList() {
 
   const tabCount = (t: StageTab) => rows.filter((r) => stageInTab(r.stage, t, includeNotSubmitted)).length;
   const tabRows = rows.filter(
-    (r) => stageInTab(r.stage, tab, includeNotSubmitted) && (!waitingOn || STAGE_INFO[r.stage].waitingOn === waitingOn)
+    (r) => stageInTab(r.stage, tab, includeNotSubmitted) && (!waitingOn || r.waitingOn === waitingOn)
   );
   const tabState = state(deps[tab]);
-  const everything: QueryState[] = [workQueueQuery, ordersQuery, needsQuoteQuery, awaitingQuery, quotesQuery];
+  const everything: QueryState[] = [workQueueQuery, ordersQuery, needsQuoteQuery, awaitingQuery, quotesQuery, draftsQuery];
   const firstRun = state(everything) === 'ready' && rows.length === 0;
 
   const columns: DataTableColumn<RequestRow>[] = [
     {
       key: 'request',
       header: 'Order / quote',
-      className: 'px-3',
+      className: 'px-2',
       render: (r) => (
         <>
           <Link
@@ -319,7 +331,7 @@ export default function InternalOrdersList() {
     {
       key: 'customer',
       header: 'Customer',
-      className: 'px-3',
+      className: 'px-2',
       render: (r) => (
         <>
           <p className="text-sm font-medium text-foreground">{r.customerName}</p>
@@ -330,7 +342,7 @@ export default function InternalOrdersList() {
     {
       key: 'parts',
       header: 'Parts',
-      className: 'px-3 whitespace-nowrap',
+      className: 'px-2 whitespace-nowrap',
       render: (r) => (
         <>
           <p className="text-sm text-foreground">{r.parts}</p>
@@ -346,7 +358,7 @@ export default function InternalOrdersList() {
       key: 'total',
       header: 'Total',
       align: 'right',
-      className: 'px-3 whitespace-nowrap',
+      className: 'px-2 whitespace-nowrap',
       render: (r) =>
         r.total === null ? (
           <span className="text-muted-foreground" title="No part is priced yet">—</span>
@@ -360,22 +372,22 @@ export default function InternalOrdersList() {
     {
       key: 'stage',
       header: 'Stage',
-      className: 'px-3 whitespace-nowrap',
+      className: 'px-2 whitespace-nowrap',
       render: (r) => <RequestStagePill stage={r.stage} status={r.status} />,
     },
     {
       key: 'waiting',
       header: 'Waiting on',
-      className: 'px-3',
+      className: 'px-2',
       render: (r) => {
-        const w = STAGE_INFO[r.stage].waitingOn;
+        const w = r.waitingOn;
         return <span className="text-sm text-foreground">{w ? WAITING_LABELS[w] : '—'}</span>;
       },
     },
     {
       key: 'since',
       header: 'In stage',
-      className: 'px-3',
+      className: 'px-2',
       render: (r) => (
         <span
           className="text-sm text-muted-foreground tabular-nums whitespace-nowrap"
@@ -389,7 +401,7 @@ export default function InternalOrdersList() {
       key: 'action',
       header: '',
       align: 'right',
-      className: 'px-3',
+      className: 'px-2',
       render: (r) => {
         const action = STAGE_INFO[r.stage].action;
         if (!action) return null;

@@ -68,6 +68,25 @@ export interface QuoteRow {
   mixedStatus: boolean;
 }
 
+/**
+ * A walk-in quote staff saved as a draft: no order, no project, never sent,
+ * and a quote group of its own. GET /api/quotes/ leaves these out unless
+ * includeSelfServeDrafts=true, which also returns customers' own price
+ * calculations. Those never get a quoteGroupId (quote_calculation.py), and
+ * lines from before groups existed were backfilled with quoteGroupId = id;
+ * only a staff save (POST /api/quotes/) gives a line a fresh group.
+ */
+export function isStaffWalkInDraft(line: QuoteLine): boolean {
+  return (
+    line.status === 'draft' &&
+    !line.order &&
+    !line.project &&
+    !line.sentAt &&
+    !!line.quoteGroupId &&
+    line.quoteGroupId !== line.id
+  );
+}
+
 export function quoteLineName(line: QuoteLine): string {
   return line.fileName || `Part ${line.id.slice(0, 8).toUpperCase()}`;
 }

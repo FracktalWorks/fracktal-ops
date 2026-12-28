@@ -5,6 +5,7 @@ import {
   isAwaitingRecordedPayment,
   isReadyForProduction,
   orderStage,
+  orderWaitingOn,
   stageInTab,
   stageSince,
   staffQuoteStage,
@@ -68,6 +69,11 @@ describe('the stage table', () => {
     expect(isAwaitingRecordedPayment(bank)).toBe(true);
     expect(orderStage(bank)).toBe('awaiting_payment');
     expectRow('awaiting_payment', 'customer', 'awaiting_payment', 'record_payment');
+    // Recording that payment is our job, so it waits on us; an accepted quote waits on the customer.
+    expect(orderWaitingOn(bank)).toBe('us');
+    expect(orderWaitingOn(order({ status: 'confirmed', productionBlockedReason: 'no payment is recorded yet' }))).toBe('us');
+    expect(orderWaitingOn(order({ status: 'quote_approved', reviewBeforePayment: true, productionBlockedReason: 'no payment yet' }))).toBe('customer');
+    expect(orderWaitingOn(order({ status: 'shipped' }))).toBe('courier');
   });
 
   it('Ready for production: not blocked, not sent, before in_production; us; Send to production', () => {
@@ -137,12 +143,15 @@ describe('the Today page predicates are unchanged', () => {
 describe('sort, age and old links', () => {
   it('waiting on us first, then the longest in stage', () => {
     const rows = [
-      { id: 'cust-old', stage: 'quote_sent' as RequestStage, since: '2026-12-01T00:00:00Z' },
-      { id: 'us-new', stage: 'needs_quote' as RequestStage, since: '2026-12-20T00:00:00Z' },
-      { id: 'us-old', stage: 'ready_for_production' as RequestStage, since: '2026-12-05T00:00:00Z' },
-      { id: 'us-none', stage: 'in_production' as RequestStage, since: null },
+      { id: 'cust-new', waitingOn: 'customer' as const, since: '2026-12-15T00:00:00Z' },
+      { id: 'cust-old', waitingOn: 'customer' as const, since: '2026-12-01T00:00:00Z' },
+      { id: 'us-new', waitingOn: 'us' as const, since: '2026-12-20T00:00:00Z' },
+      { id: 'closed', waitingOn: null, since: '2026-11-01T00:00:00Z' },
+      { id: 'us-old', waitingOn: 'us' as const, since: '2026-12-05T00:00:00Z' },
+      { id: 'us-none', waitingOn: 'us' as const, since: null },
+      { id: 'courier', waitingOn: 'courier' as const, since: '2026-12-10T00:00:00Z' },
     ];
-    expect(byWaitingThenAge(rows).map((r) => r.id)).toEqual(['us-old', 'us-new', 'us-none', 'cust-old']);
+    expect(byWaitingThenAge(rows).map((r) => r.id)).toEqual(['us-old', 'us-new', 'us-none', 'closed', 'cust-old', 'courier', 'cust-new']);
   });
 
   it('age reads the nearest timestamp to the stage', () => {

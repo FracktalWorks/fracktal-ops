@@ -243,6 +243,16 @@ export function orderStage(o: TodayOrder): RequestStage {
   return 'other';
 }
 
+/**
+ * Who has to act next on an order. A bank-transfer or Pay Later order
+ * waiting for its payment is ours: staff record the payment, or send it to
+ * production with a reason (Today lists it under "Record a payment").
+ */
+export function orderWaitingOn(o: TodayOrder, stage: RequestStage = orderStage(o)): WaitingOn | null {
+  if (stage === 'awaiting_payment' && isAwaitingRecordedPayment(o)) return 'us';
+  return STAGE_INFO[stage].waitingOn;
+}
+
 /** Where a staff quote with no order (a walk-in) is, from its line statuses. */
 export function staffQuoteStage(lines: ReadonlyArray<{ status: string }>): RequestStage {
   const statuses = new Set(lines.map((l) => l.status));
@@ -283,8 +293,8 @@ export function stageSince(stage: RequestStage, o: TodayOrder, quoteSentAt?: str
 }
 
 /** The list's order: waiting on us first, then whoever has waited longest. */
-export function byWaitingThenAge<T extends { stage: RequestStage; since: string | null }>(rows: readonly T[]): T[] {
-  const rank = (r: T) => (STAGE_INFO[r.stage].waitingOn === 'us' ? 0 : 1);
+export function byWaitingThenAge<T extends { waitingOn: WaitingOn | null; since: string | null }>(rows: readonly T[]): T[] {
+  const rank = (r: T) => (r.waitingOn === 'us' ? 0 : 1);
   const time = (r: T) => {
     const t = r.since ? new Date(r.since).getTime() : NaN;
     return Number.isNaN(t) ? Infinity : t;

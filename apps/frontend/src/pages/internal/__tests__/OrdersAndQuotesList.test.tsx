@@ -14,6 +14,8 @@ const q = vi.hoisted(() => ({
   needsQuote: {} as Q,
   awaiting: {} as Q,
   quotes: {} as Q,
+  /** useQuotesQuery(true): includeSelfServeDrafts */
+  drafts: {} as Q,
 }));
 
 vi.mock('@/hooks/useInternalData', () => ({
@@ -21,7 +23,7 @@ vi.mock('@/hooks/useInternalData', () => ({
   useOrdersQuery: () => q.orders,
   useNeedsQuoteOrdersQuery: () => q.needsQuote,
   useAwaitingCheckoutOrdersQuery: () => q.awaiting,
-  useQuotesQuery: () => q.quotes,
+  useQuotesQuery: (drafts?: boolean) => (drafts ? q.drafts : q.quotes),
 }));
 
 import InternalOrdersList from '../InternalOrdersList';
@@ -66,6 +68,7 @@ beforeEach(() => {
   q.needsQuote = ok(open.filter((o) => o.reviewStage === 'needs_quote' || o.reviewStage === 'quote_rejected'));
   q.awaiting = ok(carts);
   q.quotes = ok(walkIn);
+  q.drafts = ok([]);
 });
 
 function Where() {
@@ -197,6 +200,8 @@ describe('Orders & quotes: one row per request', () => {
     expect(screen.getAllByText('FW-rq')).toHaveLength(1);
     const row = bodyRows()[0];
     expect(within(row).getByText('₹490.63')).toBeInTheDocument();
+    // Parts follow the sent quote, like the total: 2 parts, not the order's 1.
+    expect(row.querySelectorAll('td')[2]).toHaveTextContent(/^2$/);
     expect(within(row).getByTestId('review-stage-quote_sent')).toBeInTheDocument();
     expect(within(row).getByText('Customer')).toBeInTheDocument();
   });
@@ -216,12 +221,63 @@ describe('Orders & quotes: one row per request', () => {
     expect(within(none).getByText('—', { selector: 'span' })).toBeInTheDocument();
   });
 
-  it('sorts waiting on us first, then the longest in stage', () => {
+  it('sorts waiting on us first, then the longest in stage within each group', () => {
+    const at = (d: number) => ({ updatedAt: daysAgo(d) });
+    const orders = [
+      order('us-1d', { status: 'in_production', ...at(1) }),
+      review('cust-2d', 'quote_sent', at(2)),
+      order('us-5d', { status: 'in_production', ...at(5) }),
+      review('us-3d', 'needs_quote', { placedAt: daysAgo(3) }),
+      review('cust-9d', 'quote_sent', at(9)),
+      order('courier-4d', { status: 'shipped', ...at(4) }),
+    ];
+    q.workQueue = ok({ orders, total: orders.length });
+    q.orders = ok([]);
+    q.needsQuote = ok([]);
+    q.quotes = ok([]);
     renderList();
-    const waiting = bodyRows().map((r) => r.querySelectorAll('td')[5].textContent);
-    const firstOther = waiting.findIndex((w) => w !== 'Us');
-    expect(firstOther).toBeGreaterThan(0);
-    expect(waiting.slice(firstOther).every((w) => w !== 'Us')).toBe(true);
+    expect(numbers()).toEqual(['FW-us-5d', 'FW-us-3d', 'FW-us-1d', 'FW-cust-9d', 'FW-courier-4d', 'FW-cust-2d']);
+  });
+
+  it('a bank-transfer or Pay Later order awaiting payment waits on us (we record it)', () => {
+    q.workQueue = ok({ orders: [
+      order('bank', { status: 'placed', paymentMethod: 'bank_transfer', productionBlockedReason: 'no payment is recorded yet' }),
+      order('acc', { status: 'quote_approved', reviewBeforePayment: true, productionBlockedReason: 'no payment yet' }),
+    ], total: 2 });
+    q.orders = ok([]);
+    q.needsQuote = ok([]);
+    q.quotes = ok([]);
+    renderList('/dashboard/orders?stage=awaiting_payment');
+    const bank = screen.getByText('FW-bank').closest('tr')!;
+    expect(bank.querySelectorAll('td')[5]).toHaveTextContent(/^Us$/);
+    expect(within(bank).getByRole('link', { name: 'Record payment for FW-bank' })).toBeInTheDocument();
+    const acc = screen.getByText('FW-acc').closest('tr')!;
+    expect(acc.querySelectorAll('td')[5]).toHaveTextContent(/^Customer$/);
+    // Ours first.
+    expect(numbers()).toEqual(['FW-bank', 'FW-acc']);
+  });
+
+  it("an unsent walk-in quote staff saved is under Needs a quote; a customer's own price draft is not", () => {
+    const draft = (id: string, over: Record<string, unknown>) =>
+      line(id, { status: 'draft', sentAt: null, calculatedPrice: 0, ...over });
+    q.drafts = ok([
+      ...walkIn,
+      draft('xstaff01', { quoteGroupId: 'g' }),
+      // A customer's own price calculation: no group of its own.
+      draft('ycust001', { quoteGroupId: null, customer: null }),
+      // From before quote groups: backfilled with quoteGroupId = id.
+      draft('zlegacy1', { quoteGroupId: 'zlegacy1' }),
+    ]);
+    renderList('/dashboard/orders?stage=needs_quote');
+    expect(count('needs_quote')).toBe('3');
+    expect(numbers().sort()).toEqual(['FW-nq', 'FW-rej', 'QI-XSTAFF01']);
+    const row = screen.getByText('QI-XSTAFF01').closest('tr')!;
+    expect(within(row).getByTestId('stage-quote_not_sent')).toHaveTextContent('Quote not sent');
+    expect(within(row).getByRole('link', { name: 'Send quote for QI-XSTAFF01' })).toHaveAttribute('href', '/dashboard/quote/xstaff01');
+    expect(screen.queryByText('QI-YCUST001')).not.toBeInTheDocument();
+    expect(screen.queryByText('QI-ZLEGACY1')).not.toBeInTheDocument();
+    // The sent walk-in (also in the drafts response) is still one row.
+    expect(count('quote_sent')).toBe('2');
   });
 });
 
@@ -232,6 +288,7 @@ describe('Orders & quotes: states', () => {
     q.needsQuote = loading();
     q.awaiting = loading();
     q.quotes = loading();
+    q.drafts = loading();
     renderList();
     for (const tab of ['open', 'needs_quote', 'quote_sent', 'awaiting_payment', 'ready_for_production', 'in_production', 'shipped', 'closed']) {
       expect(count(tab), tab).toBe('–');
@@ -275,8 +332,20 @@ describe('Orders & quotes: states', () => {
     q.needsQuote = ok([]);
     q.awaiting = ok([]);
     q.quotes = ok([]);
+    q.drafts = ok([]);
     renderList();
     expect(screen.getByTestId('orders-first-run')).toHaveTextContent('No orders or quotes yet');
     expect(count('open')).toBe('0');
+  });
+});
+
+describe('Orders & quotes: unsent staff quotes failing to load', () => {
+  it('names them in the banner; Needs a quote and Open show "?"', () => {
+    q.drafts = failed();
+    renderList();
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't load unsent staff quotes");
+    expect(count('needs_quote')).toBe('?');
+    expect(count('open')).toBe('?');
+    expect(count('shipped')).toBe('1');
   });
 });
