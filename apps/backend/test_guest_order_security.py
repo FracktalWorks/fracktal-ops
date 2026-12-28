@@ -31,6 +31,12 @@ from app.services.guest_security import (
 )
 
 
+class _Row(SimpleNamespace):
+    """A row that dict() can read, like a Prisma model."""
+    def __iter__(self):
+        return iter(vars(self).items())
+
+
 class TestPiiMaskingHelpers(unittest.TestCase):
     def test_mask_name(self):
         self.assertEqual(mask_name("Alice Walker"), "A*** W***")
@@ -253,7 +259,10 @@ class TestGuestOrderRouteAccess(unittest.IsolatedAsyncioTestCase):
                     quoteLine=None,
                 )
             ],
-            quoteLineItems=[],
+            # The same line model_dump carries below: get_order builds a
+            # customer's quote lines from the Prisma rows.
+            quoteLineItems=[_Row(id="ql-1", quantity=1, calculatedPrice=2000.0, totalPrice=2000.0,
+                                 status="sent", internalNotes="Internal margin note")],
             model_dump=lambda: {
                 "id": "guest-order-1",
                 "userId": None,
