@@ -181,24 +181,30 @@ class ForgotPassword(unittest.IsolatedAsyncioTestCase):
     async def test_every_answer_takes_at_least_the_minimum_time(self):
         floor = 0.3
         capped_db = _db(_user())
+        limited_db = _db(_user())
+        # The (IP, email) limit already used up in the shared table: a 429.
+        key = auth._attempt_key("10.0.0.1", f"<forgot>:{EMAIL}")
+        for _ in range(auth._LOGIN_MAX_ATTEMPTS):
+            limited_db.loginattempt.rows.append({"key": key, "createdAt": datetime.now(timezone.utc)})
         cases = {
-            "known": _db(_user()),
-            "unknown": _db(None),
-            "no password": _db(_user("internal", password=None)),
-            "staff without two-factor": _db(_user("internal")),
-            "over the address cap": capped_db,
+            "known": (_db(_user()), 200),
+            "unknown": (_db(None), 200),
+            "no password": (_db(_user("internal", password=None)), 200),
+            "staff without two-factor": (_db(_user("internal")), 200),
+            "over the address cap": (capped_db, 200),
+            "over the per-IP limit": (limited_db, 429),
         }
         with patch.object(auth, "FORGOT_MIN_RESPONSE_SECONDS", floor), \
              patch("app.services.account_mail.send_password_reset_email", AsyncMock(return_value=True)), \
              patch("app.services.account_mail.send_ask_an_admin_email", AsyncMock(return_value=True)):
-            for name, db in cases.items():
+            for name, (db, expected) in cases.items():
                 with self.subTest(case=name), patch.object(
                     auth, "RESET_EMAILS_PER_ADDRESS", 0 if db is capped_db else 3,
                 ):
                     started = time.monotonic()
                     r = await _call(db, "POST", "/api/auth/forgot-password", json={"email": EMAIL})
                     elapsed = time.monotonic() - started
-                    self.assertEqual(r.status_code, 200)
+                    self.assertEqual(r.status_code, expected, r.text)
                     self.assertGreaterEqual(elapsed, floor)
 
     async def test_a_send_that_fails_or_hangs_gets_the_same_answer(self):
