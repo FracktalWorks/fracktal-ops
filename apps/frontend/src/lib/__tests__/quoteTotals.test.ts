@@ -86,3 +86,44 @@ describe('computeQuoteTotals matches the server to the paisa', () => {
     expect({ subtotal: t.subtotal, discount: t.discount, tax: t.tax, total: t.total }).toEqual(server);
   });
 });
+
+// Generated from the server (compute_quote_group_snapshot in
+// apps/backend/app/services/quote_totals.py), which builds each part line
+// as round(calculatedPrice x quantity, 2) from the saved UNIT price.
+describe('computeQuoteTotals builds multi-quantity lines from the unit price, as the server does', () => {
+  it('an engine-priced part at qty 5 is the rounded unit x 5, not the engine line total', () => {
+    // Engine: unit 2402.004 -> calculatedPrice 2402.00, total_price round(2402.004 x 5) = 12010.02.
+    const t = computeQuoteTotals(
+      [{ quantity: 5, finalPrice: 12010.02, unitPrice: 2402, marginPerUnit: 0 }], 0, 0,
+    );
+    expect({ subtotal: t.subtotal, tax: t.tax, total: t.total })
+      .toEqual({ subtotal: 12010, tax: 2161.8, total: 14171.8 });
+  });
+
+  it('qty 6 at ₹3,952.06 gives the server GST', () => {
+    const t = computeQuoteTotals(
+      [{ quantity: 6, finalPrice: 23712.38, unitPrice: 3952.06, marginPerUnit: 0 }], 0, 0,
+    );
+    expect({ subtotal: t.subtotal, tax: t.tax, total: t.total })
+      .toEqual({ subtotal: 23712.36, tax: 4268.22, total: 27980.58 });
+  });
+
+  it('a reopened quote line (finalPrice set to the unit price) counts every unit', () => {
+    const t = computeQuoteTotals(
+      [{ quantity: 3, finalPrice: 500, unitPrice: 500, marginPerUnit: 0 }], 0, 0,
+    );
+    expect({ subtotal: t.subtotal, tax: t.tax, total: t.total })
+      .toEqual({ subtotal: 1500, tax: 270, total: 1770 });
+  });
+
+  it('two such lines together', () => {
+    const t = computeQuoteTotals(
+      [
+        { quantity: 5, finalPrice: 12010.02, unitPrice: 2402, marginPerUnit: 0 },
+        { quantity: 3, finalPrice: 500, unitPrice: 500, marginPerUnit: 0 },
+      ], 0, 0,
+    );
+    expect({ subtotal: t.subtotal, tax: t.tax, total: t.total })
+      .toEqual({ subtotal: 13510, tax: 2431.8, total: 15941.8 });
+  });
+});

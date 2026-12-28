@@ -26,6 +26,16 @@ export interface TotalsItem {
   quantity: number;
   /** Total for this line (unit price × quantity) */
   finalPrice: number;
+  /**
+   * The per-unit price the saved quote line carries (what the builder sends
+   * as calculatedPrice). When given, the line is built as the server builds
+   * it, round(unit × qty, 2), instead of from finalPrice: the engine's
+   * finalPrice is the UNROUNDED unit × qty, so for qty > 1 it can be a few
+   * paise off what the customer is charged (₹2,402.004 × 5 previewed
+   * ₹12,010.02, the server charges ₹12,010.00). It also covers a reopened
+   * line, whose finalPrice is set to the unit price.
+   */
+  unitPrice?: number;
   /** Per-unit margin, as returned by /pricing/calculate */
   marginPerUnit: number;
   /** A price staff typed: no cost split or margin is known for it */
@@ -54,7 +64,13 @@ export function computeQuoteTotals(
   discountPercent: number,
 ): QuoteTotals {
   // Steps 1-2: integer paise from here on.
-  const linePaise = (i: TotalsItem) => halfUpPaise(Math.max(i.finalPrice || 0, 0));
+  // quote_totals.py: round(max(unit, 0) * max(qty, 1), 2), then to paise.
+  // Unit prices are whole paise here (the store rounds them), so the exact
+  // half-up product equals the server's float round on every real price.
+  const linePaise = (i: TotalsItem) =>
+    i.unitPrice != null
+      ? halfUpProduct(Math.max(i.quantity || 1, 1), Math.max(i.unitPrice, 0), 2)
+      : halfUpPaise(Math.max(i.finalPrice || 0, 0));
   const partsPaise = items.reduce((s, i) => s + linePaise(i), 0);
   const auto = items.filter((i) => !i.pricedByHand);
   const autoPaise = auto.reduce((s, i) => s + linePaise(i), 0);
