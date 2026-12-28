@@ -1,5 +1,6 @@
 from fastapi import APIRouter, HTTPException, status, Depends, Request
 from pydantic import BaseModel, EmailStr
+import asyncio
 import bcrypt
 import hashlib
 import hmac
@@ -104,10 +105,14 @@ _last_fallback_alert: float | None = None
 _TOO_MANY_LOGINS = "Too many login attempts for this account. Try again in a minute."
 
 
+def _hashed_key(raw: str) -> str:
+    """HMAC of a limit key: the table never holds a raw email or IP."""
+    return hmac.new(SECRET_KEY.encode("utf-8"), raw.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
 def _attempt_key(client_ip: str, email: str) -> str:
     """HMAC of IP + email: the table never holds a raw email or IP."""
-    raw = f"{client_ip}:{(email or '').strip().lower()}"
-    return hmac.new(SECRET_KEY.encode("utf-8"), raw.encode("utf-8"), hashlib.sha256).hexdigest()
+    return _hashed_key(f"{client_ip}:{(email or '').strip().lower()}")
 
 
 async def _delete_old_login_attempts(now: datetime) -> None:
@@ -144,19 +149,31 @@ def _log_shared_limit_unavailable() -> None:
         logger.debug("Shared login rate limit still unavailable.", exc_info=True)
 
 
-async def enforce_login_rate_limit(request: Request, email: str) -> None:
-    """429 once (client IP, email) has made _LOGIN_MAX_ATTEMPTS attempts in
-    _LOGIN_WINDOW_SECONDS, counted across every instance."""
+async def _shared_limit_reached(key: str, now: datetime, window_seconds: int, max_attempts: int) -> bool:
+    """Count `key`'s attempts in the window, recording this one if it is
+    allowed. Raises if the login_attempts table can't be used."""
+    window = {"key": key, "createdAt": {"gte": now - timedelta(seconds=window_seconds)}}
+    if await db.loginattempt.count(where=window) >= max_attempts:
+        return True
+    await db.loginattempt.create(data={"key": key, "createdAt": now})
+    return await db.loginattempt.count(where=window) > max_attempts
+
+
+async def enforce_login_rate_limit(
+    request: Request,
+    email: str,
+    *,
+    window_seconds: int = _LOGIN_WINDOW_SECONDS,
+    max_attempts: int = _LOGIN_MAX_ATTEMPTS,
+) -> None:
+    """429 once (client IP, email) has made `max_attempts` attempts in
+    `window_seconds` (login's 5 a minute by default), counted across every
+    instance. The in-memory fallback always counts login's 5 a minute."""
     client_ip = request.client.host if request.client else "unknown"
     key = _attempt_key(client_ip, email)
     now = datetime.now(timezone.utc)
-    window = {"key": key, "createdAt": {"gte": now - timedelta(seconds=_LOGIN_WINDOW_SECONDS)}}
     try:
-        if await db.loginattempt.count(where=window) >= _LOGIN_MAX_ATTEMPTS:
-            over_limit = True
-        else:
-            await db.loginattempt.create(data={"key": key, "createdAt": now})
-            over_limit = await db.loginattempt.count(where=window) > _LOGIN_MAX_ATTEMPTS
+        over_limit = await _shared_limit_reached(key, now, window_seconds, max_attempts)
     except Exception:
         _log_shared_limit_unavailable()
         _check_login_rate_limit(request, email)
@@ -164,6 +181,45 @@ async def enforce_login_rate_limit(request: Request, email: str) -> None:
     await _delete_old_login_attempts(now)
     if over_limit:
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _TOO_MANY_LOGINS)
+
+
+# A cap on one key whatever the IP (e.g. reset emails to one address), in
+# the same table. Its window must stay within _LOGIN_ATTEMPT_RETENTION, or old
+# rows are deleted before they stop counting. If the table can't be used, an
+# in-memory count per instance applies, as for the login limit.
+_capped_attempts: dict = defaultdict(deque)
+_CAPPED_SWEEP_SIZE = 1000
+
+
+def _memory_cap_reached(key: str, window_seconds: int, max_attempts: int) -> bool:
+    now = time.monotonic()
+    with _login_attempts_lock:
+        if len(_capped_attempts) > _CAPPED_SWEEP_SIZE:
+            for stale in [k for k, dq in _capped_attempts.items() if not dq or now - dq[-1] > window_seconds]:
+                del _capped_attempts[stale]
+        hits = _capped_attempts[key]
+        while hits and now - hits[0] > window_seconds:
+            hits.popleft()
+        if len(hits) >= max_attempts:
+            return True
+        hits.append(now)
+        return False
+
+
+async def cap_reached(name: str, *, window_seconds: int, max_attempts: int) -> bool:
+    """True once `name` has been used `max_attempts` times in `window_seconds`,
+    from any IP, counted across every instance. Only allowed uses count."""
+    if timedelta(seconds=window_seconds) > _LOGIN_ATTEMPT_RETENTION:
+        raise ValueError("A cap's window can't outlast login_attempts retention.")
+    key = _hashed_key(f"<cap>:{(name or '').strip().lower()}")
+    now = datetime.now(timezone.utc)
+    try:
+        reached = await _shared_limit_reached(key, now, window_seconds, max_attempts)
+    except Exception:
+        _log_shared_limit_unavailable()
+        return _memory_cap_reached(key, window_seconds, max_attempts)
+    await _delete_old_login_attempts(now)
+    return reached
 
 # ──────────────────────────────────────────────
 # JWT Config
@@ -239,7 +295,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     return bcrypt.checkpw(plain_password.encode('utf-8'), hashed_password.encode('utf-8'))
 
 # One rule for every password a person chooses: registration, Add staff and
-# change password (launch, 2026-12-23; registration used to accept any length).
+# password reset (launch, 2026-12-23; registration used to accept any length).
 MIN_PASSWORD_LENGTH = 8
 
 
@@ -918,6 +974,26 @@ async def _log_security_event(action: str, actor_id: Optional[str], details: dic
         logger.error(f"Could not record {action} for {details}: {e}")
 
 
+# The "your password was changed" email waits at most this long, inside the
+# request. It never fails the change itself.
+PASSWORD_CHANGED_EMAIL_TIMEOUT_SECONDS = 5.0
+
+
+async def _tell_password_changed(user: Any) -> None:
+    """Email the account's stored address that its password just changed
+    (after a reset by email), so a takeover doesn't go unseen.
+    Never raises."""
+    from app.services.account_mail import send_password_changed_email
+
+    try:
+        await asyncio.wait_for(
+            send_password_changed_email(user, datetime.now(timezone.utc)),
+            timeout=PASSWORD_CHANGED_EMAIL_TIMEOUT_SECONDS,
+        )
+    except Exception as err:
+        logger.error(f"Password-changed email for user {user.id} did not go out ({type(err).__name__})")
+
+
 @router.post("/totp/setup", response_model=TotpSetupResponse)
 async def totp_setup(request: Request, body: Optional[TotpSetupRequest] = None, user: Any = Depends(get_totp_enrolling_user)):
     if not _came_with_setup_token(request):
@@ -984,31 +1060,158 @@ async def totp_reset(user_id: str, current_user: dict = Depends(require_role(["a
 
 
 # ──────────────────────────────────────────────
-# POST /password — change your own password (launch, 2026-12-23)
+# Forgot / reset password (Metorite 1557)
 # ──────────────────────────────────────────────
-# Nobody could change their own password: staff kept whatever an admin set,
-# and customers had no way at all. Changing it ends every other session at
-# once (the token fingerprint, #527), so the response is a fresh login for
-# the person who made the change.
+# A forgotten password is recovered by email: /forgot-password sends a link
+# (account_tokens.py, account_mail.py), /reset-password sets the new password.
+# A reset never signs anyone in. The person signs in afterwards on their usual
+# page, so two-factor login and its required setup still apply to staff.
 
-class ChangePasswordRequest(BaseModel):
-    currentPassword: str
-    newPassword: str
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
 
 
-@router.post("/password", response_model=LoginResponse)
-async def change_password(
-    body: ChangePasswordRequest, request: Request, current_user: dict = Depends(get_current_user),
-):
-    # Guessing the current password counts against the login limit.
-    _check_login_rate_limit(request, current_user.get("email") or "")
-    user = await db.user.find_unique(where={"id": current_user["id"]})
-    if not user or not user.passwordHash or not verify_password(body.currentPassword, user.passwordHash):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Your current password is not right.")
-    new = body.newPassword
-    check_new_password(new)
-    if new == body.currentPassword:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "The new password is the same as the current one.")
-    updated = await db.user.update(where={"id": user.id}, data={"passwordHash": get_password_hash(new)})
-    await _log_security_event("password_changed", user.id, {"userId": user.id, "email": user.email})
-    return _login_response(updated)
+class ResetPasswordRequest(BaseModel):
+    token: str
+    password: str
+
+
+class ForgotPasswordResponse(BaseModel):
+    message: str
+
+
+class ResetPasswordResponse(BaseModel):
+    message: str
+    # Which sign-in page to go to next: staff (/staff/login) or customer (/login).
+    signIn: Literal["staff", "customer"]
+
+
+_RESET_LINK_SENT = "If an account uses that email, we've sent a link to reset its password."
+_RESET_LINK_BAD = "This reset link has expired or was already used. Ask for a new one."
+_TOO_MANY_RESETS = "Too many requests. Wait a minute, then try again."
+
+
+# At most this many reset emails to one address in the window, whatever the
+# IP: over it the answer is the same and nothing is sent, so the cap tells
+# nobody anything and can't be used to fill someone's inbox.
+RESET_EMAILS_PER_ADDRESS = 3
+RESET_EMAIL_WINDOW_SECONDS = 15 * 60
+
+# Every /forgot-password answer takes at least this long from the start of
+# the request, so a sent email (or a lookup that finds nothing) doesn't show
+# in the timing. The email is sent inside the request (Cloud Run may stop
+# the CPU once the response is out), within FORGOT_SEND_TIMEOUT_SECONDS.
+FORGOT_MIN_RESPONSE_SECONDS = 3.0
+FORGOT_SEND_TIMEOUT_SECONDS = 10.0
+
+
+def _friendly_429(err: HTTPException) -> HTTPException:
+    if err.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+        return HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _TOO_MANY_RESETS)
+    return err
+
+
+def _check_reset_rate_limit(request: Request, key: str) -> None:
+    """The in-memory (client IP, key) window, with words that fit here."""
+    try:
+        _check_login_rate_limit(request, key)
+    except HTTPException as err:
+        raise _friendly_429(err)
+
+
+def may_self_reset(user: Any) -> bool:
+    """Whether this account may set a new password from an emailed link: the
+    one rule, used by /forgot-password and /reset-password alike. Customers
+    may. Staff may only with two-factor login on (owner decision,
+    2026-12-28): an email inbox alone must not be enough to take over a
+    staff account. Staff without it ask an admin instead.
+
+    "On" means usable: switched on AND a secret that still decrypts. With an
+    unreadable secret, the next login clears it (_check_second_factor), so
+    internal staff would sign in with the password alone and an admin would
+    get a setup token: no second factor would stand behind the reset."""
+    if user.role in STAFF_ROLES:
+        return bool(getattr(user, "totpEnabledAt", None)) and (
+            totp.decrypt_secret(getattr(user, "totpSecret", None)) is not None
+        )
+    return True
+
+
+async def _send_forgot_email(send: Any, user: Any, what: str) -> None:
+    """Never raises: the answer is the same whether or not the email went out."""
+    try:
+        await asyncio.wait_for(send(user), timeout=FORGOT_SEND_TIMEOUT_SECONDS)
+    except Exception as err:
+        logger.error(f"{what} email for user {user.id} did not go out ({type(err).__name__})")
+
+
+@router.post("/forgot-password", response_model=ForgotPasswordResponse)
+async def forgot_password(body: ForgotPasswordRequest, request: Request):
+    # The same answer, in the same time, whether or not the account exists,
+    # so this can't tell anyone who has an account.
+    started = time.monotonic()
+    try:
+        return await _forgot_password(body, request)
+    finally:
+        await asyncio.sleep(max(0.0, FORGOT_MIN_RESPONSE_SECONDS - (time.monotonic() - started)))
+
+
+async def _forgot_password(body: ForgotPasswordRequest, request: Request) -> dict:
+    # Limited per (IP, email) across every instance, apart
+    # from login's count, like /register.
+    try:
+        await enforce_login_rate_limit(request, f"<forgot>:{body.email}")
+    except HTTPException as err:
+        raise _friendly_429(err)
+    if await cap_reached(
+        f"<reset-email>:{body.email}",
+        window_seconds=RESET_EMAIL_WINDOW_SECONDS, max_attempts=RESET_EMAILS_PER_ADDRESS,
+    ):
+        logger.warning("Password reset email not sent: this address reached its limit for now.")
+        return {"message": _RESET_LINK_SENT}
+    # The lookup login uses, so a reset finds exactly the accounts login finds
+    # (test_forgot_finds_exactly_the_accounts_login_finds). If #683 lands and
+    # login moves to accounts_with_email, switch this too, and send only when
+    # there is exactly one match, as login signs in only then.
+    user = await db.user.find_unique(where={"email": str(body.email)})
+    from app.services import account_mail
+
+    # Unknown, or no password (a disabled staff account): nothing is sent.
+    if user and user.passwordHash:
+        if may_self_reset(user):
+            await _send_forgot_email(account_mail.send_password_reset_email, user, "Password reset")
+        else:
+            await _send_forgot_email(account_mail.send_ask_an_admin_email, user, "Ask-an-admin")
+    return {"message": _RESET_LINK_SENT}
+
+
+@router.post("/reset-password", response_model=ResetPasswordResponse)
+async def reset_password(body: ResetPasswordRequest, request: Request):
+    from app.services.account_tokens import password_reset_tokens
+
+    # Per IP: the request names no account until the token is read.
+    _check_reset_rate_limit(request, "<reset>")
+    check_new_password(body.password)
+    user_id = password_reset_tokens.user_id(body.token)
+    user = await db.user.find_unique(where={"id": user_id}) if user_id else None
+    if not user or not password_reset_tokens.verify(body.token, user):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, _RESET_LINK_BAD)
+    # Checked again here: two-factor login may have been turned off since
+    # the link was sent. Same answer as any link that no longer works.
+    if not may_self_reset(user):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, _RESET_LINK_BAD)
+    # Only if the password is still the one the link was issued for, in one
+    # write, so two requests with the same link can't both set a password.
+    changed = await db.user.update_many(
+        where={"id": user.id, "passwordHash": user.passwordHash},
+        data={"passwordHash": get_password_hash(body.password)},
+    )
+    if not changed:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, _RESET_LINK_BAD)
+    # The new hash ends every older session (get_current_user's `pwv` check).
+    await _log_security_event("password_reset", user.id, {"userId": user.id, "email": user.email})
+    await _tell_password_changed(user)
+    return {
+        "message": "Your password is changed. Sign in with the new one.",
+        "signIn": "staff" if user.role in STAFF_ROLES else "customer",
+    }

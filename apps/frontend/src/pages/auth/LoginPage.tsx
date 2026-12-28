@@ -120,6 +120,11 @@ export default function LoginPage() {
                   {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
                 </button>
               </div>
+              <div className="mt-2 text-right">
+                <Link to="/forgot-password" className="text-sm text-primary hover:text-primary/80 transition-colors">
+                  Forgot your password?
+                </Link>
+              </div>
             </div>
 
             <Button
