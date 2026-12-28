@@ -118,8 +118,8 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
   test('staff find the submitted order, see why it needs review, price the unpriced part and send the quote', async ({ page }) => {
     await signIn(page, 'fracktal-auth-staff', { id: 'staff-1', name: 'Ravi', email: 'ravi@fracktal.in', role: 'internal' });
     await referenceData(page);
-    // The customer's own priced line on the submitted order (#433: it's a
-    // quote, listed in All Quotes, until they accept).
+    // The customer's own priced line on the submitted order: part of the
+    // order's one row on Orders & quotes, not a second row (task 1537).
     await json(page, '**/api/quotes/?limit=200**', { quotes: [{
       id: 'ql-1', customer: { name: 'Asha Rao' }, project: null, calculatedPrice: 300, quantity: 1,
       createdAt: '2026-10-22T05:00:00Z', material: { name: 'PLA' }, status: 'accepted', sentAt: null, fileName: 'bracket.stl',
@@ -153,9 +153,10 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
     await page.goto('/dashboard');
     await expect(page.getByTestId('today-needs-quote-count')).toHaveText('1');
     await page.getByTestId('today-needs-quote').getByRole('link', { name: /view all 1/i }).click();
-    await expect(page).toHaveURL(/\/dashboard\/quotes\?filter=needs_quote/);
+    await expect(page).toHaveURL(/\/dashboard\/orders\?stage=needs_quote$/);
+    await expect(page.getByTestId('tab-needs_quote')).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByTestId('review-stage-needs_quote')).toBeVisible();
-    await page.getByRole('link', { name: 'Order FW-REVIEW', exact: true }).click();
+    await page.getByRole('link', { name: 'FW-REVIEW', exact: true }).click();
 
     // The order: why each part needs a manual review, and only valid next statuses.
     await expect(page).toHaveURL(new RegExp(`/dashboard/orders/${ORDER_ID}$`));
@@ -191,7 +192,8 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
     await expect(send).toBeEnabled();
 
     await send.click();
-    await expect(page).toHaveURL(/\/dashboard\/quotes/);
+    // The builder still goes to /dashboard/quotes, which opens the Needs a quote tab now.
+    await expect(page).toHaveURL(/\/dashboard\/orders\?stage=needs_quote$/);
     expect(sentGroup).toBe(GROUP_ID);
     // One quote line per part, both on this order; the hand price is the unit price.
     expect(savedQuote).toHaveLength(2);
@@ -232,7 +234,7 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
     await expect(page.getByTestId('excluded-parts')).toContainText('croc.stl: The mesh has gaps');
 
     await page.getByRole('button', { name: 'Send to Customer', exact: true }).click();
-    await expect(page).toHaveURL(/\/dashboard\/quotes/);
+    await expect(page).toHaveURL(/\/dashboard\/orders\?stage=needs_quote$/);
     expect(savedQuote).toHaveLength(1);
     expect(savedQuote[0].configJson.excludedParts).toEqual([
       { fileName: 'croc.stl', folderPath: UNPRICED_URL, reason: 'The mesh has gaps we cannot print. Please send a repaired file.' },
@@ -378,5 +380,71 @@ test.describe('Review before payment: staff and customer hand-offs (#398)', () =
     // For a person to look at: after the startup splash (1.7 s) has gone.
     await expect(page.getByText('Loading...', { exact: true })).toHaveCount(0, { timeout: 5_000 });
     await page.screenshot({ path: 'test-results/staff-quote-long-values.png', fullPage: true });
+  });
+});
+
+// Task 1537: one Orders & quotes list. A submitted order and a walk-in staff
+// quote (no order) are both one row; the old All Quotes URL opens the Needs a
+// quote tab.
+test.describe('Orders & quotes: one list for every request', () => {
+  test('lists a submitted order and a walk-in quote, one row each', async ({ page }) => {
+    await signIn(page, 'fracktal-auth-staff', { id: 'staff-1', name: 'Ravi', email: 'ravi@fracktal.in', role: 'internal' });
+    await referenceData(page);
+    const submitted = { ...order('placed'), productionBlockedReason: 'submitted for review' };
+    const others = [
+      { ...order('quote_approved'), id: 'o-acc', orderNumber: 'FW-ACCEPTED', reviewStage: null, items: [{ id: 'p1', quantity: 1, unitPrice: 354, totalPrice: 354, fileName: 'part.stl', materialName: 'PLA' }],
+        productionBlockedReason: 'waiting for the customer to pay', customer: { id: 'c2', name: 'Meera Iyer', company: 'Iyer Labs', email: 'm@x.in' } },
+      { ...order('paid'), id: 'o-paid', orderNumber: 'FW-PAID', reviewBeforePayment: false, productionBlockedReason: null, items: [{ id: 'p1', quantity: 1, unitPrice: 354, totalPrice: 354, fileName: 'part.stl', materialName: 'PLA' }],
+        customer: { id: 'c3', name: 'Kiran Das', company: 'Das Robotics', email: 'k@x.in' } },
+      { ...order('in_production'), id: 'o-prod', orderNumber: 'FW-PROD', reviewBeforePayment: false, productionBlockedReason: null, items: [{ id: 'p1', quantity: 1, unitPrice: 354, totalPrice: 354, fileName: 'part.stl', materialName: 'PLA' }],
+        sentToProductionAt: '2026-10-23T05:00:00Z', customer: { id: 'c4', name: 'Arun Rao', email: 'a@x.in' } },
+    ];
+    const walkIn = (id: string, fileName: string, calculatedPrice: number) => ({
+      id, quoteGroupId: 'g-walk-in', customer: { name: 'Walk-in Wanda', company: 'Wanda Works', email: 'w@x.in' },
+      order: null, project: null, calculatedPrice, quantity: 1, createdAt: '2026-10-22T07:00:00Z',
+      material: { name: 'PETG' }, status: 'sent', sentAt: '2026-10-22T07:00:00Z', fileName,
+    });
+    await json(page, '**/api/quotes/?limit=200**', { quotes: [
+      { id: 'ql-1', customer: { name: 'Asha Rao' }, project: null, calculatedPrice: 300, quantity: 1,
+        createdAt: '2026-10-22T05:00:00Z', material: { name: 'PLA' }, status: 'accepted', sentAt: null, fileName: 'bracket.stl',
+        order: { id: ORDER_ID, orderNumber: 'FW-REVIEW', status: 'placed', reviewStage: 'needs_quote' } },
+      walkIn('aaaa1111-0000-4000-8000-000000000001', 'gear.stl', 420),
+      walkIn('aaaa1111-0000-4000-8000-000000000002', 'cover.stl', 180),
+    ] });
+    await page.route('**/api/customers/orders/all**', (route: Route) => route.fulfill({
+      status: 200, contentType: 'application/json',
+      body: JSON.stringify({ orders: route.request().url().includes('status_filter=model_confirmed') ? [] : [submitted, ...others] }),
+    }));
+    await json(page, '**/api/customers/orders/needs-quote**', { orders: [submitted], count: 1 });
+
+    // The old All Quotes URL lands on the Needs a quote tab.
+    await page.goto('/dashboard/quotes');
+    await expect(page).toHaveURL(/\/dashboard\/orders\?stage=needs_quote$/);
+    await expect(page.getByTestId('tab-count-needs_quote')).toHaveText('1');
+    await expect(page.getByRole('link', { name: 'FW-REVIEW', exact: true })).toBeVisible();
+    await expect(page.getByText('Loading...', { exact: true })).toHaveCount(0, { timeout: 5_000 });
+    await page.screenshot({ path: 'test-results/orders-and-quotes-needs-a-quote.png', fullPage: true });
+
+    // Open: the submitted order and the walk-in quote, each once.
+    await page.getByTestId('tab-open').click();
+    await expect(page).toHaveURL(/\/dashboard\/orders$/);
+    await expect(page.getByTestId('tab-count-open')).toHaveText('5');
+    await expect(page.getByRole('link', { name: 'FW-REVIEW', exact: true })).toHaveCount(1);
+    const walk = page.getByRole('row').filter({ hasText: 'Walk-in Wanda' });
+    await expect(walk).toHaveCount(1);
+    await expect(walk).toContainText('QI-AAAA1111');
+    await expect(walk).toContainText('Quote sent');
+    await expect(walk).toContainText('₹600.00');
+    await page.screenshot({ path: 'test-results/orders-and-quotes-open.png', fullPage: true });
+
+    // An empty tab says so in one sentence.
+    await page.getByTestId('tab-shipped').click();
+    await expect(page.getByText('No requests in the Shipped tab right now.')).toBeVisible();
+    await page.screenshot({ path: 'test-results/orders-and-quotes-empty-shipped.png', fullPage: true });
+
+    // A row opens its page: the walk-in quote's.
+    await page.getByTestId('tab-quote_sent').click();
+    await page.getByRole('row').filter({ hasText: 'Walk-in Wanda' }).getByText('Wanda Works').click();
+    await expect(page).toHaveURL(/\/dashboard\/quote\/aaaa1111-0000-4000-8000-000000000001$/);
   });
 });

@@ -136,7 +136,9 @@ roles; admin-only sub-pages are gated individually, not the whole shell.
 ### 2. Quote Builder
 
 `/dashboard/quote/new` (`InternalQuoteBuilder.tsx`) → `/dashboard/quote/:id`
-(`InternalQuoteDetail.tsx`) / `/dashboard/quotes` (`InternalQuotesList.tsx`).
+(`InternalQuoteDetail.tsx`). Every request, order or walk-in quote, is one row
+on Orders & quotes, `/dashboard/orders` (`InternalOrdersList.tsx`, task 1537);
+`/dashboard/quotes` redirects to its Needs a quote tab.
 Full configuration including printer/process selection, custom line items,
 discounts, internal + customer notes, and a slicer-output debug panel
 (`InternalJobCard.tsx` — role-gated, so no `import.meta.env.DEV` guard
@@ -211,7 +213,7 @@ apps/frontend/src/
 │   │   └── ProjectsPage.tsx
 │   ├── internal/                 # dashboard pages, + InternalLoginPage/InternalRegister
 │   │   ├── InternalDashboard.tsx
-│   │   ├── InternalQuoteBuilder.tsx / InternalQuoteDetail.tsx / InternalQuotesList.tsx
+│   │   ├── InternalQuoteBuilder.tsx / InternalQuoteDetail.tsx
 │   │   ├── InternalOrdersList.tsx / InternalOrderDetail.tsx
 │   │   └── InternalProjectsList.tsx / InternalProjectDetail.tsx
 │   ├── admin/                     # dashboard admin-only pages, + AdminLoginPage/AdminRegisterPage
@@ -270,8 +272,8 @@ Source of truth: `apps/frontend/src/App.tsx`.
 | `/dashboard` | InternalDashboard | Stats, pending items |
 | `/dashboard/quote/new` | InternalQuoteBuilder | Create quote |
 | `/dashboard/quote/:id` | InternalQuoteDetail | View quote |
-| `/dashboard/quotes` | InternalQuotesList | All quotes |
-| `/dashboard/orders` | InternalOrdersList | All orders |
+| `/dashboard/quotes` | (redirect) | To `/dashboard/orders?stage=needs_quote` |
+| `/dashboard/orders` | InternalOrdersList | Orders & quotes: one row per request, tabs by stage |
 | `/dashboard/orders/:id` | InternalOrderDetail | Order detail |
 | `/dashboard/projects` | InternalProjectsList | All saved projects |
 | `/dashboard/projects/:id` | InternalProjectDetail | Project detail |
