@@ -17,6 +17,7 @@ vi.mock('@/lib/api', async (importOriginal) => ({ ...(await importOriginal<typeo
 
 vi.mock('@/hooks/useInternalData', () => ({
   useQuoteDetailQuery: () => ({ data: mockQuoteData, isLoading: false, error: null }),
+  useQuoteGroupQuery: () => ({ data: undefined }),
   useInvalidateInternalData: () => ({
     invalidateQuote: mockInvalidateQuote,
     invalidateQuotes: mockInvalidateQuotes,

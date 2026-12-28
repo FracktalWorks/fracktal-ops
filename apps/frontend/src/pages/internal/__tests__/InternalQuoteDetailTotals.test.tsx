@@ -6,6 +6,7 @@ import * as useInternalDataModule from '@/hooks/useInternalData';
 
 vi.mock('@/hooks/useInternalData', () => ({
   useQuoteDetailQuery: vi.fn(),
+  useQuoteGroupQuery: () => ({ data: undefined }),
   useInvalidateInternalData: () => ({ invalidateQuote: vi.fn(), invalidateQuotes: vi.fn() }),
 }));
 
