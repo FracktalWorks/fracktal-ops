@@ -79,7 +79,6 @@ import RegisterPage from "@/pages/auth/RegisterPage";
 import StaffLoginPage from "@/pages/auth/StaffLoginPage";
 import ForgotPasswordPage from "@/pages/auth/ForgotPasswordPage";
 import ResetPasswordPage from "@/pages/auth/ResetPasswordPage";
-import ChangePasswordPage from "@/pages/auth/ChangePasswordPage";
 
 /** Redirects an old /internal or /admin :id route to its /dashboard equivalent, carrying the param. */
 function ParamRedirect({ to }: { to: string }) {
@@ -111,7 +110,6 @@ const router = createBrowserRouter(
         { path: "/quote/:id", element: <QuoteDetailPage /> },
         { path: "/projects", element: <ProjectsPage /> },
         { path: "/resume", element: <ResumeSessionPage /> },
-        { path: "/account/password", element: <ChangePasswordPage portal="customer" /> },
       ],
     },
     // Standalone public tools (no auth, no portal layout)
@@ -150,7 +148,6 @@ const router = createBrowserRouter(
         { path: "quotes", element: <InternalQuotesList /> },
         { path: "orders", element: <InternalOrdersList /> },
         { path: "orders/:id", element: <InternalOrderDetail /> },
-        { path: "account/password", element: <ChangePasswordPage portal="staff" /> },
         // The staff Projects page was removed (#379): staff work from Orders.
         { path: "projects", element: <Navigate to="/dashboard/orders" replace /> },
         { path: "projects/:id", element: <Navigate to="/dashboard/orders" replace /> },

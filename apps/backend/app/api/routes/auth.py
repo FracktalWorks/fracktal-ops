@@ -295,7 +295,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     return bcrypt.checkpw(plain_password.encode('utf-8'), hashed_password.encode('utf-8'))
 
 # One rule for every password a person chooses: registration, Add staff and
-# change password (launch, 2026-12-23; registration used to accept any length).
+# password reset (launch, 2026-12-23; registration used to accept any length).
 MIN_PASSWORD_LENGTH = 8
 
 
@@ -1057,37 +1057,6 @@ async def totp_reset(user_id: str, current_user: dict = Depends(require_role(["a
         "totp_reset", current_user.get("id"), {"userId": target.id, "email": target.email, "by": current_user.get("email")}
     )
     return {"message": f"Two-factor login was reset for {target.email}."}
-
-
-# ──────────────────────────────────────────────
-# POST /password — change your own password (launch, 2026-12-23)
-# ──────────────────────────────────────────────
-# Nobody could change their own password: staff kept whatever an admin set,
-# and customers had no way at all. Changing it ends every other session at
-# once (the token fingerprint, #527), so the response is a fresh login for
-# the person who made the change.
-
-class ChangePasswordRequest(BaseModel):
-    currentPassword: str
-    newPassword: str
-
-
-@router.post("/password", response_model=LoginResponse)
-async def change_password(
-    body: ChangePasswordRequest, request: Request, current_user: dict = Depends(get_current_user),
-):
-    # Guessing the current password counts against the login limit.
-    _check_login_rate_limit(request, current_user.get("email") or "")
-    user = await db.user.find_unique(where={"id": current_user["id"]})
-    if not user or not user.passwordHash or not verify_password(body.currentPassword, user.passwordHash):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Your current password is not right.")
-    new = body.newPassword
-    check_new_password(new)
-    if new == body.currentPassword:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "The new password is the same as the current one.")
-    updated = await db.user.update(where={"id": user.id}, data={"passwordHash": get_password_hash(new)})
-    await _log_security_event("password_changed", user.id, {"userId": user.id, "email": user.email})
-    return _login_response(updated)
 
 
 # ──────────────────────────────────────────────

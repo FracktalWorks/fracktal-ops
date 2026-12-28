@@ -313,17 +313,24 @@ class ResetPassword(unittest.IsolatedAsyncioTestCase):
         r = await _reset(db, token)
         self.assertEqual(r.status_code, 200, f"14 minutes old: still works. {r.text}")
 
-    async def test_a_link_stops_working_once_the_password_is_changed_another_way(self):
+    async def test_an_older_link_stops_working_once_a_newer_one_is_used(self):
         user = _user()
         db = _db(user)
-        link = _tokens().issue(user)
-        session = auth.issue_access_token(user.id, user.role, user.passwordHash)
-        r = await _call(db, "POST", "/api/auth/password", token=session,
-                        json={"currentPassword": OLD, "newPassword": "changed-password-9"})
-        self.assertEqual(r.status_code, 200, r.text)
-        r = await _reset(db, link)
+        older = _tokens().issue(user, now=datetime.now(timezone.utc) - timedelta(minutes=5))
+        newer = _tokens().issue(user)
+        self.assertEqual((await _reset(db, newer)).status_code, 200)
+        r = await _reset(db, older, password="changed-password-9")
         self.assertEqual(r.status_code, 400)
-        self.assertTrue(auth.verify_password("changed-password-9", user.passwordHash))
+        self.assertTrue(auth.verify_password(NEW, user.passwordHash))
+
+    async def test_a_link_stops_working_once_the_password_is_changed_another_way(self):
+        # E.g. an admin sets a password, or a database fix: any new hash.
+        user = _user()
+        link = _tokens().issue(user)
+        user.passwordHash = auth.get_password_hash("set-by-an-admin-9")
+        r = await _reset(_db(user), link)
+        self.assertEqual(r.status_code, 400)
+        self.assertTrue(auth.verify_password("set-by-an-admin-9", user.passwordHash))
 
     async def test_a_link_issued_while_an_account_had_a_password_cannot_revive_it_once_disabled(self):
         user = _user("internal")
@@ -407,11 +414,7 @@ class PasswordChangedEmail(unittest.IsolatedAsyncioTestCase):
     SUPPORT = ("support@fracktal.example", "Fracktal Support", "support@fracktal.example")
 
     async def _change(self, how, user, db):
-        if how == "reset":
-            return await _reset(db, _tokens().issue(user))
-        session = auth.issue_access_token(user.id, user.role, user.passwordHash)
-        return await _call(db, "POST", "/api/auth/password", token=session,
-                           json={"currentPassword": OLD, "newPassword": NEW})
+        return await _reset(db, _tokens().issue(user))
 
     async def test_one_email_to_the_stored_address(self):
         for how in ("reset",):

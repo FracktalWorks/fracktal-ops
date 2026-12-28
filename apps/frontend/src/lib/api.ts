@@ -195,13 +195,6 @@ export function secondFactorStep(err: any): { code: string; message: string; set
   return null;
 }
 
-// Change your own password (launch). The response is a fresh login: the old
-// session ends when the password changes (#527's token fingerprint).
-export const changePassword = async (data: ApiSchemas['ChangePasswordRequest']): Promise<ApiSchemas['LoginResponse']> => {
-  const response = await apiClient.post<ApiSchemas['LoginResponse']>('/auth/password', data);
-  return response.data;
-};
-
 /** Ask for a reset link. The answer is the same whether or not the account exists. */
 export const requestPasswordReset = async (data: ApiSchemas['ForgotPasswordRequest']): Promise<ApiSchemas['ForgotPasswordResponse']> => {
   const response = await apiClient.post<ApiSchemas['ForgotPasswordResponse']>('/auth/forgot-password', data);
