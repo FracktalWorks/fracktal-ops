@@ -70,6 +70,13 @@ class Checkout(unittest.IsolatedAsyncioTestCase):
         self.assertIn("press Calculate", r.json()["detail"])
         db.order.update.assert_not_awaited()
 
+    async def test_the_expiry_date_in_the_message_is_the_day_in_india(self):
+        # Expired at 00:30 IST on 24 Dec (19:00 UTC on the 23rd).
+        expired = datetime(2025, 12, 23, 19, 0, tzinfo=timezone.utc)
+        r, _ = await self._checkout(self._order(expired), review=False)
+        self.assertEqual(r.status_code, 409, r.text)
+        self.assertIn("The prices in this order expired on 24 Dec 2025.", r.json()["detail"])
+
     async def test_a_review_submission_with_expired_estimates_goes_through(self):
         r, _ = await self._checkout(self._order(PAST, review=True), review=True)
         self.assertEqual(r.status_code, 201, r.text)
