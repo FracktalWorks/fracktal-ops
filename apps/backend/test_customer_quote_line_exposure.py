@@ -281,6 +281,12 @@ class GuestCheckoutEchoTests(unittest.IsolatedAsyncioTestCase):
             updated.phone = "1111111111"
             mock_db.customer.update = AsyncMock(return_value=updated)
             mock_db.project.update = AsyncMock()
+            # The signed-in caller's own account is the only one with this
+            # email. #683's checkout looks that up (db.user.find_many) before
+            # it lets a profile update through; without #683 this is unused.
+            mock_db.user.find_many = AsyncMock(
+                return_value=[MagicMock(id="user-1", email="taken@example.com")],
+            )
             mock_create.return_value = {
                 "order": fake_order, "orderId": "order-1", "orderNumber": "FW-1",
                 "subtotal": 100.0, "taxAmount": 18.0, "totalAmount": 118.0,
