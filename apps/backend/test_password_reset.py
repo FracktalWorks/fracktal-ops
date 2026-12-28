@@ -34,14 +34,18 @@ EMAIL = "asha@example.com"
 # /forgot-password pads every answer to a minimum time (3 s in the app);
 # short here so the suite stays quick. The timing tests set their own.
 _floor = patch.object(auth, "FORGOT_MIN_RESPONSE_SECONDS", 0.01, create=True)
+# No real email from any test: with SMTP_HOST empty, send_email only logs.
+_no_smtp = patch.dict(os.environ, {"SMTP_HOST": ""})
 
 
 def setUpModule():
     _floor.start()
+    _no_smtp.start()
 
 
 def tearDownModule():
     _floor.stop()
+    _no_smtp.stop()
 
 
 def _tokens():
@@ -374,6 +378,66 @@ class ResetPassword(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data["action"], "password_reset")
         self.assertNotIn(token, repr(data))
 
+
+class PasswordChangedEmail(unittest.IsolatedAsyncioTestCase):
+    """After a reset, the account's stored address hears of it."""
+
+    SUPPORT = ("support@fracktal.example", "Fracktal Support", "support@fracktal.example")
+
+    async def _change(self, how, user, db):
+        if how == "reset":
+            return await _reset(db, _tokens().issue(user))
+        session = auth.issue_access_token(user.id, user.role, user.passwordHash)
+        return await _call(db, "POST", "/api/auth/password", token=session,
+                           json={"currentPassword": OLD, "newPassword": NEW})
+
+    async def test_one_email_to_the_stored_address(self):
+        for how in ("reset",):
+            with self.subTest(how=how):
+                user = _user()
+                send = AsyncMock(return_value=True)
+                with patch.dict(os.environ, {"FRONTEND_URL": "https://quotes.example.com"}), \
+                     patch("app.services.account_mail.send_email_async", send), \
+                     patch("app.services.account_mail.support_identity", AsyncMock(return_value=self.SUPPORT)), \
+                     patch("app.services.account_mail.no_reply_identity", AsyncMock(return_value=(None, None, None))):
+                    r = await self._change(how, user, _db(user))
+                self.assertEqual(r.status_code, 200, r.text)
+                self.assertEqual(send.await_count, 1)
+                sent = send.await_args.kwargs
+                self.assertEqual(sent["to"], EMAIL)
+                self.assertEqual(sent["subject"], "Your Fracktal password was changed")
+                self.assertEqual((sent["from_address"], sent["reply_to"]), (self.SUPPORT[0], self.SUPPORT[2]))
+                self.assertIn("If this wasn't you, reset your password now and contact us", sent["body"])
+                self.assertIn("https://quotes.example.com/forgot-password", sent["body"])
+                self.assertRegex(sent["body"], r"on \d\d [A-Z][a-z]{2} \d{4} at \d\d:\d\d IST")
+                self.assertIn(self.SUPPORT[2], sent["body"])
+                self.assertNotIn("token=", sent["body"])
+
+    async def test_the_time_is_indian_time(self):
+        from app.services.account_mail import send_password_changed_email
+        send = AsyncMock(return_value=True)
+        with patch("app.services.account_mail.send_email_async", send), \
+             patch("app.services.account_mail.support_identity", AsyncMock(return_value=(None, None, None))):
+            # 19:00 UTC on 23 Dec is 00:30 IST on 24 Dec.
+            await send_password_changed_email(_user(), datetime(2026, 12, 23, 19, 0, tzinfo=timezone.utc))
+        self.assertIn("on 24 Dec 2026 at 00:30 IST", send.await_args.kwargs["body"])
+
+    async def test_a_failed_or_hung_email_never_fails_the_change(self):
+        async def hang(**_):
+            await asyncio.sleep(5)
+
+        for how in ("reset",):
+            for name, send in (("raises", AsyncMock(side_effect=OSError("smtp down"))), ("hangs", hang)):
+                with self.subTest(how=how, send=name):
+                    user = _user()
+                    with patch.object(auth, "PASSWORD_CHANGED_EMAIL_TIMEOUT_SECONDS", 0.05, create=True), \
+                         patch("app.services.account_mail.send_email_async", send), \
+                         patch("app.services.account_mail.support_identity", AsyncMock(side_effect=RuntimeError("no settings"))):
+                        started = time.monotonic()
+                        r = await self._change(how, user, _db(user))
+                    self.assertEqual(r.status_code, 200, r.text)
+                    self.assertTrue(auth.verify_password(NEW, user.passwordHash))
+                    self.assertLess(time.monotonic() - started, 3)
 
 class RateLimits(unittest.IsolatedAsyncioTestCase):
     async def test_forgot_is_limited_per_ip_and_email(self):

@@ -974,6 +974,26 @@ async def _log_security_event(action: str, actor_id: Optional[str], details: dic
         logger.error(f"Could not record {action} for {details}: {e}")
 
 
+# The "your password was changed" email waits at most this long, inside the
+# request. It never fails the change itself.
+PASSWORD_CHANGED_EMAIL_TIMEOUT_SECONDS = 5.0
+
+
+async def _tell_password_changed(user: Any) -> None:
+    """Email the account's stored address that its password just changed
+    (after a reset by email), so a takeover doesn't go unseen.
+    Never raises."""
+    from app.services.account_mail import send_password_changed_email
+
+    try:
+        await asyncio.wait_for(
+            send_password_changed_email(user, datetime.now(timezone.utc)),
+            timeout=PASSWORD_CHANGED_EMAIL_TIMEOUT_SECONDS,
+        )
+    except Exception as err:
+        logger.error(f"Password-changed email for user {user.id} did not go out ({type(err).__name__})")
+
+
 @router.post("/totp/setup", response_model=TotpSetupResponse)
 async def totp_setup(request: Request, body: Optional[TotpSetupRequest] = None, user: Any = Depends(get_totp_enrolling_user)):
     if not _came_with_setup_token(request):
@@ -1202,6 +1222,7 @@ async def reset_password(body: ResetPasswordRequest, request: Request):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, _RESET_LINK_BAD)
     # The new hash ends every older session (get_current_user's `pwv` check).
     await _log_security_event("password_reset", user.id, {"userId": user.id, "email": user.email})
+    await _tell_password_changed(user)
     return {
         "message": "Your password is changed. Sign in with the new one.",
         "signIn": "staff" if user.role in STAFF_ROLES else "customer",
