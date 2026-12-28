@@ -3,8 +3,14 @@
 # so it ships alongside index.html at the site root, which is where
 # Cloudflare Pages looks for it.
 #
-# Rules are additive by matched path, with a more specific path overriding
-# a less specific one for the same header — https://developers.cloudflare.com/pages/configuration/headers/
+# How rules combine (https://developers.cloudflare.com/pages/configuration/headers/):
+# a request gets the headers of EVERY rule whose path matches it, and a
+# header set by two matching rules is joined with a comma, not overridden.
+# So /assets/* files get everything under /* plus their own lines. Set each
+# security header ONCE, under /* only: a second copy under another path would
+# be joined into one broken value. src/test/securityHeaders.test.ts checks this.
+# (The two Cache-Control rules below are joined the same way on /assets/*
+# today; that is unchanged here.)
 #
 # Default: everything (every SPA route -- "/", "/dashboard", "/checkout",
 # "/dfm-check", plus index.html itself if ever requested directly, and any
@@ -13,8 +19,54 @@
 # index.html: it references the CURRENT build's content-hashed asset
 # filenames, so a stale cached copy would point at JS/CSS a later deploy
 # may have already deleted.
+#
+# Security headers (all paths):
+# - X-Content-Type-Options / X-Frame-Options / Referrer-Policy: no MIME
+#   sniffing, never framed by another site (clickjacking), no full URL in the
+#   Referer sent to other origins.
+# - Strict-Transport-Security: browsers use HTTPS only, for a year. The
+#   includeSubDomains part covers only hosts under the one serving this file
+#   (*.fracktal-quotes.appliedadditive.com, *.fracktal-quotes.pages.dev), and
+#   none of those serve plain HTTP. It does not reach appliedadditive.com
+#   itself or its other subdomains.
+# - Permissions-Policy: camera, microphone and geolocation are off. payment is
+#   kept for this page and Razorpay's checkout frames, so the Razorpay widget
+#   can still use the Payment Request API if online payments resume.
+# - Content-Security-Policy: enforced, but only frame-ancestors 'none' (the
+#   modern form of X-Frame-Options DENY). It cannot block scripts or styles.
+# - Content-Security-Policy-Report-Only: the full policy, built from what the
+#   app loads. The browser only REPORTS violations, in the console; nothing
+#   is blocked. Check the console on staging, add any missing source, then
+#   move the value into Content-Security-Policy.
+#   Sources:
+#     'self'                       the SPA bundle, /fonts, logos
+#     backend[-staging]-317797157742.asia-south1.run.app
+#                                  VITE_API_URL / VITE_BACKEND_URL (deploy.yml);
+#                                  one file serves both builds, so both hosts
+#     *.ingest[.us|.de].sentry.io  Sentry error reports (VITE_SENTRY_DSN)
+#     fonts.googleapis.com         Google Fonts stylesheet (src/index.css @import)
+#     fonts.gstatic.com            Google Fonts font files
+#     checkout.razorpay.com        Checkout.js (src/lib/razorpay.ts) and its frame
+#     checkout-static-next.razorpay.com  bundles that Checkout.js preloads
+#     api.razorpay.com             Razorpay's payment frame and API calls
+#     lumberjack.razorpay.com      Checkout.js telemetry
+#     raw.githack.com              drei <Environment preset="city"> HDR file
+#                                  (components/quote/ModelViewer.tsx)
+#     blob:                        STL previews (three.js fetches the local file
+#                                  through a blob: URL), PDF download links
+#     data:                        inline images and fonts
+#     worker-src 'none'            the build starts no web workers and has no
+#                                  WebAssembly or eval (checked in dist/)
+#     style-src 'unsafe-inline'    UI libraries inject <style> tags at runtime
 /*
   Cache-Control: public, max-age=0, must-revalidate
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(self "https://checkout.razorpay.com" "https://api.razorpay.com")
+  Content-Security-Policy: frame-ancestors 'none'
+  Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self' https://checkout.razorpay.com https://checkout-static-next.razorpay.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self' blob: https://backend-317797157742.asia-south1.run.app https://backend-staging-317797157742.asia-south1.run.app https://*.ingest.sentry.io https://*.ingest.us.sentry.io https://*.ingest.de.sentry.io https://api.razorpay.com https://lumberjack.razorpay.com https://raw.githack.com; frame-src https://checkout.razorpay.com https://api.razorpay.com; worker-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
 
 # Override: Vite content-hashes every filename under /assets/ (confirmed via
 # `npm run build` -- e.g. index-CRdFwJR3.js, AdminEngine-D6DZ2GmQ.js,
