@@ -232,6 +232,11 @@ function mayRecreate(id: string): boolean {
  * 404 on a part not saved yet, or 500 on an item id the PATCH just deleted.
  */
 async function flushPatches(id: string): Promise<void> {
+  // A pending save needs the backendId a first create sets: fired before
+  // that create finishes, it would see no backendId and drop its fields
+  // (name, notes, totalPrice). So let the create finish first, then take
+  // whichever save is pending at that point.
+  await _createPromises[id];
   clearTimeout(_patchTimers[id]);
   delete _patchTimers[id];
   const fire = _pendingPatch[id];

@@ -250,6 +250,31 @@ describe('projectStore request-help waits for saves', () => {
     const helpUrls = mocked.post.mock.calls.map(([url]) => String(url)).filter((u) => /request-help$/.test(u));
     expect(helpUrls).toEqual([expect.stringMatching(/\/projects\/backend-new\/request-help$/)]);
   });
+
+  it('keeps a save made during a first create, instead of dropping it for want of a backendId', async () => {
+    seed('wait-d', { backendId: undefined, accessToken: undefined });
+    mocked.patch.mockResolvedValue({ data: {} });
+    let finishCreate!: () => void;
+    mocked.post.mockImplementation((url: string) => (
+      /\/projects\/$/.test(url)
+        ? new Promise((resolve) => { finishCreate = () => resolve({ data: { project: { id: 'backend-d' }, accessToken: 'tok-d' } }); })
+        : Promise.resolve({ data: { project: { id: 'backend-d' } } })
+    ));
+
+    const creating = useProjectStore.getState().syncToBackend('wait-d');
+    // A rename while the create is still running: debounced, no backendId yet.
+    useProjectStore.getState().updateProject('wait-d', { name: 'Renamed mid-create' });
+    const helping = useProjectStore.getState().requestItemHelp('wait-d', 'client-item-1');
+    await new Promise((r) => setTimeout(r, 20));
+    finishCreate();
+    await creating;
+    await helping;
+
+    const renamed = mocked.patch.mock.calls.some(
+      ([url, body]) => /\/projects\/backend-d$/.test(String(url)) && (body as { name?: string })?.name === 'Renamed mid-create',
+    );
+    expect(renamed).toBe(true);
+  });
 });
 
 describe('projectStore fetch keeps item ids the server matches on', () => {
