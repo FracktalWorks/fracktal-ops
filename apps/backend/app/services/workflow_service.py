@@ -123,12 +123,15 @@ _BEFORE_PRODUCTION_STATES = {
 _NEEDS_PAYMENT_FIRST = {OrderStatus.confirmed, OrderStatus.in_production}
 
 
-def allowed_next_order_statuses(current, *, production_blocked: bool = False, pickup: bool = False) -> list:
+def allowed_next_order_statuses(
+    current, *, production_blocked: bool = False, pickup: bool = False, sent: bool = False,
+) -> list:
     """The statuses staff may move an order to from `current` (#377), in the
     lifecycle order of the OrderStatus enum. Unknown states allow nothing.
     `production_blocked`: production_block_reason(order) is not None.
     `pickup`: the customer collects it, so a ready order can go straight to
-    delivered (it was forced through "shipped", and the customer was told so)."""
+    delivered (it was forced through "shipped", and the customer was told so).
+    `sent`: orders.sentToProductionAt is set, so the handoff is already recorded."""
     try:
         state = OrderStatus(str(getattr(current, "value", current)))
     except ValueError:
@@ -152,8 +155,11 @@ def allowed_next_order_statuses(current, *, production_blocked: bool = False, pi
     # Production then refused the order. "paid" isn't in
     # _BEFORE_PRODUCTION_STATES but is before production too.
     # quality_check -> in_production stays: that's rework after a failed QC,
-    # on an order that was already sent.
-    if state in _BEFORE_PRODUCTION_STATES or state == OrderStatus.paid:
+    # on an order that was already sent. So is an order already sent but
+    # left at an earlier status (sent unpaid at pending_payment before #479,
+    # then paid; sent at paid before #169): Send to Production refuses it,
+    # so the menu is its only way into production.
+    if not sent and (state in _BEFORE_PRODUCTION_STATES or state == OrderStatus.paid):
         allowed.discard(OrderStatus.in_production)
     return [s.value for s in OrderStatus if s in allowed]
 

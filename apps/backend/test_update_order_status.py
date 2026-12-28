@@ -435,7 +435,7 @@ class TestOrderTransitions(unittest.IsolatedAsyncioTestCase):
     @patch("app.api.routes.customer.db.order")
     @patch("app.services.email.send_email_async")
     @patch("app.services.email_identity.support_identity")
-    async def test_paid_card_order_can_move_to_confirmed_or_in_production(
+    async def test_paid_card_order_can_move_to_confirmed(
         self, mock_support_identity, mock_send_email, mock_db_order
     ):
         mock_support_identity.return_value = ("support@example.com", "Support", "support@example.com")
@@ -795,3 +795,67 @@ class TestInProductionOnlyViaSendToProduction(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(e.exception.status_code, 409)
         mock_db_order.update.assert_not_called()
         mock_db_order.update_many.assert_not_called()
+
+    # An order already sent (sentToProductionAt set) but left at an earlier
+    # status: sent unpaid at pending_payment before #479 and then paid (the
+    # manual payment moves it to paid), or sent at paid before #169. Send to
+    # Production refuses it (already sent), so the menu must still offer
+    # In production; its handoff is already recorded.
+
+    def test_a_sent_order_at_paid_offers_in_production(self):
+        from app.services.workflow_service import allowed_next_order_statuses as nxt
+        self.assertIn("in_production", nxt("paid", sent=True))
+
+    def test_a_sent_order_at_placed_offers_in_production(self):
+        from app.services.workflow_service import allowed_next_order_statuses as nxt
+        self.assertIn("in_production", nxt("placed", sent=True))
+
+    def test_an_unsent_paid_order_still_does_not_offer_in_production(self):
+        from app.services.workflow_service import allowed_next_order_statuses as nxt
+        self.assertNotIn("in_production", nxt("paid", sent=False))
+
+    @patch("app.api.routes.customer.db.order")
+    @patch("app.services.email.send_email_async", new_callable=AsyncMock)
+    @patch("app.services.email_identity.support_identity", new_callable=AsyncMock)
+    async def test_patching_a_sent_paid_order_to_in_production_succeeds(self, identity, send, mock_db_order):
+        from datetime import datetime, timezone
+        identity.return_value = ("s@example.com", "Support", "s@example.com")
+        customer = DummyCustomer(email="c@example.com", name="C")
+        existing = DummyOrder(id="ord_s", status="paid", orderNumber="ORD-S", customer=customer)
+        existing.paymentMethod = "bank_transfer"
+        existing.reviewBeforePayment = False
+        existing.paidAt = datetime(2026, 12, 20, tzinfo=timezone.utc)
+        existing.sentToProductionAt = datetime(2026, 10, 1, tzinfo=timezone.utc)
+        updated = DummyOrder(id="ord_s", status="in_production", orderNumber="ORD-S", customer=customer)
+        mock_db_order.find_unique = AsyncMock(side_effect=_reads(existing, updated))
+        mock_db_order.update_many = AsyncMock(return_value=1)
+        res = await update_order_status(order_id="ord_s", body=OrderStatusUpdate(status="in_production"), current_user=_STAFF_USER)
+        self.assertEqual(res["message"], "Order status updated to 'in_production'")
+        self.assertEqual(mock_db_order.update_many.await_args.kwargs["where"], {"id": "ord_s", "status": "paid"})
+
+    async def test_get_order_menu_offers_in_production_for_a_sent_paid_order(self):
+        from datetime import datetime, timezone
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        from app.api.routes.customer import get_order
+
+        fields = dict(
+            id="ord_gs", paidAt=datetime(2026, 12, 20, tzinfo=timezone.utc), orderNumber="ORD-GS",
+            status="paid", paymentMethod="bank_transfer", reviewBeforePayment=False,
+            sentToProductionAt=datetime(2026, 10, 1, tzinfo=timezone.utc), userId="u1", customerId="c1",
+            customer=None, items=[], quoteLineItems=[], deliveryMethod="pickup", deliveryCost=0,
+            subtotal=100, taxAmount=18, totalAmount=118, totalAmountPaise=11800, estimatedDays=3,
+            placedAt=None, updatedAt=None, billingName="Test", billingCompany=None,
+            contactEmail="t@example.com", contactPhone=None, shippingAddressJson=None, notes=None,
+            trackingNumber=None, projectName=None,
+        )
+        order = SimpleNamespace(**fields, model_dump=lambda: dict(fields))
+        mock_db = MagicMock()
+        mock_db.order.find_unique = AsyncMock(return_value=order)
+        mock_db.activitylog.find_first = AsyncMock(return_value=None)
+        staff = {"id": "staff-1", "role": "internal", "email": "s@fracktal.in"}
+        with patch("app.api.routes.customer.db", mock_db), \
+             patch("app.api.routes.customer._latest_payment_record", AsyncMock(return_value=None)), \
+             patch("app.api.routes.customer._unpaid_production_override", AsyncMock(return_value=None)):
+            res = await get_order("ord_gs", current_user=staff)
+        self.assertIn("in_production", res["allowedNextStatuses"])

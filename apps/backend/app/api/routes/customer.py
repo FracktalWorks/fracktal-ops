@@ -1702,6 +1702,7 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
         o_dict["allowedNextStatuses"] = allowed_next_order_statuses(
             order.status, production_blocked=blocked_reason is not None,
             pickup=str(getattr(order, "deliveryMethod", "") or "") == "pickup",
+            sent=bool(getattr(order, "sentToProductionAt", None)),
         )
         o_dict["paymentRecord"] = await _latest_payment_record(order.id)
         if is_staff:
@@ -3036,6 +3037,7 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate, current_us
         allowed = allowed_next_order_statuses(
             existing.status, production_blocked=blocked_reason is not None,
             pickup=str(getattr(existing, "deliveryMethod", "") or "") == "pickup",
+            sent=bool(getattr(existing, "sentToProductionAt", None)),
         )
         if body.status not in allowed:
             allowed_msg = f"Allowed next: {', '.join(allowed)}." if allowed else "This order is closed."
