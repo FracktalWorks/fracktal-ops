@@ -15,11 +15,11 @@ describe('TopNavbar — Breadcrumb navigation safety (Issue #166)', () => {
     ]);
   });
 
-  it('routes Home to /dashboard for nested internal portal pages like /dashboard/quotes', () => {
-    const crumbs = getBreadcrumbs('/dashboard/quotes');
+  it('routes Home to /dashboard for nested internal portal pages like /dashboard/orders (Home › Orders & quotes)', () => {
+    const crumbs = getBreadcrumbs('/dashboard/orders');
     expect(crumbs).toEqual([
       { label: 'Home', path: '/dashboard' },
-      { label: 'All quotes', path: '/dashboard/quotes' },
+      { label: 'Orders & quotes', path: '/dashboard/orders' },
     ]);
   });
 
@@ -27,17 +27,17 @@ describe('TopNavbar — Breadcrumb navigation safety (Issue #166)', () => {
     const crumbs = getBreadcrumbs('/dashboard/orders/ord-123');
     expect(crumbs).toEqual([
       { label: 'Home', path: '/dashboard' },
-      { label: 'Orders', path: '/dashboard/orders' },
+      { label: 'Orders & quotes', path: '/dashboard/orders' },
       { label: 'Order', path: '/dashboard/orders/ord-123' },
     ]);
   });
 
-  it('names a quote detail page "Quote" under All Quotes, not its raw UUID (#628)', () => {
+  it('names a quote detail page "Quote" under Orders & quotes, not its raw UUID (#628)', () => {
     const id = 'cf47d9f1-d02d-4f87-85b1-164aee70993f';
     const crumbs = getBreadcrumbs(`/dashboard/quote/${id}`);
     expect(crumbs).toEqual([
       { label: 'Home', path: '/dashboard' },
-      { label: 'All quotes', path: '/dashboard/quotes' },
+      { label: 'Orders & quotes', path: '/dashboard/orders' },
       { label: 'Quote', path: `/dashboard/quote/${id}` },
     ]);
   });
@@ -45,7 +45,7 @@ describe('TopNavbar — Breadcrumb navigation safety (Issue #166)', () => {
   it('names an order detail page "Order", not its raw UUID (#628)', () => {
     const id = '1a181e7a-ea60-4c1e-9d2b-7f0e5c3b2a11';
     const crumbs = getBreadcrumbs(`/dashboard/orders/${id}`);
-    expect(crumbs.map((c) => c.label)).toEqual(['Home', 'Orders', 'Order']);
+    expect(crumbs.map((c) => c.label)).toEqual(['Home', 'Orders & quotes', 'Order']);
     expect(crumbs.some((c) => c.label.includes(id))).toBe(false);
   });
 
@@ -67,7 +67,7 @@ describe('TopNavbar — Breadcrumb navigation safety (Issue #166)', () => {
     const id = 'e353f1d5-988a-46ff-a447-7df1b6314fd4';
     const pages = [
       '/', '/checkout', '/orders', `/order/${id}`, '/quotes', `/quote/${id}`, '/projects', '/resume', '/login', '/register',
-      '/dashboard', '/dashboard/quote/new', `/dashboard/quote/${id}`, '/dashboard/quotes', '/dashboard/orders',
+      '/dashboard', '/dashboard/quote/new', `/dashboard/quote/${id}`, '/dashboard/orders',
       `/dashboard/orders/${id}`, '/dashboard/materials', '/dashboard/infill', '/dashboard/machines', '/dashboard/engine',
       '/dashboard/machine-materials', '/dashboard/change-history', '/dashboard/settings', '/dashboard/staff/new',
     ];
