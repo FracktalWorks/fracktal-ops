@@ -33,7 +33,7 @@ Use these words on every screen, staff and customer alike:
 | Say | Not | Means |
 |---|---|---|
 | part | item, quote item, line item, model | one 3D file in a quote or order ("3D model" only for the file and its preview) |
-| request | — | a customer's submission, one row in All Quotes |
+| request | — | a customer order or a walk-in staff quote: one row in Orders & quotes (`/dashboard/orders`) |
 | quote | quotation | the prices staff send for a request; the customer accepts or rejects it |
 | order | — | what the customer checked out, or accepted and pays for |
 | calculate the price, slice | analyze, analysis | a real CuraEngine slice that produces the price |
