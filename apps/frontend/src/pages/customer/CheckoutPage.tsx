@@ -982,9 +982,6 @@ export default function CheckoutPage() {
                     <span className="rounded-full border border-border bg-background/60 px-2.5 py-1">
                       {item.color}
                     </span>
-                    <span className="rounded-full border border-border bg-background/60 px-2.5 py-1">
-                      Qty {item.quantity}
-                    </span>
                   </div>
                 </div>
 
@@ -1154,11 +1151,20 @@ export default function CheckoutPage() {
               <div className="mb-5 flex items-start justify-between gap-4">
                 <div>
                   <p className="text-xs font-semibold uppercase tracking-[0.24em] text-primary">Delivery</p>
-                  <h2 className="mt-1 text-lg font-semibold text-foreground">Address and method</h2>
-                  <p className="mt-1 text-sm text-muted-foreground">Pickup does not require a full delivery address.</p>
+                  <h2 className="mt-1 text-lg font-semibold text-foreground">Delivery address</h2>
+                  <p className="mt-1 text-sm text-muted-foreground">
+                    {delivery.method === 'pickup'
+                      ? 'Pickup does not require a full delivery address.'
+                      : 'Enter the full delivery address for courier shipping.'}
+                  </p>
                 </div>
-                <span className="rounded-full border border-border bg-background/70 px-3 py-1 text-xs font-medium text-muted-foreground">
-                  Optional for pickup
+                <span className={cn(
+                  'rounded-full border px-3 py-1 text-xs font-medium',
+                  delivery.method === 'pickup'
+                    ? 'border-border bg-background/70 text-muted-foreground'
+                    : 'border-primary/30 bg-primary/10 text-primary'
+                )}>
+                  {delivery.method === 'pickup' ? 'Optional for pickup' : 'Required for courier'}
                 </span>
               </div>
 
@@ -1197,8 +1203,8 @@ export default function CheckoutPage() {
                   />
                 </label>
 
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                  <label className="space-y-2 sm:col-span-1 lg:col-span-2">
+                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  <label className="space-y-2">
                     <span className={labelClass}>City</span>
                     <input
                       type="text"
@@ -1216,7 +1222,7 @@ export default function CheckoutPage() {
                     {errors.city && <p className="text-xs text-destructive">{errors.city}</p>}
                   </label>
 
-                  <label className="space-y-2 sm:col-span-1 lg:col-span-2">
+                  <label className="space-y-2">
                     <span className={labelClass}>State</span>
                     <input
                       type="text"
@@ -1234,7 +1240,7 @@ export default function CheckoutPage() {
                     {errors.state && <p className="text-xs text-destructive">{errors.state}</p>}
                   </label>
 
-                  <label className="space-y-2">
+                  <label className="space-y-2 sm:col-span-2 lg:col-span-1">
                     <span className={labelClass}>PIN code</span>
                     <input
                       type="text"
@@ -1250,18 +1256,6 @@ export default function CheckoutPage() {
                       placeholder="PIN"
                     />
                     {errors.postalCode && <p className="text-xs text-destructive">{errors.postalCode}</p>}
-                  </label>
-
-                  <label className="space-y-2">
-                    <span className={labelClass}>Method</span>
-                    <select
-                      value={delivery.method}
-                      onChange={(e) => setDelivery({ ...delivery, method: e.target.value as DeliveryInfo['method'] })}
-                      className={inputShellClass}
-                    >
-                      <option value="pickup">Pickup</option>
-                      <option value="courier">Courier</option>
-                    </select>
                   </label>
                 </div>
               </div>

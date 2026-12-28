@@ -711,6 +711,12 @@ export function InlinePartCard({
   const isResolutionSelected = isColorSelected && (!isFDM || !!precisionOptionId);
   const isDensitySelected = isResolutionSelected && (!isFDM || infillPercent > 0);
   const isAllConfigured = isProcessSelected && isMaterialSelected && isColorSelected && isResolutionSelected && isDensitySelected;
+  const [customInfillSelected, setCustomInfillSelected] = useState(false);
+  const matchedInfillOption =
+    !customInfillSelected && !infillOptionId
+      ? infillOptions.find((o) => o.percent === infillPercent)
+      : undefined;
+  const effectiveInfillOptionId = infillOptionId ?? matchedInfillOption?.id ?? null;
 
   // Sync default precision option from database if it is null.
   // onConfigChange is deliberately NOT a dependency here -- CustomerHomePage.tsx
@@ -1865,14 +1871,16 @@ export function InlinePartCard({
                         <>
                           <div className="mt-2.5 animate-in fade-in slide-in-from-top-2 duration-300">
                             <select
-                              value={infillOptionId || 'custom'}
+                              value={effectiveInfillOptionId || 'custom'}
                               onChange={(e) => {
                                 const val = e.target.value;
                                 if (val === 'custom') {
+                                  setCustomInfillSelected(true);
                                   onConfigChange({ infillOptionId: null }, { skipRecalc: true });
                                 } else {
                                   const opt = infillOptions.find((o) => o.id === val);
                                   if (opt) {
+                                    setCustomInfillSelected(false);
                                     onConfigChange({ infillOptionId: opt.id, infillPercent: opt.percent }, { skipRecalc: true });
                                   }
                                 }
@@ -1888,7 +1896,7 @@ export function InlinePartCard({
                               <option value="custom">Custom Infill</option>
                             </select>
 
-                            {!infillOptionId && (
+                            {!effectiveInfillOptionId && (
                               <div className="space-y-0.5 mt-1.5">
                                 <div className="flex justify-between text-[10px] text-muted-foreground">
                                   <span>Custom Infill:</span>
