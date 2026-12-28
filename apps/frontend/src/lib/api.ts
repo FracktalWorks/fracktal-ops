@@ -202,6 +202,18 @@ export const changePassword = async (data: ApiSchemas['ChangePasswordRequest']):
   return response.data;
 };
 
+/** Ask for a reset link. The answer is the same whether or not the account exists. */
+export const requestPasswordReset = async (data: ApiSchemas['ForgotPasswordRequest']): Promise<ApiSchemas['ForgotPasswordResponse']> => {
+  const response = await apiClient.post<ApiSchemas['ForgotPasswordResponse']>('/auth/forgot-password', data);
+  return response.data;
+};
+
+/** Set a new password from an emailed link. Signs nobody in: `signIn` says which sign-in page to go to. */
+export const resetPassword = async (data: ApiSchemas['ResetPasswordRequest']): Promise<ApiSchemas['ResetPasswordResponse']> => {
+  const response = await apiClient.post<ApiSchemas['ResetPasswordResponse']>('/auth/reset-password', data);
+  return response.data;
+};
+
 export const registerStaffUser = async (data: ApiSchemas['StaffRegisterRequest']): Promise<ApiSchemas['StaffRegisterResponse']> => {
   const response = await apiClient.post<ApiSchemas['StaffRegisterResponse']>('/auth/staff/register', data);
   return response.data;
