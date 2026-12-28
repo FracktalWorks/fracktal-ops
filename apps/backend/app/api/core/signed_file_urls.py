@@ -3,11 +3,10 @@
 Pure ASGI (not BaseHTTPMiddleware): only buffers application/json bodies,
 streams everything else (file downloads included) straight through.
 
-Error responses (status >= 400) are passed through unsigned. An error body
-can carry text the client sent (FastAPI's 422 echoes the rejected input), so
-signing it would mint a valid link for any file key written into a request.
-A route hands out file links only in a success response, after its own
-access check.
+Links are signed only in 2xx/3xx JSON responses, never in error responses
+(status >= 400). An error body can carry text the client sent (FastAPI's 422
+echoes the rejected input), so signing it would mint a valid link for any
+file key written into a request.
 """
 
 from app.services.file_links import sign_links_in_json

@@ -16,7 +16,12 @@ from typing import Optional
 
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException, status, Request, Depends
 
-from app.services.dfm_engine import analyze_with_dfm_engine, analyze_raw_with_dfm_engine, DfmComplexityNotice
+from app.services.dfm_engine import (
+    analyze_with_dfm_engine,
+    analyze_raw_with_dfm_engine,
+    DfmComplexityNotice,
+    DfmFileRejected,
+)
 from app.api.core.rate_limit import ComputeRateLimit
 from app.api.core.upload_limits import read_upload_capped
 from app.api.core.errors import server_error
@@ -25,6 +30,10 @@ router = APIRouter()
 logger = logging.getLogger("uvicorn")
 
 MAX_FILE_SIZE = 50 * 1000 * 1000  # 50MB (decimal) — see upload.py's matching constant for why
+
+UNREADABLE_STL_MESSAGE = (
+    "This file couldn't be read as an STL. Check that it's a valid STL and upload it again."
+)
 
 
 @router.post("/analyze", dependencies=[Depends(ComputeRateLimit("preview", 60))])
@@ -101,8 +110,13 @@ async def analyze_dfm(
                 "requiresManualReview": True,
             },
         )
+    except DfmFileRejected:
+        # The engine could not read the file. A fixed message, so nothing
+        # the engine says reaches the caller even if its wording changes.
+        logger.warning("DFM engine rejected the uploaded file", exc_info=True)
+        raise HTTPException(status_code=400, detail=UNREADABLE_STL_MESSAGE)
     except RuntimeError:
-        # The exception names the DFM service's address and can carry its
-        # response body: log it, send the caller a fixed message.
-        logger.error(f"DFM analysis failed for {file.filename}")
+        # A 5xx, network error or open circuit. The exception names the DFM
+        # service's address and can carry its response body: server_error
+        # logs it and sends the caller a fixed message.
         raise server_error(502, "Could not check this part for printing problems")

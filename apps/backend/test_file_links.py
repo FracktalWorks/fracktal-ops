@@ -141,10 +141,12 @@ class MiddlewareAndRouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(not_found.status_code, 404)
         self.assertEqual(not_found.json()["detail"]["fileUrl"], URL)
 
-    async def test_a_public_routes_422_is_not_signed(self):
+    async def test_a_real_routes_422_is_not_signed(self):
         from main import app
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as c:
-            res = await c.post("/api/projects/", json={"name": "p", "items": "/api/files/quote/x.stl"})
+            # Not an email address, so the body fails validation and the
+            # 422 echoes it back.
+            res = await c.post("/api/auth/login", json={"email": "/api/files/quote/x.stl", "password": "x"})
         self.assertEqual(res.status_code, 422)
         self.assertIn("/api/files/quote/x.stl", res.text)
         self.assertNotIn("sig=", res.text)
