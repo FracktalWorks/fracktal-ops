@@ -2441,8 +2441,9 @@ export interface components {
             /**
              * Method
              * @default pickup
+             * @enum {string}
              */
-            method: string;
+            method: "pickup" | "courier";
             address?: components["schemas"]["AddressInfo"] | null;
         };
         /** DfmMeasurements */

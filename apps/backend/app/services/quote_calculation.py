@@ -791,6 +791,11 @@ async def calculate_quote_price(
     # engine snapshot) sees the same server-decided value.
     request.config.supportMode = deps.resolve_support_mode(request.config, current_user)
     request.config.supportEnabled = request.config.supportMode != "off"
+    # Only staff pick the machine. Anyone else is auto-selected, which also
+    # checks build volume, print temperature and material qualification; an
+    # explicit pick skipped those and priced on that machine's rate.
+    if not deps.is_staff_caller(current_user):
+        request.config.machineId = None
 
     uploaded_file, filename, content = await _load_uploaded_file_and_content(file_id, deps)
 
