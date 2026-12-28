@@ -277,6 +277,26 @@ class ResetPassword(unittest.IsolatedAsyncioTestCase):
         self.assertIn("expired or was already used", r.json()["detail"])
         self.assertEqual(user.passwordHash, after_first)
 
+    async def test_a_password_changed_between_the_check_and_the_write_wins(self):
+        # The row is read (and the link checked) before another request sets
+        # a new password; the write must then match nothing.
+        real = _user()
+        stale = SimpleNamespace(**vars(real))
+        real.passwordHash = auth.get_password_hash("concurrent-password-7")
+        concurrent = real.passwordHash
+        db = _db(real)
+        db.user.find_unique = AsyncMock(return_value=stale)
+        send = AsyncMock(return_value=True)
+        with patch("app.services.account_mail.send_email_async", send):
+            r = await _reset(db, _tokens().issue(stale))
+        self.assertEqual(r.status_code, 400, r.text)
+        self.assertIn("expired or was already used", r.json()["detail"])
+        self.assertEqual(real.passwordHash, concurrent, "the other request's password stays")
+        self.assertEqual(db.user.update_many.await_count, 1)
+        db.user.update.assert_not_awaited()
+        db.activitylog.create.assert_not_awaited()
+        send.assert_not_awaited()
+
     async def test_a_link_lasts_15_minutes(self):
         user = _user()
         before = user.passwordHash
