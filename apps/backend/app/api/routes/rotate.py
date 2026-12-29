@@ -50,6 +50,7 @@ from app.core.mesh_limits import (
 from app.services.storage_service import storage_service, key_from_file_url
 from app.services.file_links import StoredFileUrl
 from app.api.core.rate_limit import ComputeRateLimit
+from app.api.core.upload_limits import large_file_detail, too_large_to_forward
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -198,6 +199,11 @@ async def rotate_and_save(request: Request, body: RotateAndSaveRequest):
             f"Only .stl files can be rotation-baked. "
             f"This file is {uploaded_file.fileType or 'unknown type'}.",
         )
+
+    # A direct upload too big to load here (the bake holds the whole mesh):
+    # same manual-review outcome as /pricing/calculate gives it.
+    if too_large_to_forward(uploaded_file.fileSizeBytes):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, large_file_detail(uploaded_file.fileSizeBytes))
 
     # ── 2. Download original bytes ────────────────────────────────────────
     # Via StorageService (any provider). The key can contain a slash

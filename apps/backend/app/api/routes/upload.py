@@ -7,11 +7,11 @@ import typing
 from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, UploadFile, File, HTTPException, status, Request, Depends
-from starlette.concurrency import run_in_threadpool
+from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 from app.api.core.db import db
 from app.api.core.request_context import outbound_request_id_header
 from app.api.core.rate_limit import ComputeRateLimit
-from app.api.core.upload_limits import read_upload_capped
+from app.api.core.upload_limits import FORWARD_MAX_BYTES, direct_upload_enabled, read_upload_capped
 
 from app.services.storage_service import storage_service
 from app.services import file_links
@@ -27,6 +27,8 @@ UPLOAD_STORAGE_LOCK = asyncio.Lock()
 ALLOWED_EXTENSIONS = {".stl", ".step", ".stp", ".3mf", ".obj", ".iges", ".igs"}
 MAX_FILE_SIZE = 50 * 1000 * 1000  # 50MB (decimal; originally Supabase's bucket file_size_limit=50000000, kept as the product limit) — must match every other cap: dfm.py, apps/slicer-service, apps/dfm, and every frontend client-side cap. Was 100MB until 2026-08-12; that number was never actually deliverable — the Supabase storage bucket itself has always capped uploads well below it, so anything between 50-100MB passed every app-layer check and then 413'd invisibly at the one layer that actually enforced a limit.
 MAX_FILES_PER_UPLOAD = 50
+# Chunk size when a big stored file is streamed back (get_file).
+STREAM_CHUNK_BYTES = 8 * 1024 * 1024
 
 # NOTE: analyze_slicer() was removed 2026-09-10 (single-slice architecture).
 # The upload endpoint no longer calls the slicer-service. Geometry extraction
@@ -248,6 +250,18 @@ async def upload_files(request: Request, files: List[UploadFile] = File(...)):
     }
 
 
+def _resolve_streamed(filename: str) -> Optional[tuple]:
+    """(stored key, size) when the file is big enough to stream, else None.
+    Any storage error -> None: the normal path below reports it as before."""
+    try:
+        found = storage_service.resolve_readable(filename)
+    except Exception:
+        return None
+    if found and found[1] > FORWARD_MAX_BYTES:
+        return found
+    return None
+
+
 @router.get("/{filename:path}")
 async def get_file(filename: str, request: Request, exp: Optional[str] = None, sig: Optional[str] = None,
                    name: Optional[str] = None):
@@ -267,6 +281,24 @@ async def get_file(filename: str, request: Request, exp: Optional[str] = None, s
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="This file link has expired or is not valid. Reload the page to get a fresh link.",
             )
+    # A direct upload (up to 300 MB) is streamed from storage in chunks
+    # rather than loaded whole. Only with the flag on, so with it off this
+    # route makes exactly the calls it always made.
+    if direct_upload_enabled():
+        large = await run_in_threadpool(_resolve_streamed, filename)
+        if large is not None:
+            stored_key, size = large
+            from fastapi.responses import StreamingResponse
+
+            return StreamingResponse(
+                iterate_in_threadpool(storage_service.iter_chunks(stored_key, STREAM_CHUNK_BYTES)),
+                media_type="application/octet-stream",
+                headers={
+                    "Content-Disposition": file_links.content_disposition(name, filename.rsplit("/", 1)[-1]),
+                    "Content-Length": str(size),
+                },
+            )
+
     # Same event-loop-blocking concern as store_deduped above -- offload the
     # synchronous download call to the threadpool.
     content, err_msg, status_code = await run_in_threadpool(storage_service.get_file_content, filename)
