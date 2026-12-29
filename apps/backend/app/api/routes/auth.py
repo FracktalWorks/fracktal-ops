@@ -103,6 +103,9 @@ _last_attempt_cleanup: float | None = None
 _last_fallback_alert: float | None = None
 
 _TOO_MANY_LOGINS = "Too many login attempts for this account. Try again in a minute."
+# The address cap's answer: about this network, not one account, and never
+# how many attempts are allowed.
+_TOO_MANY_FROM_ADDRESS = "Too many sign-in attempts from your network. Try again in a minute."
 
 
 def _hashed_key(raw: str) -> str:
@@ -786,7 +789,7 @@ async def login(body: LoginRequest, request: Request):
     # request writes nothing (no login_attempts row, one log row a minute).
     if await _ip_login_cap_reached(request, record=False):
         await _log_rate_limited(request, email=str(body.email), per_address=True)
-        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _TOO_MANY_LOGINS)
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _TOO_MANY_FROM_ADDRESS)
     try:
         await enforce_login_rate_limit(request, str(body.email))
     except HTTPException as err:
@@ -797,7 +800,7 @@ async def login(body: LoginRequest, request: Request):
     # bcrypt does (not attempts the per-email limit refused).
     if await _ip_login_cap_reached(request):
         await _log_rate_limited(request, email=str(body.email), per_address=True)
-        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _TOO_MANY_LOGINS)
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _TOO_MANY_FROM_ADDRESS)
     user = await db.user.find_unique(where={"email": str(body.email)})
 
     # Exactly one bcrypt check whatever is found: against the dummy hash when

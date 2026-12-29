@@ -514,7 +514,10 @@ class OneAddressManyEmails(Base):
         with patch.object(auth, "verify_password", wraps=auth.verify_password) as check:
             r = await _login(self.db, "guess-last@example.com")
         self.assertEqual(r.status_code, 429)
-        self.assertEqual(r.json(), {"detail": auth._TOO_MANY_LOGINS})
+        detail = r.json()["detail"]
+        self.assertEqual(detail, "Too many sign-in attempts from your network. Try again in a minute.")
+        self.assertNotIn("account", detail)  # it is the address, not one account
+        self.assertNotIn("30", detail)  # never how many are allowed (the repo is public)
         check.assert_not_called()
         last = _sign_in_rows(self.db)[-1]
         self.assertEqual((last["action"], last["details"]["reason"]), ("login_failed", "rate_limited"))
