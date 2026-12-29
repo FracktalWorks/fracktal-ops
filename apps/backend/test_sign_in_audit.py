@@ -284,6 +284,13 @@ class Refused(Base):
         self.assertEqual(r.status_code, 401)
         await self._fails("disabled", r, STAFF_ID)
 
+    async def test_a_customer_with_no_password_is_not_called_disabled(self):
+        self.customer.passwordHash = None
+        r = await _login(self.db, "cust@example.com")
+        self.assertEqual(r.status_code, 401)
+        self.assertEqual(r.json(), {"detail": "Invalid email or password"})
+        await self._fails("no_password", r, CUSTOMER_ID)
+
     async def test_rate_limited_is_recorded_once_per_minute(self):
         for _ in range(auth._LOGIN_MAX_ATTEMPTS):
             await _login(self.db, "cust@example.com", password="wrong-one")

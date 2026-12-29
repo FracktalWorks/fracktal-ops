@@ -800,7 +800,9 @@ async def login(body: LoginRequest, request: Request):
     if not user:
         reason = "no_account"
     elif not stored_hash:
-        reason = "disabled"
+        # A staff account without one was locked out (#497); a customer's
+        # simply has none to sign in with.
+        reason = "disabled" if user.role in STAFF_ROLES else "no_password"
     elif not password_ok:
         reason = "wrong_password"
     else:
@@ -1093,7 +1095,7 @@ async def _log_security_event(action: str, actor_id: Optional[str], details: dic
 
 LOGIN_FAILURE_REASONS = (
     "no_account", "wrong_password", "rate_limited",
-    "totp_invalid", "totp_locked", "disabled",
+    "totp_invalid", "totp_locked", "disabled", "no_password",
 )
 # Not a failure: the password was right and the code is asked for next (every
 # staff sign-in with two-factor login on starts this way).
