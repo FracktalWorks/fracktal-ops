@@ -12,6 +12,8 @@ import type { SlicerAnalysisResult, PricingBreakdown } from '@/types';
 // FastAPI derives those from the Pydantic parameter type regardless of
 // response_model).
 import type { components } from '@/types/api-schema';
+import { directUploadFile, type UploadOptions } from './directUpload';
+import { DIRECT_UPLOAD_DISABLED, DIRECT_UPLOAD_THRESHOLD_BYTES, type UploadConfig } from './uploadLimits';
 type ApiSchemas = components['schemas'];
 
 // Customer and staff (internal+admin) portals live on separate URL
@@ -253,30 +255,115 @@ export interface UploadResponse {
     analysisError?: string | null;
     dfm?: DFMAnalysisResult | null;
     dfmError?: string | null;
+    /** Direct uploads only: the stored file's extents, read server-side. */
+    boundingBoxMm?: [number, number, number] | null;
+    triangleCount?: number | null;
+    /** Direct uploads only: too big for the automatic slice; priced by our team. */
+    largeFile?: boolean;
   }[];
+}
+
+// ── Upload config (direct-to-bucket uploads, behind a backend flag) ─────────
+
+let uploadConfigPromise: Promise<UploadConfig> | null = null;
+
+/** GET /upload/config, once per page load. Any failure reads as "off", so the
+ *  old single-request upload is what runs when in doubt. */
+export function getUploadConfig(): Promise<UploadConfig> {
+  if (!uploadConfigPromise) {
+    uploadConfigPromise = apiClient
+      .get<UploadConfig>('/upload/config')
+      .then((res) => ({ ...DIRECT_UPLOAD_DISABLED, ...res.data }))
+      .catch(() => {
+        uploadConfigPromise = null; // ask again next time
+        return DIRECT_UPLOAD_DISABLED;
+      });
+  }
+  return uploadConfigPromise;
+}
+
+/** Tests only. */
+export function resetUploadConfigCache(): void {
+  uploadConfigPromise = null;
 }
 
 /**
  * Uploads an array of 3D model files to the backend endpoint.
  * Accepts: .stl, .step, .stp, .3mf, .obj, .iges, .igs
- * Max file size: 50MB — Max files: 50
+ * Max files: 50. Max size: SMALL_UPLOAD_MAX_BYTES, or DIRECT_UPLOAD_MAX_BYTES
+ * with direct uploads on.
+ *
+ * With direct uploads on (backend DIRECT_UPLOAD_ENABLED), a file over
+ * DIRECT_UPLOAD_THRESHOLD_BYTES goes straight to the bucket in resumable
+ * chunks (lib/directUpload.ts); smaller ones keep the single request. The
+ * answer has the same shape either way, in the order the files were given.
+ * The config is only asked for when some file is over the threshold, so
+ * with only small files nothing changes at all.
  */
 export const uploadFiles = async (
   files: File[],
-  onUploadProgress?: (progressEvent: any) => void
+  onUploadProgress?: (progressEvent: any) => void,
+  options: UploadOptions = {},
 ): Promise<UploadResponse> => {
   if (files.length === 0) throw new Error('No files provided for upload.');
 
+  const big = files.filter((f) => f.size > DIRECT_UPLOAD_THRESHOLD_BYTES);
+  const config = big.length > 0 ? await getUploadConfig() : DIRECT_UPLOAD_DISABLED;
+  if (!config.directUploadEnabled) return singleRequestUpload(files, onUploadProgress, options);
+
+  const total = files.reduce((sum, f) => sum + f.size, 0);
+  const loaded = new Map<string, number>();
+  const emit = () => {
+    const done = Array.from(loaded.values()).reduce((a, b) => a + b, 0);
+    options.onProgress?.({ loaded: done, total, percent: total ? Math.floor((done / total) * 100) : 100 });
+  };
+  const results = new Map<File, UploadResponse['files'][number]>();
+
+  const small = files.filter((f) => !big.includes(f));
+  if (small.length > 0) {
+    const res = await singleRequestUpload(small, onUploadProgress, {
+      signal: options.signal,
+      onProgress: (p) => { loaded.set('small', p.loaded); emit(); },
+    });
+    small.forEach((f, i) => results.set(f, res.files[i]));
+    loaded.set('small', small.reduce((sum, f) => sum + f.size, 0));
+    emit();
+  }
+  for (const [i, file] of big.entries()) {
+    const res = await directUploadFile<UploadResponse>(apiClient, file, {
+      signal: options.signal,
+      chunkSize: config.chunkSizeBytes,
+      onProgress: (p) => { loaded.set(`big-${i}`, p.loaded); emit(); },
+    });
+    results.set(file, res.files[0]);
+  }
+  return { message: 'Files uploaded successfully', files: files.map((f) => results.get(f)!) };
+};
+
+async function singleRequestUpload(
+  files: File[],
+  onUploadProgress: ((progressEvent: any) => void) | undefined,
+  options: UploadOptions,
+): Promise<UploadResponse> {
   const formData = new FormData();
   files.forEach((file) => formData.append('files', file));
 
+  const progress = options.onProgress
+    ? (event: any) => {
+        onUploadProgress?.(event);
+        const total = event?.total || files.reduce((sum, f) => sum + f.size, 0);
+        const loadedBytes = event?.loaded ?? 0;
+        options.onProgress?.({ loaded: loadedBytes, total, percent: total ? Math.floor((loadedBytes / total) * 100) : 100 });
+      }
+    : onUploadProgress;
   const response = await apiClient.put<UploadResponse>('/files/upload', formData, {
-    onUploadProgress,
+    onUploadProgress: progress,
     timeout: 0,
+    ...(options.signal ? { signal: options.signal } : {}),
   });
 
   return response.data;
-};
+}
 
 // ── Files: Rotation Bake ───────────────────────────────────────────────────
 
