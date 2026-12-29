@@ -10,10 +10,20 @@ Providers (selected by env ``STORAGE_BACKEND`` = local | gcs):
 
 Key layout (content-addressed, see ``store_deduped``):
 
-    quote/<sha256hex><ext>   uploaded for a quote; the bucket lifecycle rule
-                             expires it ``daysSinceCustomTime > 35``
+    quote/<sha256hex><ext>   uploaded for a quote
     order/<sha256hex><ext>   copied here by ``promote_to_order`` when an order
-                             is created, expires ``daysSinceCustomTime > 365``
+                             is created (priced parts and review-only parts)
+    quote/direct/<random>    a direct upload in progress (300 MB uploads),
+                             moved to its quote/ key once complete
+
+What gets deleted when is decided by the retention job
+(``services/retention_service.py``: 35 days after the last quote/upload/
+project activity or after a cancellation, 21 days after delivery, never
+while an order is open). The bucket lifecycle (``scripts/gcs/lifecycle.json``)
+is only a fail-safe behind it, for objects the job never reached: ``quote/``
+at ``daysSinceCustomTime`` 90, ``order/`` at 365, ``quote/direct/`` at age 2
+days (that last rule is still to be added by a person). The job touches
+every file it keeps, so the fail-safe doesn't fire on a file in use.
 
 Any other key (e.g. a flat ``<uuid>.stl`` written before content addressing)
 is read as-is and never touched by the lifecycle rules.
