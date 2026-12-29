@@ -45,6 +45,7 @@ if _sentry_dsn:
     )
     sentry_sdk.set_tag("service", os.getenv("K_SERVICE", "backend"))
 from app.api.routes import upload
+from app.api.routes import direct_upload
 from app.api.routes import rotate
 from app.api.routes import materials
 from app.api.routes import processes
@@ -121,7 +122,10 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
     # X-Project-Token: a guest's proof of ownership of one project
     # (routes/projects.py, _assert_project_access).
-    allow_headers=["Authorization", "Content-Type", "X-Request-ID", "X-Project-Token"],
+    # Content-Range / Range: the chunked PUT to the local direct-upload
+    # stand-in (routes/direct_upload.py); production PUTs go to the bucket.
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID", "X-Project-Token", "Content-Range"],
+    expose_headers=["Range"],
 )
 # Added after CORS so it's the outermost layer (Starlette builds the
 # middleware stack in reverse add-order) — every request gets a
@@ -139,6 +143,8 @@ app.add_middleware(RequestIDMiddleware)
 # admin-only, not the URL.
 app.include_router(upload.router,     prefix="/api/files",             tags=["files"])
 app.include_router(rotate.router,     prefix="/api/files",             tags=["files"])
+# Direct-to-bucket uploads up to 300 MB; 404 unless DIRECT_UPLOAD_ENABLED=true.
+app.include_router(direct_upload.router, prefix="/api/upload",          tags=["files"])
 app.include_router(materials.router,  prefix="/api/internal/materials",   tags=["materials"])
 app.include_router(processes.router,  prefix="/api/internal/processes",   tags=["processes"])
 app.include_router(machines.router,   prefix="/api/internal/machines",    tags=["machines"])
