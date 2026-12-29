@@ -53,7 +53,7 @@ describe('the upload limit (Metorite 1569)', () => {
   it('has a singular and a plural message', () => {
     expect(FILE_TOO_LARGE_MESSAGE).toMatch(/^This file is larger than 30 MB, the current limit\./);
     expect(FILES_TOO_LARGE_MESSAGE).toBe(
-      'These files are larger than 30 MB, the current limit. Larger uploads are coming soon. For now, reduce the file sizes or email us at quotes@fracktal.in.',
+      'These files are larger than 30 MB, the current limit. Larger uploads are coming soon. For now, reduce the file sizes or email us at 3dprint@fracktal.in.',
     );
   });
 

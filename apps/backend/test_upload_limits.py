@@ -23,16 +23,16 @@ from app.api.core.upload_limits import (  # noqa: E402
     MAX_UPLOAD_MB,
     MAX_UPLOAD_MB_TEXT,
     MAX_FILES_PER_UPLOAD,
-    SUPPORT_EMAIL,
+    CONTACT_EMAIL,
     _format_mb,
     MULTIPART_OVERHEAD_BYTES,
     read_upload_capped,
 )
 
 CLOUD_RUN_HTTP1_BODY_LIMIT = 32 * 1024 * 1024
-FRONTEND_LIMITS = (
-    pathlib.Path(__file__).resolve().parent.parent / "frontend" / "src" / "lib" / "uploadLimits.ts"
-)
+FRONTEND_LIB = pathlib.Path(__file__).resolve().parent.parent / "frontend" / "src" / "lib"
+FRONTEND_LIMITS = FRONTEND_LIB / "uploadLimits.ts"
+FRONTEND_CONTACT = FRONTEND_LIB / "contact.ts"
 
 AT_LIMIT = b"\0" * MAX_UPLOAD_BYTES
 OVER_LIMIT = b"\0" * (MAX_UPLOAD_BYTES + 1)
@@ -79,6 +79,8 @@ class TheLimit(unittest.TestCase):
 
     def test_the_message_names_the_limit(self):
         self.assertIn("30 MB", FILE_TOO_LARGE_MESSAGE)
+        self.assertEqual(CONTACT_EMAIL, "3dprint@fracktal.in")
+        self.assertTrue(FILE_TOO_LARGE_MESSAGE.endswith("email us at 3dprint@fracktal.in."))
         self.assertNotIn("50", FILE_TOO_LARGE_MESSAGE)
 
     def test_the_frontend_uses_the_same_limits_and_message(self):
@@ -94,13 +96,14 @@ class TheLimit(unittest.TestCase):
         # MB from bytes with the same arithmetic on both sides (see _format_mb).
         self.assertRegex(src, r"export const MAX_UPLOAD_MB = MAX_UPLOAD_BYTES / 1_000_000;")
 
-        m = re.search(r"export const SUPPORT_EMAIL = '([^']*)';", src)
-        self.assertIsNotNone(m, f"SUPPORT_EMAIL not found in {FRONTEND_LIMITS}")
-        self.assertEqual(m.group(1), SUPPORT_EMAIL)
+        self.assertIn("import { CONTACT_EMAIL } from '@/lib/contact';", src)
+        m = re.search(r"export const CONTACT_EMAIL = '([^']*)';", FRONTEND_CONTACT.read_text(encoding="utf-8"))
+        self.assertIsNotNone(m, f"CONTACT_EMAIL not found in {FRONTEND_CONTACT}")
+        self.assertEqual(m.group(1), CONTACT_EMAIL)
 
         m = re.search(r"export const FILE_TOO_LARGE_MESSAGE =\s*`([^`]*)`", src)
         self.assertIsNotNone(m, f"FILE_TOO_LARGE_MESSAGE not found in {FRONTEND_LIMITS}")
-        frontend = m.group(1).replace("${MAX_UPLOAD_MB}", MAX_UPLOAD_MB_TEXT).replace("${SUPPORT_EMAIL}", SUPPORT_EMAIL)
+        frontend = m.group(1).replace("${MAX_UPLOAD_MB}", MAX_UPLOAD_MB_TEXT).replace("${CONTACT_EMAIL}", CONTACT_EMAIL)
         self.assertNotIn("${", frontend)
         self.assertEqual(frontend, FILE_TOO_LARGE_MESSAGE)
 

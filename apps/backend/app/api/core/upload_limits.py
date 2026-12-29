@@ -36,12 +36,15 @@ MAX_UPLOAD_MB_TEXT = _format_mb(MAX_UPLOAD_MB)
 # into requests of at most this many (and at most MAX_UPLOAD_BYTES).
 MAX_FILES_PER_UPLOAD = 50
 
-# Where the message sends people. One line here and one in uploadLimits.ts.
-SUPPORT_EMAIL = "quotes@fracktal.in"
+# The address customers are told to write to (owner's decision 2026-12-29:
+# 3dprint@fracktal.in everywhere). The frontend's copy is CONTACT_EMAIL in
+# apps/frontend/src/lib/contact.ts. Not the sender of system emails, which
+# is configured in AppSetting (services/email_identity.py).
+CONTACT_EMAIL = "3dprint@fracktal.in"
 
 FILE_TOO_LARGE_MESSAGE = (
     f"This file is larger than {MAX_UPLOAD_MB_TEXT} MB, the current limit. "
-    f"Larger uploads are coming soon. For now, reduce the file size or email us at {SUPPORT_EMAIL}."
+    f"Larger uploads are coming soon. For now, reduce the file size or email us at {CONTACT_EMAIL}."
 )
 
 # Content-Length counts the whole multipart body: boundaries, part headers and

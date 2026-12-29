@@ -81,7 +81,7 @@ describe('extractErrorMessage', () => {
 
   it('the message names 30 MB and what to do', () => {
     expect(FILE_TOO_LARGE_MESSAGE).toBe(
-      'This file is larger than 30 MB, the current limit. Larger uploads are coming soon. For now, reduce the file size or email us at quotes@fracktal.in.',
+      'This file is larger than 30 MB, the current limit. Larger uploads are coming soon. For now, reduce the file size or email us at 3dprint@fracktal.in.',
     );
   });
 });
