@@ -42,6 +42,9 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { analyzeSTLFile } from '@/lib/stlAnalyzer';
+import { analyzeLargeStlFile } from '@/lib/stlHeader';
+import { useUploadConfig } from '@/hooks/useUploadConfig';
+import { LARGE_FILE_MESSAGE, LARGE_FILE_PREVIEW_BYTES, maxUploadBytes } from '@/lib/uploadLimits';
 import { uploadFiles, getAuthHeaders, extractErrorMessage } from '@/lib/api';
 import { LocalFileCache } from '@/lib/blobRegistry';
 import { PROCESS_LABELS, type ProcessKey } from '@/lib/applicationMapping';
@@ -57,7 +60,6 @@ import {
 const ACCEPTED_EXTENSIONS = ['.stl'];
 const COMING_SOON_EXTENSIONS = ['.step', '.stp', '.3mf', '.obj', '.iges', '.igs'];
 const MAX_FILES = 50;
-const MAX_FILE_SIZE = 50 * 1000 * 1000; // 50MB (decimal) — matches Supabase's real bucket cap; see upload.py's matching constant
 
 interface FileWithStatus {
   id: string;
@@ -154,6 +156,7 @@ export function classifyJobItem(item: any): ItemGroup {
 // "Couldn't be priced automatically: the mesh has gaps and is very detailed
 // (309,223 triangles)".
 export function friendlyReviewReason(reason: string): string {
+  if (reason === LARGE_FILE_MESSAGE) return reason;
   const triangles = reason.match(/([\d,]+) triangles/)?.[1];
   const count = triangles ? ` (${triangles} triangles)` : '';
   if (/not watertight/i.test(reason)) return `Couldn't be priced automatically: the mesh has gaps and is very detailed${count}`;
@@ -351,6 +354,10 @@ export default function CustomerHomePage() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const geometryHashes = useRef<Set<string>>(new Set());
+  // Up to 300 MB with direct uploads on (backend DIRECT_UPLOAD_ENABLED),
+  // today's cap otherwise.
+  const uploadConfig = useUploadConfig();
+  const maxFileBytes = maxUploadBytes(uploadConfig);
   const previousItemIdsRef = useRef<string[]>([]);
 
   // ── Set default target project ID when prompt opens ──────────
@@ -545,8 +552,8 @@ export default function CustomerHomePage() {
     if (!ACCEPTED_EXTENSIONS.includes(ext)) {
       return { valid: false, error: `Invalid file type. Supported format: .stl` };
     }
-    if (file.size > MAX_FILE_SIZE) {
-      return { valid: false, error: `File too large. Maximum size: ${MAX_FILE_SIZE / 1000 / 1000}MB` };
+    if (file.size > maxFileBytes) {
+      return { valid: false, error: `File too large. Maximum size: ${maxFileBytes / 1000 / 1000}MB` };
     }
     return { valid: true };
   };
@@ -559,7 +566,11 @@ export default function CustomerHomePage() {
       );
 
       // 1. Run local geometry analysis (fast — milliseconds)
-      const result = await analyzeSTLFile(fileWithStatus.file);
+      // A very large file is only checked by its header here: a full parse
+      // would hold the whole file and its mesh in the browser.
+      const result = fileWithStatus.file.size > LARGE_FILE_PREVIEW_BYTES
+        ? await analyzeLargeStlFile(fileWithStatus.file)
+        : await analyzeSTLFile(fileWithStatus.file);
 
       if (!result.ok) {
         const errorMsg = result.error?.message || 'Failed to parse STL geometry';
@@ -1362,7 +1373,7 @@ export default function CustomerHomePage() {
 
           // Fallback: If we have the raw file cached but volume/boundingBox are 0, re-analyze it locally
           const hasZeroGeometry = volumeMm3 <= 0 || triangleCount <= 0 || !boundingBox || (boundingBox[0] === 0 && boundingBox[1] === 0 && boundingBox[2] === 0);
-          if (rawFile && hasZeroGeometry) {
+          if (rawFile && hasZeroGeometry && rawFile.size <= LARGE_FILE_PREVIEW_BYTES) {
             try {
               const localAnalysis = await analyzeSTLFile(rawFile);
               if (localAnalysis.ok && localAnalysis.volumeMm3 > 0 && localAnalysis.triangleCount > 0) {
@@ -1755,7 +1766,7 @@ export default function CustomerHomePage() {
                   <p className="text-[11px] sm:text-xs text-muted-foreground/60 font-sans mb-1">
                     [Coming Soon : .step, .stp, .3mf, .obj, .iges, .igs]
                   </p>
-                  <p className="text-[10px] sm:text-[11px] text-muted-foreground font-mono tracking-wider uppercase font-semibold">Maximum file size: {MAX_FILE_SIZE / 1000 / 1000}MB</p>
+                  <p className="text-[10px] sm:text-[11px] text-muted-foreground font-mono tracking-wider uppercase font-semibold">Maximum file size: {maxFileBytes / 1000 / 1000}MB</p>
                 </div>
 
                 <button
@@ -1863,6 +1874,7 @@ export default function CustomerHomePage() {
                           fileUrl={item.config.fileUrl}
                           onFileUploaded={(url) => useCustomerJobStore.getState().updateFileInJob(item.file.id, { url })}
                           rawFile={item.file.rawFile}
+                          fileSizeBytes={item.file.size}
                           status={(!item.file.analysisStatus || item.file.analysisStatus === 'ready') ? 'ready' : item.file.analysisStatus === 'error' ? 'error' : item.file.analysisStatus === 'needs_recalculation' ? 'needs_recalculation' : 'analyzing'}
                           boundingBox={item.file.boundingBox}
                           volumeMm3={item.file.volumeMm3}
