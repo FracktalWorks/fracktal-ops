@@ -23,6 +23,7 @@ from prisma.types import QuoteLineItemCreateInput
 
 from app.api.core.errors import server_error
 from app.api.core.request_context import outbound_request_id_header
+from app.api.core.upload_limits import FILE_TOO_LARGE_MESSAGE
 from app.services.circuit_breaker import CircuitOpenError
 from app.services.file_links import canonical_file_url
 from app.services.money import with_paise
@@ -90,7 +91,7 @@ async def _load_uploaded_file_and_content(
 
     # Key = everything after /api/files/ (may contain a slash: quote/<sha>.stl).
     filename = key_from_file_url(uploaded_file.fileUrl)
-    # StorageService is synchronous (network transfer of up to a 50MB file) --
+    # StorageService is synchronous (network transfer of up to a 30 MB file) --
     # calling it directly with no await/threadpool offload blocks the whole
     # single-process event loop on the single most latency-sensitive
     # customer-facing endpoint. Offload to Starlette's threadpool instead.
@@ -450,7 +451,7 @@ def _raise_slicer_http_error(
         logger.warning(f"Slice rejected for {original_name} (HTTP 413): file exceeds size limit")
         raise HTTPException(
             status.HTTP_413_CONTENT_TOO_LARGE,
-            "File is larger than 50MB. Please upload a smaller file.",
+            FILE_TOO_LARGE_MESSAGE,
         )
     if slicer_response.status_code == 415:
         raise HTTPException(
