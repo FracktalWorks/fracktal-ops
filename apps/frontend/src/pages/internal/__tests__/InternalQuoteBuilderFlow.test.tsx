@@ -939,7 +939,8 @@ describe('InternalQuoteBuilder: rejected files (#675)', () => {
   it('names every rejected file in one toast and uploads nothing', async () => {
     const { container } = renderBuilder();
     const big = new File(['x'], 'huge.stl');
-    Object.defineProperty(big, 'size', { value: 60 * 1024 * 1024 });
+    // 31 MB: over the 30 MB limit, which the old 50 MB check let through.
+    Object.defineProperty(big, 'size', { value: 31_000_000 });
     const input = container.querySelector('input[type="file"]') as HTMLInputElement;
     fireEvent.change(input, { target: { files: [new File(['x'], 'notes.txt'), big] } });
 
@@ -947,6 +948,6 @@ describe('InternalQuoteBuilder: rejected files (#675)', () => {
     const shown = toastMock.mock.calls[0][0];
     expect(shown).toMatchObject({ title: "2 files can't be added", variant: 'destructive' });
     expect(shown.description).toContain('notes.txt: unsupported type');
-    expect(shown.description).toContain('huge.stl: over 50 MB');
+    expect(shown.description).toContain('huge.stl: over the 30 MB upload limit');
   });
 });

@@ -23,13 +23,15 @@ from app.services.dfm_engine import (
     DfmFileRejected,
 )
 from app.api.core.rate_limit import ComputeRateLimit
-from app.api.core.upload_limits import read_upload_capped
+from app.api.core.upload_limits import read_upload_capped, MAX_UPLOAD_BYTES, FILE_TOO_LARGE_MESSAGE
 from app.api.core.errors import server_error
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
 
-MAX_FILE_SIZE = 50 * 1000 * 1000  # 50MB (decimal) — see upload.py's matching constant for why
+# The shared upload limit (30 MB, under Cloud Run's 32 MiB request cap); see
+# app/api/core/upload_limits.py.
+MAX_FILE_SIZE = MAX_UPLOAD_BYTES
 
 UNREADABLE_STL_MESSAGE = (
     "This file couldn't be read as an STL. Check that it's a valid STL and upload it again."
@@ -62,7 +64,7 @@ async def analyze_dfm(
 
 
 
-    content = await read_upload_capped(file, MAX_FILE_SIZE, "File is larger than 50MB. Please upload a smaller file.", request.headers.get("content-length"))
+    content = await read_upload_capped(file, MAX_FILE_SIZE, FILE_TOO_LARGE_MESSAGE, request.headers.get("content-length"))
 
     # analyze_with_dfm_engine() runs the same pre-load check, but checking
     # here too maps a too-complex or malformed file to a clear 422/400 for
@@ -98,7 +100,7 @@ async def analyze_dfm(
         if e.code == "FILE_TOO_LARGE":
             raise HTTPException(
                 status_code=413,
-                detail="File is larger than 50MB. Please upload a smaller file.",
+                detail=FILE_TOO_LARGE_MESSAGE,
             )
         raise HTTPException(
             status_code=422,

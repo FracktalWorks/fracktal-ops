@@ -5,6 +5,9 @@ import CustomerHomePage from '../CustomerHomePage';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useProjectStore } from '@/store/projectStore';
 import { useCustomerAuthStore } from '@/store/authStore';
+import { toast } from '@/hooks/use-toast';
+import { uploadFiles } from '@/lib/api';
+import { FILE_TOO_LARGE_MESSAGE } from '@/lib/uploadLimits';
 
 const mockNavigate = vi.fn();
 vi.mock('react-router-dom', async () => {
@@ -235,5 +238,33 @@ describe('CustomerHomePage — Single-Item Confirm Order Flow (PR #152)', () => 
     render(<CustomerHomePage />);
 
     expect(document.getElementById('btn-project-continue')).toBeDisabled();
+  });
+});
+
+describe('CustomerHomePage — the upload limit (Metorite 1569)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('the drop zone says 30 MB', () => {
+    render(<CustomerHomePage />);
+    expect(screen.getByText('Maximum file size: 30 MB')).toBeInTheDocument();
+  });
+
+  it('a 31 MB file is refused before upload, with the clear message', async () => {
+    const { container } = render(<CustomerHomePage />);
+    const big = new File(['x'], 'big.stl');
+    Object.defineProperty(big, 'size', { value: 31_000_000 });
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [big] } });
+
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "big.stl can't be added", description: FILE_TOO_LARGE_MESSAGE, variant: 'destructive' }),
+      ),
+    );
+    expect(uploadFiles).not.toHaveBeenCalled();
+    // Not asked to name a file that can't be uploaded.
+    expect(screen.queryByText('Name Your Files')).toBeNull();
   });
 });

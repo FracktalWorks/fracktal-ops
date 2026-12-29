@@ -43,6 +43,7 @@ import {
 import { cn } from '@/lib/utils';
 import { analyzeSTLFile } from '@/lib/stlAnalyzer';
 import { uploadFiles, getAuthHeaders, extractErrorMessage } from '@/lib/api';
+import { FILE_TOO_LARGE_MESSAGE, MAX_UPLOAD_MB, isTooLarge } from '@/lib/uploadLimits';
 import { LocalFileCache } from '@/lib/blobRegistry';
 import { PROCESS_LABELS, type ProcessKey } from '@/lib/applicationMapping';
 import { getMaterialsForProcess, type ProcessId } from '@/lib/processConfig';
@@ -57,7 +58,6 @@ import {
 const ACCEPTED_EXTENSIONS = ['.stl'];
 const COMING_SOON_EXTENSIONS = ['.step', '.stp', '.3mf', '.obj', '.iges', '.igs'];
 const MAX_FILES = 50;
-const MAX_FILE_SIZE = 50 * 1000 * 1000; // 50MB (decimal) — matches Supabase's real bucket cap; see upload.py's matching constant
 
 interface FileWithStatus {
   id: string;
@@ -545,8 +545,8 @@ export default function CustomerHomePage() {
     if (!ACCEPTED_EXTENSIONS.includes(ext)) {
       return { valid: false, error: `Invalid file type. Supported format: .stl` };
     }
-    if (file.size > MAX_FILE_SIZE) {
-      return { valid: false, error: `File too large. Maximum size: ${MAX_FILE_SIZE / 1000 / 1000}MB` };
+    if (isTooLarge(file)) {
+      return { valid: false, error: FILE_TOO_LARGE_MESSAGE };
     }
     return { valid: true };
   };
@@ -700,7 +700,18 @@ export default function CustomerHomePage() {
 
   // ── Handle incoming files (Intercept for Rename) ──────────────
   const handleFiles = useCallback((fileList: FileList | File[]) => {
-    const filesArray = Array.from(fileList);
+    // Over the upload limit: say so now, before asking for a name for a file
+    // that can't be uploaded.
+    const tooLarge = Array.from(fileList).filter(isTooLarge);
+    if (tooLarge.length > 0) {
+      toast({
+        title: tooLarge.length === 1 ? `${tooLarge[0].name} can't be added` : `${tooLarge.length} files can't be added`,
+        description: FILE_TOO_LARGE_MESSAGE,
+        variant: 'destructive',
+      });
+    }
+    const filesArray = Array.from(fileList).filter((f) => !isTooLarge(f));
+    if (filesArray.length === 0) return;
 
     if (files.length + filesArray.length > MAX_FILES) {
       toast({ title: 'Upload Error', description: `Maximum ${MAX_FILES} files allowed`, variant: 'destructive' });
@@ -1755,7 +1766,7 @@ export default function CustomerHomePage() {
                   <p className="text-[11px] sm:text-xs text-muted-foreground/60 font-sans mb-1">
                     [Coming Soon : .step, .stp, .3mf, .obj, .iges, .igs]
                   </p>
-                  <p className="text-[10px] sm:text-[11px] text-muted-foreground font-mono tracking-wider uppercase font-semibold">Maximum file size: {MAX_FILE_SIZE / 1000 / 1000}MB</p>
+                  <p className="text-[10px] sm:text-[11px] text-muted-foreground font-mono tracking-wider uppercase font-semibold">Maximum file size: {MAX_UPLOAD_MB} MB</p>
                 </div>
 
                 <button

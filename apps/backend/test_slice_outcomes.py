@@ -148,7 +148,8 @@ class PricingRoute(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(HTTPException) as e:
                 await self._calculate(stack, mock_post)
         self.assertEqual(e.exception.status_code, 413)
-        self.assertEqual(e.exception.detail, "File is larger than 50MB. Please upload a smaller file.")
+        from app.api.core.upload_limits import FILE_TOO_LARGE_MESSAGE
+        self.assertEqual(e.exception.detail, FILE_TOO_LARGE_MESSAGE)
         breaker.record_failure.assert_not_called()
 
     async def test_slicer_unsupported_format_415_returns_415(self):

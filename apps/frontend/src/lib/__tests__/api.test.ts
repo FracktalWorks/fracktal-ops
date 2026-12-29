@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { apiClient, DEFAULT_API_TIMEOUT_MS, getAuthHeaders, extractErrorMessage } from '../api';
 import { useCustomerAuthStore, useStaffAuthStore } from '@/store/authStore';
+import { FILE_TOO_LARGE_MESSAGE, FileTooLargeError } from '../uploadLimits';
 
 describe('API Client Configuration (#195)', () => {
   it('configures a client-side timeout of 200s (200000ms)', () => {
@@ -56,23 +57,31 @@ describe('which session a request carries', () => {
 });
 
 describe('extractErrorMessage', () => {
-  it('extracts backend 413 message when detail string is provided', () => {
+  // Every 413 is the upload limit; the message is ours, whatever the body.
+  it('shows the 30 MB message for a backend 413, even one still saying 50 MB', () => {
     const err = {
       response: {
         status: 413,
         data: { detail: 'File is larger than 50MB. Please upload a smaller file.' },
       },
     };
-    expect(extractErrorMessage(err)).toBe('File is larger than 50MB. Please upload a smaller file.');
+    expect(extractErrorMessage(err)).toBe(FILE_TOO_LARGE_MESSAGE);
   });
 
-  it('provides friendly 50MB message on 413 even if detail is missing', () => {
-    const err = {
-      response: {
-        status: 413,
-        data: {},
-      },
-    };
-    expect(extractErrorMessage(err)).toBe('File is larger than 50MB. Please upload a smaller file.');
+  it("shows the 30 MB message for Cloud Run's own 413, which has no JSON body", () => {
+    for (const data of [undefined, '', '<html><title>413 Request Entity Too Large</title></html>']) {
+      const err = { message: 'Request failed with status code 413', response: { status: 413, data } };
+      expect(extractErrorMessage(err, 'Upload failed.')).toBe(FILE_TOO_LARGE_MESSAGE);
+    }
+  });
+
+  it('shows the 30 MB message for a file refused before it was sent', () => {
+    expect(extractErrorMessage(new FileTooLargeError('big.stl'))).toBe(FILE_TOO_LARGE_MESSAGE);
+  });
+
+  it('the message names 30 MB and what to do', () => {
+    expect(FILE_TOO_LARGE_MESSAGE).toBe(
+      'This file is larger than 30 MB, the current limit. Larger uploads are coming soon. For now, reduce the file size or email us at quotes@fracktal.in.',
+    );
   });
 });

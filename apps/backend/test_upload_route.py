@@ -395,15 +395,16 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(data["retentionCheckedAt"])
 
     async def test_upload_exceeding_size_limit_returns_friendly_413(self):
-        """A file over 50MB must be rejected with 413 and a clear, friendly error."""
-        with patch("app.api.routes.upload.read_upload_capped", side_effect=HTTPException(status_code=413, detail="File is larger than 50MB. Please upload a smaller file.")):
+        """A file over the upload limit must be rejected with 413 and a clear, friendly error."""
+        from app.api.core.upload_limits import FILE_TOO_LARGE_MESSAGE
+        with patch("app.api.routes.upload.read_upload_capped", side_effect=HTTPException(status_code=413, detail=FILE_TOO_LARGE_MESSAGE)):
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
                 res = await client.put(
                     "/api/files/upload",
                     files={"files": ("huge_model.stl", b"huge-bytes", "application/octet-stream")},
                 )
         self.assertEqual(res.status_code, 413)
-        self.assertEqual(res.json()["detail"], "File is larger than 50MB. Please upload a smaller file.")
+        self.assertEqual(res.json()["detail"], FILE_TOO_LARGE_MESSAGE)
 
 
 if __name__ == "__main__":
