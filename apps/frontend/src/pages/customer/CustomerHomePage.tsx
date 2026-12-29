@@ -412,7 +412,7 @@ export default function CustomerHomePage() {
           file: {
             id: item.id || crypto.randomUUID(),
             name: item.fileName + '.stl',
-            size: 0,
+            size: item.fileSizeBytes || 0,
             type: '.stl',
             url: item.fileUrl || '',
             uploadedAt: new Date(proj.savedAt),
@@ -1395,7 +1395,9 @@ export default function CustomerHomePage() {
             file: {
               id: item.fileId || item.id || crypto.randomUUID(),
               name: item.fileName + '.stl',
-              size: rawFile ? rawFile.size : 0,
+              // The stored size when the file isn't in memory: a reloaded
+              // 300 MB part must not be previewed or downloaded.
+              size: rawFile ? rawFile.size : (item.fileSizeBytes || localItem?.fileSizeBytes || 0),
               type: '.stl',
               url: fileUrl,
               rawFile: rawFile,
@@ -1599,6 +1601,7 @@ export default function CustomerHomePage() {
         unitPrice: i.pricing?.unitPrice,
         totalPrice: i.pricing?.totalPrice,
         fileUrl: i.config.fileUrl || (i.file.url?.startsWith('http') ? i.file.url : undefined),
+        fileSizeBytes: i.file.size || undefined,
         volumeMm3: i.file.volumeMm3,
         surfaceAreaMm2: i.file.surfaceAreaMm2,
         boundingBox: i.file.boundingBox,

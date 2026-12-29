@@ -176,3 +176,44 @@ describe('upload progress bar', () => {
     expect(mockCalculatePrice).not.toHaveBeenCalled();
   });
 });
+
+// Security review P1: a reloaded part (no file in memory) once read as size
+// 0, so the card loaded its preview and Calculate downloaded the whole file
+// before the server's 422.
+describe('a reloaded part (no file in memory)', () => {
+  const stored = 'https://x/api/files/quote/' + 'ab'.repeat(32) + '.stl';
+
+  async function calculateWithoutDownload(props: Partial<InlinePartCardProps>) {
+    mockGetUploadConfig.mockResolvedValue(FLAG_ON);
+    mockCalculatePrice.mockRejectedValue({
+      response: { status: 422, data: { detail: { code: 'LARGE_FILE', message: 'Large file: priced by our team' } } },
+    });
+    const fetchSpy = vi.fn(async () => new Response('solid x'));
+    window.fetch = fetchSpy as any;
+    const onPriceFailed = vi.fn();
+    render(<Harness {...baseProps({ rawFile: undefined, thumbnailUrl: stored, fileUrl: stored, onPriceFailed, ...props })} />);
+    await waitFor(() => expect(mockGetUploadConfig).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.queryByTestId('thumbnail')).not.toBeInTheDocument();
+    driveToCalculate();
+    await waitFor(() => expect(onPriceFailed).toHaveBeenCalledWith('Large file: priced by our team', true));
+    expect(mockCalculatePrice.mock.calls[0][0].uploadedFileId).toBe(stored);
+    expect(fetchSpy).not.toHaveBeenCalled(); // the 300 MB file was never fetched
+    expect(mockUploadFiles).not.toHaveBeenCalled();
+  }
+
+  it('with a large stored size: no preview, and Calculate gets the 422 without downloading', async () => {
+    await calculateWithoutDownload({ fileSizeBytes: 250_000_000 });
+    expect(screen.getByText('Large file: preview not shown')).toBeInTheDocument();
+  });
+
+  it('size unknown, direct uploads on: the same safety net', async () => {
+    await calculateWithoutDownload({ fileSizeBytes: undefined });
+    expect(screen.getByText('Preview not shown: file size unknown')).toBeInTheDocument();
+  });
+
+  it('size unknown, direct uploads off: the preview loads as before', async () => {
+    render(<InlinePartCard {...baseProps({ rawFile: undefined, thumbnailUrl: stored, fileUrl: stored })} />);
+    await waitFor(() => expect(screen.getByTestId('thumbnail')).toBeInTheDocument());
+  });
+});

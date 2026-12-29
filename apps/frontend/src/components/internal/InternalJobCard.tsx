@@ -23,6 +23,8 @@ import { ModelViewer } from '@/components/quote/ModelViewer';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
 import { LARGE_FILE_PREVIEW_BYTES, formatMegabytes } from '@/lib/uploadLimits';
+import { previewBlocked, useUploadConfigState } from '@/hooks/useUploadConfig';
+import { storedUrlOf } from '@/lib/storedUpload';
 
 interface InternalJobCardProps {
   item: InternalQuoteItem;
@@ -67,7 +69,14 @@ export function InternalJobCard({
 
   // A very large file (direct upload) is never loaded into the browser's
   // thumbnail or 3D viewer: no preview link at all.
-  const tooLargeForPreview = (item.file.size ?? 0) > LARGE_FILE_PREVIEW_BYTES;
+  const { config: uploadConfig, loaded: uploadConfigLoaded } = useUploadConfigState();
+  const tooLargeForPreview = previewBlocked({
+    sizeBytes: item.file.size ?? 0,
+    storedUrl: Boolean(storedUrlOf(item.file.url)),
+    config: uploadConfig,
+    configLoaded: uploadConfigLoaded,
+    previewLimitBytes: LARGE_FILE_PREVIEW_BYTES,
+  });
   const modelUrl = item.file.url && !tooLargeForPreview ? (getCleanModelUrl(item.file.url) || item.file.url) : undefined;
   const volumeCm3 = item.file.volumeMm3 / 1000;
   const selectedMachine = machines.find((m) => m.id === item.config.machineId);
@@ -148,9 +157,9 @@ export function InternalJobCard({
             <div className="flex items-center gap-3 mt-1 text-xs text-muted-foreground">
               {/* No volume means the part was never measured (it couldn't be
                   sliced): its size here was a 10 × 10 × 10 mm placeholder. */}
-              {tooLargeForPreview && (
+              {tooLargeForPreview && (uploadConfigLoaded || item.file.size > 0) && (
                 <span data-testid="large-file-note">
-                  {formatMegabytes(item.file.size)} · Large file: preview not shown
+                  {item.file.size > 0 ? `${formatMegabytes(item.file.size)} · Large file: preview not shown` : 'Preview not shown: file size unknown'}
                 </span>
               )}
               {item.file.volumeMm3 > 0 ? (

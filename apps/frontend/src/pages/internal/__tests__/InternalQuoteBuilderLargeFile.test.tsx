@@ -34,7 +34,7 @@ vi.mock('@/hooks/useInternalData', () => ({
 const { toastMock } = vi.hoisted(() => ({ toastMock: vi.fn() }));
 vi.mock('@/hooks/use-toast', () => ({ toast: toastMock }));
 vi.mock('@/components/quote/ModelViewer', () => ({ ModelViewer: () => null }));
-vi.mock('@/components/parts/ModelThumbnail', () => ({ ModelThumbnail: () => null }));
+vi.mock('@/components/parts/ModelThumbnail', () => ({ ModelThumbnail: () => <div data-testid="thumbnail" /> }));
 
 import { calculatePrice, uploadFiles, analyzeFile } from '@/lib/api';
 import { DIRECT_UPLOAD_DISABLED } from '@/lib/uploadLimits';
@@ -49,10 +49,10 @@ function sizedFile(name: string, size: number): File {
   return f;
 }
 
-function renderBuilder() {
+function renderBuilder(entry = '/dashboard/quote/new') {
   return render(
     <QueryClientProvider client={new QueryClient()}>
-      <MemoryRouter initialEntries={['/dashboard/quote/new']}>
+      <MemoryRouter initialEntries={[entry]}>
         <Routes>
           <Route path="/dashboard/quote/new" element={<InternalQuoteBuilder />} />
         </Routes>
@@ -139,5 +139,30 @@ describe('quote builder: large files', () => {
     await act(async () => { report({ percent: 42, loaded: 84e6, total: 200e6 }); });
     expect(screen.getByText('42%')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /cancel/i })).toBeInTheDocument();
+  });
+
+  // Security review P1: an order-loaded part has no File in the browser; it
+  // was mapped with size 0, so its 300 MB file was previewed (downloaded and
+  // parsed). The server's stored size now reaches the card.
+  it('an order-loaded part with a large stored size shows no preview and is never downloaded', async () => {
+    mockGetUploadConfig.mockResolvedValue(FLAG_ON);
+    const fileUrl = 'https://x/api/files/quote/' + 'ab'.repeat(32) + '.stl';
+    const fetchMock = vi.fn(async (url: any) => {
+      if (String(url).includes('/api/customers/orders/o1')) {
+        return { ok: true, json: async () => ({
+          id: 'o1', items: [{ id: 'it1', fileName: 'housing.stl', folderPath: fileUrl, fileSizeBytes: 250_000_000, quantity: 1 }],
+        }) };
+      }
+      return { ok: true, json: async () => ({}), blob: async () => new Blob(['solid x']) };
+    });
+    window.fetch = fetchMock as any;
+    renderBuilder('/dashboard/quote/new?orderId=o1');
+
+    await waitFor(() => expect(useInternalQuoteStore.getState().currentInternalQuote?.items[0]?.file.size).toBe(250_000_000));
+    await waitFor(() => expect(screen.getByTestId('large-file-note')).toBeInTheDocument());
+    expect(screen.queryByTestId('thumbnail')).not.toBeInTheDocument();
+    await waitFor(() => expect(calculatePrice).toHaveBeenCalled());
+    expect(analyzeFile).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/api/files/'))).toBe(false);
   });
 });

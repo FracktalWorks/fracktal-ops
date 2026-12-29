@@ -160,7 +160,9 @@ export default function InternalQuoteBuilder() {
               return {
                 id: item.id, // we can use the order item ID
                 name: fileName,
-                size: 0,
+                // The stored size (GET /customers/orders/{id}, file_sizes.py),
+                // so a 300 MB part isn't previewed or downloaded here.
+                size: item.fileSizeBytes || upload?.fileSizeBytes || 0,
                 type: '.' + fileName.split('.').pop()?.toLowerCase(),
                 url,
                 uploadedAt: new Date(),
