@@ -139,7 +139,8 @@ def _rows(db):
 
 
 def _sign_in_rows(db):
-    return [r for r in _rows(db) if r["action"] in ("login_succeeded", "login_failed", "logout")]
+    return [r for r in _rows(db) if r["action"] in (
+        "login_succeeded", "login_failed", "login_second_factor_requested", "logout")]
 
 
 def _code(secret):
@@ -226,6 +227,8 @@ class SignedIn(Base):
         self.assertEqual(first.status_code, 401)
         r = await _login(self.db, "admin@example.com", code=_code(self.secret))
         self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual([x["action"] for x in _sign_in_rows(self.db)],
+                         ["login_second_factor_requested", "login_succeeded"])
         self.assert_one("login_succeeded", userId=ADMIN_ID, role="admin", accountKind="staff",
                         method="password", twoFactor=True)
 
@@ -292,10 +295,16 @@ class Refused(Base):
         self.assertIsNone(rows[0]["userId"])
         self.assertEqual(rows[0]["details"]["emailHash"], auth.sign_in_email_hash("cust@example.com"))
 
-    async def test_code_missing(self):
+    async def test_code_missing_is_a_step_not_a_failure(self):
+        # Every admin sign-in starts without the code: not a login_failed.
         r = await _login(self.db, "admin@example.com")
         self.assertEqual(r.status_code, 401)
-        await self._fails("totp_required", r, ADMIN_ID)
+        self.assertEqual(r.json()["detail"]["code"], "totp_required")
+        row = self.assert_one("login_second_factor_requested", userId=ADMIN_ID, role="admin",
+                              accountKind="staff", ip="127.0.0.1")
+        self.assertNotIn("reason", row["details"])
+        self.assertEqual([x for x in _sign_in_rows(self.db) if x["action"] == "login_failed"], [])
+        self.assertNotIn("totp_required", auth.LOGIN_FAILURE_REASONS)
 
     async def test_code_wrong(self):
         r = await _login(self.db, "admin@example.com", code=_wrong(self.secret))

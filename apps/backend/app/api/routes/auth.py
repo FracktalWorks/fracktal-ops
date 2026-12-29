@@ -818,7 +818,9 @@ async def login(body: LoginRequest, request: Request):
         await _check_second_factor(user, body.totpCode)
     except HTTPException as err:
         factor_reason = _second_factor_reason(err)
-        if factor_reason:
+        if factor_reason == "totp_required":
+            await _log_sign_in_event(SECOND_FACTOR_REQUESTED, request, user=user)
+        elif factor_reason:
             await _log_login_failed(request, factor_reason, user=user)
         raise
     response = _login_response(user)
@@ -1076,7 +1078,7 @@ async def _log_security_event(action: str, actor_id: Optional[str], details: dic
 # ──────────────────────────────────────────────
 # Every sign-in, refused sign-in and sign-out leaves one activity_logs row:
 # login_succeeded, login_failed (details.reason, one of
-# LOGIN_FAILURE_REASONS) and logout. A row never holds a password, token or
+# LOGIN_FAILURE_REASONS), login_second_factor_requested and logout. A row never holds a password, token or
 # code. A known account is the row's userId; an email with no account is kept
 # only as a keyed hash (details.emailHash), so repeated tries at one address
 # can be grouped without keeping a list of what people typed.
@@ -1091,8 +1093,11 @@ async def _log_security_event(action: str, actor_id: Optional[str], details: dic
 
 LOGIN_FAILURE_REASONS = (
     "no_account", "wrong_password", "rate_limited",
-    "totp_required", "totp_invalid", "totp_locked", "disabled",
+    "totp_invalid", "totp_locked", "disabled",
 )
+# Not a failure: the password was right and the code is asked for next (every
+# staff sign-in with two-factor login on starts this way).
+SECOND_FACTOR_REQUESTED = "login_second_factor_requested"
 USER_AGENT_MAX_CHARS = 200
 # Sign-out is cheap to call; this keeps one address from turning it into a
 # stream of session lookups and writes.
@@ -1163,8 +1168,9 @@ async def _log_rate_limited(request: Request, *, user: Any = None, email: Option
 
 
 def _second_factor_reason(err: HTTPException) -> Optional[str]:
-    """The login_failed reason for a refusal from _check_second_factor, or None
-    (totp_setup_required is a step of signing in, not a refusal)."""
+    """What a refusal from _check_second_factor records: totp_required (the
+    code is asked for: SECOND_FACTOR_REQUESTED), totp_invalid or totp_locked
+    (login_failed), or None (totp_setup_required, a step of signing in)."""
     code = err.detail.get("code") if isinstance(err.detail, dict) else None
     return code if code in ("totp_required", "totp_invalid", "totp_locked") else None
 
