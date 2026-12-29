@@ -11,7 +11,7 @@ from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 from app.api.core.db import db
 from app.api.core.request_context import outbound_request_id_header
 from app.api.core.rate_limit import ComputeRateLimit
-from app.api.core.upload_limits import FORWARD_MAX_BYTES, direct_upload_enabled, read_upload_capped
+from app.api.core.upload_limits import FORWARD_MAX_BYTES, read_upload_capped
 
 from app.services.storage_service import storage_service
 from app.services import file_links
@@ -282,22 +282,23 @@ async def get_file(filename: str, request: Request, exp: Optional[str] = None, s
                 detail="This file link has expired or is not valid. Reload the page to get a fresh link.",
             )
     # A direct upload (up to 300 MB) is streamed from storage in chunks
-    # rather than loaded whole. Only with the flag on, so with it off this
-    # route makes exactly the calls it always made.
-    if direct_upload_enabled():
-        large = await run_in_threadpool(_resolve_streamed, filename)
-        if large is not None:
-            stored_key, size = large
-            from fastapi.responses import StreamingResponse
+    # rather than loaded whole -- whatever DIRECT_UPLOAD_ENABLED says now, so
+    # turning the flag off (a rollback) never loads a stored 300 MB file into
+    # this 1 GiB instance. Costs one metadata read per download; any error
+    # in it falls through to the normal path, which reports it as before.
+    large = await run_in_threadpool(_resolve_streamed, filename)
+    if large is not None:
+        stored_key, size = large
+        from fastapi.responses import StreamingResponse
 
-            return StreamingResponse(
-                iterate_in_threadpool(storage_service.iter_chunks(stored_key, STREAM_CHUNK_BYTES)),
-                media_type="application/octet-stream",
-                headers={
-                    "Content-Disposition": file_links.content_disposition(name, filename.rsplit("/", 1)[-1]),
-                    "Content-Length": str(size),
-                },
-            )
+        return StreamingResponse(
+            iterate_in_threadpool(storage_service.iter_chunks(stored_key, STREAM_CHUNK_BYTES)),
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": file_links.content_disposition(name, filename.rsplit("/", 1)[-1]),
+                "Content-Length": str(size),
+            },
+        )
 
     # Same event-loop-blocking concern as store_deduped above -- offload the
     # synchronous download call to the threadpool.

@@ -168,15 +168,27 @@ class TestFlagOff(_RouteBase):
             {"original_name", "stored_name", "url", "size", "uploadedFileId", "geometryHash", "dfm", "dfmError"},
         )
 
-    async def test_get_file_does_not_stat_with_flag_off(self):
-        with patch.dict(os.environ, {**FLAG_OFF, "FILE_URL_REQUIRE_SIGNATURE": "false"}), \
+    async def test_get_file_small_object_served_as_before_with_flag_off(self):
+        with patch.dict(os.environ, FLAG_OFF), \
              patch("app.api.routes.upload.file_links.REQUIRE_SIGNATURE", False), \
              patch("app.api.routes.upload.storage_service") as legacy_storage:
+            legacy_storage.resolve_readable.return_value = ("quote/" + "ab" * 32 + ".stl", len(CUBE_ISH))
             legacy_storage.get_file_content.return_value = (CUBE_ISH, None, 200)
             res = await self.client.get("/api/files/quote/" + "ab" * 32 + ".stl")
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.content, CUBE_ISH)
-        legacy_storage.resolve_readable.assert_not_called()
+        legacy_storage.get_file_content.assert_called_once()
+        legacy_storage.iter_chunks.assert_not_called()
+
+    async def test_get_file_stat_error_falls_back_to_the_old_path(self):
+        with patch.dict(os.environ, FLAG_OFF), \
+             patch("app.api.routes.upload.file_links.REQUIRE_SIGNATURE", False), \
+             patch("app.api.routes.upload.storage_service") as legacy_storage:
+            legacy_storage.resolve_readable.side_effect = RuntimeError("metadata outage")
+            legacy_storage.get_file_content.return_value = (CUBE_ISH, None, 200)
+            res = await self.client.get("/api/files/quote/" + "ab" * 32 + ".stl")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.content, CUBE_ISH)
 
 
 # ── start ───────────────────────────────────────────────────────────────────
@@ -726,11 +738,28 @@ class TestLargeFileManualReview(unittest.IsolatedAsyncioTestCase):
 class TestGetFileStreamsLargeObjects(_RouteBase):
 
     async def test_large_object_streamed_in_chunks(self):
+        await self._streams(FLAG_ON)
+
+    async def test_large_object_streamed_with_the_flag_off(self):
+        """Security review P2: after a rollback (flag off) a stored 300 MB
+        file must still stream, not load whole."""
+        await self._streams(FLAG_OFF)
+
+    async def _streams(self, env):
         sha = "cd" * 32
         key = f"quote/{sha}.stl"
         content = os.urandom(1000)
         self.storage._provider().put(key, content, "application/octet-stream")
-        with patch.dict(os.environ, FLAG_ON), \
+        reads = []
+        real_iter = self.storage.iter_chunks
+
+        def counting_iter(k, n):
+            for c in real_iter(k, n):
+                reads.append(len(c))
+                yield c
+
+        with patch.dict(os.environ, env), \
+             patch.object(self.storage, "iter_chunks", side_effect=counting_iter), \
              patch("app.api.routes.upload.file_links.REQUIRE_SIGNATURE", False), \
              patch("app.api.routes.upload.storage_service", self.storage), \
              patch("app.api.routes.upload.FORWARD_MAX_BYTES", 100), \
@@ -740,6 +769,7 @@ class TestGetFileStreamsLargeObjects(_RouteBase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.content, content)
         self.assertEqual(res.headers["content-length"], "1000")
+        self.assertEqual(reads, [64] * 15 + [40])
 
 
 if __name__ == "__main__":
