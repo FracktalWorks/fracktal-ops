@@ -5,6 +5,9 @@ import CustomerHomePage from '../CustomerHomePage';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useProjectStore } from '@/store/projectStore';
 import { useCustomerAuthStore } from '@/store/authStore';
+import { toast } from '@/hooks/use-toast';
+import { uploadFiles } from '@/lib/api';
+import { FILE_TOO_LARGE_MESSAGE, FILES_TOO_LARGE_MESSAGE } from '@/lib/uploadLimits';
 
 const mockNavigate = vi.fn();
 vi.mock('react-router-dom', async () => {
@@ -235,5 +238,55 @@ describe('CustomerHomePage — Single-Item Confirm Order Flow (PR #152)', () => 
     render(<CustomerHomePage />);
 
     expect(document.getElementById('btn-project-continue')).toBeDisabled();
+  });
+});
+
+describe('CustomerHomePage — the upload limit (Metorite 1569)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('the drop zone says 30 MB', () => {
+    render(<CustomerHomePage />);
+    expect(screen.getByText('Maximum file size: 30 MB')).toBeInTheDocument();
+  });
+
+  const sized = (name: string, size: number) => {
+    const f = new File(['x'], name);
+    Object.defineProperty(f, 'size', { value: size });
+    return f;
+  };
+
+  it('two oversized files get one toast in the plural', async () => {
+    const { container } = render(<CustomerHomePage />);
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [sized('a.stl', 31_000_000), sized('b.stl', 40_000_000)] } });
+
+    await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
+    expect(toast).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "2 files can't be added", description: FILES_TOO_LARGE_MESSAGE, variant: 'destructive' }),
+    );
+    expect(FILES_TOO_LARGE_MESSAGE).toMatch(/^These files are larger than 30 MB/);
+    expect(uploadFiles).not.toHaveBeenCalled();
+    expect(screen.queryByText('Name Your Files')).toBeNull();
+  });
+
+  it('a 31 MB file is refused before upload, with the clear message', async () => {
+    const { container } = render(<CustomerHomePage />);
+    const big = new File(['x'], 'big.stl');
+    Object.defineProperty(big, 'size', { value: 31_000_000 });
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [big] } });
+
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "big.stl can't be added", description: FILE_TOO_LARGE_MESSAGE, variant: 'destructive' }),
+      ),
+    );
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(FILE_TOO_LARGE_MESSAGE).toMatch(/^This file is larger than 30 MB/);
+    expect(uploadFiles).not.toHaveBeenCalled();
+    // Not asked to name a file that can't be uploaded.
+    expect(screen.queryByText('Name Your Files')).toBeNull();
   });
 });

@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import { Settings, Percent, Info, ArrowRight } from 'lucide-react';
 import { EmailIdentitySettings } from '@/components/admin/EmailIdentitySettings';
 import { GST_RATE } from '@/lib/money';
+import { MAX_UPLOAD_MB } from '@/lib/uploadLimits';
 
 /**
  * Staff Settings (#585). This page used to show editable company, tax,
@@ -28,7 +29,7 @@ const SETTINGS: Array<{ name: string; where: string; link?: { to: string; label:
   },
   {
     name: 'Upload limits',
-    where: 'Maximum file size and files per upload. Set in the backend and kept in step with the slicer and DFM services.',
+    where: `Maximum file size (${MAX_UPLOAD_MB} MB, just under the 32 MiB request limit of the server the backend runs on) and files per upload. Set in code, in the backend and the frontend together.`,
   },
   {
     name: 'Company name and address on invoices',

@@ -45,7 +45,7 @@ LEAK = re.compile(
 ALLOWED = [
     # Pending, file edited by an open PR (Metorite task 1556).
     ("app/api/routes/upload.py",
-     'detail = "File is larger than 50MB. Please upload a smaller file." if is_413 '
+     'detail = FILE_TOO_LARGE_MESSAGE if is_413 '
      'else f"Failed to store file {file.filename}: {err_msg}"'),
     ("app/services/quote_calculation.py",
      'raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Failed to download file: {dl_err}")'),

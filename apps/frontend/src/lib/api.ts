@@ -12,6 +12,7 @@ import type { SlicerAnalysisResult, PricingBreakdown } from '@/types';
 // FastAPI derives those from the Pydantic parameter type regardless of
 // response_model).
 import type { components } from '@/types/api-schema';
+import { FILE_TOO_LARGE_MESSAGE, FileTooLargeError, assertUploadable, batchBySize } from '@/lib/uploadLimits';
 type ApiSchemas = components['schemas'];
 
 // Customer and staff (internal+admin) portals live on separate URL
@@ -96,14 +97,13 @@ export function extractErrorMessage(err: any, fallback = 'Something went wrong.'
   ) {
     return 'Request timed out, please retry';
   }
-  const detail = err?.response?.data?.detail;
-  if (err?.response?.status === 413) {
-    if (typeof detail === 'string' && detail.trim()) return detail;
-    if (detail && typeof detail === 'object' && !Array.isArray(detail) && typeof detail.message === 'string' && detail.message.trim()) {
-      return detail.message;
-    }
-    return 'File is larger than 50MB. Please upload a smaller file.';
+  // Every 413 means the file is over the upload limit. Cloud Run's own 413
+  // (a body over 32 MiB) carries no JSON, so the message is ours, not the
+  // response's (Metorite 1569).
+  if (err instanceof FileTooLargeError || err?.response?.status === 413) {
+    return FILE_TOO_LARGE_MESSAGE;
   }
+  const detail = err?.response?.data?.detail;
   // Sanitize any internal paths or commands leaking from CuraEngine / slicer
   if (typeof detail === 'string' && (detail.includes('/tmp/') || detail.includes('Command:') || detail.includes('CuraEngine'))) {
     if (detail.toLowerCase().includes('finish') || detail.toLowerCase().includes('timeout') || detail.toLowerCase().includes('too long')) {
@@ -259,23 +259,34 @@ export interface UploadResponse {
 /**
  * Uploads an array of 3D model files to the backend endpoint.
  * Accepts: .stl, .step, .stp, .3mf, .obj, .iges, .igs
- * Max file size: 50MB — Max files: 50
+ * Max file size: MAX_UPLOAD_BYTES (30 MB, lib/uploadLimits.ts) — Max files: 50
+ *
+ * The limit is on the whole request (Cloud Run refuses a body over 32 MiB),
+ * so files go in as many requests as it takes to keep each one within it and
+ * at most MAX_FILES_PER_UPLOAD (50) files, one after another, in order. A file over the limit throws
+ * FileTooLargeError before anything is sent. onUploadProgress reports each
+ * request on its own.
  */
 export const uploadFiles = async (
   files: File[],
   onUploadProgress?: (progressEvent: any) => void
 ): Promise<UploadResponse> => {
   if (files.length === 0) throw new Error('No files provided for upload.');
+  files.forEach(assertUploadable);
 
-  const formData = new FormData();
-  files.forEach((file) => formData.append('files', file));
+  let result: UploadResponse | null = null;
+  for (const batch of batchBySize(files)) {
+    const formData = new FormData();
+    batch.forEach((file) => formData.append('files', file));
 
-  const response = await apiClient.put<UploadResponse>('/files/upload', formData, {
-    onUploadProgress,
-    timeout: 0,
-  });
+    const response = await apiClient.put<UploadResponse>('/files/upload', formData, {
+      onUploadProgress,
+      timeout: 0,
+    });
+    result = result ? { ...response.data, files: [...result.files, ...response.data.files] } : response.data;
+  }
 
-  return response.data;
+  return result as UploadResponse;
 };
 
 // ── Files: Rotation Bake ───────────────────────────────────────────────────
@@ -373,6 +384,7 @@ export const analyzeFile = async (params: AnalyzeParams): Promise<SlicerAnalysis
     supportEnabled = true,
   } = params;
 
+  assertUploadable(file);
   const formData = new FormData();
   formData.append('file', file);
   formData.append('printerId', printerId);
@@ -638,6 +650,7 @@ export const analyzeDFM = async (
   thinWallLimit = 2,
   autoOrient = true,
 ): Promise<DFMAnalysisResult> => {
+  assertUploadable(file);
   const formData = new FormData();
   formData.append('file', file);
   formData.append('overhangThreshold', String(overhangThreshold));

@@ -37,11 +37,11 @@ import { defaultQuoteMaterial } from '@/lib/defaultMaterial';
 import { formatINR } from '@/lib/money';
 import { toast } from '@/hooks/use-toast';
 import { priceSourceFor } from '@/lib/priceSource';
+import { MAX_UPLOAD_MB, isTooLarge } from '@/lib/uploadLimits';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
 const ACCEPTED_TYPES = ['.stl', '.step', '.stp', '.3mf', '.obj', '.iges', '.igs'];
-const MAX_FILE_SIZE = 50 * 1000 * 1000; // 50MB (decimal) — matches CustomerHomePage.tsx/upload.py/dfm.py/apps/dfm/slicer-service, all tied to Supabase's real bucket cap
 
 export default function InternalQuoteBuilder() {
   const navigate = useNavigate();
@@ -307,7 +307,7 @@ export default function InternalQuoteBuilder() {
   // Restored 2026-08-19 — the removal ("as requested", per this line's
   // previous comment) left "New quote" completely unable to start from a
   // fresh STL; the only path was an existing order/project. uploadFiles/
-  // ACCEPTED_TYPES/MAX_FILE_SIZE were already imported/defined and unused.
+  // ACCEPTED_TYPES and the size limit were already imported/defined and unused.
   // Reuses handleAnalyzeItem below for the actual slice/DFM call — same
   // real analysis path an order/project-loaded item goes through, not a
   // separate one.
@@ -329,8 +329,8 @@ export default function InternalQuoteBuilder() {
         rejected.push(`${f.name}: unsupported type (use ${ACCEPTED_TYPES.join(', ')})`);
         return false;
       }
-      if (f.size > MAX_FILE_SIZE) {
-        rejected.push(`${f.name}: over 50 MB`);
+      if (isTooLarge(f)) {
+        rejected.push(`${f.name}: over the ${MAX_UPLOAD_MB} MB upload limit`);
         return false;
       }
       return true;
