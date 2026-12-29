@@ -113,8 +113,8 @@ describe('quote builder part card: staff price a part by hand', () => {
   it('resets color to the first supported color when changing material', () => {
     const onUpdateConfig = vi.fn();
     const materials = [
-      { id: 'mat-pla', name: 'PLA', colors: ['Black', 'White'] },
-      { id: 'mat-petg', name: 'PETG', colors: ['Clear', 'Orange'] },
+      { id: 'mat-pla', name: 'PLA', colors: ['Black', 'White'], pricePerGram: 3, family: 'fdm' },
+      { id: 'mat-petg', name: 'PETG', colors: ['Clear', 'Orange'], pricePerGram: 4, family: 'fdm' },
     ];
     const configuredItem = {
       ...item,
@@ -125,7 +125,7 @@ describe('quote builder part card: staff price a part by hand', () => {
       <InternalJobCard
         item={configuredItem}
         machines={[]}
-        processes={[{ id: 'proc-fdm', name: 'FDM', isActive: true }]}
+        processes={[{ id: 'proc-fdm', name: 'FDM', isActive: true, family: 'fdm', baseMultiplier: 1 }]}
         materials={materials}
         infillOptions={[{ id: 'inf-20', percent: 20, name: 'Standard' }]}
         precisionOptions={[{ id: 'prec-std', name: 'Standard', layerHeight: 0.2 }]}
