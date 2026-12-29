@@ -407,4 +407,37 @@ describe('CheckoutPage — server-calculated shipping estimate (#558)', () => {
     expect(await screen.findByTestId('checkout-shipping-cost')).toHaveTextContent('₹184.00');
     expect(screen.getByTestId('checkout-total')).toHaveTextContent('₹302.00');
   });
+
+  it('opens the courier notice dialog and shows "To be quoted" for review-mode courier orders', async () => {
+    (globalThis as any).__reviewBeforePayment = true;
+    mockGet.mockResolvedValueOnce({
+      data: {
+        id: 'o-rev-courier',
+        orderNumber: 'FW-REV-C',
+        status: 'model_confirmed',
+        subtotal: 500,
+        reviewBeforePayment: true,
+        items: [
+          { id: 'p1', fileName: 'gear.stl', quantity: 1, totalPrice: 500, reviewReason: null },
+        ],
+      },
+    });
+    try {
+      render(
+        <MemoryRouter initialEntries={['/checkout?orderId=o-rev-courier']}>
+          <CheckoutPage />
+        </MemoryRouter>
+      );
+
+      await screen.findByText('gear.stl');
+      fireEvent.click(screen.getByText('Standard Courier'));
+
+      expect(await screen.findByTestId('courier-quote-notice-dialog')).toBeInTheDocument();
+      expect(screen.getByText('Standard Courier Delivery Charges')).toBeInTheDocument();
+      expect(screen.getByTestId('delivery-option-cost-courier')).toHaveTextContent('To be quoted');
+      expect(screen.getByTestId('checkout-shipping-cost')).toHaveTextContent('To be quoted');
+    } finally {
+      (globalThis as any).__reviewBeforePayment = false;
+    }
+  });
 });

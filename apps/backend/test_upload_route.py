@@ -421,6 +421,21 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(len(res.json()["files"]), 2)
 
+    async def test_upload_exceeding_total_content_length_cap_returns_413(self):
+        """A combined Content-Length header over MAX_FILE_SIZE * 10 must be rejected with HTTP 413."""
+        from app.api.routes.upload import MAX_FILE_SIZE
+        over_cap = str(MAX_FILE_SIZE * 10 + 1)
+        with patch("app.api.routes.upload.storage_service.store_deduped") as mock_store:
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.put(
+                    "/api/files/upload",
+                    headers={"content-length": over_cap},
+                    files={"files": ("part1.stl", b"solid p1\nendsolid p1\n", "application/octet-stream")},
+                )
+        self.assertEqual(res.status_code, 413)
+        self.assertIn("Total upload request exceeds the maximum allowed size", res.json()["detail"])
+        mock_store.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

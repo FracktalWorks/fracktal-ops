@@ -100,5 +100,64 @@ describe('quote builder part card: staff price a part by hand', () => {
     expect(toggleBtn).toHaveTextContent('Cannot Print ✓');
     fireEvent.click(toggleBtn);
     expect(onToggleCannotPrint).toHaveBeenCalledWith(false);
+
+    // Editable part configuration controls and Slice button are disabled
+    expect(screen.getByLabelText('Process for croc.stl')).toBeDisabled();
+    expect(screen.getByLabelText('Material for croc.stl')).toBeDisabled();
+    expect(screen.getByLabelText('Color for croc.stl')).toBeDisabled();
+    expect(screen.getByLabelText('Resolution for croc.stl')).toBeDisabled();
+    expect(screen.getByLabelText('Density for croc.stl')).toBeDisabled();
+    expect(screen.getByLabelText('Quantity for croc.stl')).toBeDisabled();
+  });
+
+  it('resets color to the first supported color when changing material', () => {
+    const onUpdateConfig = vi.fn();
+    const materials = [
+      { id: 'mat-pla', name: 'PLA', colors: ['Black', 'White'] },
+      { id: 'mat-petg', name: 'PETG', colors: ['Clear', 'Orange'] },
+    ];
+    const configuredItem = {
+      ...item,
+      config: { ...item.config, materialId: 'mat-pla', color: 'Black' },
+    };
+
+    render(
+      <InternalJobCard
+        item={configuredItem}
+        machines={[]}
+        processes={[{ id: 'proc-fdm', name: 'FDM', isActive: true }]}
+        materials={materials}
+        infillOptions={[{ id: 'inf-20', percent: 20, name: 'Standard' }]}
+        precisionOptions={[{ id: 'prec-std', name: 'Standard', layerHeight: 0.2 }]}
+        onRemove={vi.fn()}
+        onUpdateConfig={onUpdateConfig}
+        onOverridePrice={vi.fn()}
+      />
+    );
+
+    fireEvent.change(screen.getByLabelText('Material for croc.stl'), {
+      target: { value: 'mat-petg' },
+    });
+
+    expect(onUpdateConfig).toHaveBeenCalledWith({
+      materialId: 'mat-petg',
+      color: 'Clear',
+    });
+  });
+
+  it('disables the Slice & price button when marked cannotPrint', () => {
+    render(
+      <InternalJobCard
+        item={{ ...item, cannotPrint: true }}
+        machines={[]}
+        processes={[]}
+        onRemove={vi.fn()}
+        onUpdateConfig={vi.fn()}
+        onAnalyze={vi.fn()}
+        onOverridePrice={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: 'Slice & price' })).toBeDisabled();
   });
 });

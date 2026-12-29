@@ -1140,7 +1140,6 @@ export default function InternalQuoteBuilder() {
                     }
                     onUpdateConfig={(config) => {
                       updateItemConfig(item.id, config);
-                      calculateItemPricing(item.id);
                     }}
                     onAnalyze={async () => { await handleAnalyzeItem(item.id, item.file.url || '', item.file.name); }}
                     onOverridePrice={(unitPrice) => overrideItemPrice(item.id, unitPrice)}
