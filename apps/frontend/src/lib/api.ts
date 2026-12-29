@@ -279,6 +279,7 @@ export interface UploadResponse {
 // ── Upload config (direct-to-bucket uploads, behind a backend flag) ─────────
 
 let uploadConfigPromise: Promise<UploadConfig> | null = null;
+const UPLOAD_CONFIG_RETRY_MS = 60_000;
 
 /** GET /upload/config, once per page load. Any failure reads as "off", so the
  *  old single-request upload is what runs when in doubt. */
@@ -288,7 +289,9 @@ export function getUploadConfig(): Promise<UploadConfig> {
       .get<UploadConfig>('/upload/config')
       .then((res) => ({ ...DIRECT_UPLOAD_DISABLED, ...res.data }))
       .catch(() => {
-        uploadConfigPromise = null; // ask again next time
+        // Ask again, but not from every part card at once: a failure stands
+        // for a minute (every card and page shares this one answer).
+        setTimeout(() => { uploadConfigPromise = null; }, UPLOAD_CONFIG_RETRY_MS);
         return DIRECT_UPLOAD_DISABLED;
       });
   }
