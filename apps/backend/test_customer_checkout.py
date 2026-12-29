@@ -433,6 +433,19 @@ class TestCheckoutCreatePassword(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("a-strong-password", repr(details))
         self.assertNotIn("fresh.jwt.token", repr(details))
 
+    async def test_a_password_bcrypt_cannot_take_is_refused_before_anything_is_placed(self):
+        # Review of Metorite 1574: over 72 bytes, bcrypt raised (a 500).
+        with patch("app.api.routes.customer.db") as mock_db, \
+             patch("app.services.orders.create_order_from_quote_lines", new_callable=AsyncMock) as mock_create:
+            self._mock_common(mock_db, mock_create)
+            mock_db.user.find_unique = AsyncMock(return_value=None)
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.post("/api/customers/checkout", json=_checkout_body(password="é" * 37))
+        self.assertEqual(res.status_code, 400, res.text)
+        self.assertIn("at most 72 characters", res.json()["detail"])
+        mock_create.assert_not_awaited()
+        mock_db.customer.create.assert_not_awaited()
+
     async def test_password_provided_but_account_already_exists(self):
         with patch("app.api.routes.customer.db") as mock_db, \
              patch("app.services.orders.create_order_from_quote_lines", new_callable=AsyncMock) as mock_create, \

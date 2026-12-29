@@ -510,6 +510,60 @@ class OneAddressManyEmails(Base):
         self.assertEqual(r.status_code, 200, r.text)
 
 
+class PasswordsBcryptCannotTake(Base):
+    """bcrypt 5 raises ValueError past 72 bytes: login answered 500, and the
+    error report carried the password in its frame variables."""
+    LONG = "é" * 37  # 74 bytes, 37 characters
+
+    async def test_login_refuses_it_like_a_wrong_password_after_one_check(self):
+        answers = []
+        for email, reason in ((UNKNOWN_EMAIL, "no_account"), ("cust@example.com", "wrong_password")):
+            with self.subTest(email=email):
+                _reset_limits()
+                self.db.activitylog.create.reset_mock()
+                with patch.object(auth, "verify_password", wraps=auth.verify_password) as check:
+                    r = await _login(self.db, email, password=self.LONG)
+                self.assertEqual(r.status_code, 401, r.text)
+                self.assertEqual(check.call_count, 1)
+                self.assertEqual(check.call_args.args[1], auth._DUMMY_PASSWORD_HASH)
+                self.assertEqual(_sign_in_rows(self.db)[-1]["details"]["reason"], reason)
+                answers.append((r.status_code, r.content))
+        _reset_limits()
+        wrong = await _login(self.db, "cust@example.com", password="not-the-password")
+        self.assertEqual(set(answers), {(wrong.status_code, wrong.content)})
+
+    async def test_exactly_72_bytes_still_signs_in(self):
+        fits = "é" * 36  # 72 bytes
+        self.customer.passwordHash = auth.get_password_hash(fits)
+        r = await _login(self.db, "cust@example.com", password=fits)
+        self.assertEqual(r.status_code, 200, r.text)
+
+    async def test_setting_one_is_a_clear_400(self):
+        from app.services.account_tokens import password_reset_tokens
+        calls = {
+            "register": ("/api/auth/register", None, {"name": "N", "email": "n@example.com",
+                                                      "password": self.LONG, "confirm_password": self.LONG}),
+            "reset": ("/api/auth/reset-password", None, {"token": password_reset_tokens.issue(self.customer),
+                                                         "password": self.LONG}),
+            "add staff": ("/api/auth/staff/register", "admin", {"name": "N", "email": "s2@example.com",
+                                                                "password": self.LONG, "confirm_password": self.LONG}),
+        }
+        admin = _user(ADMIN_ID, "admin", "admin@example.com")  # an admin session (no code needed for a token)
+        self.db.user.rows[ADMIN_ID] = admin
+        for name, (path, who, body) in calls.items():
+            with self.subTest(path=name):
+                _reset_limits()
+                token = _staff_token(ADMIN_ID, "admin") if who else None
+                r = await _call(self.db, "POST", path, token=token, json_body=body)
+                self.assertEqual(r.status_code, 400, r.text)
+                self.assertIn("at most 72 characters", r.json()["detail"])
+
+    async def test_totp_setup_with_one_is_a_401_not_a_500(self):
+        r = await _call(self.db, "POST", "/api/auth/totp/setup", token=_staff_token(STAFF_ID, "internal"),
+                        json_body={"password": self.LONG})
+        self.assertEqual(r.status_code, 401, r.text)
+
+
 class LoggingNeverBreaksSignIn(Base):
     def setUp(self):
         super().setUp()

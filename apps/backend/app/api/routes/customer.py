@@ -419,6 +419,11 @@ async def place_order(
     Otherwise creates a new order (legacy flow).
     """
     try:
+        # A password bcrypt can't take is refused before anything is placed.
+        if body.password:
+            from app.api.routes.auth import check_password_fits
+            check_password_fits(body.password)
+
         # ── 1. Check existing order ownership (CRIT-8) ────────────────────────
         existing_order = None
         if body.orderId:

@@ -312,7 +312,20 @@ def token_issued_at(payload: dict) -> Optional[datetime]:
 # Password helpers
 # ──────────────────────────────────────────────
 
+# bcrypt reads at most 72 bytes of a password and (bcrypt 5) raises ValueError
+# for more: an unhandled 500, with the password in the error report's frame.
+MAX_PASSWORD_BYTES = 72
+
+
+def password_too_long(password: Optional[str]) -> bool:
+    return len((password or "").encode("utf-8")) > MAX_PASSWORD_BYTES
+
+
 def verify_password(plain_password: str, hashed_password: str) -> bool:
+    """False for a password bcrypt can't check (over MAX_PASSWORD_BYTES): no
+    account can have one, as check_password_fits refuses them when set."""
+    if password_too_long(plain_password):
+        return False
     return bcrypt.checkpw(plain_password.encode('utf-8'), hashed_password.encode('utf-8'))
 
 # One rule for every password a person chooses: registration, Add staff and
@@ -320,10 +333,23 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 MIN_PASSWORD_LENGTH = 8
 
 
+_PASSWORD_TOO_LONG = (
+    f"Use at most {MAX_PASSWORD_BYTES} characters for the password (fewer if it has accents or emoji)."
+)
+
+
+def check_password_fits(password: Optional[str]) -> None:
+    """400 for a password longer than bcrypt can take. Every path that sets a
+    password checks this (checkout, which has no minimum, calls it alone)."""
+    if password_too_long(password):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, _PASSWORD_TOO_LONG)
+
+
 def check_new_password(password: str) -> None:
     if len(password or "") < MIN_PASSWORD_LENGTH:
         raise HTTPException(status.HTTP_400_BAD_REQUEST,
                             f"Use at least {MIN_PASSWORD_LENGTH} characters for the password.")
+    check_password_fits(password)
 
 
 def get_password_hash(password: str) -> str:
@@ -401,6 +427,7 @@ async def create_user_account(
 
     Returns (new_user, access_token).
     """
+    check_password_fits(password)
     # bcrypt takes a fraction of a second: off the event loop, so one request
     # doesn't hold up every other on this instance.
     hashed_password = await asyncio.to_thread(get_password_hash, password)
@@ -762,8 +789,14 @@ async def login(body: LoginRequest, request: Request):
     # Exactly one bcrypt check whatever is found: against the dummy hash when
     # there is no account or no password, so the answer takes as long either way.
     stored_hash = user.passwordHash if user and user.passwordHash else None
+    # A password bcrypt can't take (over 72 bytes) matches no account: it is
+    # refused like a wrong one, after the same one check (on the dummy hash).
+    too_long = password_too_long(body.password)
+    checked = "" if too_long else body.password
     # In a thread: bcrypt would otherwise stall the event loop for every login.
-    password_ok = await asyncio.to_thread(verify_password, body.password, stored_hash or _DUMMY_PASSWORD_HASH)
+    password_ok = await asyncio.to_thread(
+        verify_password, checked, _DUMMY_PASSWORD_HASH if too_long or not stored_hash else stored_hash
+    ) and not too_long
     if not user:
         reason = "no_account"
     elif not stored_hash:

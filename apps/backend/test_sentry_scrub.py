@@ -82,6 +82,46 @@ class ScrubEvent(unittest.TestCase):
             self.assertEqual(scrub_event({"message": text}), {"message": text})
 
 
+class SensitiveKeysAndPasswordText(unittest.TestCase):
+    """Review of Metorite 1574: a >72-byte password once raised inside bcrypt,
+    and the report carried it in frame variables and the request body."""
+
+    def test_sensitive_keys_are_blanked_anywhere(self):
+        from app.services.sentry_scrub import REDACTED, scrub_event
+        secrets = {"password": "hunter2-pass", "newPassword": "n3w-pass", "currentPassword": "cur-pass",
+                   "plain_password": "'plain-pass'", "totpCode": "'123456'", "code": "'654321'",
+                   "token": "opaque-reset-token", "confirm_password": "conf-pass"}
+        event = {
+            "exception": {"values": [{"stacktrace": {"frames": [{"vars": dict(secrets, email="'a@example.com'")}]}}]},
+            "request": {"data": dict(secrets, name="Asha")},
+            "extra": {"nested": [{"Password": "x"}], "ok": None},
+        }
+        out = scrub_event(event)
+        frame = out["exception"]["values"][0]["stacktrace"]["frames"][0]["vars"]
+        for key in secrets:
+            self.assertEqual(frame[key], REDACTED, key)
+            self.assertEqual(out["request"]["data"][key], REDACTED, key)
+        self.assertEqual(frame["email"], "'a@example.com'")
+        self.assertEqual(out["request"]["data"]["name"], "Asha")
+        self.assertEqual(out["extra"]["nested"][0]["Password"], REDACTED)
+        self.assertIsNone(out["extra"]["ok"])
+        dumped = json.dumps(out)
+        for value in secrets.values():
+            self.assertNotIn(value.strip("'"), dumped)
+
+    def test_text_holding_a_password_field_is_blanked(self):
+        from app.services.sentry_scrub import REDACTED, scrub_event
+        event = {"vars": {
+            "body": "LoginRequest(email='a@example.com', password='hunter2-pass', totpCode=None)",
+            "raw": '{"email": "a@example.com", "newPassword": "n3w-pass"}',
+            "note": "password_reset sent to the stored address",
+        }}
+        out = scrub_event(event)["vars"]
+        self.assertEqual(out["body"], REDACTED)
+        self.assertEqual(out["raw"], REDACTED)
+        self.assertEqual(out["note"], "password_reset sent to the stored address")
+
+
 class ThroughTheSentryClient(unittest.TestCase):
     """The reviewer's case: an exception with a request body model holding
     the code in a local variable, captured by the real sentry-sdk client."""
