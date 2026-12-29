@@ -21,7 +21,10 @@ from app.api.core.upload_limits import (  # noqa: E402
     FILE_TOO_LARGE_MESSAGE,
     MAX_UPLOAD_BYTES,
     MAX_UPLOAD_MB,
+    MAX_UPLOAD_MB_TEXT,
     MAX_FILES_PER_UPLOAD,
+    SUPPORT_EMAIL,
+    _format_mb,
     MULTIPART_OVERHEAD_BYTES,
     read_upload_capped,
 )
@@ -57,6 +60,12 @@ class TheLimit(unittest.TestCase):
     def test_is_30_mb_decimal(self):
         self.assertEqual(MAX_UPLOAD_BYTES, 30_000_000)
         self.assertEqual(MAX_UPLOAD_MB, 30)
+        self.assertEqual(MAX_UPLOAD_MB_TEXT, "30")
+
+    def test_mb_prints_like_a_js_number(self):
+        # What `${n / 1_000_000}` gives in the browser for the same byte counts.
+        for n_bytes, js in ((30_000_000, "30"), (30_500_000, "30.5"), (12_345_678, "12.345678"), (1_000_001, "1.000001")):
+            self.assertEqual(_format_mb(n_bytes / 1_000_000), js)
 
     def test_a_full_request_fits_under_cloud_runs_body_limit(self):
         # The header check lets max + overhead through; that must still be a
@@ -82,9 +91,18 @@ class TheLimit(unittest.TestCase):
         self.assertIsNotNone(m, f"MAX_FILES_PER_UPLOAD not found in {FRONTEND_LIMITS}")
         self.assertEqual(int(m.group(1).replace("_", "")), MAX_FILES_PER_UPLOAD)
 
+        # MB from bytes with the same arithmetic on both sides (see _format_mb).
+        self.assertRegex(src, r"export const MAX_UPLOAD_MB = MAX_UPLOAD_BYTES / 1_000_000;")
+
+        m = re.search(r"export const SUPPORT_EMAIL = '([^']*)';", src)
+        self.assertIsNotNone(m, f"SUPPORT_EMAIL not found in {FRONTEND_LIMITS}")
+        self.assertEqual(m.group(1), SUPPORT_EMAIL)
+
         m = re.search(r"export const FILE_TOO_LARGE_MESSAGE =\s*`([^`]*)`", src)
         self.assertIsNotNone(m, f"FILE_TOO_LARGE_MESSAGE not found in {FRONTEND_LIMITS}")
-        self.assertEqual(m.group(1).replace("${MAX_UPLOAD_MB}", str(MAX_UPLOAD_MB)), FILE_TOO_LARGE_MESSAGE)
+        frontend = m.group(1).replace("${MAX_UPLOAD_MB}", MAX_UPLOAD_MB_TEXT).replace("${SUPPORT_EMAIL}", SUPPORT_EMAIL)
+        self.assertNotIn("${", frontend)
+        self.assertEqual(frontend, FILE_TOO_LARGE_MESSAGE)
 
 
 class _Stream:

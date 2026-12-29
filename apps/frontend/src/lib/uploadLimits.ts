@@ -18,8 +18,15 @@ export const MAX_UPLOAD_MB = MAX_UPLOAD_BYTES / 1_000_000;
 // Files in one PUT /api/files/upload: the backend refuses more (400).
 export const MAX_FILES_PER_UPLOAD = 50;
 
+// Where the message sends people. One line here and one in upload_limits.py.
+export const SUPPORT_EMAIL = 'quotes@fracktal.in';
+
 export const FILE_TOO_LARGE_MESSAGE =
-  `This file is larger than ${MAX_UPLOAD_MB} MB, the current limit. Larger uploads are coming soon. For now, reduce the file size or email us at quotes@fracktal.in.`;
+  `This file is larger than ${MAX_UPLOAD_MB} MB, the current limit. Larger uploads are coming soon. For now, reduce the file size or email us at ${SUPPORT_EMAIL}.`;
+
+/** The same, for more than one file at once (frontend only). */
+export const FILES_TOO_LARGE_MESSAGE =
+  `These files are larger than ${MAX_UPLOAD_MB} MB, the current limit. Larger uploads are coming soon. For now, reduce the file sizes or email us at ${SUPPORT_EMAIL}.`;
 
 /** Thrown before a request is sent, so callers' extractErrorMessage() shows the message. */
 export class FileTooLargeError extends Error {

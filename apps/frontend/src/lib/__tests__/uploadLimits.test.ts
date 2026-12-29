@@ -6,6 +6,7 @@ import {
   MAX_UPLOAD_MB,
   MAX_FILES_PER_UPLOAD,
   FILE_TOO_LARGE_MESSAGE,
+  FILES_TOO_LARGE_MESSAGE,
   FileTooLargeError,
   batchBySize,
   isTooLarge,
@@ -40,6 +41,20 @@ describe('the upload limit (Metorite 1569)', () => {
     const m = backendLimits.match(/^MAX_FILES_PER_UPLOAD = ([\d_]+)\s*$/m);
     expect(m, 'MAX_FILES_PER_UPLOAD not found in upload_limits.py').not.toBeNull();
     expect(Number(m![1].replace(/_/g, ''))).toBe(MAX_FILES_PER_UPLOAD);
+  });
+
+  it('prints MB the way the backend does', () => {
+    // The same table as test_upload_limits.py's test_mb_prints_like_a_js_number.
+    for (const [bytes, text] of [[30_000_000, '30'], [30_500_000, '30.5'], [12_345_678, '12.345678'], [1_000_001, '1.000001']] as const) {
+      expect(`${bytes / 1_000_000}`).toBe(text);
+    }
+  });
+
+  it('has a singular and a plural message', () => {
+    expect(FILE_TOO_LARGE_MESSAGE).toMatch(/^This file is larger than 30 MB, the current limit\./);
+    expect(FILES_TOO_LARGE_MESSAGE).toBe(
+      'These files are larger than 30 MB, the current limit. Larger uploads are coming soon. For now, reduce the file sizes or email us at quotes@fracktal.in.',
+    );
   });
 
   it('allows exactly the limit and refuses one byte more', () => {

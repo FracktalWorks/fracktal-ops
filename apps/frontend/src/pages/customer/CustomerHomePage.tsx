@@ -43,7 +43,7 @@ import {
 import { cn } from '@/lib/utils';
 import { analyzeSTLFile } from '@/lib/stlAnalyzer';
 import { uploadFiles, getAuthHeaders, extractErrorMessage } from '@/lib/api';
-import { FILE_TOO_LARGE_MESSAGE, MAX_UPLOAD_MB, isTooLarge } from '@/lib/uploadLimits';
+import { FILE_TOO_LARGE_MESSAGE, FILES_TOO_LARGE_MESSAGE, MAX_UPLOAD_MB, isTooLarge } from '@/lib/uploadLimits';
 import { LocalFileCache } from '@/lib/blobRegistry';
 import { PROCESS_LABELS, type ProcessKey } from '@/lib/applicationMapping';
 import { getMaterialsForProcess, type ProcessId } from '@/lib/processConfig';
@@ -706,7 +706,7 @@ export default function CustomerHomePage() {
     if (tooLarge.length > 0) {
       toast({
         title: tooLarge.length === 1 ? `${tooLarge[0].name} can't be added` : `${tooLarge.length} files can't be added`,
-        description: FILE_TOO_LARGE_MESSAGE,
+        description: tooLarge.length === 1 ? FILE_TOO_LARGE_MESSAGE : FILES_TOO_LARGE_MESSAGE,
         variant: 'destructive',
       });
     }

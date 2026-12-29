@@ -19,15 +19,29 @@ _CHUNK_BYTES = 1024 * 1024
 # reads that file and fails if the two differ). apps/slicer-service and
 # apps/dfm have their own caps, above 32 MiB; they only get files from here.
 MAX_UPLOAD_BYTES = 30_000_000
-MAX_UPLOAD_MB = MAX_UPLOAD_BYTES // 1_000_000
+# Same arithmetic and formatting as the frontend's `${MAX_UPLOAD_BYTES / 1_000_000}`
+# (a JS number prints as its shortest round-trip form, "30" or "30.5"; so does
+# Python's repr, once a whole number drops its ".0"), so the two messages can't
+# split if the limit stops being a whole number of MB.
+MAX_UPLOAD_MB = MAX_UPLOAD_BYTES / 1_000_000
+
+
+def _format_mb(mb: float) -> str:
+    return str(int(mb)) if mb == int(mb) else repr(mb)
+
+
+MAX_UPLOAD_MB_TEXT = _format_mb(MAX_UPLOAD_MB)
 
 # Files in one PUT /api/files/upload. The frontend splits a bigger selection
 # into requests of at most this many (and at most MAX_UPLOAD_BYTES).
 MAX_FILES_PER_UPLOAD = 50
 
+# Where the message sends people. One line here and one in uploadLimits.ts.
+SUPPORT_EMAIL = "quotes@fracktal.in"
+
 FILE_TOO_LARGE_MESSAGE = (
-    f"This file is larger than {MAX_UPLOAD_MB} MB, the current limit. "
-    "Larger uploads are coming soon. For now, reduce the file size or email us at quotes@fracktal.in."
+    f"This file is larger than {MAX_UPLOAD_MB_TEXT} MB, the current limit. "
+    f"Larger uploads are coming soon. For now, reduce the file size or email us at {SUPPORT_EMAIL}."
 )
 
 # Content-Length counts the whole multipart body: boundaries, part headers and
