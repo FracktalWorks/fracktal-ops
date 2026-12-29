@@ -407,6 +407,32 @@ class TestCheckoutCreatePassword(unittest.IsolatedAsyncioTestCase):
             include={"customer": True, "items": True},
         )
 
+    async def test_an_account_made_at_checkout_is_a_recorded_sign_in(self):
+        # Metorite 1574: the response carries a session, so it is a sign-in.
+        new_user = MagicMock(id="new-user-id", name="Test Customer", email="test@example.com", company=None,
+                             role="customer")
+        auth_db = MagicMock()
+        auth_db.activitylog.create = AsyncMock()
+        with patch("app.api.routes.customer.db") as mock_db, \
+             patch("app.api.routes.auth.db", auth_db), \
+             patch("app.services.orders.create_order_from_quote_lines", new_callable=AsyncMock) as mock_create, \
+             patch("app.api.routes.auth.create_user_account", new_callable=AsyncMock) as mock_create_account:
+            _, fake_order = self._mock_common(mock_db, mock_create)
+            mock_db.user.find_unique = AsyncMock(return_value=None)
+            mock_db.order.update = AsyncMock(return_value=MagicMock(id=fake_order.id, orderNumber="FW-TEST"))
+            mock_create_account.return_value = (new_user, "fresh.jwt.token")
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.post("/api/customers/checkout", json=_checkout_body(password="a-strong-password"))
+
+        self.assertEqual(res.status_code, 201, res.text)
+        rows = [c.kwargs["data"] for c in auth_db.activitylog.create.await_args_list]
+        self.assertEqual([r["action"] for r in rows], ["login_succeeded"])
+        self.assertEqual(rows[0]["userId"], "new-user-id")
+        details = rows[0]["details"].data
+        self.assertEqual((details["method"], details["role"], details["twoFactor"]), ("checkout", "customer", False))
+        self.assertNotIn("a-strong-password", repr(details))
+        self.assertNotIn("fresh.jwt.token", repr(details))
+
     async def test_password_provided_but_account_already_exists(self):
         with patch("app.api.routes.customer.db") as mock_db, \
              patch("app.services.orders.create_order_from_quote_lines", new_callable=AsyncMock) as mock_create, \
