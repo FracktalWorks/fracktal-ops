@@ -44,8 +44,15 @@ _PASSWORD_FIELD = re.compile(r"(password|secret)\w*['\"]?\s*[:=]", re.IGNORECASE
 _BCRYPT_HASH = re.compile(r"\$2[aby]\$\d\d\$[./A-Za-z0-9]{53}")
 # A two-factor request model's repr: TotpEnableRequest(code='654321').
 _TOTP_MODEL = re.compile(r"\bTotp\w*\(")
-# A one-time code as a value or a frame variable's repr: 654321, '654321'.
-_ONE_TIME_CODE = re.compile(r"^['\"]?\d{6,8}['\"]?$")
+# A one-time code as a value or a frame variable's repr: 654321, '654321',
+# and as typed with a separator, which totp.matching_step accepts: '192 018',
+# '192-018'. Digits only once spaces and dashes are gone, 6 to 8 of them.
+_ONE_TIME_CODE = re.compile(r"\d{6,8}", re.ASCII)
+
+
+def _looks_like_one_time_code(item: typing.Any) -> bool:
+    text = str(item).strip().strip("'\"")
+    return bool(_ONE_TIME_CODE.fullmatch(re.sub(r"[\s-]", "", text)))
 
 
 def is_sensitive_key(key: typing.Any) -> bool:
@@ -59,7 +66,7 @@ def _is_sensitive(key: typing.Any, item: typing.Any) -> bool:
     if is_sensitive_key(key):
         return True
     # A bare `code` only when it holds a one-time code, not an error code.
-    return str(key).lower() == "code" and bool(_ONE_TIME_CODE.match(str(item).strip()))
+    return str(key).lower() == "code" and _looks_like_one_time_code(item)
 
 
 def scrub_text(value: str) -> str:

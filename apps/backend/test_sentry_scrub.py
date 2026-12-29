@@ -218,6 +218,24 @@ class HashesAndSecretsInText(unittest.TestCase):
         self.assertEqual(out["message"], "hash was [redacted] here")
 
 
+class CodesTypedWithASeparator(unittest.TestCase):
+    """Final review: totp.matching_step accepts '192 018' and '192-018', but
+    the scrubber only blanked bare digits."""
+
+    def test_spaced_and_dashed_codes_are_blanked(self):
+        from app.services.sentry_scrub import REDACTED, scrub_event
+        for code in ("192 018", "192-018", "'192 018'", "1920 1834", "192018"):
+            with self.subTest(code=code):
+                self.assertEqual(scrub_event({"vars": {"code": code}})["vars"]["code"], REDACTED)
+                self.assertEqual(scrub_event({"request": {"data": {"code": code}}})["request"]["data"]["code"], REDACTED)
+
+    def test_error_codes_still_survive(self):
+        from app.services.sentry_scrub import scrub_event
+        for code in ("P2002", "totp_invalid", 429, "429", "12-34", "E-1001-2"):
+            with self.subTest(code=code):
+                self.assertEqual(scrub_event({"detail": {"code": code}}), {"detail": {"code": code}})
+
+
 class LoginFrameAfterThePasswordCheck(unittest.TestCase):
     """Re-review of Metorite 1574: /login held the plaintext password in a
     local (`checked`), so any error after a right password (a database error
