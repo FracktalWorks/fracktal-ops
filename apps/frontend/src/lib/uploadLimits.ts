@@ -15,6 +15,9 @@
 export const MAX_UPLOAD_BYTES = 30_000_000;
 export const MAX_UPLOAD_MB = MAX_UPLOAD_BYTES / 1_000_000;
 
+// Files in one PUT /api/files/upload: the backend refuses more (400).
+export const MAX_FILES_PER_UPLOAD = 50;
+
 export const FILE_TOO_LARGE_MESSAGE =
   `This file is larger than ${MAX_UPLOAD_MB} MB, the current limit. Larger uploads are coming soon. For now, reduce the file size or email us at quotes@fracktal.in.`;
 
@@ -39,16 +42,21 @@ export function assertUploadable(file: { size: number; name?: string }): void {
 }
 
 /**
- * Splits files into groups whose total size stays within the limit, keeping
- * their order. The limit applies to the whole request, not each file, so ten
- * 5 MB files can't go in one upload. A group holds at least one file.
+ * Splits files into groups, one per request, keeping their order: each group
+ * stays within the byte limit (it applies to the whole request, so ten 5 MB
+ * files can't go in one upload) and holds at most maxFiles files (the
+ * backend's per-request cap). A group holds at least one file.
  */
-export function batchBySize<T extends { size: number }>(files: T[], maxBytes = MAX_UPLOAD_BYTES): T[][] {
+export function batchBySize<T extends { size: number }>(
+  files: T[],
+  maxBytes = MAX_UPLOAD_BYTES,
+  maxFiles = MAX_FILES_PER_UPLOAD,
+): T[][] {
   const batches: T[][] = [];
   let current: T[] = [];
   let currentBytes = 0;
   for (const file of files) {
-    if (current.length > 0 && currentBytes + file.size > maxBytes) {
+    if (current.length > 0 && (currentBytes + file.size > maxBytes || current.length >= maxFiles)) {
       batches.push(current);
       current = [];
       currentBytes = 0;

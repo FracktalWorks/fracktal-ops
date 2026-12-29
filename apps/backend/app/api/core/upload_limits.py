@@ -21,6 +21,10 @@ _CHUNK_BYTES = 1024 * 1024
 MAX_UPLOAD_BYTES = 30_000_000
 MAX_UPLOAD_MB = MAX_UPLOAD_BYTES // 1_000_000
 
+# Files in one PUT /api/files/upload. The frontend splits a bigger selection
+# into requests of at most this many (and at most MAX_UPLOAD_BYTES).
+MAX_FILES_PER_UPLOAD = 50
+
 FILE_TOO_LARGE_MESSAGE = (
     f"This file is larger than {MAX_UPLOAD_MB} MB, the current limit. "
     "Larger uploads are coming soon. For now, reduce the file size or email us at quotes@fracktal.in."

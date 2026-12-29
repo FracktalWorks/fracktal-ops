@@ -262,8 +262,8 @@ export interface UploadResponse {
  * Max file size: MAX_UPLOAD_BYTES (30 MB, lib/uploadLimits.ts) — Max files: 50
  *
  * The limit is on the whole request (Cloud Run refuses a body over 32 MiB),
- * so files go in as many requests as it takes to keep each one within it,
- * one after another, in order. A file over the limit throws
+ * so files go in as many requests as it takes to keep each one within it and
+ * at most MAX_FILES_PER_UPLOAD (50) files, one after another, in order. A file over the limit throws
  * FileTooLargeError before anything is sent. onUploadProgress reports each
  * request on its own.
  */

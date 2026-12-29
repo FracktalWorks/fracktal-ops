@@ -4,6 +4,7 @@ import backendLimits from '../../../../backend/app/api/core/upload_limits.py?raw
 import {
   MAX_UPLOAD_BYTES,
   MAX_UPLOAD_MB,
+  MAX_FILES_PER_UPLOAD,
   FILE_TOO_LARGE_MESSAGE,
   FileTooLargeError,
   batchBySize,
@@ -34,6 +35,13 @@ describe('the upload limit (Metorite 1569)', () => {
     expect(Number(m![1].replace(/_/g, ''))).toBe(MAX_UPLOAD_BYTES);
   });
 
+  it('allows 50 files per request, the same as the backend', () => {
+    expect(MAX_FILES_PER_UPLOAD).toBe(50);
+    const m = backendLimits.match(/^MAX_FILES_PER_UPLOAD = ([\d_]+)\s*$/m);
+    expect(m, 'MAX_FILES_PER_UPLOAD not found in upload_limits.py').not.toBeNull();
+    expect(Number(m![1].replace(/_/g, ''))).toBe(MAX_FILES_PER_UPLOAD);
+  });
+
   it('allows exactly the limit and refuses one byte more', () => {
     expect(isTooLarge({ size: MAX_UPLOAD_BYTES })).toBe(false);
     expect(isTooLarge({ size: MAX_UPLOAD_BYTES + 1 })).toBe(true);
@@ -50,6 +58,13 @@ describe('batchBySize', () => {
 
   it('puts small files in one group', () => {
     expect(batchBySize([sized('a.stl', 1000), sized('b.stl', 2000)])).toHaveLength(1);
+  });
+
+  it('puts at most 50 files in a group, however small', () => {
+    const files = Array.from({ length: 120 }, (_, i) => sized(`${i}.stl`, 1000));
+    const batches = batchBySize(files);
+    expect(batches.map((b) => b.length)).toEqual([50, 50, 20]);
+    expect(batches.flat()).toEqual(files);
   });
 });
 
@@ -74,6 +89,19 @@ describe('uploads over the limit are never sent', () => {
     const res = await uploadFiles(files);
     expect(put).toHaveBeenCalledTimes(3);
     expect(res.files.map((f) => f.original_name)).toEqual(['a.stl', 'b.stl', 'c.stl']);
+  });
+
+  it('uploadFiles sends 120 small files as requests of at most 50', async () => {
+    const put = vi.spyOn(apiClient, 'put').mockImplementation(async (_url, body: any) => ({
+      data: {
+        message: 'ok',
+        files: (body as FormData).getAll('files').map((f) => ({ original_name: (f as File).name })),
+      },
+    }));
+    const files = Array.from({ length: 120 }, (_, i) => sized(`${i}.stl`, 1000));
+    const res = await uploadFiles(files);
+    expect(put.mock.calls.map(([, body]) => (body as FormData).getAll('files').length)).toEqual([50, 50, 20]);
+    expect(res.files.map((f) => f.original_name)).toEqual(files.map((f) => f.name));
   });
 
   it('the DFM checks refuse a 31 MB file before any request', async () => {

@@ -21,6 +21,7 @@ from app.api.core.upload_limits import (  # noqa: E402
     FILE_TOO_LARGE_MESSAGE,
     MAX_UPLOAD_BYTES,
     MAX_UPLOAD_MB,
+    MAX_FILES_PER_UPLOAD,
     MULTIPART_OVERHEAD_BYTES,
     read_upload_capped,
 )
@@ -62,15 +63,24 @@ class TheLimit(unittest.TestCase):
         # request Cloud Run accepts, or the app's own message never shows.
         self.assertLess(MAX_UPLOAD_BYTES + MULTIPART_OVERHEAD_BYTES, CLOUD_RUN_HTTP1_BODY_LIMIT)
 
+    def test_the_upload_route_uses_the_shared_file_count(self):
+        from app.api.routes import upload
+        self.assertEqual(MAX_FILES_PER_UPLOAD, 50)
+        self.assertIs(upload.MAX_FILES_PER_UPLOAD, MAX_FILES_PER_UPLOAD)
+
     def test_the_message_names_the_limit(self):
         self.assertIn("30 MB", FILE_TOO_LARGE_MESSAGE)
         self.assertNotIn("50", FILE_TOO_LARGE_MESSAGE)
 
-    def test_the_frontend_uses_the_same_limit_and_message(self):
+    def test_the_frontend_uses_the_same_limits_and_message(self):
         src = FRONTEND_LIMITS.read_text(encoding="utf-8")
         m = re.search(r"export const MAX_UPLOAD_BYTES = ([\d_]+);", src)
         self.assertIsNotNone(m, f"MAX_UPLOAD_BYTES not found in {FRONTEND_LIMITS}")
         self.assertEqual(int(m.group(1).replace("_", "")), MAX_UPLOAD_BYTES)
+
+        m = re.search(r"export const MAX_FILES_PER_UPLOAD = ([\d_]+);", src)
+        self.assertIsNotNone(m, f"MAX_FILES_PER_UPLOAD not found in {FRONTEND_LIMITS}")
+        self.assertEqual(int(m.group(1).replace("_", "")), MAX_FILES_PER_UPLOAD)
 
         m = re.search(r"export const FILE_TOO_LARGE_MESSAGE =\s*`([^`]*)`", src)
         self.assertIsNotNone(m, f"FILE_TOO_LARGE_MESSAGE not found in {FRONTEND_LIMITS}")

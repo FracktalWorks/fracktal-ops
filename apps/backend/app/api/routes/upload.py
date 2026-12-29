@@ -11,7 +11,7 @@ from starlette.concurrency import run_in_threadpool
 from app.api.core.db import db
 from app.api.core.request_context import outbound_request_id_header
 from app.api.core.rate_limit import ComputeRateLimit
-from app.api.core.upload_limits import read_upload_capped, MAX_UPLOAD_BYTES, FILE_TOO_LARGE_MESSAGE
+from app.api.core.upload_limits import read_upload_capped, MAX_UPLOAD_BYTES, FILE_TOO_LARGE_MESSAGE, MAX_FILES_PER_UPLOAD
 
 from app.services.storage_service import storage_service
 from app.services import file_links
@@ -34,7 +34,6 @@ ALLOWED_EXTENSIONS = {".stl", ".step", ".stp", ".3mf", ".obj", ".iges", ".igs"}
 # Supabase bucket never let through. Same failure both times: a limit no
 # request could reach, and an error the app could not explain.
 MAX_FILE_SIZE = MAX_UPLOAD_BYTES
-MAX_FILES_PER_UPLOAD = 50
 
 # NOTE: analyze_slicer() was removed 2026-09-10 (single-slice architecture).
 # The upload endpoint no longer calls the slicer-service. Geometry extraction
