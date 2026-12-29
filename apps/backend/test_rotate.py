@@ -280,7 +280,7 @@ class TestRotateAndSaveEndpoint(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.status_code, 400)
 
     async def test_422_when_uploaded_mesh_exceeds_complexity_ceiling(self):
-        """A sub-50MB STL declaring > 3M triangles must be rejected with 422 before trimesh parses it."""
+        """A sub-30 MB STL declaring > 3M triangles must be rejected with 422 before trimesh parses it."""
         import struct
         header = b"test header".ljust(80, b"\x00")
         oversized_content = header + struct.pack("<I", 3_500_000)

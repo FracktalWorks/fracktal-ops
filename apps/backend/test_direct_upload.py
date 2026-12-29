@@ -698,10 +698,10 @@ class TestLargeFileManualReview(unittest.IsolatedAsyncioTestCase):
                 await calculate_quote_price(self._request(), None, deps=deps)
         self.assertEqual(ctx.exception.status_code, 422)
 
-    async def test_flag_off_a_40_mb_file_is_downloaded_as_before(self):
+    async def test_flag_off_a_file_at_the_upload_limit_is_downloaded_as_before(self):
         from app.services.quote_calculation import calculate_quote_price
 
-        deps = _pricing_deps(self._file(40_000_000))
+        deps = _pricing_deps(self._file(FORWARD_MAX_BYTES))
         with patch.dict(os.environ, FLAG_OFF):
             with self.assertRaises(HTTPException) as ctx:
                 await calculate_quote_price(self._request(), None, deps=deps)

@@ -39,7 +39,7 @@ import { toast } from '@/hooks/use-toast';
 import { priceSourceFor } from '@/lib/priceSource';
 import { useUploadConfig } from '@/hooks/useUploadConfig';
 import { isUploadCancelled } from '@/lib/directUpload';
-import { formatMegabytes, isTooLargeForEngines, maxUploadBytes } from '@/lib/uploadLimits';
+import { isTooLargeForEngines, maxUploadBytes } from '@/lib/uploadLimits';
 import { UploadProgressBar } from '@/components/upload/UploadProgressBar';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
@@ -312,7 +312,7 @@ export default function InternalQuoteBuilder() {
   // Restored 2026-08-19 — the removal ("as requested", per this line's
   // previous comment) left "New quote" completely unable to start from a
   // fresh STL; the only path was an existing order/project. uploadFiles/
-  // ACCEPTED_TYPES/MAX_FILE_SIZE were already imported/defined and unused.
+  // ACCEPTED_TYPES and the size limit were already imported/defined and unused.
   // Reuses handleAnalyzeItem below for the actual slice/DFM call — same
   // real analysis path an order/project-loaded item goes through, not a
   // separate one.
@@ -339,8 +339,9 @@ export default function InternalQuoteBuilder() {
         rejected.push(`${f.name}: unsupported type (use ${ACCEPTED_TYPES.join(', ')})`);
         return false;
       }
+      // 300 MB with direct uploads on, MAX_UPLOAD_BYTES (30 MB) otherwise.
       if (f.size > maxFileBytes) {
-        rejected.push(`${f.name}: over ${formatMegabytes(maxFileBytes)}`);
+        rejected.push(`${f.name}: over the ${maxFileBytes / 1_000_000} MB upload limit`);
         return false;
       }
       return true;

@@ -9,10 +9,13 @@ Identities panel. No schema migration needed; AppSetting rows are
 lazily seeded with their default on first read (get_app_setting).
 
 Two identities, both here:
-- SUPPORT: real, two-way mailbox (default support@fracktal.in). Anything
-  a customer might reasonably reply to (order confirmation, quote sent)
-  goes out From this address with a matching Reply-To.
-- NO_REPLY: system-only (default no-reply@fracktal.in). For anything the
+- SUPPORT: real, two-way mailbox (e.g. 3dprint@fracktal.in, the address
+  customers are told to write to; no built-in default, blank until an admin
+  sets it). Anything a customer might reasonably reply to (order
+  confirmation, quote sent) goes out From this address with a matching
+  Reply-To.
+- NO_REPLY: system-only (e.g. no-reply@fracktal.in; also blank by
+  default). For anything the
   customer should never reply to (e.g. a future signup/email-verification
   link).
 

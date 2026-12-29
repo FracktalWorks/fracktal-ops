@@ -1,5 +1,5 @@
 // Large files on the customer part card (direct uploads, Metorite 1569):
-// no 3D preview over 50 MB, no DFM or slice for a part over the forward
+// no 3D preview over 30 MB, no DFM or slice for a part over the forward
 // limit (priced by our team), and the upload's progress bar + Cancel.
 import { useState } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -143,8 +143,8 @@ describe('a part too large for the automatic checks (flag on)', () => {
     expect(typeof options.onProgress).toBe('function');
   });
 
-  it('with the flag off, the same 40 MB part still gets its DFM check', async () => {
-    render(<Harness {...baseProps({ rawFile: sizedFile(40_000_000) })} />);
+  it('with the flag off, a 20 MB part still gets its DFM check', async () => {
+    render(<Harness {...baseProps({ rawFile: sizedFile(20_000_000) })} />);
     fireEvent.click(screen.getByText('FDM'));
     fireEvent.click(screen.getByText('Next'));
     fireEvent.click(screen.getByText('Next'));

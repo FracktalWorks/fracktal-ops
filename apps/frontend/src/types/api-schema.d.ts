@@ -1393,6 +1393,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/quotes/groups/{group_id}/claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Claim Quote Group
+         * @description Claim a quote from its email's link (Metorite 1567, quote_claims.py).
+         *
+         *     The link's code names the quote and the address it was sent to. The
+         *     signed-in account's address must be that address, and so must every line's
+         *     recipient. Then the account owns the quote as if it had been made after
+         *     the account. The code is never logged or stored.
+         */
+        post: operations["claim_quote_group_api_quotes_groups__group_id__claim_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/quotes/groups/{group_id}/status": {
         parameters: {
             query?: never;
@@ -3344,6 +3369,18 @@ export interface components {
             address?: components["schemas"]["QuoteAcceptAddress"] | null;
             /** Expecteddeliverycostpaise */
             expectedDeliveryCostPaise?: number | null;
+        };
+        /** QuoteClaimRequest */
+        QuoteClaimRequest: {
+            /** Token */
+            token: string;
+        };
+        /** QuoteClaimResponse */
+        QuoteClaimResponse: {
+            /** Quoteid */
+            quoteId: string;
+            /** Claimed */
+            claimed: boolean;
         };
         /**
          * QuoteGroupCreatePayload
@@ -6032,6 +6069,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    claim_quote_group_api_quotes_groups__group_id__claim_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QuoteClaimRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuoteClaimResponse"];
                 };
             };
             /** @description Validation Error */

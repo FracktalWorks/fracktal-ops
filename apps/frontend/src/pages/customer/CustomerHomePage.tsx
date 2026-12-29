@@ -44,7 +44,7 @@ import { cn } from '@/lib/utils';
 import { analyzeSTLFile } from '@/lib/stlAnalyzer';
 import { analyzeLargeStlFile } from '@/lib/stlHeader';
 import { useUploadConfig } from '@/hooks/useUploadConfig';
-import { LARGE_FILE_MESSAGE, LARGE_FILE_PREVIEW_BYTES, maxUploadBytes } from '@/lib/uploadLimits';
+import { LARGE_FILE_MESSAGE, LARGE_FILE_PREVIEW_BYTES, fileTooLargeMessage, filesTooLargeMessage, maxUploadBytes } from '@/lib/uploadLimits';
 import { uploadFiles, getAuthHeaders, extractErrorMessage } from '@/lib/api';
 import { LocalFileCache } from '@/lib/blobRegistry';
 import { PROCESS_LABELS, type ProcessKey } from '@/lib/applicationMapping';
@@ -552,8 +552,9 @@ export default function CustomerHomePage() {
     if (!ACCEPTED_EXTENSIONS.includes(ext)) {
       return { valid: false, error: `Invalid file type. Supported format: .stl` };
     }
+    // 300 MB with direct uploads on; #696's 30 MB limit and message otherwise.
     if (file.size > maxFileBytes) {
-      return { valid: false, error: `File too large. Maximum size: ${maxFileBytes / 1000 / 1000}MB` };
+      return { valid: false, error: fileTooLargeMessage(uploadConfig) };
     }
     return { valid: true };
   };
@@ -711,7 +712,20 @@ export default function CustomerHomePage() {
 
   // ── Handle incoming files (Intercept for Rename) ──────────────
   const handleFiles = useCallback((fileList: FileList | File[]) => {
-    const filesArray = Array.from(fileList);
+    // Over the upload limit: say so now, before asking for a name for a file
+    // that can't be uploaded.
+    // 300 MB with direct uploads on, MAX_UPLOAD_BYTES (30 MB) otherwise.
+    const isOverLimit = (f: File) => f.size > maxFileBytes;
+    const tooLarge = Array.from(fileList).filter(isOverLimit);
+    if (tooLarge.length > 0) {
+      toast({
+        title: tooLarge.length === 1 ? `${tooLarge[0].name} can't be added` : `${tooLarge.length} files can't be added`,
+        description: tooLarge.length === 1 ? fileTooLargeMessage(uploadConfig) : filesTooLargeMessage(uploadConfig),
+        variant: 'destructive',
+      });
+    }
+    const filesArray = Array.from(fileList).filter((f) => !isOverLimit(f));
+    if (filesArray.length === 0) return;
 
     if (files.length + filesArray.length > MAX_FILES) {
       toast({ title: 'Upload Error', description: `Maximum ${MAX_FILES} files allowed`, variant: 'destructive' });
@@ -727,7 +741,7 @@ export default function CustomerHomePage() {
     setRenameValues(initialRenameValues);
     setPendingRenameFiles(filesArray);
     setIsRenamePromptOpen(true);
-  }, [files.length]);
+  }, [files.length, maxFileBytes, uploadConfig]);
 
   const handleConfirmRename = () => {
     const renamedFiles = pendingRenameFiles.map((file) => {
@@ -1769,7 +1783,7 @@ export default function CustomerHomePage() {
                   <p className="text-[11px] sm:text-xs text-muted-foreground/60 font-sans mb-1">
                     [Coming Soon : .step, .stp, .3mf, .obj, .iges, .igs]
                   </p>
-                  <p className="text-[10px] sm:text-[11px] text-muted-foreground font-mono tracking-wider uppercase font-semibold">Maximum file size: {maxFileBytes / 1000 / 1000}MB</p>
+                  <p className="text-[10px] sm:text-[11px] text-muted-foreground font-mono tracking-wider uppercase font-semibold">Maximum file size: {maxFileBytes / 1_000_000} MB</p>
                 </div>
 
                 <button

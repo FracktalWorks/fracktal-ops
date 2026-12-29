@@ -111,19 +111,19 @@ describe('quote builder: large files', () => {
 
     await drop(container, sizedFile('huge.stl', 300_000_001));
     expect(uploadFiles).not.toHaveBeenCalled();
-    expect(toastMock.mock.calls[0][0].description).toContain('huge.stl: over 300 MB');
+    expect(toastMock.mock.calls[0][0].description).toContain('huge.stl: over the 300 MB upload limit');
   });
 
-  it('flag off: today\'s 50 MB cap, and a 40 MB part is analysed as before', async () => {
+  it('flag off: the 30 MB cap, and a 20 MB part is analysed as before', async () => {
     useInternalQuoteStore.getState().createQuote();
     const { container } = renderBuilder();
     await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 
-    await drop(container, sizedFile('big.stl', 60_000_000));
+    await drop(container, sizedFile('big.stl', 31_000_000));
     expect(uploadFiles).not.toHaveBeenCalled();
-    expect(toastMock.mock.calls[0][0].description).toContain('big.stl: over 50 MB');
+    expect(toastMock.mock.calls[0][0].description).toContain('big.stl: over the 30 MB upload limit');
 
-    await drop(container, sizedFile('part.stl', 40_000_000));
+    await drop(container, sizedFile('part.stl', 20_000_000));
     await waitFor(() => expect(analyzeFile).toHaveBeenCalledTimes(1));
   });
 

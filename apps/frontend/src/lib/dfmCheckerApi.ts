@@ -10,6 +10,7 @@
  * /pricing/calculate reuse this exact report (#340).
  */
 import axios from 'axios';
+import { assertUploadable } from '@/lib/uploadLimits';
 
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
@@ -199,6 +200,7 @@ export interface AnalyzeParams {
 }
 
 export const analyzeDfm = async (params: AnalyzeParams): Promise<DFMReport> => {
+  assertUploadable(params.file);
   const formData = new FormData();
   formData.append('file', params.file);
   if (params.materialKey) formData.append('materialKey', params.materialKey);
@@ -222,7 +224,7 @@ export const analyzeDfm = async (params: AnalyzeParams): Promise<DFMReport> => {
 
   const config = {
     headers: { 'Content-Type': 'multipart/form-data' },
-    timeout: 120_000, // generous margin for large/complex meshes up to the 50MB cap
+    timeout: 120_000, // generous margin for large/complex meshes up to the 30 MB upload limit (lib/uploadLimits.ts)
   };
   formData.append('raw', 'true');
   const response = await axios.post<DFMReport>(`${BACKEND_URL}/api/dfm/analyze`, formData, config);
