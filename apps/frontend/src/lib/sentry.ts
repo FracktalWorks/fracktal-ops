@@ -8,10 +8,11 @@ const dsn = import.meta.env.VITE_SENTRY_DSN as string | undefined;
 
 let sentry: Promise<typeof import('@sentry/react')> | null = null;
 
-/** Blank the value of any `token` query parameter (a password-reset or
- * resume link), so a link's code never reaches an error report. */
+/** Blank the value of any `token` or `claim` query parameter (a
+ * password-reset or resume link, a quote email's claim code), so a link's
+ * code never reaches an error report. */
 export function scrubTokens<T>(url: T): T {
-  return (typeof url === 'string' ? url.replace(/([?&#]token=)[^&#\s]*/gi, '$1[redacted]') : url) as T;
+  return (typeof url === 'string' ? url.replace(/([?&#](?:token|claim)=)[^&#\s]*/gi, '$1[redacted]') : url) as T;
 }
 
 /** Navigation breadcrumbs carry from/to URLs; fetch and xhr ones carry url. */

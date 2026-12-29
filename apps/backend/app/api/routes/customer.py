@@ -50,6 +50,7 @@ from app.services.production_gate import (
     production_block_reason,
 )
 from app.services.email_claims import email_claim_window, is_guest_order_owner
+from app.services.quote_claims import claimed_scope
 from app.services.guest_security import mask_order_response
 from app.services.workflow_service import validate_order_transition
 from datetime import datetime, timezone
@@ -1131,21 +1132,22 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
         if caller_id:
             ownership_conditions.append({"project": {"is": {"userId": str(caller_id)}}})
             ownership_conditions.append({"order": {"is": {"userId": str(caller_id)}}})
-        # By email only for quotes made since the account (email_claims.py).
+        # By email only for quotes made since the account (email_claims.py),
+        # or quotes the account claimed from their email's link
+        # (quote_claims.py). Either way the address must still match.
+        email_matches: typing.List[typing.Dict[str, typing.Any]] = [
+            {"customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}}},
+            {"order": {"is": {"customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}}}}},
+            {"project": {"is": {"customerEmail": {"equals": caller_email, "mode": "insensitive"}}}},
+        ]
         claim_window = email_claim_window(current_user)
         if caller_email and claim_window:
-            ownership_conditions.append({
-                "createdAt": claim_window,
-                "customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}},
-            })
-            ownership_conditions.append({
-                "createdAt": claim_window,
-                "order": {"is": {"customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}}}},
-            })
-            ownership_conditions.append({
-                "createdAt": claim_window,
-                "project": {"is": {"customerEmail": {"equals": caller_email, "mode": "insensitive"}}},
-            })
+            for match in email_matches:
+                ownership_conditions.append({"createdAt": claim_window, **match})
+        claimed = await claimed_scope(db, caller_id) if caller_email else None
+        if claimed:
+            for match in email_matches:
+                ownership_conditions.append({**claimed, **match})
         if not ownership_conditions:
             return {"quotes": []}
 

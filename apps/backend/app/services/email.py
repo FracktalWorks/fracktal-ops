@@ -57,8 +57,9 @@ def send_email(
         # multi-line body arrived as separate Subtotal/Tax/Total entries.
         one_line_body = " | ".join(line.strip() for line in body.splitlines() if line.strip())
         # A logged link must not work: a resume link's token reopened the
-        # customer's project for 7 days to anyone who could read the logs.
-        one_line_body = re.sub(r"(token=)[^\s|&]+", r"\1<redacted>", one_line_body)
+        # customer's project for 7 days to anyone who could read the logs. A
+        # quote link's claim code lets an account claim the quote.
+        one_line_body = re.sub(r"((?:token|claim)=)[^\s|&]+", r"\1<redacted>", one_line_body)
         logger.warning(
             "SMTP_HOST not configured — logging email instead of sending. "
             f"To: {to} | Subject: {subject} | {one_line_body} "

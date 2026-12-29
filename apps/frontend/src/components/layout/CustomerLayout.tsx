@@ -42,6 +42,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
 import { DRAFTS_CHANGED_EVENT } from '@/components/customer/DiscardDraftButton';
+import { signInPathFrom } from '@/lib/quoteClaim';
 
 
 export function CustomerLayout() {
@@ -586,7 +587,7 @@ export function CustomerLayout() {
                 </button>
               ) : (
                 <button
-                  onClick={() => navigate('/login')}
+                  onClick={() => navigate(signInPathFrom(location.pathname))}
                   className="h-9 w-9 rounded-lg bg-primary text-primary-foreground flex items-center justify-center transition-colors hover:bg-primary/90 active:scale-95 border border-primary"
                   title="Log in / Sign up"
                 >
@@ -623,7 +624,7 @@ export function CustomerLayout() {
               ) : (
                 <div className="border-b border-border/50 pb-4">
                   <button
-                    onClick={() => navigate('/login')}
+                    onClick={() => navigate(signInPathFrom(location.pathname))}
                     className="w-full flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-sm transition-colors border border-primary bg-primary text-primary-foreground hover:bg-primary/90 active:scale-95"
                   >
                     <LogIn className="h-4 w-4" />
