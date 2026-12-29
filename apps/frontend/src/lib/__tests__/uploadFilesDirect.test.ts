@@ -51,7 +51,7 @@ describe('uploadFiles routing', () => {
     expect(post).not.toHaveBeenCalled();
   });
 
-  it('flag off: small files are batched by #696's rules (30 MB per request)', async () => {
+  it("flag off: small files are batched by #696's rules (30 MB per request)", async () => {
     await uploadFiles([sizedFile('a.stl', 20e6), sizedFile('b.stl', 20e6)]);
     expect(put).toHaveBeenCalledTimes(2);
   });
@@ -105,12 +105,12 @@ describe('uploadFiles routing', () => {
 });
 
 describe('extractErrorMessage and 413s', () => {
-  it('keeps a direct upload's own 413 message', () => {
+  it("keeps a direct upload's own 413 message", () => {
     const err = { config: { url: '/upload/direct/start' }, response: { status: 413, data: { detail: 'File is larger than 300 MB.' } } };
     expect(extractErrorMessage(err)).toBe('File is larger than 300 MB.');
   });
 
-  it('maps every other 413 to #696's message', () => {
+  it("maps every other 413 to #696's message", () => {
     const err = { config: { url: '/files/upload' }, response: { status: 413, data: { detail: 'File is larger than 50MB.' } } };
     expect(extractErrorMessage(err)).toBe(FILE_TOO_LARGE_MESSAGE);
     expect(extractErrorMessage({ response: { status: 413 } })).toBe(FILE_TOO_LARGE_MESSAGE);
