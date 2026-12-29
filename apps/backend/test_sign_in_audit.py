@@ -107,6 +107,7 @@ def _db(*users):
 def _reset_limits():
     auth._login_attempts.clear()
     auth._capped_attempts.clear()
+    auth._sign_in_limits.clear()
 
 
 async def _call(db, method, path, *, token=None, json_body=None, headers=None, asgi=None, client=("127.0.0.1", 123)):
@@ -475,6 +476,18 @@ class BcryptOffTheEventLoop(Base):
             }))
         self.assertEqual(r.status_code, 200, r.text)
         self.assertIn(auth.get_password_hash, targets)
+
+
+class SignInLimitsStayApart(Base):
+    async def test_a_sign_out_never_sweeps_the_reset_email_cap(self):
+        # A 15-minute cap's key, idle for 2 minutes: a 60 s sweep would drop it.
+        auth._capped_attempts["reset-cap"].append(time.monotonic() - 120)
+        for i in range(auth._CAPPED_SWEEP_SIZE + 1):
+            auth._sign_in_limits[f"k{i}"].append(time.monotonic() - 120)
+        token = auth.issue_access_token(CUSTOMER_ID, "customer", HASH)
+        self.assertEqual((await _call(self.db, "POST", "/api/auth/logout", token=token)).status_code, 204)
+        self.assertIn("reset-cap", auth._capped_attempts)
+        self.assertLess(len(auth._sign_in_limits), 10, "its own store was swept")
 
 
 class OneAddressManyEmails(Base):

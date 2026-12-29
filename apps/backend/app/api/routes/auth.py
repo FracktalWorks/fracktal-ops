@@ -1064,6 +1064,9 @@ USER_AGENT_MAX_CHARS = 200
 # Sign-out is cheap to call; this keeps one address from turning it into a
 # stream of session lookups and writes.
 LOGOUT_PER_IP_PER_MINUTE = 30
+# In-memory counts for the two limits below, all on a 60 s window: kept out of
+# _capped_attempts so they never sweep its longer-window caps (reset emails).
+_sign_in_limits: dict = defaultdict(deque)
 
 # Its own key, derived from JWT_SECRET_KEY under a label (like file_links.py),
 # so an email hash here can't be compared with any other keyed value.
@@ -1117,7 +1120,8 @@ async def _log_rate_limited(request: Request, *, user: Any = None, email: Option
     try:
         who = user.id if user is not None else sign_in_email_hash(email)
         ip = request.client.host if request.client else "unknown"
-        if _memory_cap_reached(_hashed_key(f"<rate-limited-log>:{ip}:{who}"), _LOGIN_WINDOW_SECONDS, 1):
+        if _memory_cap_reached(_hashed_key(f"<rate-limited-log>:{ip}:{who}"), _LOGIN_WINDOW_SECONDS, 1,
+                               store=_sign_in_limits):
             return
     except Exception as e:
         logger.warning(f"Could not record login_failed ({type(e).__name__})")
@@ -1139,7 +1143,8 @@ async def logout(request: Request) -> Response:
     nothing is recorded. This does not revoke the token; it still expires on
     its own (staff 12 h, customers 7 days)."""
     client_ip = request.client.host if request.client else "unknown"
-    if _memory_cap_reached(_hashed_key(f"<logout>:{client_ip}"), 60, LOGOUT_PER_IP_PER_MINUTE):
+    if _memory_cap_reached(_hashed_key(f"<logout>:{client_ip}"), 60, LOGOUT_PER_IP_PER_MINUTE,
+                           store=_sign_in_limits):
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many requests. Try again in a minute.")
     try:
         user = await _authenticated_user(request)
