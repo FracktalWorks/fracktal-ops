@@ -378,6 +378,55 @@ class TestSafeQuoteCleanup(unittest.IsolatedAsyncioTestCase):
         mock_storage.delete.assert_not_called()
 
 
+class TestReviewItemsArePromoted(unittest.IsolatedAsyncioTestCase):
+    """A part sent for review with no automatic price (a mesh that would not
+    slice, a large direct upload) has no quote line, only a fileUrl. It is an
+    ordered part all the same: without promotion the quote/ lifecycle (or the
+    retention job) could delete it while staff are still quoting the order."""
+
+    def setUp(self):
+        self.gcs = FakeGcsClient()
+        self.gcs.objects[KEY] = {"data": CONTENT, "content_type": "model/stl", "custom_time": OLD}
+        self.storage = StorageService(backend="gcs", gcs_bucket="b", gcs_client=self.gcs)
+        p = patch.object(ss._GcsProvider, "_now", staticmethod(lambda: NOW))
+        p.start()
+        self.addCleanup(p.stop)
+
+    async def test_a_review_item_without_a_quote_line_is_promoted_to_order_storage(self):
+        from types import SimpleNamespace
+        mock_db = MagicMock()
+        mock_db.order.find_first = AsyncMock(return_value=None)
+        mock_db.order.create = AsyncMock(return_value=SimpleNamespace(id="order-1"))
+        mock_db.order.update = AsyncMock(side_effect=lambda where, data, **k: SimpleNamespace(
+            id="order-1", orderNumber="FW-1", items=data["items"]["create"], user=None))
+        mock_db.uploadedfile.find_many = AsyncMock(return_value=[])
+        mock_db.quotelineitem.find_many = AsyncMock(return_value=[])
+        review = {"fileUrl": FILE_URL, "fileName": "big-part.stl", "quantity": 1,
+                  "reason": "Large file: priced by our team"}
+
+        with patch("app.services.orders.db", mock_db), \
+             patch("app.services.orders.storage_service", self.storage), \
+             patch("app.services.config.get_config", AsyncMock(return_value={"settings": {}})):
+            result = await create_order_from_quote_lines([], for_review=True, review_items=[review])
+
+        self.assertEqual(result["order"].items[0]["folderPath"], FILE_URL)
+        self.assertIn(ORDER_KEY, self.gcs.objects)
+        self.assertEqual(self.gcs.objects[ORDER_KEY]["custom_time"], NOW)
+        # Still readable through the link the order item holds.
+        content, _, code = self.storage.get_file_content(KEY)
+        self.assertEqual((code, content), (200, CONTENT))
+
+    async def test_a_failed_review_item_promotion_never_fails_the_order(self):
+        from app.services.orders import _promote_quote_files
+        broken = MagicMock()
+        broken.promote_to_order.side_effect = RuntimeError("GCS is down")
+        with patch("app.services.orders.storage_service", broken), \
+             patch("app.services.orders.logger") as log:
+            await _promote_quote_files([], [FILE_URL])
+        broken.promote_to_order.assert_called_once_with(KEY)
+        log.error.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
 
