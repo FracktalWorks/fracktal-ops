@@ -77,7 +77,9 @@ before step 5.
 ## 2. Bucket CORS
 
 The browser PUTs to `storage.googleapis.com`, so each bucket must allow the
-website's origin. `Content-Range` is a request header the browser sends;
+website's origin, for `PUT` only: the backend opens the session itself (the
+`POST`), and GCS answers the browser's preflight `OPTIONS` from this same
+rule, so neither needs listing. `Content-Range` is a request header the browser sends;
 `Range` must be exposed or the browser can't see how much was received (the
 upload then fails after three retries rather than finishing).
 
@@ -100,7 +102,7 @@ run the frontend locally against the staging backend):
       "http://localhost:8080",
       "http://localhost:5173"
     ],
-    "method": ["PUT", "POST", "OPTIONS"],
+    "method": ["PUT"],
     "responseHeader": ["Content-Type", "Content-Range", "Range", "Location", "X-Goog-Upload-Status"],
     "maxAgeSeconds": 3600
   }
@@ -122,7 +124,7 @@ bucket):
       "https://fracktal-quotes.appliedadditive.com",
       "https://fracktal-quotes.pages.dev"
     ],
-    "method": ["PUT", "POST", "OPTIONS"],
+    "method": ["PUT"],
     "responseHeader": ["Content-Type", "Content-Range", "Range", "Location", "X-Goog-Upload-Status"],
     "maxAgeSeconds": 3600
   }
@@ -152,17 +154,13 @@ straight away, so anything left there more than a day or two is unclaimed.
 An upload that never finished is not an object at all; GCS drops the
 session by itself after 7 days.
 
-`buckets update --lifecycle-file` also **replaces** the whole lifecycle
-setting. Look at what is set now:
+`buckets update --lifecycle-file` **replaces** the whole lifecycle setting,
+so the new rule is added to the rules already on the bucket, never applied
+on its own: that would silently drop the `quote/` and `order/` rules. Keep
+whatever is there exactly as it is; `docs/GCP-CLOUD-RUN-DEPLOY.md` §10
+explains why those rules may deliberately not be applied yet in production.
 
-```
-gcloud storage buckets describe gs://calm-segment-184114-uploads-staging \
-  --project=calm-segment-184114 --format="default(lifecycle_config)"
-```
-
-Add this rule to the rules already there (keep every existing rule as it is;
-`docs/GCP-CLOUD-RUN-DEPLOY.md` §10 explains why the `quote/` and `order/`
-rules may deliberately not be applied yet in production):
+The rule to add:
 
 ```json
 {
@@ -171,21 +169,41 @@ rules may deliberately not be applied yet in production):
 }
 ```
 
-For example, a bucket whose current lifecycle is empty gets
-`lifecycle-direct.json`:
+Merge it into the bucket's current rules (needs `jq`; Cloud Shell has it):
+
+```
+gcloud storage buckets describe gs://calm-segment-184114-uploads-staging \
+  --project=calm-segment-184114 --format="json(lifecycle_config)" > lifecycle-current.json
+jq '{rule: ((.lifecycle_config.rule // []) + [{"action": {"type": "Delete"}, "condition": {"matchesPrefix": ["quote/direct/"], "age": 2}}])}' \
+  lifecycle-current.json > lifecycle-merged.json
+cat lifecycle-merged.json
+```
+
+Check `lifecycle-merged.json` before applying it: every rule from
+`lifecycle-current.json` is still there, plus the new one at the end. For
+example, a bucket holding the rules in `scripts/gcs/lifecycle.json` gives:
 
 ```json
 {
   "rule": [
+    { "action": { "type": "Delete" }, "condition": { "matchesPrefix": ["quote/"], "daysSinceCustomTime": 90 } },
+    { "action": { "type": "Delete" }, "condition": { "matchesPrefix": ["order/"], "daysSinceCustomTime": 365 } },
     { "action": { "type": "Delete" }, "condition": { "matchesPrefix": ["quote/direct/"], "age": 2 } }
   ]
 }
 ```
 
+and a bucket with no lifecycle at all gives just the new rule. Then apply the
+merged file and read it back:
+
 ```
 gcloud storage buckets update gs://calm-segment-184114-uploads-staging \
-  --project=calm-segment-184114 --lifecycle-file=lifecycle-direct.json
+  --project=calm-segment-184114 --lifecycle-file=lifecycle-merged.json
+gcloud storage buckets describe gs://calm-segment-184114-uploads-staging \
+  --project=calm-segment-184114 --format="default(lifecycle_config)"
 ```
+
+Same for `gs://calm-segment-184114-uploads` before step 5.
 
 A session object also carries `customTime` from the moment the session
 opened, so if the `quote/` rule is applied it removes them too, after 35 days.
