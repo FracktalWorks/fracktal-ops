@@ -104,6 +104,11 @@ async def create_payment_intent(order_id: str) -> dict:
     if not amount_paise or amount_paise <= 0:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Order has no valid total to charge.")
 
+    # Before the order is claimed: an unconfigured gateway raises here (503),
+    # and raising after the claim left the order stuck at pending_payment
+    # with nothing to hand it back (flow audit, 2026-12-23).
+    provider = get_provider()
+
     claimed_from_quote_approved = False
     if order.status == "quote_approved":
         claimed = await db.order.update_many(
@@ -116,8 +121,6 @@ async def create_payment_intent(order_id: str) -> dict:
                 f"Order '{order_id}' is no longer eligible for payment (quote may have been recalled).",
             )
         claimed_from_quote_approved = True
-
-    provider = get_provider()
 
     async def _release_claim():
         # Nothing was charged and no payment row exists: hand the order back

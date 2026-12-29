@@ -2,11 +2,12 @@ import os
 import hashlib
 import json
 import logging
+import re
 from typing import Any, Optional, Tuple
 import httpx
 from fastapi import APIRouter, Request, HTTPException, status, UploadFile, File, Depends
 from app.api.core.rate_limit import ComputeRateLimit
-from app.api.core.upload_limits import read_upload_capped
+from app.api.core.upload_limits import read_upload_capped, MAX_UPLOAD_BYTES, FILE_TOO_LARGE_MESSAGE
 from app.services.circuit_breaker import SLICER_SERVICE_BREAKER, CircuitOpenError
 from app.api.core.request_context import outbound_request_id_header
 from app.api.core.gcp_auth import get_cloud_run_identity_token
@@ -21,7 +22,13 @@ from app.services import slice_cache
 from app.services.slice_cache import SLICER_CACHE_VERSION, build_slice_cache_key  # noqa: F401
 from app.services import slice_outcomes
 
-MAX_FILE_SIZE = 50 * 1000 * 1000  # 50MB
+# The shared upload limit (30 MB, under Cloud Run's 32 MiB request cap); see
+# app/api/core/upload_limits.py.
+MAX_FILE_SIZE = MAX_UPLOAD_BYTES
+
+_SLICE_FAILED_MESSAGE = "Could not slice this part. Please try again."
+# An absolute filesystem path (/a/b..., C:\...) in slicer-service's error text.
+_SERVER_PATH = re.compile(r"(?<![\w.])/(?:[\w.\-]+/)+|[A-Za-z]:\\")
 
 @router.post("/analyze", dependencies=[Depends(ComputeRateLimit("preview", 60))])
 async def analyze_slicer(
@@ -35,7 +42,7 @@ async def analyze_slicer(
     
 
 
-    file_bytes = await read_upload_capped(file, MAX_FILE_SIZE, "File is larger than 50MB. Please upload a smaller file.", request.headers.get("content-length"))
+    file_bytes = await read_upload_capped(file, MAX_FILE_SIZE, FILE_TOO_LARGE_MESSAGE, request.headers.get("content-length"))
     file_hash = hashlib.sha256(file_bytes).hexdigest()
     
     # Extract config params, ignoring the file itself
@@ -65,7 +72,10 @@ async def analyze_slicer(
         SLICER_SERVICE_BREAKER.before_call()
     except CircuitOpenError as e:
         logger.error(f"Slicer call for key {cache_key[:8]} skipped — {e}")
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(e))
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Slicing is temporarily unavailable. Please try again in a moment.",
+        )
 
     try:
         async with httpx.AsyncClient(timeout=300.0) as client:
@@ -101,7 +111,7 @@ async def analyze_slicer(
                 except ValueError:
                     detail = f"Slicer service is temporarily unavailable (HTTP {resp.status_code}). Please try again in a moment."
                 if resp.status_code == 413:
-                    raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "File is larger than 50MB. Please upload a smaller file.")
+                    raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, FILE_TOO_LARGE_MESSAGE)
                 if resp.status_code == 415:
                     raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Unsupported 3D file format. Please upload a valid STL or OBJ file.")
                 clean_detail = str(detail)
@@ -110,11 +120,23 @@ async def analyze_slicer(
                         clean_detail = slice_outcomes.TOO_COMPLEX_MESSAGE
                     else:
                         clean_detail = "CuraEngine error: slice failed. Our engineers will review it."
+                elif _SERVER_PATH.search(clean_detail):
+                    # e.g. a profile-resolution error naming the service's
+                    # own directories. Logged above.
+                    clean_detail = _SLICE_FAILED_MESSAGE
                 if resp.status_code == 422:
                     raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, clean_detail)
                 if resp.status_code == 400:
                     raise HTTPException(status.HTTP_400_BAD_REQUEST, clean_detail)
-                raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, f"Slicer service failed: {clean_detail}")
+                # Any other status: slicer-service's own text can be a raw
+                # exception message (paths, commands, library errors). It is
+                # logged above; the caller gets a fixed message.
+                if clean_detail == slice_outcomes.TOO_COMPLEX_MESSAGE:
+                    raise HTTPException(
+                        status.HTTP_500_INTERNAL_SERVER_ERROR,
+                        f"Slicer service failed: {slice_outcomes.TOO_COMPLEX_MESSAGE}",
+                    )
+                raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, _SLICE_FAILED_MESSAGE)
                 
             slicer_result = resp.json()
             SLICER_SERVICE_BREAKER.record_success()

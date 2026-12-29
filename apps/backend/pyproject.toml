@@ -20,6 +20,7 @@ dependencies = [
     "pinelabs-python>=0.2.1",
     "trimesh>=4.0.0",
     "google-cloud-storage>=3.14.1",
+    "cryptography>=50.0.2",
 ]
 
 [project.optional-dependencies]

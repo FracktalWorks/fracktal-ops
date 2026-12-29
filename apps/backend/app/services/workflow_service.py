@@ -123,15 +123,22 @@ _BEFORE_PRODUCTION_STATES = {
 _NEEDS_PAYMENT_FIRST = {OrderStatus.confirmed, OrderStatus.in_production}
 
 
-def allowed_next_order_statuses(current, *, production_blocked: bool = False) -> list:
+def allowed_next_order_statuses(
+    current, *, production_blocked: bool = False, pickup: bool = False, sent: bool = False,
+) -> list:
     """The statuses staff may move an order to from `current` (#377), in the
     lifecycle order of the OrderStatus enum. Unknown states allow nothing.
-    `production_blocked`: production_block_reason(order) is not None."""
+    `production_blocked`: production_block_reason(order) is not None.
+    `pickup`: the customer collects it, so a ready order can go straight to
+    delivered (it was forced through "shipped", and the customer was told so).
+    `sent`: orders.sentToProductionAt is set, so the handoff is already recorded."""
     try:
         state = OrderStatus(str(getattr(current, "value", current)))
     except ValueError:
         return []
     allowed = set(VALID_ORDER_TRANSITIONS.get(state, set()))
+    if pickup and state == OrderStatus.ready:
+        allowed.add(OrderStatus.delivered)
     if production_blocked and state in _BEFORE_PRODUCTION_STATES:
         allowed -= _NEEDS_PAYMENT_FIRST
     # "Paid" comes from the gateway webhook or from recording a payment
@@ -141,6 +148,19 @@ def allowed_next_order_statuses(current, *, production_blocked: bool = False) ->
     # "Quote Approved" comes from customer quote acceptance, never from
     # the staff status dropdown menu.
     allowed.discard(OrderStatus.quote_approved)
+    # "In Production" comes only from Send to Production
+    # (POST .../send-to-production), which records the handoff: it sets
+    # sentToProductionAt and logs who sent it (and emails production when an
+    # address is set). Set from this menu, none of that happened and Send to
+    # Production then refused the order. "paid" isn't in
+    # _BEFORE_PRODUCTION_STATES but is before production too.
+    # quality_check -> in_production stays: that's rework after a failed QC,
+    # on an order that was already sent. So is an order already sent but
+    # left at an earlier status (sent unpaid at pending_payment before #479,
+    # then paid; sent at paid before #169): Send to Production refuses it,
+    # so the menu is its only way into production.
+    if not sent and (state in _BEFORE_PRODUCTION_STATES or state == OrderStatus.paid):
+        allowed.discard(OrderStatus.in_production)
     return [s.value for s in OrderStatus if s in allowed]
 
 

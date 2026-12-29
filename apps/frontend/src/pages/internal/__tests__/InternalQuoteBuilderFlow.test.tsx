@@ -7,7 +7,7 @@ const { searchCustomersMock } = vi.hoisted(() => ({
   searchCustomersMock: vi.fn().mockResolvedValue({ customers: [], total: 0 }),
 }));
 
-vi.mock('@/lib/api', () => ({
+vi.mock('@/lib/api', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/api')>()),
   calculatePrice: vi.fn(),
   uploadFiles: vi.fn(),
   analyzeFile: vi.fn(),
@@ -161,7 +161,7 @@ describe('quote builder: saving (2026-10-26)', () => {
     await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: /save as draft|save draft/i })[0]); });
 
     await waitFor(() => expect(posts).toHaveLength(1));
-    const [sliced, hand] = posts[0];
+    const [sliced, hand] = posts[0].items;
     expect(sliced).toMatchObject({ printTimeSeconds: 10387, layers: 539 });
     expect(hand.printTimeSeconds).toBeUndefined(); // ratata.stl was never sliced
   });
@@ -406,6 +406,136 @@ describe('quote builder: Calculate', () => {
   });
 });
 
+describe('quote builder: customLineItems & discount persistence (#553)', () => {
+  it('save sends customLineItems, discountPercent, and discountReason', async () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    store.addItemsToQuote([file('s1', 'bracket.stl', 5000)], { price: false });
+    store.setItemAnalysis('s1', slice as any, pricing(1000) as any);
+    store.addCustomLineItem({
+      description: 'Rush Processing',
+      quantity: 2,
+      unitPrice: 250,
+      totalPrice: 500,
+      category: 'rush',
+    });
+    store.setDiscount(10, 'Repeat customer');
+
+    const posts: any[] = [];
+    window.fetch = vi.fn(async (url: any, init: any) => {
+      if (String(url).endsWith('/api/quotes/') && init?.method === 'POST') posts.push(JSON.parse(init.body));
+      return { ok: true, json: async () => ({ items: [] }) };
+    }) as any;
+    renderBuilder();
+
+    await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: /save as draft|save draft/i })[0]); });
+
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0].customLineItems).toHaveLength(1);
+    expect(posts[0].customLineItems[0]).toMatchObject({
+      description: 'Rush Processing',
+      category: 'rush',
+      quantity: 2,
+      unitPrice: 250,
+      totalPrice: 500,
+    });
+    expect(posts[0].discountPercent).toBe(10);
+    expect(posts[0].discountReason).toBe('Repeat customer');
+    expect(posts[0].items).toHaveLength(1);
+  });
+
+  it('saving an order with deliveryCost > 0 does not auto-add a Delivery custom line (server owns delivery)', async () => {
+    const orderWithDelivery = { ...orderB, deliveryCost: 40 };
+    const posts: any[] = [];
+    window.fetch = vi.fn(async (url: any, init: any) => {
+      const u = String(url);
+      if (u.endsWith('/api/quotes/') && init?.method === 'POST') {
+        posts.push(JSON.parse(init.body));
+        return { ok: true, json: async () => ({ items: [{ id: 'q1', quoteGroupId: 'g1' }] }) };
+      }
+      if (u.includes('/send') && init?.method === 'POST') {
+        return { ok: true, json: async () => ({ emailSent: true }) };
+      }
+      return { ok: true, json: async () => orderWithDelivery };
+    }) as any;
+
+    renderBuilder('?orderId=order-B');
+    await waitFor(() => expect(screen.getByText('bracket.stl')).toBeInTheDocument());
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /save & send to customer/i })); });
+
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0].customLineItems).toEqual([]);
+  });
+
+  it('re-saving after removing customLineItems and clearing discount sends clean empty/zero values', async () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    store.addItemsToQuote([file('s1', 'bracket.stl', 5000)], { price: false });
+    store.setItemAnalysis('s1', slice as any, pricing(1000) as any);
+    store.addCustomLineItem({
+      description: 'Vapor Smoothing',
+      quantity: 1,
+      unitPrice: 300,
+      totalPrice: 300,
+      category: 'finishing',
+    });
+    store.setDiscount(15, 'Promo');
+
+    const addedId = useInternalQuoteStore.getState().currentInternalQuote!.customLineItems[0].id;
+    store.removeCustomLineItem(addedId);
+    store.setDiscount(0);
+
+    const posts: any[] = [];
+    window.fetch = vi.fn(async (url: any, init: any) => {
+      if (String(url).endsWith('/api/quotes/') && init?.method === 'POST') posts.push(JSON.parse(init.body));
+      return { ok: true, json: async () => ({ items: [] }) };
+    }) as any;
+    renderBuilder();
+
+    await act(async () => { fireEvent.click(screen.getAllByRole('button', { name: /save as draft|save draft/i })[0]); });
+
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0].customLineItems).toEqual([]);
+    expect(posts[0].discountPercent).toBe(0);
+    expect(posts[0].discountReason).toBeUndefined();
+  });
+
+  it('Save & Send posts customLineItems/discount and calls /send before resetting', async () => {
+    const store = useInternalQuoteStore.getState();
+    store.createQuote();
+    store.addItemsToQuote([file('s1', 'bracket.stl', 5000)], { price: false });
+    store.setItemAnalysis('s1', slice as any, pricing(1000) as any);
+    store.addCustomLineItem({
+      description: 'Design Fix',
+      quantity: 1,
+      unitPrice: 200,
+      totalPrice: 200,
+      category: 'design',
+    });
+    store.setDiscount(5, 'VIP');
+
+    const callOrder: string[] = [];
+    window.fetch = vi.fn(async (url: any, init: any) => {
+      const u = String(url);
+      if (u.endsWith('/api/quotes/') && init?.method === 'POST') {
+        callOrder.push('POST /api/quotes/');
+        return { ok: true, json: async () => ({ items: [{ id: 'q1', quoteGroupId: 'grp-1' }] }) };
+      }
+      if (u.endsWith('/api/quotes/groups/grp-1/send') && init?.method === 'POST') {
+        callOrder.push('POST /send');
+        return { ok: true, json: async () => ({ emailSent: true }) };
+      }
+      return { ok: true, json: async () => ({}) };
+    }) as any;
+    renderBuilder();
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /save & send to customer/i })); });
+
+    await waitFor(() => expect(callOrder).toEqual(['POST /api/quotes/', 'POST /send']));
+  });
+});
+
 function deferred<T = void>() {
   let resolve!: (val: T) => void;
   let reject!: (err?: any) => void;
@@ -536,9 +666,12 @@ describe('quote builder: cache invalidation & send ordering (#554)', () => {
       fireEvent.click(screen.getByRole('button', { name: /save & send to customer/i }));
     });
 
-    await waitFor(() => expect(alertSpy).toHaveBeenCalled());
-    expect(alertSpy.mock.calls[0][0]).toMatch(/failed to send/i);
-    expect(alertSpy.mock.calls[0][0]).toMatch(/resend those from the quote list/i);
+    await waitFor(() => expect(toastMock).toHaveBeenCalledWith(expect.objectContaining({ title: 'Saved, but some parts were not sent', variant: 'destructive' })));
+    const sendToast = toastMock.mock.calls.find((c) => c[0].title === 'Saved, but some parts were not sent')![0];
+    expect(sendToast.description).toMatch(/failed to send/i);
+    expect(sendToast.description).toMatch(/resend those from the quote list/i);
+    expect(sendToast.duration).toBe(Infinity); // stays while the page moves to the quote list
+    expect(alertSpy).not.toHaveBeenCalled();
     expect(invalidateQuotesMock).toHaveBeenCalledTimes(1);
     // The quote is saved: the builder is cleared and staff land on the list,
     // where they resend. Staying here with Send enabled would POST a second
@@ -600,7 +733,7 @@ describe('InternalQuoteBuilder existing-customer search & selection (#627)', () 
     await waitFor(() => expect(screen.getByDisplayValue('Pavan')).toBeInTheDocument());
     expect(screen.queryByPlaceholderText('Search existing customers...')).not.toBeInTheDocument();
     expect(screen.getByPlaceholderText('John Doe')).toHaveAttribute('readonly');
-    expect(screen.getByPlaceholderText('ACME Corp')).toHaveAttribute('readonly');
+    expect(screen.getByPlaceholderText('Acme Corp')).toHaveAttribute('readonly');
     expect(screen.getByPlaceholderText('customer@example.com')).toHaveAttribute('readonly');
   });
 
@@ -638,7 +771,7 @@ describe('InternalQuoteBuilder existing-customer search & selection (#627)', () 
     });
     expect(screen.getByTestId('customer-assignment-mode')).toHaveTextContent('Selected existing customer');
     expect(screen.getByPlaceholderText('John Doe')).toHaveValue('Asha Rao');
-    expect(screen.getByPlaceholderText('ACME Corp')).toHaveValue('Fracktal Works');
+    expect(screen.getByPlaceholderText('Acme Corp')).toHaveValue('Fracktal Works');
     expect(screen.getByPlaceholderText('customer@example.com')).toHaveValue('asha@fracktal.in');
 
     // Editing any customer field clears existingCustomerId and switches back to Manual entry
@@ -743,8 +876,8 @@ describe('InternalQuoteBuilder existing-customer search & selection (#627)', () 
       fireEvent.click(screen.getAllByRole('button', { name: /save as draft|save draft/i })[0]);
     });
     await waitFor(() => expect(postedBodies).toHaveLength(1));
-    expect(postedBodies[0][0].customerId).toBe('cust-77');
-    expect(postedBodies[0][0].customerContact).toBeUndefined();
+    expect(postedBodies[0].items[0].customerId).toBe('cust-77');
+    expect(postedBodies[0].items[0].customerContact).toBeUndefined();
     unmount();
 
     // Now manual quote sends customerContact and no customerId
@@ -753,15 +886,15 @@ describe('InternalQuoteBuilder existing-customer search & selection (#627)', () 
     store.overrideItemPrice('p2', 500);
     renderBuilder();
     fireEvent.change(screen.getByPlaceholderText('John Doe'), { target: { value: 'Manual Cust' } });
-    fireEvent.change(screen.getByPlaceholderText('ACME Corp'), { target: { value: 'ManCo' } });
+    fireEvent.change(screen.getByPlaceholderText('Acme Corp'), { target: { value: 'ManCo' } });
     fireEvent.change(screen.getByPlaceholderText('customer@example.com'), { target: { value: 'manual@co.in' } });
 
     await act(async () => {
       fireEvent.click(screen.getAllByRole('button', { name: /save as draft|save draft/i })[0]);
     });
     await waitFor(() => expect(postedBodies).toHaveLength(2));
-    expect(postedBodies[1][0].customerId).toBeUndefined();
-    expect(postedBodies[1][0].customerContact).toEqual({
+    expect(postedBodies[1].items[0].customerId).toBeUndefined();
+    expect(postedBodies[1].items[0].customerContact).toEqual({
       name: 'Manual Cust',
       email: 'manual@co.in',
       company: 'ManCo',
@@ -795,5 +928,27 @@ describe('quote builder: field labels (#629)', () => {
     expect(screen.getAllByLabelText('Machine')).toHaveLength(2);
     expect(screen.getAllByLabelText('Supports')).toHaveLength(2);
     expect(screen.getAllByLabelText('Internal Notes')).toHaveLength(2);
+  });
+});
+
+describe('InternalQuoteBuilder: rejected files (#675)', () => {
+  beforeEach(() => {
+    toastMock.mockReset();
+    useInternalQuoteStore.getState().createQuote();
+  });
+
+  it('names every rejected file in one toast and uploads nothing', async () => {
+    const { container } = renderBuilder();
+    const big = new File(['x'], 'huge.stl');
+    // 31 MB: over the 30 MB limit, which the old 50 MB check let through.
+    Object.defineProperty(big, 'size', { value: 31_000_000 });
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [new File(['x'], 'notes.txt'), big] } });
+
+    await waitFor(() => expect(toastMock).toHaveBeenCalledTimes(1));
+    const shown = toastMock.mock.calls[0][0];
+    expect(shown).toMatchObject({ title: "2 files can't be added", variant: 'destructive' });
+    expect(shown.description).toContain('notes.txt: unsupported type');
+    expect(shown.description).toContain('huge.stl: over the 30 MB upload limit');
   });
 });

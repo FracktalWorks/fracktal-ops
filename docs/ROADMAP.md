@@ -522,7 +522,7 @@ Before the first real customer transacts:
 - [ ] Payment sandbox → production switch tested, webhook idempotency verified
 - [ ] GST invoice reviewed and signed off by an accountant
 - [ ] Every customer-facing email triggered and read on a real device
-- [ ] Database backup taken **and a restore rehearsed** (Procedure documented in `docs/DATABASE-BACKUP-DISASTER-RECOVERY.md`, verification tooling in `apps/backend/scripts/verify_db_restore.py`; Supabase tier confirmation and live restore rehearsal into scratch project pending operator execution)
+- [ ] Database backup taken **and a restore rehearsed** (Cloud SQL: point-in-time recovery and deletion protection are on since 2026-09-28. Procedure in `docs/DATABASE-BACKUP-DISASTER-RECOVERY.md`, verification tooling in `apps/backend/scripts/verify_db_restore.py`. Still pending: the first restore rehearsal, run by a person per that runbook's §5 "Restore rehearsal" and logged there, #206)
 - [ ] Sentry receiving events from all four services in production
 - [ ] Load test: 20 concurrent slices without timeouts or a pinned worker pool
 - [ ] Rollback procedure written and rehearsed

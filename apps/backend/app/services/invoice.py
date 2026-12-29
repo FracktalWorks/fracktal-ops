@@ -24,7 +24,7 @@ email.py's plain-text bodies and customer.py's confirmation email.
 """
 
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from io import BytesIO
 from typing import Optional
 
@@ -35,6 +35,7 @@ from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, 
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.enums import TA_RIGHT
 
+from app.services.local_time import format_ist_date
 from app.services.money import rupees_of
 
 COMPANY_NAME = "Fracktal Works"
@@ -101,7 +102,7 @@ def generate_invoice_pdf(
     identity = resolve_order_customer_identity(order)
     order_number = getattr(order, "orderNumber", "") or ""
     created_at = getattr(order, "createdAt", None)
-    date_str = created_at.strftime("%d %b %Y") if isinstance(created_at, datetime) else datetime.utcnow().strftime("%d %b %Y")
+    date_str = format_ist_date(created_at if isinstance(created_at, datetime) else datetime.now(timezone.utc))
 
     resolved_name = customer_name or identity["name"] or "N/A"
     resolved_email = customer_email or identity["email"]
@@ -182,12 +183,23 @@ def generate_invoice_pdf(
     delivery_cost = rupees_of(order, "deliveryCost")
     total_amount = rupees_of(order, "totalAmount")
 
-    totals_data = [
+    adjustments = list(getattr(order, "adjustments", None) or [])
+    totals_data = []
+    if adjustments:
+        parts_total = round(sum(rupees_of(it, "totalPrice") for it in items), 2)
+        totals_data.append(["Parts:", _money(parts_total)])
+        for adj in adjustments:
+            desc = (getattr(adj, "description", None) if not isinstance(adj, dict) else adj.get("description")) or "Adjustment"
+            amt = rupees_of(adj, "amount") if not isinstance(adj, dict) else float(adj.get("amount") or 0.0)
+            formatted_amt = f"-{_money(abs(amt))}" if amt < 0 else _money(amt)
+            totals_data.append([f"{desc}:", formatted_amt])
+
+    totals_data.extend([
         ["Subtotal:", _money(subtotal)],
-        ["Tax:", _money(tax_amount)],
+        ["GST:", _money(tax_amount)],
         ["Delivery:", _money(delivery_cost)],
         ["Total:", _money(total_amount)],
-    ]
+    ])
     totals_table = Table(totals_data, colWidths=[130 * mm, 30 * mm], hAlign="RIGHT")
     totals_table.setStyle(
         TableStyle(

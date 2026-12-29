@@ -3,7 +3,7 @@ import { render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
-vi.mock('@/lib/api', () => ({ getAuthHeaders: () => ({ Authorization: 'Bearer t' }) }));
+vi.mock('@/lib/api', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/api')>()), getAuthHeaders: () => ({ Authorization: 'Bearer t' }) }));
 
 import { FollowUpsPanel } from '../FollowUpsPanel';
 
@@ -47,14 +47,14 @@ describe('Waiting on customer (#592)', () => {
     expect(rows).toHaveLength(3);
     const first = within(rows[0]);
     expect(first.getByRole('link', { name: 'Acme' })).toHaveAttribute('href', '/dashboard/orders/o1');
-    expect(first.getByText('Accept or reject our quote')).toBeInTheDocument();
+    expect(first.getByText('Accept or decline our quote')).toBeInTheDocument();
     expect(first.getByTestId('follow-up-expiry')).toHaveTextContent('Quote expired');
     expect(first.getByTestId('follow-up-wait')).toHaveTextContent('Follow up · 5 business days');
     expect(first.getByRole('link', { name: /asha@acme\.in/ })).toHaveAttribute('href', 'mailto:asha@acme.in');
     expect(first.getByText('₹2,360.00')).toBeInTheDocument();
 
     const second = within(rows[1]);
-    expect(second.getByText('Finish paying (checkout started)')).toBeInTheDocument();
+    expect(second.getAllByText('Collect payment for the accepted quote').length).toBeGreaterThan(0);
     expect(second.getByTestId('follow-up-wait')).toHaveTextContent(/^1 business day$/);
 
     const third = within(rows[2]);

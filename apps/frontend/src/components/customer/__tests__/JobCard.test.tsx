@@ -80,7 +80,7 @@ describe('JobCard Component', () => {
 
     expect(screen.getByText('housing.stl')).toBeInTheDocument();
     expect(screen.getByText('Qty: 2')).toBeInTheDocument();
-    expect(screen.getByText('₹300')).toBeInTheDocument();
+    expect(screen.getByText('₹300.00')).toBeInTheDocument();
   });
 
   it('renders standard mode pending pricing status', () => {
@@ -116,8 +116,8 @@ describe('JobCard Component', () => {
     );
 
     expect(screen.getByText('Priced')).toBeInTheDocument();
-    expect(screen.getByText('₹200/unit')).toBeInTheDocument();
-    expect(screen.getByText('₹400')).toBeInTheDocument();
+    expect(screen.getByText('₹200.00/unit')).toBeInTheDocument();
+    expect(screen.getByText('₹400.00')).toBeInTheDocument();
     expect(screen.getByText('3 days')).toBeInTheDocument();
   });
 

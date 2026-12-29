@@ -68,13 +68,26 @@ describe('OrderPage — Retry Payment Flow', () => {
     );
   }
 
+  it('while online payment is paused, says our team will send payment details and offers no Retry Payment', async () => {
+    (globalThis as any).__onlinePayments = false;
+    try {
+      vi.mocked(axios.get).mockResolvedValueOnce({ data: mockOrderData('pending_payment') });
+      renderOrderPage();
+      await waitFor(() => expect(screen.getByText('Next: payment')).toBeInTheDocument());
+      expect(screen.queryByRole('button', { name: /retry payment/i })).not.toBeInTheDocument();
+      expect(screen.getAllByText(/Our team will send you payment details/).length).toBeGreaterThan(0);
+    } finally {
+      delete (globalThis as any).__onlinePayments;
+    }
+  });
+
   it('renders Retry Payment button when order status is pending_payment', async () => {
     vi.mocked(axios.get).mockResolvedValueOnce({ data: mockOrderData('pending_payment') });
 
     renderOrderPage();
 
     await waitFor(() => {
-      expect(screen.getByText('Payment Pending')).toBeInTheDocument();
+      expect(screen.getByText('Complete your payment')).toBeInTheDocument();
     });
 
     const retryBtn = screen.getByRole('button', { name: /retry payment/i });
@@ -91,7 +104,7 @@ describe('OrderPage — Retry Payment Flow', () => {
       expect(screen.getByText('FW-ORD-001')).toBeInTheDocument();
     });
 
-    expect(screen.queryByText('Payment Pending')).not.toBeInTheDocument();
+    expect(screen.queryByText('Complete your payment')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /retry payment/i })).not.toBeInTheDocument();
   });
 

@@ -2,14 +2,14 @@ import logging
 import json
 from datetime import datetime
 from typing import Optional, List, Dict, Any
-from fastapi import APIRouter, HTTPException, Depends, Request, status
+from fastapi import APIRouter, HTTPException, Depends, Request
 from pydantic import BaseModel
 from app.services.project_names import display_name_of
 from app.services.file_links import canonical_file_url
 from app.services.money import with_paise
 from app.api.core.db import db
 from app.api.routes.auth import require_role, get_current_user_optional
-from app.api.routes.projects import _project_token_matches, PROJECT_TOKEN_HEADER
+from app.services import access
 from app.services.workflow_service import validate_support_request_transition
 from app.services.email import send_email_async
 from prisma.enums import ProjectStatus
@@ -21,11 +21,7 @@ router = APIRouter()
 
 # ── Auth & Access Helpers ───────────────────────────────────────────────────
 
-def _is_staff(user: Optional[Any]) -> bool:
-    if not user:
-        return False
-    role = user.get("role") if isinstance(user, dict) else getattr(user, "role", None)
-    return role in ("admin", "internal")
+_is_staff = access.is_staff
 
 
 def _get_user_id(user: Optional[Any]) -> Optional[str]:
@@ -37,29 +33,11 @@ def _get_user_id(user: Optional[Any]) -> Optional[str]:
 
 
 def _assert_project_access(project: Any, request: Request, user: Optional[Any]) -> None:
-    """
-    Allow access if:
-    1. Caller is staff (admin/internal)
-    2. Caller is the logged-in customer who owns the project (matching userId)
-    3. Caller provides a valid X-Project-Token matching project.id (guest access, #302)
-    Otherwise raise 404 to avoid confirming resource existence.
-    """
-    if _is_staff(user):
-        return
-
-    user_id = _get_user_id(user)
-    project_user_id = getattr(project, "userId", None) or (project.get("userId") if isinstance(project, dict) else None)
-    if user_id and project_user_id and user_id == project_user_id:
-        return
-
-    project_id = str(getattr(project, "id", None) or (project.get("id") if isinstance(project, dict) else ""))
-    token = request.headers.get(PROJECT_TOKEN_HEADER)
-    if _project_token_matches(token, project_id):
-        return
-
-    raise HTTPException(
-        status_code=status.HTTP_404_NOT_FOUND,
-        detail="Support request not found"
+    """The same rule as /api/projects (app.services.access): staff, the
+    customer who owns the project, or a valid X-Project-Token. Anything else
+    gets a 404, so a probe can't learn the request exists."""
+    access.assert_project_access(
+        project, request, user, not_found_detail="Support request not found"
     )
 
 
@@ -126,6 +104,18 @@ def _serialize_support_request(project: Any, is_staff: bool = False) -> Dict[str
     # Strip staff-only data for customer / guest
     if not is_staff:
         d["internalNotes"] = None
+        # The guest resume link's one-time nonce (projects.py); never needed here.
+        d.pop("resumeTokenNonce", None)
+        # Quote lines as the customer sees them in GET /api/quotes/{id}: no
+        # cost breakdown, staff notes or snapshots, and never a draft.
+        raw_lines = project.get("quoteLineItems") if isinstance(project, dict) else getattr(project, "quoteLineItems", None)
+        if raw_lines is not None:
+            from app.api.routes.quotes import _serialize_line_item
+            d["quoteLineItems"] = [
+                _serialize_line_item(q, for_customer=True)
+                for q in raw_lines
+                if q is not None and (q.get("status") if isinstance(q, dict) else getattr(q, "status", None)) != "draft"
+            ]
 
     # Filter activity logs
     raw_logs = d.get("activityLogs") or []
@@ -411,13 +401,13 @@ async def request_information(
             customer_email = cust_user.email
 
     if customer_email:
-        subject = f"Information Requested: Support Request #{project.id[:8]}"
+        subject = f"We need a few details about {display_name_of(project)}"
         email_body = (
             f"Hello,\n\n"
             f"Our team needs some more information to proceed with your support request ({display_name_of(project)}).\n\n"
             f"Message from staff:\n{body.message}\n\n"
             f"Please reply to this email or update your request on the portal.\n\n"
-            f"Thank you,\nFracktal Support"
+            f"Thank you,\nFracktal Works"
         )
         try:
             await send_email_async(

@@ -345,7 +345,7 @@ test.describe('E2E Customer Journey Integration Suite', () => {
     await expect(page).toHaveURL(/\/checkout/);
 
     await fillContact(page);
-    await page.locator('button:has-text("Place Order")').click();
+    await page.locator('button:has-text("Place order")').click();
     await expect(page).toHaveURL(/\/orders/);
 
     await expect(page.getByText('FW-GUEST-123', { exact: true })).toBeVisible();
@@ -392,7 +392,7 @@ test.describe('E2E Customer Journey Integration Suite', () => {
     expect(confirmCalls).toBe(1);
   });
 
-  // #336: one "My Projects" entry holds the projects and the upload.
+  // #336: one "My projects" entry holds the projects and the upload.
   test('My Projects: + opens the upload, and the uploaded file shows under My Projects', async ({ page }) => {
     await page.goto('/projects');
     const nav = page.getByRole('navigation').first();
@@ -408,7 +408,7 @@ test.describe('E2E Customer Journey Integration Suite', () => {
     // The new file is in the project tree under My Projects.
     await expect(nav.getByText(/bracket/).first()).toBeVisible();
     // The label leads to the My Projects page.
-    await nav.getByRole('link', { name: 'My Projects' }).click();
+    await nav.getByRole('link', { name: 'My projects' }).click();
     await expect(page).toHaveURL(/\/projects$/);
   });
 });

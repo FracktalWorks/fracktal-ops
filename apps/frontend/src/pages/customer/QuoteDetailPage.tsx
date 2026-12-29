@@ -1,7 +1,8 @@
-import { useEffect, useState, useMemo, lazy, Suspense } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
+import { useEffect, useState, useMemo, useRef, lazy, Suspense } from 'react';
+import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { toast } from '@/hooks/use-toast';
-import { getAuthHeaders } from '@/lib/api';
+import { getAuthHeaders, extractErrorMessage } from '@/lib/api';
+import { formatDate } from '@/lib/formatDate';
 import { openRazorpayCheckout, pollForOrderPaid } from '@/lib/razorpay';
 import { getCleanModelUrl, fileCacheKey, withDownloadName } from '@/lib/blobRegistry';
 import axios from 'axios';
@@ -33,6 +34,17 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { AcceptQuoteDialog, type AcceptDelivery } from '@/components/customer/AcceptQuoteDialog';
 import { formatINR } from '@/lib/money';
+import { CONTACT_EMAIL } from '@/lib/contact';
+import { useOnlinePayments, OFFLINE_PAYMENT_NOTE } from '@/lib/checkoutMode';
+import { useCustomerAuthStore } from '@/store/authStore';
+import { AuthModal } from '@/components/auth/AuthModal';
+import {
+  claimQuote,
+  forgetQuoteClaim,
+  isFinalClaimError,
+  stripClaimFromAddressBar,
+  takeQuoteClaim,
+} from '@/lib/quoteClaim';
 
 // Must match apps/backend/app/services/quote_rejection.py REJECTION_REASONS.
 const REJECTION_REASONS: Array<{ code: string; label: string }> = [
@@ -112,13 +124,31 @@ function formatDimensions(dim?: { x: number; y: number; z: number }): string {
   return `${dim.x} × ${dim.y} × ${dim.z} mm`;
 }
 
+interface CustomLineItem {
+  id?: string;
+  description: string;
+  category: string;
+  quantity: number;
+  unitPrice: number;
+  totalPrice: number;
+}
+
 interface QuoteGroup {
   id: string;
   items: QuoteLineItem[];
   status: 'draft' | 'sent' | 'accepted' | 'rejected';
   subtotal: number;
+  partsSubtotal?: number;
+  customLineItems?: CustomLineItem[];
+  customServicesSubtotal?: number;
+  grossSubtotal?: number;
+  discountPercent?: number;
+  discountReason?: string | null;
+  discountAmount?: number;
+  discountedSubtotal?: number;
   taxAmount: number;
   shippingPrice: number;
+  totalAmount?: number;
   /** No order yet (#566): shippingPrice is the courier figure, charged only
    *  if the customer chooses delivery when they accept. */
   shippingIfDelivered?: boolean;
@@ -128,8 +158,23 @@ interface QuoteGroup {
 }
 
 export default function QuoteDetailPage() {
+  const onlinePayments = useOnlinePayments();
   const { id } = useParams();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  // The quote email's claim code (Metorite 1567): read once, then dropped
+  // from the address bar (below). Kept in this tab until it's used, so it
+  // survives signing in or creating an account.
+  const [claim, setClaim] = useState(() => {
+    const token = takeQuoteClaim(id, searchParams.get('claim'));
+    return id && token ? { quoteId: id, token } : null;
+  });
+  const claimError = useRef<string | null>(null);
+  const claimRun = useRef<Promise<void> | null>(null);
+  // Signing in (on this page or another) changes it, and the page loads again.
+  const sessionToken = useCustomerAuthStore((s) => s.token);
+  const [needsSignIn, setNeedsSignIn] = useState(false);
+  const [authTab, setAuthTab] = useState<'login' | 'register' | null>(null);
   const [quoteGroup, setQuoteGroup] = useState<QuoteGroup | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -150,21 +195,69 @@ export default function QuoteDetailPage() {
       if (!silent) setLoading(true);
       setError(null);
       const res = await fetch(`${BACKEND}/api/quotes/groups/${id}`, { headers: getAuthHeaders() });
-      if (res.status === 403) throw new Error('You need to be logged in to view this quote.');
+      if (res.status === 401) {
+        setNeedsSignIn(true);
+        return;
+      }
+      if (res.status === 403) {
+        throw new Error(
+          claimError.current ??
+            "This quote isn't on your account. Sign in with the email address the quote was sent to, then open the link in the quote email again.",
+        );
+      }
       if (res.status === 404) throw new Error('This quote does not exist or has expired.');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       setQuoteGroup(data);
     } catch (err: any) {
-      if (!silent) setError(err.message || 'Failed to load this quote.');
+      if (!silent) setError(extractErrorMessage(err, "We couldn't load this quote. Refresh the page to try again."));
     } finally {
       if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
-    fetchQuote();
-  }, [id]);
+    stripClaimFromAddressBar();
+  }, []);
+
+  // Claim the quote once, after sign-in, then load it.
+  const runClaim = async (quoteId: string, token: string) => {
+    try {
+      await claimQuote(quoteId, token);
+      forgetQuoteClaim();
+      setClaim(null);
+    } catch (err) {
+      // A bad link or another account's address won't work on a retry.
+      if (isFinalClaimError(err)) {
+        forgetQuoteClaim();
+        setClaim(null);
+      }
+      claimError.current = extractErrorMessage(err, "We couldn't link this quote to your account. Try again in a minute.");
+    }
+  };
+
+  useEffect(() => {
+    if (!id) return;
+    let cancelled = false;
+    (async () => {
+      if (!getAuthHeaders().Authorization) {
+        setNeedsSignIn(true);
+        setLoading(false);
+        return;
+      }
+      setNeedsSignIn(false);
+      setAuthTab(null);
+      if (claim && claim.quoteId === id && !claimRun.current) {
+        setLoading(true);
+        claimRun.current = runClaim(id, claim.token);
+      }
+      if (claimRun.current) await claimRun.current;
+      if (!cancelled) await fetchQuote();
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [id, sessionToken]);
 
   const updateStatus = async (
     target: 'accepted' | 'rejected',
@@ -188,17 +281,19 @@ export default function QuoteDetailPage() {
       setAcceptOpen(false);
       await fetchQuote();
       toast({
-        title: target === 'accepted' ? 'Quote Approved' : 'Quote Rejected',
+        title: target === 'accepted' ? 'Quote accepted' : 'Quote declined',
         description:
           target === 'accepted'
-            ? 'Your order has been created. You can pay for it on this page.'
+            ? (onlinePayments
+              ? 'Your order has been created. You can pay for it on this page.'
+              : 'Your order has been created. Our team will send you payment details.')
             : "Thanks for telling us why. Our team will follow up with a revised quote if we can.",
       });
       if (target === 'rejected') navigate('/quotes');
     } catch (err: any) {
       toast({
-        title: 'Something went wrong',
-        description: err.message || 'Could not update this quote. Please try again.',
+        title: "Couldn't update the quote",
+        description: extractErrorMessage(err, 'Please try again.'),
         variant: 'destructive',
       });
     } finally {
@@ -268,6 +363,39 @@ export default function QuoteDetailPage() {
     );
   }
 
+  if (needsSignIn) {
+    return (
+      <div className="max-w-md mx-auto text-center py-16">
+        <div className="mx-auto h-20 w-20 rounded-md bg-muted flex items-center justify-center mb-6">
+          <FileText className="h-10 w-10 text-muted-foreground" />
+        </div>
+        <h1 className="text-2xl font-bold text-foreground">Sign in to see your quote</h1>
+        <p className="text-muted-foreground mt-2">
+          Use the email address the quote was sent to. New here? Create an account with that address.
+        </p>
+        <div className="mt-6 flex flex-col sm:flex-row gap-3 justify-center">
+          <button type="button" onClick={() => setAuthTab('login')} className="btn-primary">
+            Sign in
+          </button>
+          <button type="button" onClick={() => setAuthTab('register')} className="btn-secondary">
+            Create an account
+          </button>
+        </div>
+        {authTab && (
+          <AuthModal
+            key={authTab}
+            open
+            defaultTab={authTab}
+            onOpenChange={(open) => {
+              if (!open) setAuthTab(null);
+            }}
+            description="Use the email address the quote was sent to."
+          />
+        )}
+      </div>
+    );
+  }
+
   if (error || !quoteGroup || !quote) {
     return (
       <div className="max-w-2xl mx-auto text-center py-16">
@@ -292,9 +420,9 @@ export default function QuoteDetailPage() {
 
   const statusConfig = {
     draft: { label: 'Draft', color: 'bg-muted text-muted-foreground', icon: Clock },
-    sent: { label: 'Pending Review', color: 'bg-amber-500/10 text-amber-700 dark:text-amber-500', icon: Clock },
-    accepted: { label: 'Approved', color: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-500', icon: CheckCircle },
-    rejected: { label: 'Rejected', color: 'bg-destructive/10 text-destructive', icon: XCircle },
+    sent: { label: 'Awaiting your reply', color: 'bg-amber-500/10 text-amber-700 dark:text-amber-500', icon: Clock },
+    accepted: { label: 'Accepted', color: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-500', icon: CheckCircle },
+    rejected: { label: 'Declined', color: 'bg-destructive/10 text-destructive', icon: XCircle },
     expired: { label: 'Expired', color: 'bg-muted text-muted-foreground', icon: Clock },
   };
 
@@ -302,8 +430,14 @@ export default function QuoteDetailPage() {
   const statusInfo = statusConfig[status];
   const StatusIcon = statusInfo.icon;
 
+  const partsSubtotal = quoteGroup.partsSubtotal ?? quoteGroup.subtotal;
+  const customLineItems = quoteGroup.customLineItems ?? [];
+  const customServicesSubtotal = quoteGroup.customServicesSubtotal ?? 0;
+  const discountPercent = quoteGroup.discountPercent ?? 0;
+  const discountAmount = quoteGroup.discountAmount ?? 0;
+  const hasBreakdownExtras = customLineItems.length > 0 || discountAmount > 0;
+  const total = quoteGroup.totalAmount ?? (quoteGroup.subtotal + quoteGroup.taxAmount + quoteGroup.shippingPrice);
   const subtotal = quoteGroup.subtotal;
-  const total = subtotal + quoteGroup.taxAmount + quoteGroup.shippingPrice;
   // No order yet (#566): delivery is chosen when the customer accepts.
   const chooseDelivery = !!quoteGroup.shippingIfDelivered;
   const pickupTotal = quoteGroup.pickupTotal ?? subtotal + quoteGroup.taxAmount;
@@ -359,7 +493,7 @@ export default function QuoteDetailPage() {
                 {(quote.customer?.company || quote.customer?.name) && (
                   <>Prepared for {quote.customer?.company || quote.customer?.name} · </>
                 )}
-                Created on {new Date(quote.createdAt).toLocaleDateString(undefined, { dateStyle: 'long' })}
+                Created on {formatDate(quote.createdAt)}
               </p>
             </div>
           </div>
@@ -583,7 +717,7 @@ export default function QuoteDetailPage() {
               {/* Infill */}
               <div className="p-3 rounded-xl bg-muted/40 border border-border/60">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block">
-                  Infill Density
+                  Infill
                 </span>
                 <div className="mt-1 flex items-center gap-1.5">
                   <span className="font-semibold text-sm text-foreground font-mono">
@@ -595,7 +729,7 @@ export default function QuoteDetailPage() {
               {/* Layer Resolution */}
               <div className="p-3 rounded-xl bg-muted/40 border border-border/60">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground block">
-                  Layer Resolution
+                  Layer height
                 </span>
                 <div className="mt-1 flex items-center gap-1.5">
                   <span className="font-semibold text-sm text-foreground font-mono">
@@ -649,7 +783,7 @@ export default function QuoteDetailPage() {
                 </span>
                 <div className="mt-1 flex items-center gap-1.5">
                   <span className="font-semibold text-sm text-foreground font-mono text-primary">
-                    ₹{quote.calculatedPrice.toLocaleString()}
+                    {formatINR(quote.calculatedPrice, false)}
                   </span>
                 </div>
               </div>
@@ -693,10 +827,10 @@ export default function QuoteDetailPage() {
                   </div>
                   <div className="text-right shrink-0">
                     <span className="text-xs font-mono font-semibold text-foreground block">
-                      ₹{(item.calculatedPrice * item.quantity).toLocaleString()}
+                      {formatINR((item.calculatedPrice * item.quantity), false)}
                     </span>
                     <span className="text-[10px] text-muted-foreground font-mono">
-                      ₹{item.calculatedPrice.toLocaleString()} × {item.quantity}
+                      {formatINR(item.calculatedPrice, false)} × {item.quantity}
                     </span>
                   </div>
                 </button>
@@ -719,20 +853,51 @@ export default function QuoteDetailPage() {
             {/* Financial Breakdown */}
             <div className="space-y-2.5 text-sm pt-1">
               <div className="flex justify-between">
-                <span className="text-muted-foreground text-xs">Subtotal</span>
+                <span className="text-muted-foreground text-xs">
+                  {hasBreakdownExtras ? 'Parts Subtotal' : 'Subtotal'}
+                </span>
                 <span className="font-mono text-xs text-foreground font-medium">
-                  ₹{subtotal.toLocaleString()}
+                  {formatINR(partsSubtotal, false)}
                 </span>
               </div>
+              {customLineItems.length > 0 && (
+                <div className="space-y-1.5 border-t border-border/50 pt-2">
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground text-xs font-medium">Additional Services</span>
+                    <span className="font-mono text-xs text-foreground font-medium">
+                      {formatINR(customServicesSubtotal, false)}
+                    </span>
+                  </div>
+                  {customLineItems.map((c, idx) => (
+                    <div key={c.id || idx} className="flex justify-between text-[11px] text-muted-foreground pl-2">
+                      <span className="truncate pr-2">
+                        {c.description}
+                        {c.quantity > 1 ? ` ×${c.quantity}` : ''}
+                      </span>
+                      <span className="font-mono shrink-0">{formatINR((c.totalPrice || 0), false)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {discountAmount > 0 && (
+                <div className="flex justify-between text-emerald-600 dark:text-emerald-400">
+                  <span className="text-xs">
+                    Discount ({discountPercent}%{quoteGroup.discountReason ? ` — ${quoteGroup.discountReason}` : ''})
+                  </span>
+                  <span className="font-mono text-xs font-medium">
+                    -{formatINR(discountAmount, false)}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between">
                 <span className="text-muted-foreground text-xs">GST (18%)</span>
                 <span className="font-mono text-xs text-foreground font-medium">
-                  ₹{quoteGroup.taxAmount.toLocaleString()}
+                  {formatINR(quoteGroup.taxAmount, false)}
                 </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-muted-foreground text-xs">
-                  {chooseDelivery ? 'Shipping (if delivered)' : 'Delivery'}
+                  {chooseDelivery ? 'Courier delivery' : 'Delivery'}
                 </span>
                 <span className="font-mono text-xs text-foreground font-medium" data-testid="quote-shipping">
                   {formatINR(quoteGroup.shippingPrice, false)}
@@ -759,7 +924,7 @@ export default function QuoteDetailPage() {
             {quote.expiresAt && (
               <div className="flex items-center gap-1.5 text-xs text-muted-foreground pt-1">
                 <Calendar className="h-3.5 w-3.5 text-muted-foreground" />
-                <span>Valid until {new Date(quote.expiresAt).toLocaleDateString()}</span>
+                <span>Valid until {formatDate(quote.expiresAt)}</span>
               </div>
             )}
 
@@ -772,7 +937,7 @@ export default function QuoteDetailPage() {
                   className="w-full btn-primary py-2.5 flex items-center justify-center gap-2 font-medium"
                 >
                   {acting ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle className="h-4 w-4" />}
-                  Approve Quote
+                  Accept quote
                 </button>
                 <button
                   onClick={() => setRejectOpen(true)}
@@ -780,7 +945,7 @@ export default function QuoteDetailPage() {
                   className="w-full btn-secondary py-2 flex items-center justify-center gap-2 text-xs text-muted-foreground hover:text-destructive transition-colors"
                 >
                   <XCircle className="h-3.5 w-3.5" />
-                  Reject Quote
+                  Decline quote
                 </button>
               </div>
             )}
@@ -799,7 +964,7 @@ export default function QuoteDetailPage() {
             <Dialog open={rejectOpen} onOpenChange={setRejectOpen}>
               <DialogContent>
                 <DialogHeader>
-                  <DialogTitle>Reject this quote?</DialogTitle>
+                  <DialogTitle>Decline this quote?</DialogTitle>
                   <DialogDescription>
                     Tell us why, so we can send a better quote if possible. Nothing is charged.
                   </DialogDescription>
@@ -832,7 +997,7 @@ export default function QuoteDetailPage() {
                       setRejectOpen(false);
                     }}
                   >
-                    Reject quote
+                    Decline quote
                   </button>
                 </DialogFooter>
               </DialogContent>
@@ -841,16 +1006,25 @@ export default function QuoteDetailPage() {
             {status === 'accepted' && quote.order && PAID_ORDER_STATUSES.has(quote.order.status) && (
               <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-center">
                 <CheckCircle className="h-6 w-6 text-emerald-700 dark:text-emerald-500 mx-auto mb-1.5" />
-                <p className="text-sm font-semibold text-emerald-800 dark:text-emerald-400">Payment Received</p>
+                <p className="text-sm font-semibold text-emerald-800 dark:text-emerald-400">{quote.order.status === 'paid' ? 'Payment received' : 'Order confirmed'}</p>
                 <p className="text-xs text-emerald-900 dark:text-emerald-400/80 mt-1">
-                  Order <span className="font-mono font-semibold">{quote.order.orderNumber}</span> is paid. We'll update its status here as it goes into production.
+                  Order <span className="font-mono font-semibold">{quote.order.orderNumber}</span>{quote.order.status === 'paid' ? ' is paid' : ' is confirmed'}. We'll update its status here as it goes into production.
                 </p>
               </div>
             )}
 
             {/* Pay only while payment is due: after it, the order moves on to
                 confirmed / in production and must never ask again. */}
-            {status === 'accepted' && quote.order?.id && PAYABLE_ORDER_STATUSES.has(quote.order.status) && (
+            {status === 'accepted' && quote.order?.id && PAYABLE_ORDER_STATUSES.has(quote.order.status) && !onlinePayments && (
+              <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20" data-testid="quote-offline-payment">
+                <p className="text-sm font-semibold text-emerald-800 dark:text-emerald-400">Quote accepted</p>
+                <p className="text-xs text-emerald-900 dark:text-emerald-400/80 mt-1">
+                  Order <span className="font-mono font-semibold">{quote.order.orderNumber}</span>, {formatINR(total, false)}. {OFFLINE_PAYMENT_NOTE}
+                </p>
+              </div>
+            )}
+
+            {status === 'accepted' && quote.order?.id && PAYABLE_ORDER_STATUSES.has(quote.order.status) && onlinePayments && (
               <div className="space-y-2.5 pt-1">
                 <button
                   onClick={payForOrder}
@@ -869,15 +1043,15 @@ export default function QuoteDetailPage() {
             {status === 'accepted' && !quote.order?.id && (
               <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-center">
                 <CheckCircle className="h-6 w-6 text-emerald-700 dark:text-emerald-500 mx-auto mb-1.5" />
-                <p className="text-sm font-semibold text-emerald-800 dark:text-emerald-400">Quote Approved</p>
-                <p className="text-xs text-emerald-900 dark:text-emerald-400/80 mt-1">Our production team will contact you shortly</p>
+                <p className="text-sm font-semibold text-emerald-800 dark:text-emerald-400">Quote accepted</p>
+                <p className="text-xs text-emerald-900 dark:text-emerald-400/80 mt-1">Our team will be in touch about the next steps.</p>
               </div>
             )}
 
             {status === 'rejected' && (
               <div className="p-3.5 rounded-xl bg-muted/60 border border-border text-center">
                 <XCircle className="h-6 w-6 text-muted-foreground mx-auto mb-1.5" />
-                <p className="text-sm font-semibold text-muted-foreground">Quote Rejected</p>
+                <p className="text-sm font-semibold text-muted-foreground">Quote declined</p>
                 <p className="text-xs text-muted-foreground mt-1">You can request a new quote at any time.</p>
               </div>
             )}
@@ -891,10 +1065,10 @@ export default function QuoteDetailPage() {
               Have questions regarding tolerance, material properties, or lead times? Contact our engineering team.
             </p>
             <a
-              href="mailto:quotes@fracktal.in"
+              href={`mailto:${CONTACT_EMAIL}`}
               className="text-xs font-medium text-primary hover:underline mt-2.5 inline-block"
             >
-              quotes@fracktal.in
+              {CONTACT_EMAIL}
             </a>
           </div>
         </div>

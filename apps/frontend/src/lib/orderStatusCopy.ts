@@ -40,84 +40,84 @@ export interface OrderStatusInput {
 
 const COPY: Record<string, Omit<OrderStatusCopy, 'key'>> = {
   cancelled: {
-    title: 'Order Cancelled',
+    title: 'Order cancelled',
     subtitle: 'No parts will be made for this order.',
     nextStep: 'You can start a new order anytime.',
     tone: 'danger',
     icon: 'stopped',
   },
   refunded: {
-    title: 'Order Refunded',
+    title: 'Order refunded',
     subtitle: 'Your payment was refunded and no parts will be made.',
     nextStep: 'You can start a new order anytime.',
     tone: 'danger',
     icon: 'stopped',
   },
   quote_rejected: {
-    title: 'Quote Declined',
+    title: 'Quote declined',
     subtitle: 'You declined this quote. Our team has your feedback.',
     nextStep: 'Nothing is made or charged unless you accept a quote.',
     tone: 'danger',
     icon: 'stopped',
   },
   quote_sent: {
-    title: 'Your Quote Is Ready',
+    title: 'Your quote is ready',
     subtitle: 'Our engineers have prepared a quote for your parts.',
-    nextStep: 'Accept it above with Accept Quote & Pay, or decline it. Production starts once payment is confirmed.',
+    nextStep: 'Accept it above with Accept quote and pay, or decline it. Production starts once payment is confirmed.',
     tone: 'info',
     icon: 'quote',
   },
   needs_quote: {
-    title: 'Order Under Review',
+    title: 'Order under review',
     subtitle: 'Our engineers are reviewing your parts and preparing a quote.',
-    nextStep: 'When the quote is ready it appears in My Quotes. Nothing is charged until you accept it.',
+    nextStep: 'When the quote is ready it appears in My quotes. Nothing is charged until you accept it.',
     tone: 'pending',
     icon: 'review',
   },
   pending_payment: {
-    title: 'Awaiting Payment',
+    title: 'Awaiting payment',
     subtitle: 'Payment for this order hasn’t been completed yet.',
-    nextStep: 'Use Retry Payment above so we can start on your order.',
+    nextStep: 'Use Retry payment above so we can start on your order.',
     tone: 'warning',
     icon: 'payment',
   },
   quote_approved: {
-    title: 'Quote Accepted',
+    title: 'Quote accepted',
     subtitle: 'You accepted the quote for this order.',
     nextStep: 'Complete payment to start production.',
     tone: 'warning',
     icon: 'payment',
   },
   in_production: {
-    title: 'In Production',
+    title: 'In production',
     subtitle: 'Your parts are being made.',
     nextStep: 'Your order moves through manufacturing and quality checks. Follow its progress on this page.',
     tone: 'info',
     icon: 'production',
   },
   ready: {
-    title: 'Order Ready',
+    title: 'Order ready',
     subtitle: 'Your parts are made and checked.',
     nextStep: 'It will be dispatched, or be ready for pickup, shortly.',
     tone: 'info',
     icon: 'production',
   },
   shipped: {
-    title: 'Order Shipped',
+    title: 'Order shipped',
     subtitle: 'Your order is on its way.',
     nextStep: 'Follow its progress on this page until it’s delivered.',
     tone: 'info',
     icon: 'shipped',
   },
   delivered: {
-    title: 'Order Delivered',
+    title: 'Order delivered',
     subtitle: 'Your order has been delivered.',
-    nextStep: 'Thank you for printing with Fracktal Works!',
+    nextStep: 'Thank you for printing with Fracktal Works.',
     tone: 'success',
     icon: 'delivered',
   },
   paid: {
-    title: 'Payment Received',
+    title: 'Payment received',
     subtitle: 'Thank you, your order is confirmed.',
     nextStep: 'Our team will start production. Follow its progress on this page.',
     tone: 'success',
@@ -126,14 +126,14 @@ const COPY: Record<string, Omit<OrderStatusCopy, 'key'>> = {
   // Staff confirmed it. Not "paid": a pay-later or bank-transfer order can be
   // confirmed before its payment arrives.
   confirmed: {
-    title: 'Order Confirmed',
+    title: 'Order confirmed',
     subtitle: 'Our team has confirmed your order.',
     nextStep: 'Production starts next. Follow its progress on this page.',
     tone: 'success',
     icon: 'placed',
   },
   placed: {
-    title: 'Order Placed Successfully!',
+    title: 'Order placed',
     subtitle: 'Thank you for your order.',
     nextStep: 'Our team will review your order and start production. Follow its progress on this page.',
     tone: 'success',
@@ -155,7 +155,20 @@ export function orderStatusKey(order: OrderStatusInput): string {
   return key in COPY ? key : 'placed';
 }
 
-export function getOrderStatusCopy(order: OrderStatusInput): OrderStatusCopy {
+// While online payment is paused, the steps that pointed at a Pay button
+// say who acts next instead (see lib/checkoutMode.ts).
+const OFFLINE_NEXT_STEP: Partial<Record<string, string>> = {
+  quote_sent: 'Review the quote, then accept or decline it. Once you accept, our team will send you payment details.',
+  pending_payment: "Our team will send you payment details. We start production as soon as your payment is received. You don't need to do anything until then.",
+  quote_approved: "Our team will send you payment details. We start production as soon as your payment is received. You don't need to do anything until then.",
+};
+
+export function getOrderStatusCopy(
+  order: OrderStatusInput,
+  { onlinePayments = true }: { onlinePayments?: boolean } = {},
+): OrderStatusCopy {
   const key = orderStatusKey(order);
-  return { key, ...COPY[key] };
+  const copy = { key, ...COPY[key] };
+  if (!onlinePayments && OFFLINE_NEXT_STEP[key]) copy.nextStep = OFFLINE_NEXT_STEP[key] as string;
+  return copy;
 }

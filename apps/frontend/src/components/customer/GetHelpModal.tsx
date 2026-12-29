@@ -63,7 +63,7 @@ export function GetHelpModal({
         <DialogHeader className="space-y-2">
           <DialogTitle className="text-xl font-bold text-foreground tracking-tight flex items-center gap-2">
             <HelpCircle className="h-5 w-5 text-amber-700 dark:text-amber-400" />
-            <span>Request Support for Part</span>
+            <span>Ask an engineer about this part</span>
           </DialogTitle>
           <DialogDescription className="text-muted-foreground text-xs">
             Review your selected STL configuration and describe what help or engineering review you need.
@@ -115,7 +115,7 @@ export function GetHelpModal({
 
               {partDetails.dfmScore !== undefined && (
                 <div>
-                  <span className="block text-[10px] uppercase font-semibold text-muted-foreground/70">DFM Score</span>
+                  <span className="block text-[10px] uppercase font-semibold text-muted-foreground/70">Printability score</span>
                   <span className={cn('font-mono font-bold', partDetails.dfmScore >= 80 ? 'text-emerald-700 dark:text-emerald-400' : partDetails.dfmScore >= 30 ? 'text-amber-700 dark:text-amber-400' : 'text-red-600 dark:text-red-400')}>
                     {partDetails.dfmScore}/100
                   </span>

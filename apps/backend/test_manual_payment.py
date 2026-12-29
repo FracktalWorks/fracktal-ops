@@ -21,6 +21,7 @@ from main import app
 from app.api.core.db import db
 from app.api.routes.auth import create_access_token
 from local_db_guard import require_local_database
+from money_fixtures import paise_rows
 
 
 def setUpModule():
@@ -44,13 +45,13 @@ class TestManualPayment(unittest.IsolatedAsyncioTestCase):
         self.customer = await db.customer.create(data={
             "name": "Pavan", "email": f"cust_{tag}@example.com", "phone": "9000000000",
             "address": "Peenya Phase 3", "city": "Bengaluru", "state": "Karnataka", "pincode": "560057"})
-        await db.order.create(data=cast(Any, {
+        await db.order.create(data=paise_rows(cast(Any, {
             "customer": {"connect": {"id": self.customer.id}},
             "id": self.order_id, "orderNumber": f"FW-P-{tag}", "status": OrderStatus.quote_approved,
             "reviewBeforePayment": True, "deliveryMethod": "standard", "deliveryCost": 40.0, "estimatedDays": 7,
             "paymentMethod": "pay_later", "subtotal": 490.63, "taxAmount": 88.31, "totalAmount": 618.94,
             "items": {"create": [{"quantity": 1, "unitPrice": 490.63, "totalPrice": 490.63, "fileName": "a.stl"}]},
-        }))
+        })))
 
     async def asyncTearDown(self):
         await db.activitylog.delete_many(where={"orderId": self.order_id})

@@ -12,6 +12,7 @@ import type { SlicerAnalysisResult, PricingBreakdown } from '@/types';
 // FastAPI derives those from the Pydantic parameter type regardless of
 // response_model).
 import type { components } from '@/types/api-schema';
+import { FILE_TOO_LARGE_MESSAGE, FileTooLargeError, assertUploadable, batchBySize } from '@/lib/uploadLimits';
 type ApiSchemas = components['schemas'];
 
 // Customer and staff (internal+admin) portals live on separate URL
@@ -66,6 +67,9 @@ const slicerClient = axios.create({ baseURL: SLICER_BASE_URL });
 
 // ── Interceptors ───────────────────────────────────────────────────────────
 apiClient.interceptors.request.use((config) => {
+  // A request that names its own token (the two-factor setup token, #527)
+  // keeps it; everything else gets the session for the current portal.
+  if (config.headers.Authorization) return config;
   const token = _activeAuthToken();
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
@@ -93,14 +97,13 @@ export function extractErrorMessage(err: any, fallback = 'Something went wrong.'
   ) {
     return 'Request timed out, please retry';
   }
-  const detail = err?.response?.data?.detail;
-  if (err?.response?.status === 413) {
-    if (typeof detail === 'string' && detail.trim()) return detail;
-    if (detail && typeof detail === 'object' && !Array.isArray(detail) && typeof detail.message === 'string' && detail.message.trim()) {
-      return detail.message;
-    }
-    return 'File is larger than 50MB. Please upload a smaller file.';
+  // Every 413 means the file is over the upload limit. Cloud Run's own 413
+  // (a body over 32 MiB) carries no JSON, so the message is ours, not the
+  // response's (Metorite 1569).
+  if (err instanceof FileTooLargeError || err?.response?.status === 413) {
+    return FILE_TOO_LARGE_MESSAGE;
   }
+  const detail = err?.response?.data?.detail;
   // Sanitize any internal paths or commands leaking from CuraEngine / slicer
   if (typeof detail === 'string' && (detail.includes('/tmp/') || detail.includes('Command:') || detail.includes('CuraEngine'))) {
     if (detail.toLowerCase().includes('finish') || detail.toLowerCase().includes('timeout') || detail.toLowerCase().includes('too long')) {
@@ -119,9 +122,17 @@ export function extractErrorMessage(err: any, fallback = 'Something went wrong.'
       .filter((m: string | null): m is string => !!m);
     if (messages.length > 0) return messages.join('; ');
   }
-  if (typeof err?.message === 'string' && err.message.trim()) return err.message;
+  // Transport errors carry no reason a customer can act on: say what to do instead.
+  if (!err?.response && (err?.code === 'ERR_NETWORK' || err?.message === 'Network Error' || err?.message === 'Failed to fetch')) {
+    return "We couldn't reach the server. Check your connection and try again.";
+  }
+  if (typeof err?.message === 'string' && err.message.trim() && !RAW_HTTP_MESSAGE.test(err.message.trim())) return err.message;
   return fallback;
 }
+
+// Axios / fetch status text ("Request failed with status code 500", "HTTP 409")
+// and stringified objects are never shown to a person; the caller's fallback is.
+const RAW_HTTP_MESSAGE = /^(Request failed with status code \d+|HTTP \d+|\[object Object\])$/;
 
 // ── Auth Headers helper (for raw fetch() calls) ───────────────────────────
 export const getAuthHeaders = (): Record<string, string> => {
@@ -154,6 +165,45 @@ export const registerUser = async (data: ApiSchemas['RegisterRequest']): Promise
 // that replaced the four old Internal*/Admin* ones.
 export const loginStaffUser = async (data: ApiSchemas['LoginRequest']): Promise<ApiSchemas['LoginResponse']> => {
   const response = await apiClient.post<ApiSchemas['LoginResponse']>('/auth/login', data);
+  return response.data;
+};
+
+// Two-factor login (#527). An admin without it gets a setup token from
+// /auth/login (in the 401's detail) and uses it here; it is good for these two
+// calls only, never as a session, so it is never stored.
+export const startTotpSetup = async (setupToken: string): Promise<ApiSchemas['TotpSetupResponse']> => {
+  const response = await apiClient.post<ApiSchemas['TotpSetupResponse']>('/auth/totp/setup', undefined, {
+    headers: { Authorization: `Bearer ${setupToken}` },
+  });
+  return response.data;
+};
+
+export const enableTotp = async (setupToken: string, code: string): Promise<ApiSchemas['LoginResponse']> => {
+  const response = await apiClient.post<ApiSchemas['LoginResponse']>('/auth/totp/enable', { code }, {
+    headers: { Authorization: `Bearer ${setupToken}` },
+  });
+  return response.data;
+};
+
+/** The {code, message} detail /auth/login sends for a two-factor step, or null. */
+export function secondFactorStep(err: any): { code: string; message: string; setupToken?: string } | null {
+  const detail = err?.response?.data?.detail;
+  if (err?.response?.status === 401 && detail && typeof detail === 'object' && typeof detail.code === 'string'
+      && detail.code.startsWith('totp_')) {
+    return detail;
+  }
+  return null;
+}
+
+/** Ask for a reset link. The answer is the same whether or not the account exists. */
+export const requestPasswordReset = async (data: ApiSchemas['ForgotPasswordRequest']): Promise<ApiSchemas['ForgotPasswordResponse']> => {
+  const response = await apiClient.post<ApiSchemas['ForgotPasswordResponse']>('/auth/forgot-password', data);
+  return response.data;
+};
+
+/** Set a new password from an emailed link. Signs nobody in: `signIn` says which sign-in page to go to. */
+export const resetPassword = async (data: ApiSchemas['ResetPasswordRequest']): Promise<ApiSchemas['ResetPasswordResponse']> => {
+  const response = await apiClient.post<ApiSchemas['ResetPasswordResponse']>('/auth/reset-password', data);
   return response.data;
 };
 
@@ -209,23 +259,34 @@ export interface UploadResponse {
 /**
  * Uploads an array of 3D model files to the backend endpoint.
  * Accepts: .stl, .step, .stp, .3mf, .obj, .iges, .igs
- * Max file size: 50MB — Max files: 50
+ * Max file size: MAX_UPLOAD_BYTES (30 MB, lib/uploadLimits.ts) — Max files: 50
+ *
+ * The limit is on the whole request (Cloud Run refuses a body over 32 MiB),
+ * so files go in as many requests as it takes to keep each one within it and
+ * at most MAX_FILES_PER_UPLOAD (50) files, one after another, in order. A file over the limit throws
+ * FileTooLargeError before anything is sent. onUploadProgress reports each
+ * request on its own.
  */
 export const uploadFiles = async (
   files: File[],
   onUploadProgress?: (progressEvent: any) => void
 ): Promise<UploadResponse> => {
   if (files.length === 0) throw new Error('No files provided for upload.');
+  files.forEach(assertUploadable);
 
-  const formData = new FormData();
-  files.forEach((file) => formData.append('files', file));
+  let result: UploadResponse | null = null;
+  for (const batch of batchBySize(files)) {
+    const formData = new FormData();
+    batch.forEach((file) => formData.append('files', file));
 
-  const response = await apiClient.put<UploadResponse>('/files/upload', formData, {
-    onUploadProgress,
-    timeout: 0,
-  });
+    const response = await apiClient.put<UploadResponse>('/files/upload', formData, {
+      onUploadProgress,
+      timeout: 0,
+    });
+    result = result ? { ...response.data, files: [...result.files, ...response.data.files] } : response.data;
+  }
 
-  return response.data;
+  return result as UploadResponse;
 };
 
 // ── Files: Rotation Bake ───────────────────────────────────────────────────
@@ -323,6 +384,7 @@ export const analyzeFile = async (params: AnalyzeParams): Promise<SlicerAnalysis
     supportEnabled = true,
   } = params;
 
+  assertUploadable(file);
   const formData = new FormData();
   formData.append('file', file);
   formData.append('printerId', printerId);
@@ -491,6 +553,13 @@ export const sendQuote = async (quoteId: string): Promise<any> => {
   return response.data;
 };
 
+// Every part of one staff quote at once (the builder's Save & Send uses the
+// same endpoint): /quotes/{id}/send on one part sends that part only.
+export const sendQuoteGroup = async (groupId: string): Promise<any> => {
+  const response = await apiClient.post(`/quotes/groups/${groupId}/send`);
+  return response.data;
+};
+
 export const updateQuoteStatus = async (quoteId: string, status: 'accepted' | 'rejected'): Promise<any> => {
   const response = await apiClient.patch(`/quotes/${quoteId}/status`, { status });
   return response.data;
@@ -581,6 +650,7 @@ export const analyzeDFM = async (
   thinWallLimit = 2,
   autoOrient = true,
 ): Promise<DFMAnalysisResult> => {
+  assertUploadable(file);
   const formData = new FormData();
   formData.append('file', file);
   formData.append('overhangThreshold', String(overhangThreshold));
@@ -664,6 +734,20 @@ export const fetchAppSettingsApi = async (): Promise<{ settings: AppSetting[] }>
 
 export const updateAppSettingApi = async (key: string, value: string): Promise<{ setting: AppSetting }> => {
   const response = await apiClient.patch(`/internal/app-settings/${encodeURIComponent(key)}`, { value });
+  return response.data;
+};
+
+export interface TestEmailResult {
+  configured: boolean;
+  sent: boolean;
+  to: string;
+  fromAddress: string | null;
+  error: string | null;
+}
+
+/** Admin only: send one test email through the real sending path (#395). */
+export const sendTestEmailApi = async (to?: string): Promise<TestEmailResult> => {
+  const response = await apiClient.post('/internal/app-settings/test-email', to ? { to } : {});
   return response.data;
 };
 

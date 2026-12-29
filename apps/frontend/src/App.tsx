@@ -12,6 +12,7 @@ import { useAllReferenceData } from "@/hooks/useReferenceData";
 import { SplashScreen } from "@/components/ui/splash-screen";
 import { ErrorBoundary, DefaultFallback } from "@/components/shared/ErrorBoundary";
 import { RouteLoadingFallback } from "@/components/shared/RouteLoadingFallback";
+import { ordersAndQuotesRedirects } from "@/config/listRedirects";
 import { useRouteError } from "react-router-dom";
 
 function RouterErrorBoundary() {
@@ -51,7 +52,6 @@ const DashboardLayout = lazy(() =>
 const InternalDashboard = lazy(() => import("@/pages/internal/InternalDashboard"));
 const InternalQuoteBuilder = lazy(() => import("@/pages/internal/InternalQuoteBuilder"));
 const InternalQuoteDetail = lazy(() => import("@/pages/internal/InternalQuoteDetail"));
-const InternalQuotesList = lazy(() => import("@/pages/internal/InternalQuotesList"));
 const InternalOrdersList = lazy(() => import("@/pages/internal/InternalOrdersList"));
 const InternalOrderDetail = lazy(() => import("@/pages/internal/InternalOrderDetail"));
 
@@ -77,6 +77,8 @@ import NotFound from "@/pages/NotFound";
 import LoginPage from "@/pages/auth/LoginPage";
 import RegisterPage from "@/pages/auth/RegisterPage";
 import StaffLoginPage from "@/pages/auth/StaffLoginPage";
+import ForgotPasswordPage from "@/pages/auth/ForgotPasswordPage";
+import ResetPasswordPage from "@/pages/auth/ResetPasswordPage";
 
 /** Redirects an old /internal or /admin :id route to its /dashboard equivalent, carrying the param. */
 function ParamRedirect({ to }: { to: string }) {
@@ -100,6 +102,11 @@ const router = createBrowserRouter(
         { path: "/quotes", element: <CustomerQuotesPage /> },
         { path: "/login", element: <LoginPage /> },
         { path: "/register", element: <RegisterPage /> },
+        // Forgot / reset password: one pair of pages for customers and staff,
+        // open to anyone signed out, like /login. The reset says which sign-in
+        // page to go to next.
+        { path: "/forgot-password", element: <ForgotPasswordPage /> },
+        { path: "/reset-password", element: <ResetPasswordPage /> },
         { path: "/quote/:id", element: <QuoteDetailPage /> },
         { path: "/projects", element: <ProjectsPage /> },
         { path: "/resume", element: <ResumeSessionPage /> },
@@ -138,7 +145,6 @@ const router = createBrowserRouter(
         { index: true, element: <InternalDashboard /> },
         { path: "quote/new", element: <InternalQuoteBuilder /> },
         { path: "quote/:id", element: <InternalQuoteDetail /> },
-        { path: "quotes", element: <InternalQuotesList /> },
         { path: "orders", element: <InternalOrdersList /> },
         { path: "orders/:id", element: <InternalOrderDetail /> },
         // The staff Projects page was removed (#379): staff work from Orders.
@@ -221,7 +227,8 @@ const router = createBrowserRouter(
     { path: "/internal", element: <Navigate to="/dashboard" replace /> },
     { path: "/internal/quote/new", element: <Navigate to="/dashboard/quote/new" replace /> },
     { path: "/internal/quote/:id", element: <ParamRedirect to="/dashboard/quote/:id" /> },
-    { path: "/internal/quotes", element: <Navigate to="/dashboard/quotes" replace /> },
+    // All Quotes is the Needs a quote tab of Orders & quotes now (task 1537).
+    ...ordersAndQuotesRedirects,
     { path: "/internal/orders", element: <Navigate to="/dashboard/orders" replace /> },
     { path: "/internal/orders/:id", element: <ParamRedirect to="/dashboard/orders/:id" /> },
     { path: "/internal/projects", element: <Navigate to="/dashboard/orders" replace /> },

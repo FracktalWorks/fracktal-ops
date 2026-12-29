@@ -7,7 +7,7 @@ import { StatusBadge } from '../StatusBadge';
 describe('StatusBadge', () => {
   it.each([
     ['paid', 'Paid'],
-    ['pending_payment', 'Pending Payment'],
+    ['pending_payment', 'Awaiting payment'],
     ['cancelled', 'Cancelled'],
     ['refunded', 'Refunded'],
     ['model_confirmed', 'Awaiting checkout'],

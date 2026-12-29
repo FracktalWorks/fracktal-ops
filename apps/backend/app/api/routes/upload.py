@@ -11,7 +11,7 @@ from starlette.concurrency import run_in_threadpool
 from app.api.core.db import db
 from app.api.core.request_context import outbound_request_id_header
 from app.api.core.rate_limit import ComputeRateLimit
-from app.api.core.upload_limits import read_upload_capped
+from app.api.core.upload_limits import read_upload_capped, MAX_UPLOAD_BYTES, FILE_TOO_LARGE_MESSAGE, MAX_FILES_PER_UPLOAD
 
 from app.services.storage_service import storage_service
 from app.services import file_links
@@ -25,8 +25,15 @@ logger = logging.getLogger("uvicorn")
 UPLOAD_STORAGE_LOCK = asyncio.Lock()
 
 ALLOWED_EXTENSIONS = {".stl", ".step", ".stp", ".3mf", ".obj", ".iges", ".igs"}
-MAX_FILE_SIZE = 50 * 1000 * 1000  # 50MB (decimal; originally Supabase's bucket file_size_limit=50000000, kept as the product limit) — must match every other cap: dfm.py, apps/slicer-service, apps/dfm, and every frontend client-side cap. Was 100MB until 2026-08-12; that number was never actually deliverable — the Supabase storage bucket itself has always capped uploads well below it, so anything between 50-100MB passed every app-layer check and then 413'd invisibly at the one layer that actually enforced a limit.
-MAX_FILES_PER_UPLOAD = 50
+# Per file, and in practice per request: Cloud Run refuses a request body
+# over 32 MiB before this code runs, so the limit sits just under it. The
+# numbers and the staging check are in app/api/core/upload_limits.py; the
+# direct-to-storage upload that lifts it to 300 MB is Metorite 1569. Was
+# 50 MB until 2026-12-29, which Cloud Run never let through (a 40 MB file got
+# Google's own 413); before that 100 MB until 2026-08-12, which the old
+# Supabase bucket never let through. Same failure both times: a limit no
+# request could reach, and an error the app could not explain.
+MAX_FILE_SIZE = MAX_UPLOAD_BYTES
 
 # NOTE: analyze_slicer() was removed 2026-09-10 (single-slice architecture).
 # The upload endpoint no longer calls the slicer-service. Geometry extraction
@@ -152,7 +159,16 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
     # Check the 50MB cap per file, not against the combined multipart
     # Content-Length header (multiple valid files or a single ~50MB file with
     # multipart headers can push total Content-Length past MAX_FILE_SIZE).
-    content = await read_upload_capped(file, MAX_FILE_SIZE, "File is larger than 50MB. Please upload a smaller file.")
+    # Bound the total multipart payload separately so an oversized request is
+    # still rejected before buffering.
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > MAX_FILE_SIZE * 10:
+                raise HTTPException(status_code=413, detail="Total upload request exceeds the maximum allowed size (500 MB).")
+        except ValueError:
+            pass
+    content = await read_upload_capped(file, MAX_FILE_SIZE, FILE_TOO_LARGE_MESSAGE)
 
     content_type = file.content_type or "application/octet-stream"
 
@@ -161,7 +177,7 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
     # uploaded 360 times) writes nothing new -- store_deduped just refreshes
     # the object's retention clock and hands back the same shared key.
     #
-    # store_deduped is SYNCHRONOUS (network transfer of up to 50MB) -- called
+    # store_deduped is SYNCHRONOUS (network transfer of up to 30 MB) -- called
     # with no await/threadpool offload it blocks the whole single-process
     # event loop, so run_in_threadpool moves it to Starlette's worker pool.
     # The asyncio.Lock dates from the supabase-py client, which was not
@@ -181,7 +197,7 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
             )
         )
         status_code = status.HTTP_413_CONTENT_TOO_LARGE if is_413 else status.HTTP_500_INTERNAL_SERVER_ERROR
-        detail = "File is larger than 50MB. Please upload a smaller file." if is_413 else f"Failed to store file {file.filename}: {err_msg}"
+        detail = FILE_TOO_LARGE_MESSAGE if is_413 else f"Failed to store file {file.filename}: {err_msg}"
         raise HTTPException(
             status_code=status_code,
             detail=detail,

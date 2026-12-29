@@ -9,7 +9,7 @@ vi.mock('react-router-dom', async () => ({
   ...(await vi.importActual<object>('react-router-dom')),
   useNavigate: () => mockNavigate,
 }));
-vi.mock('@/lib/api', () => ({ getAuthHeaders: () => ({ Authorization: 'Bearer t' }) }));
+vi.mock('@/lib/api', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/api')>()), getAuthHeaders: () => ({ Authorization: 'Bearer t' }) }));
 const toast = vi.fn();
 vi.mock('@/hooks/use-toast', () => ({ toast: (...a: unknown[]) => toast(...a) }));
 

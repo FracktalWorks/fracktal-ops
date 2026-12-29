@@ -6,6 +6,7 @@ from app.services.pricing_engine import build_engine_snapshot, calculate_price, 
 import json
 
 from local_db_guard import connect_fresh, require_local_database
+from money_fixtures import paise_rows
 
 
 def setUpModule():
@@ -64,13 +65,13 @@ class TestPricingSnapshot(unittest.IsolatedAsyncioTestCase):
         
         snapshot = build_engine_snapshot(payload, result)
         from prisma import Json
-        quote = await db.quotelineitem.create(data={
+        quote = await db.quotelineitem.create(data=paise_rows({
             "calculatedPrice": result["unit_price"],
             "quantity": 10,
             "engineSnapshotJson": Json(snapshot),
             "engineVersion": PRICING_ENGINE_VERSION,
             "status": "draft"
-        })
+        }))
         created["quote"] = quote.id
 
         await db.material.update(where={"id": mat.id}, data={"pricePerGram": 5.0})
@@ -140,13 +141,13 @@ class TestPricingSnapshot(unittest.IsolatedAsyncioTestCase):
         import json
         
         # 3a. Create a draft quote with engineSnapshotJson
-        patch_quote = await db.quotelineitem.create(data={
+        patch_quote = await db.quotelineitem.create(data=paise_rows({
             "quantity": 1,
             "calculatedPrice": 100.0,
             "engineSnapshotJson": Json(json.dumps({"result": {"total_price": 100.0}})),
             "engineVersion": "test-version",
             "status": "draft"
-        })
+        }))
         created["patch_quote"] = patch_quote.id
 
         # 3b. PATCH changes calculatedPrice

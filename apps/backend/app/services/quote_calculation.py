@@ -23,6 +23,7 @@ from prisma.types import QuoteLineItemCreateInput
 
 from app.api.core.errors import server_error
 from app.api.core.request_context import outbound_request_id_header
+from app.api.core.upload_limits import FILE_TOO_LARGE_MESSAGE
 from app.services.circuit_breaker import CircuitOpenError
 from app.services.file_links import canonical_file_url
 from app.services.money import with_paise
@@ -90,7 +91,7 @@ async def _load_uploaded_file_and_content(
 
     # Key = everything after /api/files/ (may contain a slash: quote/<sha>.stl).
     filename = key_from_file_url(uploaded_file.fileUrl)
-    # StorageService is synchronous (network transfer of up to a 50MB file) --
+    # StorageService is synchronous (network transfer of up to a 30 MB file) --
     # calling it directly with no await/threadpool offload blocks the whole
     # single-process event loop on the single most latency-sensitive
     # customer-facing endpoint. Offload to Starlette's threadpool instead.
@@ -144,6 +145,13 @@ async def _resolve_process(
     # Process per family) — a real picker is backlog #21 (auto process/
     # machine selection), not solved here.
     candidate_procs = [p for p in processes if p.family == effective_family]
+    if len(candidate_procs) > 1:
+        # processes.py now refuses a second active process per family; rows
+        # from before that still price with the oldest. Say so loudly.
+        logger.error(
+            f"{len(candidate_procs)} active {effective_family} processes "
+            f"({', '.join(sorted(p.name for p in candidate_procs))}); quoting with the oldest. Deactivate the extra ones."
+        )
     default_proc = min(candidate_procs, key=lambda p: p.createdAt) if candidate_procs else None
     if default_proc is None:
         return None, effective_family
@@ -443,7 +451,7 @@ def _raise_slicer_http_error(
         logger.warning(f"Slice rejected for {original_name} (HTTP 413): file exceeds size limit")
         raise HTTPException(
             status.HTTP_413_CONTENT_TOO_LARGE,
-            "File is larger than 50MB. Please upload a smaller file.",
+            FILE_TOO_LARGE_MESSAGE,
         )
     if slicer_response.status_code == 415:
         raise HTTPException(
@@ -752,7 +760,7 @@ async def _evaluate_dfm_and_charges(
                 "action": "consult",
                 "severity": "hard",
                 "code": "DFM_TRIANGLE_LIMIT",
-                "message": "Automatic DFM analysis was skipped because this mesh exceeds the DFM complexity limit. Manual engineering review required.",
+                "message": "This model is too detailed for our automatic printability check, so an engineer will review it.",
             }]
         else:
             dfm_violations = dfm_violations + [{
@@ -760,7 +768,7 @@ async def _evaluate_dfm_and_charges(
                 "action": "consult",
                 "severity": "hard",
                 "code": dfm_error_code or "DFM_UNAVAILABLE",
-                "message": "DFM analysis failed or timed out. Manual review required.",
+                "message": "We could not finish the automatic printability check, so an engineer will review this part.",
             }]
 
     return dfm_score, dfm_verdict, dfm_violations, dfm_charges
@@ -784,6 +792,11 @@ async def calculate_quote_price(
     # engine snapshot) sees the same server-decided value.
     request.config.supportMode = deps.resolve_support_mode(request.config, current_user)
     request.config.supportEnabled = request.config.supportMode != "off"
+    # Only staff pick the machine. Anyone else is auto-selected, which also
+    # checks build volume, print temperature and material qualification; an
+    # explicit pick skipped those and priced on that machine's rate.
+    if not deps.is_staff_caller(current_user):
+        request.config.machineId = None
 
     uploaded_file, filename, content = await _load_uploaded_file_and_content(file_id, deps)
 

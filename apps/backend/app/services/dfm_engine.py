@@ -50,6 +50,7 @@ from app.services.dfm_adapter import adapt_dfm_response_to_legacy_shape
 from app.services.circuit_breaker import DFM_SERVICE_BREAKER, CircuitOpenError
 from app.api.core.request_context import outbound_request_id_header
 from app.api.core.gcp_auth import get_cloud_run_identity_token
+from app.api.core.upload_limits import MAX_UPLOAD_BYTES, FILE_TOO_LARGE_MESSAGE
 
 # DFM's own triangle cap, not the slicer's 3M (app/core/mesh_limits.py): DFM
 # needs ~4.6 KB of RAM per triangle, and one legal 996k-triangle upload
@@ -144,6 +145,11 @@ class DfmComplexityNotice(RuntimeError):
         self.limit = limit
         if code:
             self.code = code
+
+
+class DfmFileRejected(RuntimeError):
+    """The DFM engine answered 400: it could not read this file. Subclasses
+    RuntimeError so callers that treat any DFM failure alike are unchanged."""
 
 
 async def analyze_with_dfm_engine(*args, **kwargs) -> dict:
@@ -297,11 +303,15 @@ async def analyze_raw_with_dfm_engine(
             detail = f"DFM service is temporarily unavailable (HTTP {response.status_code}). Please try again in a moment."
         if response.status_code == 413:
             raise DfmComplexityNotice(
-                "File is larger than 50MB. Please upload a smaller file.",
+                FILE_TOO_LARGE_MESSAGE,
                 triangle_count=0,
-                limit=50 * 1000 * 1000,
+                limit=MAX_UPLOAD_BYTES,
                 code="FILE_TOO_LARGE",
             )
+        if response.status_code == 400:
+            # The engine could not read the file itself (unparseable STL,
+            # unreadable upload). Not a service fault; retrying can't help.
+            raise DfmFileRejected(f"DFM service returned 400: {detail}")
         raise RuntimeError(f"DFM service returned {response.status_code}: {detail}")
 
     DFM_SERVICE_BREAKER.record_success()

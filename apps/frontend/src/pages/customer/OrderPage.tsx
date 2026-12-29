@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { formatINR } from '@/lib/money';
 import { getCleanModelUrl, withDownloadName } from '@/lib/blobRegistry';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { openRazorpayCheckout, pollForOrderPaid, processPaymentRetry } from '@/lib/razorpay';
@@ -26,7 +27,9 @@ import {
 import { cn } from '@/lib/utils';
 import axios from 'axios';
 import { getAuthHeaders, extractErrorMessage, downloadOrderInvoice } from '@/lib/api';
+import { formatDateTime } from '@/lib/formatDate';
 import { getOrderStatusCopy, type OrderStatusIcon, type OrderStatusTone } from '@/lib/orderStatusCopy';
+import { useOnlinePayments, OFFLINE_PAYMENT_NOTE } from '@/lib/checkoutMode';
 import {
   Dialog,
   DialogContent,
@@ -61,10 +64,10 @@ const statusSteps: Array<{
   label: string;
   icon: typeof CheckCircle;
 }> = [
-    { key: 'placed', label: 'Order Placed', icon: CheckCircle },
+    { key: 'placed', label: 'Order placed', icon: CheckCircle },
     { key: 'confirmed', label: 'Confirmed', icon: FileText },
-    { key: 'in_production', label: 'In Production', icon: Factory },
-    { key: 'quality_check', label: 'Quality Check', icon: Package },
+    { key: 'in_production', label: 'In production', icon: Factory },
+    { key: 'quality_check', label: 'Quality check', icon: Package },
     { key: 'ready', label: 'Ready', icon: Package },
     { key: 'shipped', label: 'Shipped', icon: Truck },
     { key: 'delivered', label: 'Delivered', icon: CheckCircle },
@@ -92,6 +95,7 @@ const TONE_CLASSES: Record<OrderStatusTone, { circle: string; icon: string }> = 
 };
 
 export default function OrderPage() {
+  const onlinePayments = useOnlinePayments();
   const { id } = useParams();
   const navigate = useNavigate();
 
@@ -225,16 +229,21 @@ export default function OrderPage() {
       if (!res.ok) {
         throw new Error(data.detail || `HTTP ${res.status}`);
       }
+      await refreshOrder();
+      if (!onlinePayments) {
+        // Online payment paused: staff collect it and record it here.
+        toast({ title: 'Quote accepted', description: OFFLINE_PAYMENT_NOTE });
+        return;
+      }
       toast({
-        title: 'Quote Approved!',
+        title: 'Quote accepted',
         description: 'Launching payment checkout...',
       });
-      await refreshOrder();
       await handleRetryPayment();
     } catch (err: any) {
       toast({
-        title: 'Could not approve quote',
-        description: err.message || 'Please try again',
+        title: "Couldn't accept the quote",
+        description: extractErrorMessage(err, 'Please try again.'),
         variant: 'destructive',
       });
     } finally {
@@ -266,7 +275,7 @@ export default function OrderPage() {
         throw new Error(data.detail || `HTTP ${res.status}`);
       }
       toast({
-        title: 'Quote Declined',
+        title: 'Quote declined',
         description: 'Our engineering team has been notified.',
       });
       setRejectDialogOpen(false);
@@ -276,7 +285,7 @@ export default function OrderPage() {
     } catch (err: any) {
       toast({
         title: 'Could not decline quote',
-        description: err.message || 'Please try again',
+        description: extractErrorMessage(err, 'Please try again.'),
         variant: 'destructive',
       });
     } finally {
@@ -304,7 +313,7 @@ export default function OrderPage() {
           {error || "This order doesn't exist or has been removed"}
         </p>
         <button onClick={() => navigate('/')} className="btn-primary mt-6">
-          Start New Order
+          Start a new order
         </button>
       </div>
     );
@@ -351,11 +360,13 @@ export default function OrderPage() {
         'delivered',
       ].includes(order.status),
   );
-  // 'paid' hasn't reached a fulfillment stage yet -- show it at the same
-  // point as 'placed' rather than -1 (not found).
-  // An approved quote (#321) sits at the same point as a staff confirmation.
+  // Same mapping as the staff tracker (InternalOrderDetail): accepted but
+  // unpaid is still "Order Placed" (it showed "Confirmed", then paying moved
+  // the tracker back to "Order Placed"); paid is "Confirmed".
   const effectiveStatus =
-    order.status === 'paid' ? 'placed' : order.status === 'quote_approved' ? 'confirmed' : order.status;
+    order.status === 'paid' ? 'confirmed'
+      : order.status === 'quote_approved' || order.status === 'pending_payment' ? 'placed'
+      : order.status;
   const currentStepIndex = statusSteps.findIndex((s) => s.key === effectiveStatus);
 
   const copyOrderNumber = () => {
@@ -383,7 +394,7 @@ export default function OrderPage() {
               {itemCount} {itemCount === 1 ? 'item' : 'items'}
             </span>
             <span className="font-mono text-sm font-semibold text-foreground">
-              ₹{(order.totalAmount || 0).toLocaleString('en-IN')}
+              {formatINR((order.totalAmount || 0), false)}
             </span>
           </div>
           {order.projectName && (
@@ -399,7 +410,7 @@ export default function OrderPage() {
               <ArrowRight className="h-4 w-4" />
             </button>
             <Link to="/orders" className="btn-secondary">
-              Back to My Orders
+              Back to my orders
             </Link>
             {/* Drop it instead of leaving it here (#574). */}
             <DiscardDraftButton
@@ -414,7 +425,7 @@ export default function OrderPage() {
     );
   }
 
-  const statusCopy = getOrderStatusCopy(order);
+  const statusCopy = getOrderStatusCopy(order, { onlinePayments });
   const HeaderIcon = STATUS_ICONS[statusCopy.icon];
   const tone = TONE_CLASSES[statusCopy.tone];
 
@@ -485,7 +496,7 @@ export default function OrderPage() {
               <div>
                 <p className="font-semibold text-base text-foreground">Custom Quote Ready for Approval</p>
                 <p className="text-xs text-muted-foreground mt-0.5 leading-relaxed">
-                  Our engineering team has reviewed and priced your CAD models. Total: <span className="font-semibold font-mono text-foreground">₹{(order.totalAmount || 0).toLocaleString('en-IN')}</span>. Accept the quote to proceed directly to payment.
+                  Our engineering team has reviewed and priced your parts. Total: <span className="font-semibold font-mono text-foreground">{formatINR((order.totalAmount || 0), false)}</span>. {onlinePayments ? 'Accept the quote to proceed directly to payment.' : 'Accept the quote to place your order. Our team will then send you payment details.'}
                 </p>
               </div>
             </div>
@@ -497,7 +508,7 @@ export default function OrderPage() {
                 className="btn-secondary px-4 py-2.5 text-sm flex items-center gap-2 border border-border hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
               >
                 <XCircle className="h-4 w-4 text-destructive" />
-                Decline Quote
+                Decline quote
               </button>
               <button
                 type="button"
@@ -506,7 +517,7 @@ export default function OrderPage() {
                 className="btn-primary shrink-0 flex items-center gap-2 shadow-md px-5 py-2.5"
               >
                 {isApprovingQuote ? <Loader2 className="h-4 w-4 animate-spin" /> : <CheckCircle className="h-4 w-4" />}
-                Accept Quote & Pay
+                {onlinePayments ? 'Accept quote and pay' : 'Accept quote'}
               </button>
             </div>
           </div>
@@ -517,7 +528,7 @@ export default function OrderPage() {
           <div className="mb-6 flex items-start gap-3.5 rounded-xl border border-destructive/30 bg-destructive/10 p-5 text-destructive dark:text-destructive">
             <XCircle className="h-5 w-5 shrink-0 mt-0.5" />
             <div className="text-xs leading-relaxed space-y-1">
-              <span className="font-semibold block text-sm text-foreground">Quote Declined</span>
+              <span className="font-semibold block text-sm text-foreground">Quote declined</span>
               <p className="text-muted-foreground">
                 You declined this quote
                 {order.quoteRejection?.reasonLabel ? ` (${order.quoteRejection.reasonLabel})` : ''}.
@@ -536,7 +547,7 @@ export default function OrderPage() {
             <Clock className="h-5 w-5 shrink-0 mt-0.5" />
             <div className="text-xs leading-relaxed">
               <span className="font-semibold block text-sm">Under Engineering Review</span>
-              Our engineering team is currently reviewing your 3D models and preparing custom pricing. You will be notified with your custom quote as soon as it is ready.
+              Our engineering team is currently reviewing your parts and preparing your quote. You will be notified with your custom quote as soon as it is ready.
             </div>
           </div>
         )}
@@ -550,9 +561,12 @@ export default function OrderPage() {
                 Approved custom quote for {order.items?.length || 0}{' '}
                 {(order.items?.length || 0) === 1 ? 'part' : 'parts'} — Total:{' '}
                 <span className="font-semibold font-mono text-foreground">
-                  ₹{(order.totalAmount || 0).toLocaleString('en-IN')}
+                  {formatINR((order.totalAmount || 0), false)}
                 </span>
-                . Complete payment below to begin manufacturing, or decline the quote to return it for revision or cancellation.
+                .{' '}
+                {onlinePayments
+                  ? 'Complete payment below to begin manufacturing, or decline the quote to return it for revision or cancellation.'
+                  : 'Accept it to go ahead: our team will then send you payment details, and production starts as soon as your payment is received. You can also decline it to ask for changes or to cancel.'}
               </p>
             </div>
           </div>
@@ -563,11 +577,13 @@ export default function OrderPage() {
             <div className="flex items-center gap-3 text-warning">
               <CreditCard className="h-6 w-6 shrink-0" />
               <div>
-                <p className="font-semibold text-sm">Payment Pending</p>
+                <p className="font-semibold text-sm">{onlinePayments ? 'Complete your payment' : 'Next: payment'}</p>
                 <p className="text-xs text-warning/80 mt-0.5">
-                  {isQuoteBacked
-                    ? "Payment hasn't been completed for this quote yet. Retry payment or decline the quote."
-                    : "Payment hasn't been completed for this order yet."}
+                  {!onlinePayments
+                    ? OFFLINE_PAYMENT_NOTE
+                    : isQuoteBacked
+                      ? "Payment hasn't been completed for this quote yet. Retry payment or decline the quote."
+                      : "Payment hasn't been completed for this order yet."}
                 </p>
               </div>
             </div>
@@ -580,10 +596,10 @@ export default function OrderPage() {
                   className="btn-secondary px-4 py-2 text-sm flex items-center gap-2 border border-border hover:bg-muted text-muted-foreground hover:text-foreground transition-colors"
                 >
                   <XCircle className="h-4 w-4 text-destructive" />
-                  Decline Quote
+                  Decline quote
                 </button>
               )}
-              <button
+              {onlinePayments && <button
                 onClick={handleRetryPayment}
                 disabled={isRetrying || isRejectingQuote}
                 className="btn-primary shrink-0 bg-warning hover:bg-warning/90 text-warning-foreground border-none"
@@ -591,9 +607,9 @@ export default function OrderPage() {
                 {isRetrying ? (
                   <span className="flex items-center gap-2"><Loader2 className="h-4 w-4 animate-spin" /> Processing...</span>
                 ) : (
-                  'Retry Payment'
+                  'Retry payment'
                 )}
-              </button>
+              </button>}
             </div>
           </div>
         )}
@@ -693,7 +709,7 @@ export default function OrderPage() {
                     </span>
                     {stepTime && (
                       <span className="text-xs text-muted-foreground ml-auto">
-                        {new Date(stepTime).toLocaleString()}
+                        {formatDateTime(stepTime)}
                       </span>
                     )}
                   </div>
@@ -749,7 +765,7 @@ export default function OrderPage() {
                     <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">Needs a quote</p>
                   ) : item.totalPrice > 0 ? (
                     <p className="font-mono font-semibold">
-                      ₹{item.totalPrice.toLocaleString()}
+                      {formatINR(item.totalPrice, false)}
                     </p>
                   ) : (
                     <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">Needs a quote</p>
@@ -772,63 +788,65 @@ export default function OrderPage() {
           </div>
 
           {/* Totals */}
-          {(() => {
-            const isPreQuoteReview =
-              Boolean(order.reviewBeforePayment) &&
-              order.status === 'placed' &&
-              order.reviewStage !== 'quote_sent';
-            const isItemUnpriced = (i: typeof order.items[number]) =>
-              i.cannotPrint !== true &&
-              (!(i.totalPrice > 0) ||
-                (isPreQuoteReview &&
-                  Boolean(i.reviewReason) &&
-                  !/^Customer asked:/i.test(i.reviewReason || '')));
-            const unpricedReviewCount = (order.items || []).filter(isItemUnpriced).length;
-            const isShippingToBeQuoted = isPreQuoteReview && order.deliveryMethod !== 'pickup';
-            const displaySubtotal = isPreQuoteReview
-              ? Math.round(
-                  (order.items || [])
-                    .filter((i) => i.cannotPrint !== true && !isItemUnpriced(i))
-                    .reduce((sum, i) => sum + (i.totalPrice || 0), 0) * 100
-                ) / 100
-              : (order.subtotal || 0);
-            const displayTax = isPreQuoteReview
-              ? Math.round(displaySubtotal * 0.18 * 100) / 100
-              : (order.taxAmount || 0);
-            const displayShipping = isShippingToBeQuoted ? 0 : (order.deliveryCost || 0);
-            const displayTotal = isPreQuoteReview
-              ? Math.round((displaySubtotal + displayTax + displayShipping) * 100) / 100
-              : (order.totalAmount || 0);
-            return (
-              <div className="pt-4 border-t border-border space-y-2 text-sm">
+          <div className="pt-4 border-t border-border space-y-2 text-sm">
+            {Array.isArray((order as any).adjustments) && (order as any).adjustments.length > 0 && (
+              <>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">Subtotal</span>
-                  <span className="font-mono">₹{displaySubtotal.toLocaleString()}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Shipping</span>
-                  <span className="font-mono" data-testid="order-shipping-cost">
-                    {isShippingToBeQuoted ? 'To be quoted' : `₹${(order.deliveryCost || 0).toLocaleString()}`}
+                  <span className="text-muted-foreground">Parts</span>
+                  <span className="font-mono">
+                    {formatINR(((order.items || []).reduce((sum: number, it: any) => sum + (it.totalPrice || 0), 0)), false)}
                   </span>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">GST</span>
-                  <span className="font-mono">₹{displayTax.toLocaleString()}</span>
-                </div>
-                <div className="flex justify-between pt-2 border-t border-border">
-                  <span className="font-semibold">Total</span>
-                  <span className="font-mono font-bold text-lg" data-testid="order-total-amount">
-                    ₹{displayTotal.toLocaleString()}
-                  </span>
-                </div>
-                {unpricedReviewCount > 0 && (
-                  <p className="text-xs text-muted-foreground" data-testid="total-excludes-unpriced-note">
-                    Excludes {unpricedReviewCount} {unpricedReviewCount === 1 ? 'part' : 'parts'} awaiting our quote.
-                  </p>
-                )}
-              </div>
-            );
-          })()}
+                {(order as any).adjustments.map((adj: any, idx: number) => (
+                  <div key={adj.id || idx} className="flex justify-between">
+                    <span className={adj.type === 'discount' ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'}>
+                      {adj.description}
+                    </span>
+                    <span className={`font-mono ${adj.type === 'discount' ? 'text-emerald-600 dark:text-emerald-400' : ''}`}>
+                      {adj.amount < 0 ? `-${formatINR(Math.abs(adj.amount), false)}` : formatINR(adj.amount || 0, false)}
+                    </span>
+                  </div>
+                ))}
+              </>
+            )}
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Subtotal</span>
+              <span className="font-mono">{formatINR((order.subtotal || 0), false)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">Delivery</span>
+              <span className="font-mono" data-testid="order-shipping-cost">
+                {Boolean(order.reviewBeforePayment) &&
+                order.status === 'placed' &&
+                order.reviewStage !== 'quote_sent' &&
+                order.deliveryMethod !== 'pickup' &&
+                !(order.deliveryCost > 0)
+                  ? 'To be quoted'
+                  : formatINR((order.deliveryCost || 0), false)}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">GST</span>
+              <span className="font-mono">{formatINR((order.taxAmount || 0), false)}</span>
+            </div>
+            <div className="flex justify-between pt-2 border-t border-border">
+              <span className="font-semibold">Total</span>
+              <span className="font-mono font-bold text-lg" data-testid="order-total-amount">
+                {formatINR((order.totalAmount || 0), false)}
+              </span>
+            </div>
+            {(() => {
+              const unpricedReviewCount = (order.items || []).filter(
+                (i) => i.cannotPrint !== true && !(i.totalPrice > 0)
+              ).length;
+              if (unpricedReviewCount === 0) return null;
+              return (
+                <p className="text-xs text-muted-foreground" data-testid="total-excludes-unpriced-note">
+                  Excludes {unpricedReviewCount} {unpricedReviewCount === 1 ? 'part' : 'parts'} awaiting our quote.
+                </p>
+              );
+            })()}
+          </div>
         </div>
 
         {/* Shipping & Customer Info */}
@@ -865,7 +883,7 @@ export default function OrderPage() {
                       </>
                     )}
                     {order.deliveryMethod === 'pickup' && (
-                      <p className="text-muted-foreground">Factory Pickup</p>
+                      <p className="text-muted-foreground">Pickup from our workshop</p>
                     )}
                   </div>
                 </div>
@@ -875,7 +893,7 @@ export default function OrderPage() {
                   <div className="text-sm">
                     <p className="font-medium text-foreground capitalize">
                       {order.deliveryMethod === 'pickup'
-                        ? 'Factory Pickup'
+                        ? 'Pickup from our workshop'
                         : 'Courier Delivery'}
                     </p>
                   </div>
@@ -923,11 +941,8 @@ export default function OrderPage() {
             </Link>
           )}
           <Link to="/" className={statusCopy.action ? 'btn-secondary group' : 'btn-primary group'}>
-            Start New Order
+            Start a new order
             <ArrowRight className="h-4 w-4 group-hover:translate-x-1 transition-transform" />
-          </Link>
-          <Link to="/" className="btn-secondary">
-            Back to Dashboard
           </Link>
         </div>
       </div>
@@ -936,7 +951,7 @@ export default function OrderPage() {
       <Dialog open={rejectDialogOpen} onOpenChange={setRejectDialogOpen}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Decline Quote</DialogTitle>
+            <DialogTitle>Decline this quote?</DialogTitle>
             <DialogDescription>
               Tell us why, so our engineering team can revise the quote or cancel the order. Nothing has been charged.
             </DialogDescription>
@@ -975,7 +990,7 @@ export default function OrderPage() {
               onClick={handleRejectQuote}
             >
               {isRejectingQuote && <Loader2 className="h-4 w-4 animate-spin" />}
-              Decline Quote
+              Decline quote
             </button>
           </DialogFooter>
         </DialogContent>

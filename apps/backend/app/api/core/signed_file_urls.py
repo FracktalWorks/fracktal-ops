@@ -2,6 +2,11 @@
 
 Pure ASGI (not BaseHTTPMiddleware): only buffers application/json bodies,
 streams everything else (file downloads included) straight through.
+
+Links are signed only in 2xx/3xx JSON responses, never in error responses
+(status >= 400). An error body can carry text the client sent (FastAPI's 422
+echoes the rejected input), so signing it would mint a valid link for any
+file key written into a request.
 """
 
 from app.services.file_links import sign_links_in_json
@@ -25,7 +30,12 @@ class SignedFileUrlMiddleware:
             if message["type"] == "http.response.start":
                 headers = dict(message.get("headers") or [])
                 ctype = headers.get(b"content-type", b"")
-                if not ctype.startswith(b"application/json") or headers.get(b"content-encoding"):
+                if (
+                    # No status is malformed ASGI; treat it as an error (fail closed).
+                    message.get("status", 500) >= 400
+                    or not ctype.startswith(b"application/json")
+                    or headers.get(b"content-encoding")
+                ):
                     passthrough = True
                     await send(message)
                 else:

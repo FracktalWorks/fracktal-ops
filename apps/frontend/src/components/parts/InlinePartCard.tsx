@@ -211,6 +211,11 @@ const DFM_CHECK_REASONS: Record<string, string> = {
   powder_escape: 'Hollow areas with no way for powder to escape',
 };
 
+/** A printability check, in words a customer can act on (never the raw check key). */
+export function checkReason(v: { message?: string | null; check?: string | null }): string {
+  return v.message || DFM_CHECK_REASONS[v.check ?? ''] || 'Flagged by a printability check';
+}
+
 export function InlinePartCard({
   id,
   name,
@@ -334,7 +339,7 @@ export function InlinePartCard({
   const handleCalculateClick = () => { 
     const isAuthenticated = useCustomerAuthStore.getState().isAuthenticated;
     if (!isAuthenticated) {
-      setAuthModalTitle('Sign In to Calculate Price');
+      setAuthModalTitle('Sign in to see the price');
       setAuthModalDescription('Please sign in or create an account to calculate the price for your STL file. Your selected configuration options will be preserved.');
       pendingActionRef.current = () => handleCalculate();
       setIsAuthModalOpen(true);
@@ -346,7 +351,7 @@ export function InlinePartCard({
   const handleGetHelpClick = () => {
     const isAuthenticated = useCustomerAuthStore.getState().isAuthenticated;
     if (!isAuthenticated) {
-      setAuthModalTitle('Sign In to Request Support');
+      setAuthModalTitle('Sign in to ask an engineer');
       setAuthModalDescription('A guest user cannot raise a support request. Please sign in or create an account to submit your request.');
       pendingActionRef.current = () => setIsHelpModalOpen(true);
       setIsAuthModalOpen(true);
@@ -516,7 +521,7 @@ export function InlinePartCard({
     // receives a clean storage path it can resolve via StorageService.
     const rawUrl = fileUrl || thumbnailUrl || '';
     if (!rawUrl || rawUrl.startsWith('blob:')) {
-      setBakeError('File must be uploaded to storage before it can be optimised. Click Calculate first.');
+      setBakeError('Calculate the price first, then optimize the orientation.');
       return;
     }
     // The rotate endpoint identifies the file by its link. It used to take
@@ -544,7 +549,7 @@ export function InlinePartCard({
       // Mark price as stale so the user recalculates with the new file.
       setCalcResult(null);
     } catch (err: any) {
-      setBakeError(extractErrorMessage(err, 'Optimise Model failed — try again.'));
+      setBakeError(extractErrorMessage(err, "Couldn't optimize the model. Try again."));
     } finally {
       setIsBakingRotation(false);
     }
@@ -612,7 +617,7 @@ export function InlinePartCard({
         const count = typeof detail.triangleCount === 'number' ? ` (${detail.triangleCount.toLocaleString()} triangles)` : '';
         setDfmV2Error(`Too detailed for automatic checks${count}. This model needs a manual review.`);
       } else {
-        setDfmV2Error(extractErrorMessage(err, 'Full DFM report failed — try again.'));
+        setDfmV2Error(extractErrorMessage(err, "We couldn't run the printability check. Try again."));
       }
     } finally {
       setDfmV2Loading(false);
@@ -1135,7 +1140,7 @@ export function InlinePartCard({
 
       const msg = isTimeout
         ? 'Request timed out, please retry'
-        : extractErrorMessage(err, 'Calculation failed. Are the backend (8001) and slicer service (8002) running?');
+        : extractErrorMessage(err, "We couldn't price this part. Try again, or ask an engineer to price it.");
       setCalcError(msg);
       onPriceFailed?.(msg, !isTimeout && (err as any)?.response?.status === 422);
     } finally {
@@ -1341,7 +1346,7 @@ export function InlinePartCard({
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2 text-primary font-medium">
                         <RotateCw className="h-4 w-4" />
-                        <span>DFM Orientation Recommendation</span>
+                        <span>Recommended print orientation</span>
                       </div>
                       <div className="flex items-center gap-1 bg-background/50 rounded p-0.5 border border-border/50 text-[10px]">
                         <button
@@ -1434,7 +1439,7 @@ export function InlinePartCard({
                     {dfmV2Loading ? (
                       <div className="flex items-center justify-center gap-2 text-muted-foreground py-1">
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        Running full DFM report…
+                        Running the printability check…
                       </div>
                     ) : dfmV2Error ? (
                       <p className="text-red-400">{dfmV2Error}</p>
@@ -1449,7 +1454,7 @@ export function InlinePartCard({
                               "font-semibold uppercase tracking-wider text-[11px]",
                               dfmV2Report.checks.filter(c => c.verdict !== 'pass').length > 2 ? "text-red-600 dark:text-red-400" : dfmV2Report.checks.some(c => c.verdict !== 'pass') ? "text-amber-700 dark:text-amber-400" : "text-emerald-700 dark:text-emerald-400"
                             )}>
-                              DFM Analysis
+                              Printability check
 
                             </span>
                             {dfmV2Report.checks.some(c => c.verdict !== 'pass') ? (
@@ -1554,12 +1559,12 @@ export function InlinePartCard({
                                             {isBakingRotation ? (
                                               <>
                                                 <Loader2 className="h-3 w-3 animate-spin" />
-                                                Baking rotation…
+                                                Applying orientation…
                                               </>
                                             ) : (
                                               <>
                                                 <Sparkles className="h-3 w-3" />
-                                                Optimise Model
+                                                Optimize model
                                               </>
                                             )}
                                           </button>
@@ -1805,7 +1810,7 @@ export function InlinePartCard({
                         className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
                         onClick={() => setActiveSection(activeSection === 'resolution' ? '' : 'resolution')}
                       >
-                        <label className="text-xs font-bold text-foreground uppercase tracking-wider cursor-pointer">Resolution</label>
+                        <label className="text-xs font-bold text-foreground uppercase tracking-wider cursor-pointer">Layer height</label>
                         <div className="flex items-center gap-1.5">
                           {isResolutionSelected && precisionOptionId && (
                             <span className="text-xs font-semibold text-primary">
@@ -1846,7 +1851,7 @@ export function InlinePartCard({
                         className="flex items-center justify-between cursor-pointer hover:opacity-80 select-none"
                         onClick={() => setActiveSection(activeSection === 'density' ? '' : 'density')}
                       >
-                        <label className="text-xs font-bold text-foreground uppercase tracking-wider cursor-pointer">Density</label>
+                        <label className="text-xs font-bold text-foreground uppercase tracking-wider cursor-pointer">Infill</label>
                         <div className="flex items-center gap-1.5">
                           {isDensitySelected && (
                             <span className="text-xs font-semibold text-primary">
@@ -1976,17 +1981,17 @@ export function InlinePartCard({
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2 font-semibold text-primary uppercase tracking-[0.15em] text-[10px]">
                           <Sparkles className="h-4 w-4 text-primary" />
-                          Slicer Estimates
+                          Print details
                         </div>
                         {slicerResult.cached ? (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1">
                             <Zap className="h-3 w-3 text-emerald-400" />
-                            Cached Slice
+                            Measured
                           </span>
                         ) : (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-blue-500/10 text-blue-400 border border-blue-500/20 flex items-center gap-1">
                             <Check className="h-3 w-3 text-blue-400" />
-                            Measured (Slice)
+                            Measured
                           </span>
                         )}
                       </div>
@@ -2020,7 +2025,7 @@ export function InlinePartCard({
                     <div className="rounded-xl bg-secondary/30 border border-border/50 p-4 space-y-3 text-xs shadow-sm backdrop-blur-sm">
                       <div className="flex items-center gap-2 font-semibold text-primary uppercase tracking-[0.15em] text-[10px]">
                         <Sparkles className="h-4 w-4 text-primary" />
-                        Slicer Estimates
+                        Print details
                       </div>
                       <div className="grid grid-cols-2 gap-x-6 gap-y-3 pt-2 border-t border-border/40">
                         <div className="flex items-center gap-2 text-muted-foreground">
@@ -2053,7 +2058,7 @@ export function InlinePartCard({
                     <div className="w-full flex flex-col items-center justify-center gap-2 rounded-lg px-4 py-3 bg-red-500/10 border border-red-500/20 text-xs">
                       <AlertCircle className="h-4 w-4 text-red-400" />
                       <p className="text-red-400 text-center leading-relaxed">
-                        This file's data was lost before the update. <br />
+                        We need this file again. <br />
                         Please click the trash icon and upload a fresh file.
                       </p>
                     </div>
@@ -2178,7 +2183,7 @@ export function InlinePartCard({
                   </>
                 )}
                 {status === 'error' && (
-                  <p className="text-sm text-red-500 dark:text-red-400">Failed to analyze file</p>
+                  <p className="text-sm text-red-500 dark:text-red-400">We couldn't read this file. Check it's a valid STL and upload it again.</p>
                 )}
               </div>
             )}
@@ -2292,17 +2297,17 @@ export function InlinePartCard({
                       slicerResult.cached ? (
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1">
                           <Zap className="h-3 w-3" />
-                          Cached Slice
+                          Measured
                         </span>
                       ) : (
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-500/10 text-blue-400 border border-blue-500/20 flex items-center gap-1">
                           <Check className="h-3 w-3" />
-                          Measured (Slice)
+                          Measured
                         </span>
                       )
                     ) : (
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-500/20">
-                        Instant Estimate
+                        Price
                       </span>
                     )}
                   </div>
@@ -2322,7 +2327,7 @@ export function InlinePartCard({
                 <div className="px-4 py-2 bg-red-500/10 border-t border-red-500/20 flex items-center gap-2">
                   <AlertTriangle className="h-3.5 w-3.5 text-red-500 dark:text-red-400 shrink-0" />
                   <p className="text-xs text-red-600 dark:text-red-400">
-                    DFM score {dfmScore}/100 — too low to auto-quote. Use <span className="font-semibold">Get Help</span> for manual review.
+                    This part may not print well as designed (printability score {dfmScore}/100). An engineer will review it when you continue.
                   </p>
                 </div>
               )}
@@ -2341,10 +2346,10 @@ export function InlinePartCard({
                     <div className="px-4 py-2 bg-red-500/10 border-t border-red-500/20 flex items-start gap-2">
                       <AlertTriangle className="h-4 w-4 text-red-500 dark:text-red-400 shrink-0 mt-0.5" />
                       <div className="text-xs text-red-600 dark:text-red-400 flex-1">
-                        <p className="font-semibold text-red-700 dark:text-red-300">DFM Auto-Quote Blocked</p>
-                        <p>This design violates manufacturing rules and cannot be auto-quoted.</p>
+                        <p className="font-semibold text-red-700 dark:text-red-300">We can't price this part automatically</p>
+                        <p>An engineer will review it when you continue.</p>
                         {calcResult.fitReport && calcResult.fitReport.filter(v => v.action === 'block').map((v, idx) => (
-                          <p key={idx} className="mt-0.5 text-[10px] opacity-90">• Check '{v.check}' violated (action: block)</p>
+                          <p key={idx} className="mt-0.5 text-[10px] opacity-90">• {checkReason(v)}</p>
                         ))}
                       </div>
                     </div>
@@ -2362,11 +2367,11 @@ export function InlinePartCard({
                         </p>
                         <p>
                           {calcResult.fitReport?.some(v => v.code === 'DFM_TRIANGLE_LIMIT')
-                            ? 'This sculpted/organic model exceeds automated DFM limits. A price has been estimated, but our engineering team will inspect the geometry before production.'
-                            : 'This design requires manual consulting. Please use Get Help to submit for review.'}
+                            ? 'This model is very detailed, so our engineers will check it before production.'
+                            : 'This part needs an engineer to look at it. It goes to our engineers for review when you continue.'}
                         </p>
                         {calcResult.fitReport && calcResult.fitReport.filter(v => v.action === 'consult').map((v, idx) => (
-                          <p key={idx} className="mt-0.5 text-[10px] opacity-90">• {v.message || `Check '${v.check}' (action: consult)`}</p>
+                          <p key={idx} className="mt-0.5 text-[10px] opacity-90">• {checkReason(v)}</p>
                         ))}
                       </div>
                     </div>
@@ -2377,10 +2382,10 @@ export function InlinePartCard({
                     <div className="px-4 py-2 bg-amber-500/10 border-t border-amber-500/20 flex items-start gap-2">
                       <AlertCircle className="h-4 w-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
                       <div className="text-xs text-amber-900 dark:text-amber-400 flex-1">
-                        <p className="font-semibold text-amber-950 dark:text-amber-300">DFM Warnings Present</p>
+                        <p className="font-semibold text-amber-950 dark:text-amber-300">Printability notes</p>
                         <p>This design has minor issues but can be printed.</p>
                         {calcResult.fitReport && calcResult.fitReport.filter(v => v.action === 'warn' || v.action === 'surcharge').map((v, idx) => (
-                          <p key={idx} className="mt-0.5 text-[10px] opacity-90">• Check '{v.check}' warning triggered{v.action === 'surcharge' ? ' (surcharge applied)' : ''}</p>
+                          <p key={idx} className="mt-0.5 text-[10px] opacity-90">• {checkReason(v)}{v.action === 'surcharge' ? ' (extra charge added)' : ''}</p>
                         ))}
                       </div>
                     </div>
@@ -2428,9 +2433,9 @@ export function InlinePartCard({
                       disabled={isConfirmDisabled}
                       title={
                         calcResult?.dfmVerdict === 'block'
-                          ? 'DFM auto-quote blocked — please check warnings or use Get Help'
+                          ? "We can't price this part automatically. An engineer will review it."
                           : calcResult?.dfmVerdict === 'consult'
-                            ? 'DFM requires manual review — use Get Help'
+                            ? 'This part needs an engineer to review it.'
                             : undefined
                       }
                       className={cn(
@@ -2479,12 +2484,12 @@ export function InlinePartCard({
                       ) : isItemHelpRequested ? (
                         <>
                           <Check className="h-4 w-4 text-amber-700 dark:text-amber-400" />
-                          Help Requested
+                          Engineer asked
                         </>
                       ) : (
                         <>
                           <HelpCircle className="h-4 w-4" />
-                          Get Help
+                          Ask an engineer
                         </>
                       )}
                     </button>

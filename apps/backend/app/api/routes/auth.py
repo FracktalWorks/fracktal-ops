@@ -1,20 +1,28 @@
 from fastapi import APIRouter, HTTPException, status, Depends, Request
 from pydantic import BaseModel, EmailStr
+import asyncio
 import bcrypt
 import hashlib
 import hmac
 import time
 from collections import defaultdict, deque
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from threading import Lock
 import jwt
 import logging
 import os
-from typing import Literal, Optional, List
+import uuid
+from typing import Any, Literal, Optional, List
+
+from prisma import Json
 
 from app.api.core.db import db
+from app.services import totp
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
+logger = logging.getLogger("uvicorn")
 
 
 # ──────────────────────────────────────────────
@@ -23,13 +31,10 @@ router = APIRouter()
 # A brute-forced staff/admin account directly controls pricing config
 # (engine_config.py's admin-only routes) -- /login, /internal/login, and
 # /admin/login had no rate limiting or lockout at all, a real security
-# gap, not a cosmetic one. In-memory, per-(IP, email) sliding window --
-# same design apps/dfm/rate_limit.py already uses in this org (deliberately
-# not Redis-backed: this backend is single-instance today, same as that
-# service; if it ever runs multiple replicas the limit becomes per-replica
-# rather than global, worth revisiting then, not before). Scoped to a
-# plain function called from each login route rather than a blanket
-# middleware, since nothing else here needs it yet.
+# gap, not a cosmetic one. Per-(IP, email) sliding window. The shared,
+# database-backed limit below (enforce_login_rate_limit, #527) is what login
+# and register use; this in-memory one is its fallback when the
+# login_attempts table can't be used, and counts per instance only.
 _LOGIN_WINDOW_SECONDS = 60
 _LOGIN_MAX_ATTEMPTS = 5
 _login_attempts: dict = defaultdict(deque)
@@ -82,6 +87,140 @@ def _check_login_rate_limit(request: Request, email: str) -> None:
             )
         hits.append(now)
 
+
+# Shared limit (#527 step 5). The in-memory limit above counts per Cloud Run
+# instance, so a scale-out or a restart reset it. Each allowed attempt is a
+# login_attempts row, counted across every instance. A request already over
+# the limit is refused without writing (so a flood costs one COUNT, and the
+# lock lifts a minute after the attempts that caused it). An allowed attempt
+# is written and counted again, so attempts arriving together on different
+# instances see each other. If the table can't be used, the in-memory limit
+# applies and an error is logged (at most every 10 minutes per instance).
+_LOGIN_ATTEMPT_RETENTION = timedelta(hours=1)
+_LOGIN_ATTEMPT_CLEANUP_SECONDS = 600
+_LOGIN_FALLBACK_ALERT_SECONDS = 600
+_last_attempt_cleanup: float | None = None
+_last_fallback_alert: float | None = None
+
+_TOO_MANY_LOGINS = "Too many login attempts for this account. Try again in a minute."
+
+
+def _hashed_key(raw: str) -> str:
+    """HMAC of a limit key: the table never holds a raw email or IP."""
+    return hmac.new(SECRET_KEY.encode("utf-8"), raw.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _attempt_key(client_ip: str, email: str) -> str:
+    """HMAC of IP + email: the table never holds a raw email or IP."""
+    return _hashed_key(f"{client_ip}:{(email or '').strip().lower()}")
+
+
+async def _delete_old_login_attempts(now: datetime) -> None:
+    """Best effort, at most every 10 minutes per instance; never fails a login."""
+    global _last_attempt_cleanup
+    tick = time.monotonic()
+    if (
+        _last_attempt_cleanup is not None
+        and _last_attempt_cleanup > 0
+        and tick - _last_attempt_cleanup < _LOGIN_ATTEMPT_CLEANUP_SECONDS
+    ):
+        return
+    _last_attempt_cleanup = tick
+    try:
+        await db.loginattempt.delete_many(where={"createdAt": {"lt": now - _LOGIN_ATTEMPT_RETENTION}})
+    except Exception:
+        logger.warning("Could not delete old login attempts.", exc_info=True)
+
+
+def _log_shared_limit_unavailable() -> None:
+    global _last_fallback_alert
+    tick = time.monotonic()
+    if (
+        _last_fallback_alert is None
+        or _last_fallback_alert <= 0
+        or tick - _last_fallback_alert >= _LOGIN_FALLBACK_ALERT_SECONDS
+    ):
+        _last_fallback_alert = tick
+        logger.error(
+            "Shared login rate limit unavailable (login_attempts); each instance is counting on its own.",
+            exc_info=True,
+        )
+    else:
+        logger.debug("Shared login rate limit still unavailable.", exc_info=True)
+
+
+async def _shared_limit_reached(key: str, now: datetime, window_seconds: int, max_attempts: int) -> bool:
+    """Count `key`'s attempts in the window, recording this one if it is
+    allowed. Raises if the login_attempts table can't be used."""
+    window = {"key": key, "createdAt": {"gte": now - timedelta(seconds=window_seconds)}}
+    if await db.loginattempt.count(where=window) >= max_attempts:
+        return True
+    await db.loginattempt.create(data={"key": key, "createdAt": now})
+    return await db.loginattempt.count(where=window) > max_attempts
+
+
+async def enforce_login_rate_limit(
+    request: Request,
+    email: str,
+    *,
+    window_seconds: int = _LOGIN_WINDOW_SECONDS,
+    max_attempts: int = _LOGIN_MAX_ATTEMPTS,
+) -> None:
+    """429 once (client IP, email) has made `max_attempts` attempts in
+    `window_seconds` (login's 5 a minute by default), counted across every
+    instance. The in-memory fallback always counts login's 5 a minute."""
+    client_ip = request.client.host if request.client else "unknown"
+    key = _attempt_key(client_ip, email)
+    now = datetime.now(timezone.utc)
+    try:
+        over_limit = await _shared_limit_reached(key, now, window_seconds, max_attempts)
+    except Exception:
+        _log_shared_limit_unavailable()
+        _check_login_rate_limit(request, email)
+        return
+    await _delete_old_login_attempts(now)
+    if over_limit:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _TOO_MANY_LOGINS)
+
+
+# A cap on one key whatever the IP (e.g. reset emails to one address), in
+# the same table. Its window must stay within _LOGIN_ATTEMPT_RETENTION, or old
+# rows are deleted before they stop counting. If the table can't be used, an
+# in-memory count per instance applies, as for the login limit.
+_capped_attempts: dict = defaultdict(deque)
+_CAPPED_SWEEP_SIZE = 1000
+
+
+def _memory_cap_reached(key: str, window_seconds: int, max_attempts: int) -> bool:
+    now = time.monotonic()
+    with _login_attempts_lock:
+        if len(_capped_attempts) > _CAPPED_SWEEP_SIZE:
+            for stale in [k for k, dq in _capped_attempts.items() if not dq or now - dq[-1] > window_seconds]:
+                del _capped_attempts[stale]
+        hits = _capped_attempts[key]
+        while hits and now - hits[0] > window_seconds:
+            hits.popleft()
+        if len(hits) >= max_attempts:
+            return True
+        hits.append(now)
+        return False
+
+
+async def cap_reached(name: str, *, window_seconds: int, max_attempts: int) -> bool:
+    """True once `name` has been used `max_attempts` times in `window_seconds`,
+    from any IP, counted across every instance. Only allowed uses count."""
+    if timedelta(seconds=window_seconds) > _LOGIN_ATTEMPT_RETENTION:
+        raise ValueError("A cap's window can't outlast login_attempts retention.")
+    key = _hashed_key(f"<cap>:{(name or '').strip().lower()}")
+    now = datetime.now(timezone.utc)
+    try:
+        reached = await _shared_limit_reached(key, now, window_seconds, max_attempts)
+    except Exception:
+        _log_shared_limit_unavailable()
+        return _memory_cap_reached(key, window_seconds, max_attempts)
+    await _delete_old_login_attempts(now)
+    return reached
+
 # ──────────────────────────────────────────────
 # JWT Config
 # ──────────────────────────────────────────────
@@ -101,6 +240,31 @@ ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7  # 1 week (customers)
 # customer token from before a promotion to staff is held to it too.
 STAFF_ROLES = ("admin", "internal")
 STAFF_ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("STAFF_ACCESS_TOKEN_EXPIRE_MINUTES", str(60 * 12)))
+
+
+# Two-factor login (#527 step 4): an admin must enter a code from an
+# authenticator app; internal staff may turn it on. ADMIN_TOTP_REQUIRED=0
+# switches the requirement off (for an emergency, not for everyday use); an
+# account that has already turned two-factor login on always needs its code.
+ADMIN_TOTP_REQUIRED = os.getenv("ADMIN_TOTP_REQUIRED", "1").strip() != "0"
+# A setup token proves the password only. It is good for setting up two-factor
+# login and nothing else, and only for a short while.
+TOTP_SETUP_PURPOSE = "totp_setup"
+TOTP_SETUP_TOKEN_MINUTES = 15
+# Wrong codes lock the account, counted in the database so every server sees
+# them: 5 wrong codes lock it for 15 minutes, each further 5 for twice as long,
+# up to a day. The per-IP login limit alone let someone holding the password
+# guess from many addresses (review of #527 step 4).
+TOTP_FAILURES_PER_LOCK = 5
+TOTP_FIRST_LOCK_MINUTES = 15
+TOTP_MAX_LOCK_MINUTES = 24 * 60
+
+
+def totp_lock_minutes(failures: int) -> int:
+    """How long the account locks once it reaches `failures` wrong codes in a
+    row (a multiple of TOTP_FAILURES_PER_LOCK)."""
+    rounds = max(failures // TOTP_FAILURES_PER_LOCK, 1)
+    return min(TOTP_FIRST_LOCK_MINUTES * 2 ** (rounds - 1), TOTP_MAX_LOCK_MINUTES)
 
 
 def access_token_lifetime(role: Optional[str]) -> timedelta:
@@ -130,6 +294,17 @@ def token_issued_at(payload: dict) -> Optional[datetime]:
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     return bcrypt.checkpw(plain_password.encode('utf-8'), hashed_password.encode('utf-8'))
 
+# One rule for every password a person chooses: registration, Add staff and
+# password reset (launch, 2026-12-23; registration used to accept any length).
+MIN_PASSWORD_LENGTH = 8
+
+
+def check_new_password(password: str) -> None:
+    if len(password or "") < MIN_PASSWORD_LENGTH:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST,
+                            f"Use at least {MIN_PASSWORD_LENGTH} characters for the password.")
+
+
 def get_password_hash(password: str) -> str:
     salt = bcrypt.gensalt()
     return bcrypt.hashpw(password.encode('utf-8'), salt).decode('utf-8')
@@ -147,14 +322,19 @@ def password_fingerprint(password_hash: Optional[str]) -> str:
     return digest.hexdigest()[:16]
 
 
-def issue_access_token(user_id: str, role: str, password_hash: Optional[str]) -> str:
+def issue_access_token(user_id: str, role: str, password_hash: Optional[str], *, purpose: Optional[str] = None) -> str:
     """The token for a signed-in user: id, role, password fingerprint, and the
     session length for that role. Use this, not create_access_token, wherever
-    a real login happens."""
-    return create_access_token(
-        data={"sub": user_id, "role": role, "pwv": password_fingerprint(password_hash)},
-        expires_delta=access_token_lifetime(role),
-    )
+    a real login happens.
+
+    With `purpose` (TOTP_SETUP_PURPOSE), the token is good only for that
+    purpose and lasts TOTP_SETUP_TOKEN_MINUTES; get_current_user refuses it."""
+    data = {"sub": user_id, "role": role, "pwv": password_fingerprint(password_hash)}
+    lifetime = access_token_lifetime(role)
+    if purpose is not None:
+        data["purpose"] = purpose
+        lifetime = timedelta(minutes=TOTP_SETUP_TOKEN_MINUTES)
+    return create_access_token(data=data, expires_delta=lifetime)
 
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
@@ -250,6 +430,24 @@ async def get_current_user(request: Request) -> dict:
     (if role freshness is kept) or reopen a real security gap (if it
     isn't) — neither is a net win over leaving it as one indexed lookup.
     """
+    user = await _authenticated_user(request)
+    return {
+        "id": user.id,
+        "name": user.name,
+        "email": user.email,
+        "phone": user.phone,
+        "company": user.company,
+        "role": user.role,
+        # Email-matched guest records count only from here on (email_claims.py).
+        "createdAt": user.createdAt,
+    }
+
+
+async def _authenticated_user(request: Request, *, allow_purpose: Optional[str] = None) -> Any:
+    """The user row behind the request's token, after every session check.
+
+    A token with a `purpose` claim is limited to that purpose: it passes only
+    where the route asks for it (allow_purpose), never as a normal session."""
     auth_header = request.headers.get("Authorization", "")
     if not auth_header.startswith("Bearer "):
         raise HTTPException(
@@ -264,17 +462,25 @@ async def get_current_user(request: Request) -> dict:
         if not user_id:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid token",
+                detail="Your session is no longer valid. Please log in again.",
             )
     except jwt.ExpiredSignatureError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Token expired",
+            detail="Your session has ended. Please log in again.",
         )
     except jwt.InvalidTokenError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token",
+            detail="Your session is no longer valid. Please log in again.",
+        )
+
+    purpose = payload.get("purpose")
+    if purpose is not None and purpose != allow_purpose:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Finish setting up two-factor login first.",
+            headers={"WWW-Authenticate": "Bearer"},
         )
 
     user = await db.user.find_unique(where={"id": user_id})
@@ -320,20 +526,11 @@ async def get_current_user(request: Request) -> dict:
         if issued_at is None or datetime.utcnow() - issued_at > max_age:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Token expired",
+                detail="Your session has ended. Please log in again.",
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
-    return {
-        "id": user.id,
-        "name": user.name,
-        "email": user.email,
-        "phone": user.phone,
-        "company": user.company,
-        "role": user.role,
-        # Email-matched guest records count only from here on (email_claims.py).
-        "createdAt": user.createdAt,
-    }
+    return user
 
 
 async def get_current_user_optional(request: Request) -> Optional[dict]:
@@ -364,7 +561,7 @@ def require_role(allowed_roles: List[str]):
         if current_user["role"] not in allowed_roles:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Access denied. Required role: {', '.join(allowed_roles)}",
+                detail="Your account doesn't have access to this.",
             )
         return current_user
     return role_checker
@@ -399,6 +596,8 @@ class StaffRegisterRequest(BaseModel):
 class LoginRequest(BaseModel):
     email: EmailStr
     password: str
+    # The 6-digit authenticator code, for an account with two-factor login on.
+    totpCode: Optional[str] = None
 
 
 # Response models — added 2026-09-12 as part of the OpenAPI-generated
@@ -470,12 +669,13 @@ class CurrentUserOut(BaseModel):
 async def register(body: RegisterRequest, request: Request):
     # Per IP, like login: registration had no limit, so a script could create
     # accounts without end (2026-10-26 audit).
-    _check_login_rate_limit(request, "<register>")
+    await enforce_login_rate_limit(request, "<register>")
     if body.password != body.confirm_password:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Passwords do not match."
         )
+    check_new_password(body.password)
 
     existing_user = await db.user.find_unique(where={"email": str(body.email)})
     if existing_user:
@@ -512,7 +712,7 @@ async def register(body: RegisterRequest, request: Request):
 
 @router.post("/login", status_code=status.HTTP_200_OK, response_model=LoginResponse)
 async def login(body: LoginRequest, request: Request):
-    _check_login_rate_limit(request, str(body.email))
+    await enforce_login_rate_limit(request, str(body.email))
     user = await db.user.find_unique(where={"email": str(body.email)})
     
     if not user or not user.passwordHash:
@@ -529,10 +729,13 @@ async def login(body: LoginRequest, request: Request):
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    access_token = issue_access_token(user.id, user.role, user.passwordHash)
+    await _check_second_factor(user, body.totpCode)
+    return _login_response(user)
 
+
+def _login_response(user: Any) -> dict:
     return {
-        "access_token": access_token,
+        "access_token": issue_access_token(user.id, user.role, user.passwordHash),
         "token_type": "bearer",
         "user": {
             "id": user.id,
@@ -543,6 +746,103 @@ async def login(body: LoginRequest, request: Request):
             "role": user.role,
         }
     }
+
+
+def _second_factor_error(code: str, message: str, **extra: Any) -> HTTPException:
+    """401 with a {code, message} detail, so the login page can tell 'ask for
+    the code' from 'wrong code' from 'set it up first' (#527)."""
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail={"code": code, "message": message, **extra},
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+async def _claim_step(user_id: str, step: int) -> bool:
+    """Record `step` as used, unless it (or a later one) already was, and clear
+    the wrong-code count. One conditional write, so two logins racing with the
+    same code can't both win."""
+    claimed = await db.user.update_many(
+        where={"id": user_id, "OR": [{"totpLastStep": None}, {"totpLastStep": {"lt": step}}]},
+        data={"totpLastStep": step, "totpFailedCount": 0, "totpLockedUntil": None},
+    )
+    return bool(claimed)
+
+
+def _as_utc(value: Optional[datetime]) -> Optional[datetime]:
+    if value is None:
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _locked_out(minutes_left: int) -> HTTPException:
+    return HTTPException(
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        {
+            "code": "totp_locked",
+            "message": f"Too many wrong codes. Try again in {minutes_left} minute{'s' if minutes_left != 1 else ''}.",
+        },
+    )
+
+
+async def _record_wrong_code(user: Any) -> None:
+    """Count a wrong code; every TOTP_FAILURES_PER_LOCK-th locks the account.
+    The increment is atomic, so parallel guesses each get their own count."""
+    updated = await db.user.update(where={"id": user.id}, data={"totpFailedCount": {"increment": 1}})
+    failures = int(getattr(updated, "totpFailedCount", 0) or 0)
+    if failures and failures % TOTP_FAILURES_PER_LOCK == 0:
+        minutes = totp_lock_minutes(failures)
+        await db.user.update(
+            where={"id": user.id},
+            data={"totpLockedUntil": datetime.now(timezone.utc) + timedelta(minutes=minutes)},
+        )
+        logger.warning(f"Staff user {user.id} locked for {minutes} min after {failures} wrong two-factor codes")
+        await _log_security_event("totp_locked", user.id, {"userId": user.id, "failures": failures, "minutes": minutes})
+
+
+async def _clear_unreadable_secret(user: Any) -> None:
+    """The stored secret can't be decrypted (the key changed). Nobody can ever
+    pass with it, so clear it: the person sets two-factor login up again at
+    this login (admins) or signs in with the password (internal). Only a key
+    change or a database write can cause this, never a login attempt."""
+    logger.error(f"Two-factor secret for staff user {user.id} can't be read (key changed?); clearing it")
+    await db.user.update(
+        where={"id": user.id},
+        data={"totpSecret": None, "totpEnabledAt": None, "totpLastStep": None,
+              "totpFailedCount": 0, "totpLockedUntil": None},
+    )
+    await _log_security_event("totp_cleared_unreadable", user.id, {"userId": user.id, "email": user.email})
+    user.totpSecret = user.totpEnabledAt = user.totpLastStep = user.totpLockedUntil = None
+    user.totpFailedCount = 0
+
+
+async def _check_second_factor(user: Any, code: Optional[str]) -> None:
+    """After the password is right: ask for, check, or require setting up the
+    authenticator code (#527 step 4). Customers have no second factor."""
+    if user.role not in STAFF_ROLES:
+        return
+    if getattr(user, "totpEnabledAt", None):
+        secret = totp.decrypt_secret(getattr(user, "totpSecret", None))
+        if secret is None:
+            await _clear_unreadable_secret(user)
+        else:
+            locked_until = _as_utc(getattr(user, "totpLockedUntil", None))
+            now = datetime.now(timezone.utc)
+            if locked_until and locked_until > now:
+                raise _locked_out(max(1, -(-int((locked_until - now).total_seconds()) // 60)))
+            if not (code or "").strip():
+                raise _second_factor_error("totp_required", "Enter the 6-digit code from your authenticator app.")
+            step = totp.matching_step(secret, code)
+            if step is None or not await _claim_step(user.id, step):
+                await _record_wrong_code(user)
+                raise _second_factor_error("totp_invalid", "That code didn't work. Enter the newest code from your app.")
+            return
+    if user.role == "admin" and ADMIN_TOTP_REQUIRED:
+        raise _second_factor_error(
+            "totp_setup_required",
+            "Admin accounts need two-factor login. Set it up to continue.",
+            setupToken=issue_access_token(user.id, user.role, user.passwordHash, purpose=TOTP_SETUP_PURPOSE),
+        )
 
 
 # ──────────────────────────────────────────────
@@ -561,6 +861,7 @@ async def staff_register(body: StaffRegisterRequest):
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Passwords do not match."
         )
+    check_new_password(body.password)
 
     existing_user = await db.user.find_unique(where={"email": str(body.email)})
     if existing_user:
@@ -611,3 +912,306 @@ async def staff_register(body: StaffRegisterRequest):
 @router.get("/me", status_code=status.HTTP_200_OK, response_model=CurrentUserOut)
 async def get_me(current_user: dict = Depends(get_current_user)):
     return current_user
+
+
+# ──────────────────────────────────────────────
+# Two-factor login (#527 step 4)
+# ──────────────────────────────────────────────
+# Setup: POST /totp/setup gives a new secret (shown as a QR code), then
+# POST /totp/enable with a code from the app turns it on and signs the user
+# in. An admin without it gets a setup token at login and goes through these
+# two steps on the login page; an internal user can call them with their
+# normal session. An admin resets someone who lost their phone.
+
+class TotpSetupResponse(BaseModel):
+    secret: str
+    otpauthUri: str
+
+
+class TotpSetupRequest(BaseModel):
+    # Required when setting up from a normal session (not the setup token from
+    # login), so a stolen session can't put the attacker's phone on the account.
+    password: Optional[str] = None
+
+
+class TotpEnableRequest(BaseModel):
+    code: str
+
+
+class TotpResetResponse(BaseModel):
+    message: str
+
+
+async def get_totp_enrolling_user(request: Request) -> Any:
+    """A staff user setting up two-factor login: a setup token from login, or
+    their normal session."""
+    user = await _authenticated_user(request, allow_purpose=TOTP_SETUP_PURPOSE)
+    if user.role not in STAFF_ROLES:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Two-factor login is for staff accounts.")
+    return user
+
+
+def _came_with_setup_token(request: Request) -> bool:
+    """Whether the (already checked) token is login's setup token, which
+    proves the password was just entered."""
+    token = request.headers.get("Authorization", "")[7:]
+    try:
+        return jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM]).get("purpose") == TOTP_SETUP_PURPOSE
+    except jwt.InvalidTokenError:
+        return False
+
+
+def _already_on() -> HTTPException:
+    return HTTPException(status.HTTP_409_CONFLICT, "Two-factor login is already on for this account.")
+
+
+async def _log_security_event(action: str, actor_id: Optional[str], details: dict) -> None:
+    """Best effort: an audit row for a two-factor change. Logged, not raised,
+    if it fails, since the change itself already happened."""
+    try:
+        await db.activitylog.create(data={"userId": actor_id, "action": action, "details": Json(details)})
+    except Exception as e:
+        logger.error(f"Could not record {action} for {details}: {e}")
+
+
+# The "your password was changed" email waits at most this long, inside the
+# request. It never fails the change itself.
+PASSWORD_CHANGED_EMAIL_TIMEOUT_SECONDS = 5.0
+
+
+async def _tell_password_changed(user: Any) -> None:
+    """Email the account's stored address that its password just changed
+    (after a reset by email), so a takeover doesn't go unseen.
+    Never raises."""
+    from app.services.account_mail import send_password_changed_email
+
+    try:
+        await asyncio.wait_for(
+            send_password_changed_email(user, datetime.now(timezone.utc)),
+            timeout=PASSWORD_CHANGED_EMAIL_TIMEOUT_SECONDS,
+        )
+    except Exception as err:
+        logger.error(f"Password-changed email for user {user.id} did not go out ({type(err).__name__})")
+
+
+@router.post("/totp/setup", response_model=TotpSetupResponse)
+async def totp_setup(request: Request, body: Optional[TotpSetupRequest] = None, user: Any = Depends(get_totp_enrolling_user)):
+    if not _came_with_setup_token(request):
+        _check_login_rate_limit(request, user.email)
+        password = body.password if body else None
+        if not password or not user.passwordHash or not verify_password(password, user.passwordHash):
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Enter your current password to set up two-factor login.")
+    if getattr(user, "totpEnabledAt", None):
+        raise _already_on()
+    secret = totp.generate_secret()
+    await db.user.update(
+        where={"id": user.id},
+        data={"totpSecret": totp.encrypt_secret(secret), "totpLastStep": None},
+    )
+    return {"secret": secret, "otpauthUri": totp.otpauth_uri(secret, user.email)}
+
+
+@router.post("/totp/enable", response_model=LoginResponse)
+async def totp_enable(body: TotpEnableRequest, request: Request, user: Any = Depends(get_totp_enrolling_user)):
+    # Code guesses count against the same limit as login attempts.
+    _check_login_rate_limit(request, user.email)
+    if getattr(user, "totpEnabledAt", None):
+        raise _already_on()
+    secret = totp.decrypt_secret(getattr(user, "totpSecret", None))
+    if secret is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Start two-factor setup again.")
+    step = totp.matching_step(secret, body.code)
+    if step is None:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            {"code": "totp_invalid", "message": "That code didn't work. Enter the newest code from your app."},
+        )
+    enabled = await db.user.update_many(
+        where={"id": user.id, "totpEnabledAt": None},
+        data={"totpEnabledAt": datetime.utcnow(), "totpLastStep": step},
+    )
+    if not enabled:
+        raise _already_on()
+    await _log_security_event("totp_enabled", user.id, {"userId": user.id, "email": user.email})
+    return _login_response(user)
+
+
+@router.post("/staff/{user_id}/totp/reset", response_model=TotpResetResponse)
+async def totp_reset(user_id: str, current_user: dict = Depends(require_role(["admin"]))):
+    """Turn two-factor login off for a staff member who lost their phone.
+    Their next login asks them to set it up again (admins) or skips it
+    (internal)."""
+    try:
+        uuid.UUID(user_id)
+    except ValueError:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Staff member not found.")
+    target = await db.user.find_unique(where={"id": user_id})
+    if not target or target.role not in STAFF_ROLES:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Staff member not found.")
+    await db.user.update(
+        where={"id": user_id},
+        data={"totpSecret": None, "totpEnabledAt": None, "totpLastStep": None,
+              "totpFailedCount": 0, "totpLockedUntil": None},
+    )
+    await _log_security_event(
+        "totp_reset", current_user.get("id"), {"userId": target.id, "email": target.email, "by": current_user.get("email")}
+    )
+    return {"message": f"Two-factor login was reset for {target.email}."}
+
+
+# ──────────────────────────────────────────────
+# Forgot / reset password (Metorite 1557)
+# ──────────────────────────────────────────────
+# A forgotten password is recovered by email: /forgot-password sends a link
+# (account_tokens.py, account_mail.py), /reset-password sets the new password.
+# A reset never signs anyone in. The person signs in afterwards on their usual
+# page, so two-factor login and its required setup still apply to staff.
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str
+    password: str
+
+
+class ForgotPasswordResponse(BaseModel):
+    message: str
+
+
+class ResetPasswordResponse(BaseModel):
+    message: str
+    # Which sign-in page to go to next: staff (/staff/login) or customer (/login).
+    signIn: Literal["staff", "customer"]
+
+
+_RESET_LINK_SENT = "If an account uses that email, we've sent a link to reset its password."
+_RESET_LINK_BAD = "This reset link has expired or was already used. Ask for a new one."
+_TOO_MANY_RESETS = "Too many requests. Wait a minute, then try again."
+
+
+# At most this many reset emails to one address in the window, whatever the
+# IP: over it the answer is the same and nothing is sent, so the cap tells
+# nobody anything and can't be used to fill someone's inbox.
+RESET_EMAILS_PER_ADDRESS = 3
+RESET_EMAIL_WINDOW_SECONDS = 15 * 60
+
+# Every /forgot-password answer takes at least this long from the start of
+# the request, so a sent email (or a lookup that finds nothing) doesn't show
+# in the timing. The email is sent inside the request (Cloud Run may stop
+# the CPU once the response is out), within FORGOT_SEND_TIMEOUT_SECONDS.
+FORGOT_MIN_RESPONSE_SECONDS = 3.0
+FORGOT_SEND_TIMEOUT_SECONDS = 10.0
+
+
+def _friendly_429(err: HTTPException) -> HTTPException:
+    if err.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+        return HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _TOO_MANY_RESETS)
+    return err
+
+
+def _check_reset_rate_limit(request: Request, key: str) -> None:
+    """The in-memory (client IP, key) window, with words that fit here."""
+    try:
+        _check_login_rate_limit(request, key)
+    except HTTPException as err:
+        raise _friendly_429(err)
+
+
+def may_self_reset(user: Any) -> bool:
+    """Whether this account may set a new password from an emailed link: the
+    one rule, used by /forgot-password and /reset-password alike. Customers
+    may. Staff may only with two-factor login on (owner decision,
+    2026-12-28): an email inbox alone must not be enough to take over a
+    staff account. Staff without it ask an admin instead.
+
+    "On" means usable: switched on AND a secret that still decrypts. With an
+    unreadable secret, the next login clears it (_check_second_factor), so
+    internal staff would sign in with the password alone and an admin would
+    get a setup token: no second factor would stand behind the reset."""
+    if user.role in STAFF_ROLES:
+        return bool(getattr(user, "totpEnabledAt", None)) and (
+            totp.decrypt_secret(getattr(user, "totpSecret", None)) is not None
+        )
+    return True
+
+
+async def _send_forgot_email(send: Any, user: Any, what: str) -> None:
+    """Never raises: the answer is the same whether or not the email went out."""
+    try:
+        await asyncio.wait_for(send(user), timeout=FORGOT_SEND_TIMEOUT_SECONDS)
+    except Exception as err:
+        logger.error(f"{what} email for user {user.id} did not go out ({type(err).__name__})")
+
+
+@router.post("/forgot-password", response_model=ForgotPasswordResponse)
+async def forgot_password(body: ForgotPasswordRequest, request: Request):
+    # The same answer, in the same time, whether or not the account exists,
+    # so this can't tell anyone who has an account.
+    started = time.monotonic()
+    try:
+        return await _forgot_password(body, request)
+    finally:
+        await asyncio.sleep(max(0.0, FORGOT_MIN_RESPONSE_SECONDS - (time.monotonic() - started)))
+
+
+async def _forgot_password(body: ForgotPasswordRequest, request: Request) -> dict:
+    # Limited per (IP, email) across every instance, apart
+    # from login's count, like /register.
+    try:
+        await enforce_login_rate_limit(request, f"<forgot>:{body.email}")
+    except HTTPException as err:
+        raise _friendly_429(err)
+    if await cap_reached(
+        f"<reset-email>:{body.email}",
+        window_seconds=RESET_EMAIL_WINDOW_SECONDS, max_attempts=RESET_EMAILS_PER_ADDRESS,
+    ):
+        logger.warning("Password reset email not sent: this address reached its limit for now.")
+        return {"message": _RESET_LINK_SENT}
+    # The lookup login uses, so a reset finds exactly the accounts login finds
+    # (test_forgot_finds_exactly_the_accounts_login_finds). If #683 lands and
+    # login moves to accounts_with_email, switch this too, and send only when
+    # there is exactly one match, as login signs in only then.
+    user = await db.user.find_unique(where={"email": str(body.email)})
+    from app.services import account_mail
+
+    # Unknown, or no password (a disabled staff account): nothing is sent.
+    if user and user.passwordHash:
+        if may_self_reset(user):
+            await _send_forgot_email(account_mail.send_password_reset_email, user, "Password reset")
+        else:
+            await _send_forgot_email(account_mail.send_ask_an_admin_email, user, "Ask-an-admin")
+    return {"message": _RESET_LINK_SENT}
+
+
+@router.post("/reset-password", response_model=ResetPasswordResponse)
+async def reset_password(body: ResetPasswordRequest, request: Request):
+    from app.services.account_tokens import password_reset_tokens
+
+    # Per IP: the request names no account until the token is read.
+    _check_reset_rate_limit(request, "<reset>")
+    check_new_password(body.password)
+    user_id = password_reset_tokens.user_id(body.token)
+    user = await db.user.find_unique(where={"id": user_id}) if user_id else None
+    if not user or not password_reset_tokens.verify(body.token, user):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, _RESET_LINK_BAD)
+    # Checked again here: two-factor login may have been turned off since
+    # the link was sent. Same answer as any link that no longer works.
+    if not may_self_reset(user):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, _RESET_LINK_BAD)
+    # Only if the password is still the one the link was issued for, in one
+    # write, so two requests with the same link can't both set a password.
+    changed = await db.user.update_many(
+        where={"id": user.id, "passwordHash": user.passwordHash},
+        data={"passwordHash": get_password_hash(body.password)},
+    )
+    if not changed:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, _RESET_LINK_BAD)
+    # The new hash ends every older session (get_current_user's `pwv` check).
+    await _log_security_event("password_reset", user.id, {"userId": user.id, "email": user.email})
+    await _tell_password_changed(user)
+    return {
+        "message": "Your password is changed. Sign in with the new one.",
+        "signIn": "staff" if user.role in STAFF_ROLES else "customer",
+    }

@@ -1,65 +1,60 @@
 import { useEffect, useState } from 'react';
+import { formatINR } from '@/lib/money';
 import { useNavigate } from 'react-router-dom';
 import { Package, Clock, CheckCircle, Truck, XCircle, RefreshCw, AlertCircle, Loader2, ChevronRight, FileText, ShoppingCart } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useCustomerAuthStore } from '@/store/authStore';
-import { getAuthHeaders } from '@/lib/api';
+import { getAuthHeaders, extractErrorMessage } from '@/lib/api';
 import { guestOrderIdsQueryParam } from '@/lib/guestOrders';
 import { openRazorpayCheckout, pollForOrderPaid, processPaymentRetry } from '@/lib/razorpay';
 import { toast } from '@/hooks/use-toast';
 import axios from 'axios';
 import { DiscardDraftButton } from '@/components/customer/DiscardDraftButton';
+import { useOnlinePayments } from '@/lib/checkoutMode';
+import { orderStatusLabel } from '@/components/shared/statusLabels';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
-const statusConfig: Record<string, { label: string; icon: any; color: string }> = {
+// Badge colour and icon per status. The wording comes from orderStatusLabel
+// (customer audience), shared with the staff pages.
+const statusStyle: Record<string, { icon: any; color: string }> = {
   pending_payment: {
-    label: 'Payment Pending',
     icon: AlertCircle,
     color: 'bg-warning/20 text-warning-foreground border-warning/50',
   },
   model_confirmed: {
-    label: 'Model Confirmed',
     icon: FileText,
     color: 'bg-muted text-muted-foreground',
   },
   quote_approved: {
-    label: 'Quote Approved',
     icon: CheckCircle,
     color: 'bg-teal-100 text-teal-800',
   },
   placed: {
-    label: 'Placed',
     icon: CheckCircle,
     color: 'bg-green-100 text-green-800',
   },
   confirmed: {
-    label: 'Confirmed',
     icon: FileText,
     color: 'bg-blue-100 text-blue-800',
   },
   in_production: {
-    label: 'In Production',
     icon: Package,
     color: 'bg-purple-100 text-purple-800',
   },
   quality_check: {
-    label: 'Quality Check',
     icon: CheckCircle,
     color: 'bg-yellow-100 text-yellow-800',
   },
   ready: {
-    label: 'Ready',
     icon: Package,
     color: 'bg-blue-100 text-blue-800',
   },
   shipped: {
-    label: 'Shipped',
     icon: Truck,
     color: 'bg-indigo-100 text-indigo-800',
   },
   delivered: {
-    label: 'Delivered',
     icon: CheckCircle,
     color: 'bg-green-100 text-green-800',
   },
@@ -87,6 +82,7 @@ interface Order {
 }
 
 export default function OrdersListPage() {
+  const onlinePayments = useOnlinePayments();
   const navigate = useNavigate();
   const { user } = useCustomerAuthStore();
   const [orders, setOrders] = useState<Order[]>([]);
@@ -149,7 +145,7 @@ export default function OrdersListPage() {
       setOrders(placed.filter((o) => o.status !== 'draft'));
       setAwaitingOrders(awaiting);
     } catch (err: any) {
-      setError(err.message || 'Failed to load orders');
+      setError(extractErrorMessage(err, "We couldn't load your orders. Refresh the page to try again."));
     } finally {
       setLoading(false);
     }
@@ -224,7 +220,7 @@ export default function OrdersListPage() {
               No Orders Placed Yet
             </h2>
             <p className="text-sm text-muted-foreground mb-8 max-w-2xl leading-relaxed font-sans">
-              You haven't submitted any manufacturing orders yet. Get an instant quote on your 3D models to start production.
+              You haven't submitted any manufacturing orders yet. Upload your parts to get a quote.
             </p>
 
             {/* Interactive Action Button */}
@@ -248,7 +244,7 @@ export default function OrdersListPage() {
         <div className="rounded-2xl bg-card border border-border p-6 shadow-sm hover:border-primary/60 transition-colors duration-300">
           <div className="flex items-center justify-between">
             <div>
-              <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground tracking-tight">My Orders</h1>
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground tracking-tight">My orders</h1>
               <p className="text-sm text-muted-foreground mt-1">
                 Track your orders and view details
               </p>
@@ -314,7 +310,7 @@ export default function OrdersListPage() {
                   </div>
                   <div className="flex items-center justify-between pt-3 mt-3 border-t border-border">
                     <div className="text-base font-bold text-foreground font-mono">
-                      ₹{(order.totalAmount || 0).toLocaleString('en-IN')}
+                      {formatINR((order.totalAmount || 0), false)}
                     </div>
                     <div className="flex items-center gap-2">
                     {/* Drop a draft they won't check out (#574). */}
@@ -364,11 +360,10 @@ export default function OrdersListPage() {
             ? { label: 'Quote ready', icon: CheckCircle, color: 'bg-sky-100 text-sky-800' }
             : underReview
             ? { label: 'Under review', icon: FileText, color: 'bg-amber-100 text-amber-800' }
-            : statusConfig[order.status] ?? {
-            label: order.status.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase()),
-            icon: Clock,
-            color: 'bg-secondary text-foreground',
-          };
+            : {
+                label: orderStatusLabel(order.status, { audience: 'customer' }),
+                ...(statusStyle[order.status] ?? { icon: Clock, color: 'bg-secondary text-foreground' }),
+              };
           const StatusIcon = status.icon;
           const itemCount = order.items?.length || 0;
 
@@ -412,7 +407,7 @@ export default function OrdersListPage() {
                   {itemCount} {itemCount === 1 ? 'item' : 'items'}
                 </div>
                 <div className="flex items-center gap-4">
-                  {(order.status === 'pending_payment' || order.status === 'quote_approved') && (
+                  {onlinePayments && (order.status === 'pending_payment' || order.status === 'quote_approved') && (
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
@@ -423,7 +418,7 @@ export default function OrdersListPage() {
                     >
                       {retryingOrderId === order.id
                         ? <Loader2 className="h-3 w-3 animate-spin" />
-                        : order.status === 'quote_approved' ? 'Pay now' : 'Retry Payment'}
+                        : order.status === 'quote_approved' ? 'Pay now' : 'Retry payment'}
                     </button>
                   )}
                   {quoteReady && (
@@ -441,7 +436,7 @@ export default function OrdersListPage() {
                     <div className="text-sm text-muted-foreground">Priced in your quote</div>
                   ) : (
                   <div className="text-lg font-bold text-foreground font-mono">
-                    ₹{(order.totalAmount || 0).toLocaleString('en-IN')}
+                    {formatINR((order.totalAmount || 0), false)}
                   </div>
                   )}
                 </div>

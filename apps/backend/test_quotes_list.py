@@ -24,6 +24,7 @@ from prisma import Json
 
 
 from local_db_guard import connect_fresh, require_local_database
+from money_fixtures import paise_rows
 
 
 def setUpModule():
@@ -50,7 +51,7 @@ class TestQuotesList(unittest.IsolatedAsyncioTestCase):
         # confirming it never crosses the wire in the list response.
         big_blob = {"checks": [{"name": f"check-{i}", "detail": "x" * 200} for i in range(50)]}
 
-        self.quote_item = await db.quotelineitem.create(data={
+        self.quote_item = await db.quotelineitem.create(data=paise_rows({
             "id": str(uuid.uuid4()),
             "customer": {"connect": {"id": self.customer.id}},
             "status": "sent",
@@ -60,11 +61,11 @@ class TestQuotesList(unittest.IsolatedAsyncioTestCase):
             "shippingPrice": 40.0,
             "createdAt": datetime.utcnow(),
             "dfmAnalysisJson": Json(big_blob),
-        })
+        }))
         # A second, older row -- used to confirm ordering (newest first).
         # Sent, so it's a real staff quote: since 2026-10-08 the list hides a
         # lone self-serve draft (no order/project, never sent) by default.
-        self.older_item = await db.quotelineitem.create(data={
+        self.older_item = await db.quotelineitem.create(data=paise_rows({
             "id": str(uuid.uuid4()),
             "customer": {"connect": {"id": self.customer.id}},
             "status": "sent",
@@ -72,16 +73,16 @@ class TestQuotesList(unittest.IsolatedAsyncioTestCase):
             "quantity": 1,
             "calculatedPrice": 10.0,
             "createdAt": datetime.utcnow() - timedelta(days=1),
-        })
+        }))
         # A customer's own Calculate result that never went anywhere.
-        self.self_serve_draft = await db.quotelineitem.create(data={
+        self.self_serve_draft = await db.quotelineitem.create(data=paise_rows({
             "id": str(uuid.uuid4()),
             "customer": {"connect": {"id": self.customer.id}},
             "status": "draft",
             "quantity": 1,
             "calculatedPrice": 5.0,
             "createdAt": datetime.utcnow() - timedelta(days=2),
-        })
+        }))
 
     async def asyncTearDown(self):
         for item_id in (self.quote_item.id, self.older_item.id, self.self_serve_draft.id):

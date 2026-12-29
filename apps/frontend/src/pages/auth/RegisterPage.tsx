@@ -1,14 +1,18 @@
 import { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useCustomerAuthStore } from '@/store/authStore';
 import { registerUser, extractErrorMessage } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import { User, Building2, Mail, Lock, ArrowRight, Loader2, Eye, EyeOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { BrandLogo } from '@/components/layout/BrandLogo';
+import { quoteReturnPath } from '@/lib/quoteClaim';
 export default function RegisterPage() {
   const navigate = useNavigate();
   const setCredentials = useCustomerAuthStore((state) => state.setCredentials);
+  // Back to the quote page the person came from (quoteClaim.ts).
+  const [params] = useSearchParams();
+  const next = quoteReturnPath(params.get('next'));
 
   const [formData, setFormData] = useState({
     name: '',
@@ -47,7 +51,7 @@ export default function RegisterPage() {
         description: `Welcome, ${data.user.name}! Your account has been created.`,
       });
       
-      navigate('/');
+      navigate(next ?? '/');
     } catch (err: any) {
       toast({
         title: 'Registration Failed',
@@ -70,7 +74,7 @@ export default function RegisterPage() {
         </h2>
         <p className="mt-2 text-center text-sm text-muted-foreground">
           Already have an account?{' '}
-          <Link to="/login" className="font-medium text-primary hover:text-primary/80 transition-colors">
+          <Link to={next ? `/login?next=${encodeURIComponent(next)}` : '/login'} className="font-medium text-primary hover:text-primary/80 transition-colors">
             Log in here
           </Link>
         </p>
@@ -82,7 +86,7 @@ export default function RegisterPage() {
             
             {/* Full Name */}
             <div>
-              <label className="block text-sm font-medium text-foreground">Full Name</label>
+              <label className="block text-sm font-medium text-foreground">Full name</label>
               <div className="mt-2 relative">
                 <div className="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none text-muted-foreground">
                   <User className="h-5 w-5" />
@@ -101,7 +105,7 @@ export default function RegisterPage() {
 
             {/* Company */}
             <div>
-              <label className="block text-sm font-medium text-foreground">Company Name <span className="text-muted-foreground font-normal">(Optional)</span></label>
+              <label className="block text-sm font-medium text-foreground">Company name <span className="text-muted-foreground font-normal">(Optional)</span></label>
               <div className="mt-2 relative">
                 <div className="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none text-muted-foreground">
                   <Building2 className="h-5 w-5" />
@@ -147,7 +151,7 @@ export default function RegisterPage() {
                   type={showPassword ? 'text' : 'password'}
                   name="password"
                   required
-                  minLength={6}
+                  minLength={8}
                   value={formData.password}
                   onChange={handleChange}
                   className="block w-full rounded-xl border border-border/70 bg-background/70 pl-10 pr-10 py-3 text-sm text-foreground shadow-sm transition-all focus:border-primary focus:bg-background focus:ring-1 focus:ring-primary outline-none"
@@ -166,7 +170,7 @@ export default function RegisterPage() {
 
             {/* Confirm Password */}
             <div>
-              <label className="block text-sm font-medium text-foreground">Confirm Password</label>
+              <label className="block text-sm font-medium text-foreground">Confirm password</label>
               <div className="mt-2 relative">
                 <div className="absolute inset-y-0 left-0 flex items-center pl-3 pointer-events-none text-muted-foreground">
                   <Lock className="h-5 w-5" />
@@ -175,7 +179,7 @@ export default function RegisterPage() {
                   type={showConfirmPassword ? 'text' : 'password'}
                   name="confirm_password"
                   required
-                  minLength={6}
+                  minLength={8}
                   value={formData.confirm_password}
                   onChange={handleChange}
                   className="block w-full rounded-xl border border-border/70 bg-background/70 pl-10 pr-10 py-3 text-sm text-foreground shadow-sm transition-all focus:border-primary focus:bg-background focus:ring-1 focus:ring-primary outline-none"

@@ -194,7 +194,7 @@ describe('InlinePartCard — Confirm gating (Task 1)', () => {
     render(<InlinePartCard {...props} />);
     
     // The banner should NOT be present because dfmV2Report isn't loaded yet
-    expect(screen.queryByText(/too low to auto-quote/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/may not print well as designed/i)).not.toBeInTheDocument();
   });
 
   it('does not block Confirm on the stale upload-time DFM badge once the real Calculate-time verdict passes', async () => {
@@ -207,7 +207,7 @@ describe('InlinePartCard — Confirm gating (Task 1)', () => {
     // otherwise this test wouldn't be exercising the bug at all. Its
     // pre-calc banner only renders while `!calcResult`, so it should be
     // gone now that a real Calculate-time result exists.
-    expect(screen.queryByText(/too low to auto-quote/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/may not print well as designed/i)).not.toBeInTheDocument();
     const confirmBtn = screen.getByRole('button', { name: /confirm/i });
     expect(confirmBtn).toBeEnabled();
   });
@@ -506,7 +506,7 @@ describe('InlinePartCard — Guest user flow authentication gate', () => {
     fireEvent.click(calcBtn);
 
     await waitFor(() => {
-      expect(screen.getByText('Sign In to Calculate Price')).toBeInTheDocument();
+      expect(screen.getByText('Sign in to see the price')).toBeInTheDocument();
     });
   });
 
@@ -515,20 +515,20 @@ describe('InlinePartCard — Guest user flow authentication gate', () => {
     const props = baseProps();
     render(<InlinePartCard {...props} />);
 
-    const getHelpBtn = screen.getByRole('button', { name: /get help/i });
+    const getHelpBtn = screen.getByRole('button', { name: /ask an engineer/i });
     fireEvent.click(getHelpBtn);
 
     await waitFor(() => {
-      expect(screen.getByText('Sign In to Request Support')).toBeInTheDocument();
+      expect(screen.getByText('Sign in to ask an engineer')).toBeInTheDocument();
     });
   });
 
-  it('disables Get Help button and shows "Help Requested" when isHelpRequested is true', () => {
+  it('disables Get Help button and shows "Engineer asked" when isHelpRequested is true', () => {
     useCustomerAuthStore.getState().setCredentials('mock-token', { id: 'user-1', name: 'Tester', email: 'test@example.com' });
     const props = baseProps({ isHelpRequested: true });
     render(<InlinePartCard {...props} />);
 
-    const helpBtn = screen.getByRole('button', { name: /help requested/i });
+    const helpBtn = screen.getByRole('button', { name: /engineer asked/i });
     expect(helpBtn).toBeDisabled();
   });
 
@@ -547,7 +547,7 @@ describe('InlinePartCard — Guest user flow authentication gate', () => {
     const props = baseProps({ onGetHelp });
     render(<InlinePartCard {...props} />);
 
-    const getHelpBtn = screen.getByRole('button', { name: /get help/i });
+    const getHelpBtn = screen.getByRole('button', { name: /ask an engineer/i });
     fireEvent.click(getHelpBtn);
 
     const textarea = await screen.findByPlaceholderText(/optimize|assistance|orientation/i);
@@ -558,7 +558,7 @@ describe('InlinePartCard — Guest user flow authentication gate', () => {
 
     await waitFor(() => {
       expect(onGetHelp).toHaveBeenCalledWith('Need help with layer height');
-      expect(screen.getByRole('button', { name: /help requested/i })).toBeDisabled();
+      expect(screen.getByRole('button', { name: /engineer asked/i })).toBeDisabled();
     });
   });
 

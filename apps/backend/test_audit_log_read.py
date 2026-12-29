@@ -27,6 +27,8 @@ def _editor():
         "id": "11111111-1111-1111-1111-111111111111", "name": "Asha", "email": "asha@example.com",
         "passwordHash": HASH, "phone": "9999999999", "company": None, "role": "admin",
         "createdAt": NOW, "updatedAt": NOW,
+        # Two-factor login (#527): the encrypted secret must never leak either.
+        "totpSecret": "ENCRYPTED-TOTP-SECRET", "totpFailedCount": 0,
     })
 
 
@@ -62,6 +64,8 @@ class AuditLogRead(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r.status_code, 200, r.text)
             self.assertNotIn(HASH, r.text, role)
             self.assertNotIn("passwordHash", r.text, role)
+            self.assertNotIn("ENCRYPTED-TOTP-SECRET", r.text, role)
+            self.assertNotIn("totp", r.text, role)
             user = r.json()["audit"][0]["user"]
             self.assertEqual(user, {"id": "11111111-1111-1111-1111-111111111111", "name": "Asha",
                                     "email": "asha@example.com", "role": "admin"})

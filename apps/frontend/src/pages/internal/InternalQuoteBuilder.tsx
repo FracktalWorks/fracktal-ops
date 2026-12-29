@@ -34,15 +34,15 @@ import { cn } from '@/lib/utils';
 import { uploadFiles, analyzeFile, calculatePrice, getAuthHeaders, extractErrorMessage } from '@/lib/api';
 import { useInvalidateInternalData } from '@/hooks/useInternalData';
 import { useSearchParams} from 'react-router-dom';
-import { defaultMaterial } from '@/lib/defaultMaterial';
+import { defaultQuoteMaterial } from '@/lib/defaultMaterial';
 import { formatINR } from '@/lib/money';
 import { toast } from '@/hooks/use-toast';
 import { priceSourceFor } from '@/lib/priceSource';
+import { MAX_UPLOAD_MB, isTooLarge } from '@/lib/uploadLimits';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
 const ACCEPTED_TYPES = ['.stl', '.step', '.stp', '.3mf', '.obj', '.iges', '.igs'];
-const MAX_FILE_SIZE = 50 * 1000 * 1000; // 50MB (decimal) — matches CustomerHomePage.tsx/upload.py/dfm.py/apps/dfm/slicer-service, all tied to Supabase's real bucket cap
 
 export default function InternalQuoteBuilder() {
   const navigate = useNavigate();
@@ -216,7 +216,7 @@ export default function InternalQuoteBuilder() {
                 const matchedMaterial = quoteLine.materialId
                   ? materials.find((m) => m.id === quoteLine.materialId)
                   : (item.materialName ? materials.find((m) => m.name.toLowerCase() === item.materialName.toLowerCase()) : undefined);
-                const defaultMaterialId = materials.length > 0 ? defaultMaterial(materials).id : undefined;
+                const defaultMaterialId = defaultQuoteMaterial(materials)?.id;
                 const matchedPrecision = cfg.precisionId
                   ? precisionOptions.find(
                       (p) => p.id === cfg.precisionId || p.name.toLowerCase() === String(cfg.precisionId).toLowerCase()
@@ -269,7 +269,7 @@ export default function InternalQuoteBuilder() {
               const matchedMaterial = item.materialName
                 ? materials.find((m) => m.name.toLowerCase() === item.materialName.toLowerCase())
                 : undefined;
-              const defaultMaterialId = materials.length > 0 ? defaultMaterial(materials).id : undefined;
+              const defaultMaterialId = defaultQuoteMaterial(materials)?.id;
 
               const infillMatch = typeof item.infillLabel === 'string' ? item.infillLabel.match(/(\d+(?:\.\d+)?)/) : null;
               const infillPercent = infillMatch ? parseFloat(infillMatch[1]) : 20;
@@ -295,18 +295,6 @@ export default function InternalQuoteBuilder() {
             });
           }
           
-          // The order's own delivery cost, never a flat ₹150 (see money.py's
-          // compute_shipping_price, the one shipping formula).
-          if ((order.deliveryCost || 0) > 0) {
-            addCustomLineItem({
-              description: 'Delivery',
-              quantity: 1,
-              unitPrice: order.deliveryCost,
-              totalPrice: order.deliveryCost,
-              category: 'shipping'
-            });
-          }
-          
         } catch (err) {
           console.error("Error fetching order for quote:", err);
         } finally {
@@ -319,9 +307,9 @@ export default function InternalQuoteBuilder() {
   }, [orderId]);
 
   // Restored 2026-08-19 — the removal ("as requested", per this line's
-  // previous comment) left "New Quote" completely unable to start from a
+  // previous comment) left "New quote" completely unable to start from a
   // fresh STL; the only path was an existing order/project. uploadFiles/
-  // ACCEPTED_TYPES/MAX_FILE_SIZE were already imported/defined and unused.
+  // ACCEPTED_TYPES and the size limit were already imported/defined and unused.
   // Reuses handleAnalyzeItem below for the actual slice/DFM call — same
   // real analysis path an order/project-loaded item goes through, not a
   // separate one.
@@ -336,18 +324,27 @@ export default function InternalQuoteBuilder() {
 
   const handleFilesSelected = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
+    const rejected: string[] = [];
     const validFiles = files.filter((f) => {
       const ext = '.' + (f.name.split('.').pop()?.toLowerCase() || '');
       if (!ACCEPTED_TYPES.includes(ext)) {
-        alert(`${f.name}: unsupported file type. Accepted: ${ACCEPTED_TYPES.join(', ')}`);
+        rejected.push(`${f.name}: unsupported type (use ${ACCEPTED_TYPES.join(', ')})`);
         return false;
       }
-      if (f.size > MAX_FILE_SIZE) {
-        alert(`${f.name}: file too large (max 50MB).`);
+      if (isTooLarge(f)) {
+        rejected.push(`${f.name}: over the ${MAX_UPLOAD_MB} MB upload limit`);
         return false;
       }
       return true;
     });
+    if (rejected.length > 0) {
+      // One toast shows at a time, so name every rejected file in it.
+      toast({
+        title: rejected.length === 1 ? "This file can't be added" : `${rejected.length} files can't be added`,
+        description: rejected.join('; ') + '.',
+        variant: 'destructive',
+      });
+    }
     if (validFiles.length === 0) return;
 
     setIsUploading(true);
@@ -368,15 +365,19 @@ export default function InternalQuoteBuilder() {
         isManifold: true,
         analysisStatus: 'ready' as const,
       }));
-      addItemsToQuote(newFiles);
+      // Not priced here: Analyse prices each part once, with its slice.
+      // Pricing here too cost a second /pricing/calculate per part, and the
+      // two results raced (Metorite 1559, #372).
+      addItemsToQuote(newFiles, { price: false });
       // Immediately run a real slice for each new part — matching how an
       // order/project-loaded item is always handled, not left on
       // addItemsToQuote's instant mock estimate.
       for (const f of newFiles) {
-        handleAnalyzeItem(f.id, f.url, f.name);
+        // If Analyse fails, price the part once on its own instead.
+        handleAnalyzeItem(f.id, f.url, f.name).then((analysed) => { if (!analysed) calculateItemPricing(f.id); });
       }
     } catch (err: any) {
-      alert(`Upload failed: ${extractErrorMessage(err, 'Unknown error')}`);
+      toast({ title: 'Upload failed', description: extractErrorMessage(err, 'Please try again.'), variant: 'destructive' });
     } finally {
       setIsUploading(false);
     }
@@ -484,9 +485,11 @@ export default function InternalQuoteBuilder() {
 
       // Update item with actual slicer output to fix UI display
       updateItemSlicerOutput(itemId, result.slicer);
+      return true;
     } catch (err: any) {
       console.error('Analyze failed:', err);
-      alert(`Analyze Failed: ${err?.message || 'Unknown error. See console for details.'}`);
+      toast({ title: "Couldn't analyze this file", description: extractErrorMessage(err, 'Try again, or price it by hand.'), variant: 'destructive' });
+      return false;
     }
   };
 
@@ -634,10 +637,24 @@ export default function InternalQuoteBuilder() {
       },
     }));
 
+    const customLineItemsPayload = (currentInternalQuote.customLineItems || []).map((c) => ({
+      id: c.id,
+      description: (c.description || '').trim(),
+      category: c.category,
+      quantity: c.quantity || 1,
+      unitPrice: Number(c.unitPrice) || 0,
+      totalPrice: Math.round((c.quantity || 1) * (Number(c.unitPrice) || 0) * 100) / 100,
+    }));
+
     const res = await fetch(`${BACKEND}/api/quotes/`, {
       method: 'POST',
       headers: getAuthHeaders(),
-      body: JSON.stringify(payload),
+      body: JSON.stringify({
+        items: payload,
+        customLineItems: customLineItemsPayload,
+        discountPercent: currentInternalQuote.discountPercent || 0,
+        discountReason: currentInternalQuote.discountReason?.trim() || undefined,
+      }),
     });
 
     if (!res.ok) {
@@ -707,15 +724,19 @@ export default function InternalQuoteBuilder() {
         // for a quote with no order nothing cancels the first one, so the
         // customer could get it twice. Resend from the quote list instead.
         console.error(`Quote saved, but ${sendFailures.length}/${totalSends} item(s) failed to send:`, sendFailures);
-        alert(
-          `Saved, but ${sendFailures.length} of ${totalSends} part(s) failed to send to the customer. ` +
-          'Resend those from the quote list.'
-        );
+        toast({
+          title: 'Saved, but some parts were not sent',
+          description: `Saved, but ${sendFailures.length} of ${totalSends} part(s) failed to send to the customer. Resend those from the quote list.`,
+          variant: 'destructive',
+          duration: Infinity, // the page moves to the quote list: this must not vanish on its own
+        });
       } else if (noRecipient.length > 0) {
-        alert(
-          `Saved and marked sent, but ${noRecipient.length} of ${totalSends} part(s) have no customer email on file — ` +
-          'nothing was actually emailed. Set a customer for this quote and resend.'
-        );
+        toast({
+          title: 'Saved, but nothing was emailed',
+          description: `Marked sent, but ${noRecipient.length} of ${totalSends} part(s) have no customer email on file, so nothing was emailed. Set a customer for this quote and resend.`,
+          variant: 'destructive',
+          duration: Infinity, // the page moves to the quote list: this must not vanish on its own
+        });
       }
 
     }
@@ -736,7 +757,7 @@ export default function InternalQuoteBuilder() {
     } catch (err: any) {
       toast({
         title: "Couldn't save the draft",
-        description: err?.message || 'Something went wrong. Try again.',
+        description: extractErrorMessage(err, 'Something went wrong. Try again.'),
         variant: 'destructive',
       });
     } finally {
@@ -751,7 +772,7 @@ export default function InternalQuoteBuilder() {
     } catch (err: any) {
       toast({
         title: "Couldn't send the quote",
-        description: err?.message || 'Something went wrong. Try again.',
+        description: extractErrorMessage(err, 'Something went wrong. Try again.'),
         variant: 'destructive',
       });
     } finally {
@@ -839,7 +860,9 @@ export default function InternalQuoteBuilder() {
             supportTimeSeconds: priceData.supportTimeSeconds,
             engineSnapshotJson: priceData.engineSnapshotJson,
             engineVersion: priceData.engineVersion,
-          }, configKey);
+            // With the slice this price came from, so the part saves its
+            // layers and print time, not the earlier slice's (Metorite 1559).
+          }, configKey, priceData.slicer);
         } catch (err) {
           console.warn(`Could not re-price "${item.file.name}":`, err);
           failed.push(item.file.name);
@@ -848,7 +871,7 @@ export default function InternalQuoteBuilder() {
       };
       await Promise.all([repriceNext(), repriceNext(), repriceNext()]);
       if (failed.length > 0) {
-        alert(`Could not re-price ${failed.join(', ')}. Their previous prices are kept; try again or price them by hand.`);
+        toast({ title: "Couldn't re-price some parts", description: `Could not re-price ${failed.join(', ')}. Their previous prices are kept; try again or price them by hand.`, variant: 'destructive' });
       }
     } finally {
       setIsCalculating(false);
@@ -933,7 +956,7 @@ export default function InternalQuoteBuilder() {
               <FileText className="h-5 w-5 text-primary" />
             </div>
             <div>
-              <h1 className="text-3xl font-bold text-foreground">New Quote</h1>
+              <h1 className="text-3xl font-bold text-foreground">New quote</h1>
               <p className="text-sm text-muted-foreground font-mono">
                 {currentInternalQuote.quoteNumber}
               </p>
@@ -1043,7 +1066,7 @@ export default function InternalQuoteBuilder() {
                   }
                   readOnly={isPortalQuote}
                   className={cn('input-field mt-1.5', isPortalQuote && 'opacity-70 cursor-not-allowed')}
-                  placeholder="ACME Corp"
+                  placeholder="Acme Corp"
                 />
               </div>
               <div className="sm:col-span-2">
@@ -1119,7 +1142,7 @@ export default function InternalQuoteBuilder() {
                       updateItemConfig(item.id, config);
                       calculateItemPricing(item.id);
                     }}
-                    onAnalyze={() => handleAnalyzeItem(item.id, item.file.url || '', item.file.name)}
+                    onAnalyze={async () => { await handleAnalyzeItem(item.id, item.file.url || '', item.file.name); }}
                     onOverridePrice={(unitPrice) => overrideItemPrice(item.id, unitPrice)}
                     onToggleCannotPrint={(cannotPrint) =>
                       useInternalQuoteStore.getState().setCannotPrint(item.id, cannotPrint)
@@ -1265,7 +1288,7 @@ export default function InternalQuoteBuilder() {
                     <option value="design">Design Fee</option>
                     <option value="assembly">Assembly</option>
                     <option value="finishing">Finishing</option>
-                    <option value="shipping">Shipping</option>
+                    <option value="shipping">Packing / freight extras</option>
                     <option value="rush">Rush Fee</option>
                     <option value="other">Other</option>
                   </select>
@@ -1289,7 +1312,9 @@ export default function InternalQuoteBuilder() {
               >
                 <div className="flex-1">
                   <p className="text-sm font-medium text-foreground">{item.description}</p>
-                  <p className="text-xs text-muted-foreground capitalize">{item.category}</p>
+                  <p className="text-xs text-muted-foreground capitalize">
+                    {item.category === 'shipping' ? 'Packing / freight extras' : item.category}
+                  </p>
                 </div>
                 <span className="text-xs text-muted-foreground">×{item.quantity}</span>
                 <span className="font-mono text-sm">{formatINR(item.totalPrice, false)}</span>

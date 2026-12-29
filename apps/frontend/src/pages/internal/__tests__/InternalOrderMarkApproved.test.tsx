@@ -18,7 +18,7 @@ describe('InternalOrderDetail — Quote Approval & ₹0 Guards', () => {
     vi.clearAllMocks();
   });
 
-  it('hides Mark Approved when all items are unprintable and order subtotal is ₹0', () => {
+  it('hides Mark accepted when all items are unprintable and order subtotal is ₹0', () => {
     currentOrder = {
       id: 'o_unprintable',
       orderNumber: 'FW-ZERO1',
@@ -49,11 +49,11 @@ describe('InternalOrderDetail — Quote Approval & ₹0 Guards', () => {
     );
 
     // #574: nothing to quote, so no Approve at all; the page says to cancel.
-    expect(screen.queryByRole('button', { name: /mark approved \(customer agreed\)/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /mark accepted \(customer agreed\)/i })).not.toBeInTheDocument();
     expect(screen.getByTestId('all-cannot-print')).toBeInTheDocument();
   });
 
-  it('hides Mark Approved when printable parts are unpriced', () => {
+  it('hides Mark accepted when printable parts are unpriced', () => {
     currentOrder = {
       id: 'o_unpriced',
       orderNumber: 'FW-ZERO2',
@@ -83,10 +83,10 @@ describe('InternalOrderDetail — Quote Approval & ₹0 Guards', () => {
     );
 
     expect(screen.getByText(/1 unpriced part\(s\) remaining/i)).toBeInTheDocument();
-    expect(screen.queryByText(/mark approved \(customer agreed\)/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/mark accepted \(customer agreed\)/i)).not.toBeInTheDocument();
   });
 
-  it('renders and enables Mark Approved when printable parts are priced > ₹0', () => {
+  it('renders and enables Mark accepted when printable parts are priced > ₹0', () => {
     currentOrder = {
       id: 'o_priced',
       orderNumber: 'FW-PRICED1',
@@ -115,7 +115,7 @@ describe('InternalOrderDetail — Quote Approval & ₹0 Guards', () => {
       </MemoryRouter>,
     );
 
-    const approveBtn = screen.getByRole('button', { name: /mark approved \(customer agreed\)/i });
+    const approveBtn = screen.getByRole('button', { name: /mark accepted \(customer agreed\)/i });
     expect(approveBtn).toBeInTheDocument();
     expect(approveBtn).not.toBeDisabled();
 
@@ -124,7 +124,7 @@ describe('InternalOrderDetail — Quote Approval & ₹0 Guards', () => {
     expect(sendBtn).not.toBeDisabled();
   });
 
-  it('disables Mark Approved in quote_sent stage if order has ₹0 subtotal', () => {
+  it('disables Mark accepted in quote_sent stage if order has ₹0 subtotal', () => {
     currentOrder = {
       id: 'o_sent_zero',
       orderNumber: 'FW-ZERO3',
@@ -155,7 +155,7 @@ describe('InternalOrderDetail — Quote Approval & ₹0 Guards', () => {
       </MemoryRouter>,
     );
 
-    const approveBtn = screen.getByRole('button', { name: /mark approved \(customer agreed\)/i });
+    const approveBtn = screen.getByRole('button', { name: /mark accepted \(customer agreed\)/i });
     expect(approveBtn).toBeInTheDocument();
     expect(approveBtn).toBeDisabled();
   });

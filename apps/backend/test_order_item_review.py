@@ -1,3 +1,4 @@
+from prisma.enums import QuoteStatus
 import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -346,6 +347,36 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         self.assertIn("531.00", call_kwargs["body"])
         self.assertIn("/order/ord_email_1", call_kwargs["body"])
 
+    async def _quote_email_body(self, mock_db, online_payments: bool) -> str:
+        item = DummyItem(id="item_1", orderId="ord_pay_1", quantity=1, unitPrice=450.0, totalPrice=450.0, fileName="bracket.stl")
+        item.folderPath, item.color, item.quoteLineId = "uploads/bracket.stl", "black", None
+        order = DummyOrder(id="ord_pay_1", items=[item], subtotal=450.0, taxAmount=81.0, totalAmount=531.0, deliveryCost=0.0)
+        order.orderNumber, order.customerId = "FW-PAY-TEST", "cust_1"
+        order.contactEmail, order.billingName = "alice@example.com", "Alice Smith"
+        order.customer = SimpleNamespace(email="alice@example.com", name="Alice Smith")
+        mock_db.order.find_unique = AsyncMock(return_value=order)
+        mock_tx = AsyncMock()
+        mock_db.tx.return_value.__aenter__.return_value = mock_tx
+        mock_tx.quotelineitem.create = AsyncMock(return_value=SimpleNamespace(id="ql_1"))
+        send = AsyncMock()
+        with patch("app.services.email.send_email_async", send), \
+             patch("app.services.email_identity.support_identity", AsyncMock(return_value=(None, None, None))), \
+             patch("app.api.routes.customer.online_payments_enabled", AsyncMock(return_value=online_payments)):
+            await send_order_quote(order_id="ord_pay_1", current_user={"id": "staff_1", "role": "admin"})
+        return send.call_args[1]["body"]
+
+    @patch("app.api.routes.customer.db")
+    async def test_quote_email_promises_no_payment_step_while_online_payment_is_off(self, mock_db):
+        body = await self._quote_email_body(mock_db, online_payments=False)
+        self.assertNotIn("proceed to payment", body)
+        self.assertIn("our team will send you payment details", body)
+        self.assertIn("/order/ord_pay_1", body)
+
+    @patch("app.api.routes.customer.db")
+    async def test_quote_email_points_to_payment_while_online_payment_is_on(self, mock_db):
+        body = await self._quote_email_body(mock_db, online_payments=True)
+        self.assertIn("proceed to payment", body)
+
     @patch("app.api.routes.customer.db")
     async def test_send_order_quote_succeeds_even_if_email_fails(self, mock_db):
         item1 = DummyItem(id="item_1", orderId="ord_email_2", quantity=1, unitPrice=450.0, totalPrice=450.0, fileName="bracket.stl")
@@ -523,7 +554,8 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(HTTPException) as ctx:
                 await update_order_item_review(order_id="ord_1", item_id="item_1", body=body)
             self.assertEqual(ctx.exception.status_code, 409)
-            self.assertIn("already", ctx.exception.detail)
+            self.assertIn("Order status:", ctx.exception.detail)
+            self.assertNotIn("_", ctx.exception.detail)  # a plain status name, never the raw enum
 
     @patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
     @patch("app.api.routes.customer.db.order")
@@ -568,6 +600,36 @@ class TestOrderItemReview(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["success"])
         self.assertEqual(result["reviewStage"], "needs_quote")
         mock_tx.quotelineitem.update_many.assert_called_once()
+
+    @patch("app.api.routes.customer.has_pending_payment", AsyncMock(return_value=False))
+    @patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
+    @patch("app.api.routes.customer.db")
+    async def test_recalling_an_accepted_quote_cancels_it_for_the_customer(self, mock_db):
+        # Flow audit 2026-12-23: recall after acceptance left the lines
+        # "accepted", so the customer saw "Approved" with nothing to do.
+        order = DummyOrder(id="ord_2", items=[])
+        order.status = "quote_approved"
+        order.orderNumber = "FW-RECALL-ACC"
+        mock_db.order.find_unique = AsyncMock(return_value=order)
+        mock_db.payment.find_many = AsyncMock(return_value=[])
+
+        mock_tx = AsyncMock()
+        mock_db.tx.return_value.__aenter__.return_value = mock_tx
+        mock_tx.query_raw = AsyncMock(return_value=[])
+        mock_tx.order.find_unique = AsyncMock(return_value=order)
+        mock_tx.order.update_many = AsyncMock(return_value=1)
+        mock_tx.payment.update_many = AsyncMock(return_value=0)
+        mock_tx.quotelineitem.update_many = AsyncMock()
+        mock_tx.activitylog.create = AsyncMock()
+
+        result = await recall_order_quote(
+            order_id="ord_2",
+            current_user={"id": "staff_1", "email": "staff@fracktal.in", "role": "admin"}
+        )
+        self.assertEqual(result["status"], "placed")
+        cancelled = mock_tx.quotelineitem.update_many.await_args.kwargs
+        self.assertIn(QuoteStatus.accepted, cancelled["where"]["status"]["in"])
+        self.assertEqual(cancelled["data"]["status"], QuoteStatus.cancelled)
 
     @patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False))
     @patch("app.api.routes.customer.db.order")

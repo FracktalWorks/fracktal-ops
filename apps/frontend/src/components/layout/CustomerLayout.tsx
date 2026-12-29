@@ -42,6 +42,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
 import { DRAFTS_CHANGED_EVENT } from '@/components/customer/DiscardDraftButton';
+import { signInPathFrom } from '@/lib/quoteClaim';
 
 
 export function CustomerLayout() {
@@ -242,7 +243,7 @@ export function CustomerLayout() {
         <nav className="flex-1 space-y-1 p-3 overflow-y-auto overflow-x-hidden">
           {/* 1. My Projects: the one place for projects and uploads (#336).
               It replaces a separate "Upload" section holding the project
-              tree plus a "My Projects" link: + starts a project and opens the
+              tree plus a "My projects" link: + starts a project and opens the
               upload, a project in the tree opens it, the label opens the
               My Projects page. Active on both that page and "/", where a
               project is uploaded and configured. */}
@@ -266,14 +267,14 @@ export function CustomerLayout() {
                   <FolderOpen className="h-5 w-5 shrink-0" />
                   {!collapsed && (
                     <span className="ml-3 transition-all duration-300 whitespace-nowrap">
-                      My Projects
+                      My projects
                     </span>
                   )}
                 </div>
               </NavLink>
               {collapsed && (
                 <div className="absolute left-full ml-2 px-2 py-1 bg-popover text-popover-foreground text-sm rounded-md opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50 shadow-lg border border-border">
-                  My Projects ({openProjectCount})
+                  My projects ({openProjectCount})
                 </div>
               )}
 
@@ -521,7 +522,7 @@ export function CustomerLayout() {
                       'transition-all duration-300 whitespace-nowrap ml-3'
                     )}
                   >
-                    My Quotes
+                    My quotes
                   </span>
                 )}
               </div>
@@ -535,7 +536,7 @@ export function CustomerLayout() {
               {/* Tooltip for collapsed state */}
               {collapsed && (
                 <div className="absolute left-full ml-2 px-2 py-1 bg-popover text-popover-foreground text-sm rounded-md opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50 shadow-lg border border-border">
-                  My Quotes ({quotes.length})
+                  My quotes ({quotes.length})
                 </div>
               )}
             </NavLink>
@@ -557,7 +558,7 @@ export function CustomerLayout() {
                 <Package className="h-5 w-5 shrink-0" />
                 {!collapsed && (
                   <span className="transition-all duration-300 whitespace-nowrap ml-3">
-                    My Orders
+                    My orders
                   </span>
                 )}
               </div>
@@ -565,7 +566,7 @@ export function CustomerLayout() {
               {/* Tooltip for collapsed state */}
               {collapsed && (
                 <div className="absolute left-full ml-2 px-2 py-1 bg-popover text-popover-foreground text-sm rounded-md opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50 shadow-lg border border-border">
-                  My Orders
+                  My orders
                 </div>
               )}
             </NavLink>
@@ -580,13 +581,13 @@ export function CustomerLayout() {
                 <button
                   onClick={handleLogout}
                   className="h-9 w-9 rounded-full bg-primary/20 flex items-center justify-center text-primary hover:bg-destructive/20 hover:text-destructive transition-colors"
-                  title={`Logout (${user.name})`}
+                  title={`Sign out (${user.name})`}
                 >
                   <User className="h-4 w-4" />
                 </button>
               ) : (
                 <button
-                  onClick={() => navigate('/login')}
+                  onClick={() => navigate(signInPathFrom(location.pathname))}
                   className="h-9 w-9 rounded-lg bg-primary text-primary-foreground flex items-center justify-center transition-colors hover:bg-primary/90 active:scale-95 border border-primary"
                   title="Log in / Sign up"
                 >
@@ -615,7 +616,7 @@ export function CustomerLayout() {
                   <button
                     onClick={handleLogout}
                     className="p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-md transition-colors shrink-0"
-                    title="Logout"
+                    title="Sign out"
                   >
                     <LogOut className="h-4 w-4" />
                   </button>
@@ -623,7 +624,7 @@ export function CustomerLayout() {
               ) : (
                 <div className="border-b border-border/50 pb-4">
                   <button
-                    onClick={() => navigate('/login')}
+                    onClick={() => navigate(signInPathFrom(location.pathname))}
                     className="w-full flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-sm transition-colors border border-primary bg-primary text-primary-foreground hover:bg-primary/90 active:scale-95"
                   >
                     <LogIn className="h-4 w-4" />

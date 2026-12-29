@@ -100,7 +100,7 @@ class TestOrderInvoiceDownload(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(response.content.startswith(b"%PDF"))
         db_mock.order.find_unique.assert_awaited_once_with(
             where={"id": "order-1"},
-            include={"customer": True, "items": True},
+            include={"customer": True, "items": True, "adjustments": True},
         )
 
     async def test_customer_cannot_download_another_customers_order_summary(self):
@@ -226,7 +226,7 @@ class TestOrderInvoiceDownload(unittest.IsolatedAsyncioTestCase):
             response = await self._get_invoice("nonexistent-order", user=CUSTOMER_OWNER)
 
         self.assertEqual(response.status_code, 404)
-        self.assertIn("not found", response.json()["detail"].lower())
+        self.assertIn("couldn't find this order", response.json()["detail"].lower())
 
     async def test_unsafe_order_number_is_sanitized_in_header(self):
         mock_order = make_mock_order(
@@ -272,7 +272,7 @@ class TestOrderInvoiceDownload(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         db_mock.order.find_unique.assert_awaited_once_with(
             where={"id": "order-pool"},
-            include={"customer": True, "items": True},
+            include={"customer": True, "items": True, "adjustments": True},
         )
         pool_mock.assert_awaited_once()
         self.assertEqual(pool_mock.await_args.args[1], mock_order)

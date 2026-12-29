@@ -283,6 +283,12 @@ jobs:
           DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
           DIRECT_URL: ${{ secrets.STAGING_DATABASE_URL }}
         run: |
+          # One-time (2026-12-23): #514's migration stopped at its first check on
+          # staging before writing anything. Mark only that failed run as rolled
+          # back so the corrected file runs. Prisma accepts this only if that
+          # migration really is marked failed; otherwise it refuses and we go on.
+          # Remove this line once the deploy has succeeded.
+          uv run prisma migrate resolve --rolled-back 20261130120000_money_paise_not_null || echo "Nothing to mark rolled back"
           uv run prisma migrate deploy
           uv run prisma migrate status | tee /tmp/migrate-staging.txt
           grep -q "Database schema is up to date" /tmp/migrate-staging.txt

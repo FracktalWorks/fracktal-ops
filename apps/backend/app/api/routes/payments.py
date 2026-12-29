@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.api.core.db import db
 from app.api.routes.auth import get_current_user_optional
+from app.services.access import assert_order_access
 from app.services import payments as payments_service
 
 intent_router = APIRouter()
@@ -42,16 +43,22 @@ async def create_order_payment_intent(
     order = await db.order.find_unique(where={"id": order_id})
     if not order:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Order '{order_id}' not found.")
-    if order.userId:
-        is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
-        if not is_staff and (not current_user or current_user.get("id") != order.userId):
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "You do not have permission to pay this order.")
+    assert_order_access(order, current_user, detail="You do not have permission to pay this order.")
     # After the ownership check, so a non-owner gets 403 and learns nothing
     # about the order's payment state.
     if order.status not in ("pending_payment", "quote_approved"):
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             "Order is no longer pending payment."
+        )
+    # Online payment paused (app setting online_payments_enabled): nothing is
+    # started and the order stays as it is; staff record the payment by hand.
+    from app.services.checkout_mode import online_payments_enabled
+    if not await online_payments_enabled():
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            {"code": "online_payment_paused",
+             "message": "Online payment isn't available for this order. Our team will send you payment details."},
         )
 
     return await payments_service.create_payment_intent(order_id)

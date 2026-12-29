@@ -62,27 +62,27 @@ const CANNOT_PRINT_PRESETS = [
   {
     id: 'thin-walls',
     label: 'Thin walls (< 0.8mm)',
-    text: 'Wall thickness is below the 0.8mm minimum manufacturing threshold for FDM printing; features may collapse or fail slicing.',
+    text: 'Some walls are thinner than 0.8 mm, the minimum we can print reliably, so they may break or not print. Thicken them to at least 0.8 mm and upload the file again.',
   },
   {
     id: 'non-manifold',
     label: 'Non-manifold mesh',
-    text: 'Mesh contains non-manifold edges, inverted surface normals, or open boundaries that prevent slicing into valid toolpaths.',
+    text: "The 3D file has holes or broken surfaces, so we can't prepare it for printing. Run a mesh repair in your CAD tool (or export it again as a closed solid) and upload it again.",
   },
   {
     id: 'build-volume',
     label: 'Exceeds build volume',
-    text: 'Part dimensions exceed the printable build envelope of the selected machine profile.',
+    text: 'The part is larger than our printers can build. Reduce its size or split it into smaller parts and upload them again.',
   },
   {
     id: 'overhangs',
     label: 'Extreme overhangs',
-    text: 'Geometry contains severe steep overhangs (> 65°) without feasible anchor points for support material.',
+    text: 'Some areas overhang too steeply (more than 65°) with nothing underneath to support them while printing. Add a chamfer or support feature, or change the design, and upload it again.',
   },
   {
     id: 'slice-timeout',
     label: 'Mesh too complex / timeout',
-    text: 'Pathological mesh complexity or micro-lattice density caused slicing timeout; model needs decimation or simplification.',
+    text: 'The model is too detailed for us to prepare in time (very fine lattice or texture). Reduce its detail or simplify the mesh and upload it again.',
   },
 ];
 
@@ -184,14 +184,14 @@ interface Order {
 }
 
 const statusLabels: Record<string, string> = {
-  pending_payment: 'Pending Payment',
+  pending_payment: 'Awaiting payment',
   paid: 'Paid',
   model_confirmed: 'Awaiting checkout',
   placed: 'Placed',
-  quote_approved: 'Quote Approved',
+  quote_approved: 'Quote accepted',
   confirmed: 'Confirmed',
-  in_production: 'In Production',
-  quality_check: 'Quality Check',
+  in_production: 'In production',
+  quality_check: 'Quality check',
   ready: 'Ready',
   shipped: 'Shipped',
   delivered: 'Delivered',
@@ -238,50 +238,6 @@ export default function InternalOrderDetail() {
   };
 
   const [isDownloadingInvoice, setIsDownloadingInvoice] = useState(false);
-  const [deliveryDraft, setDeliveryDraft] = useState('');
-  const [savingDelivery, setSavingDelivery] = useState(false);
-  useEffect(() => {
-    setDeliveryDraft(order?.deliveryCost != null && order.deliveryCost > 0 ? order.deliveryCost.toFixed(2) : '');
-  }, [order?.id, order?.deliveryCost]);
-
-  const handleSaveDeliveryCost = async () => {
-    if (!order) return;
-    const raw = deliveryDraft.trim();
-    const parsed = raw === '' ? 0 : Number(raw);
-    if (!Number.isFinite(parsed) || parsed < 0) {
-      toast({
-        title: 'Invalid delivery charge',
-        description: 'Enter a non-negative amount in rupees.',
-        variant: 'destructive',
-      });
-      return;
-    }
-    setSavingDelivery(true);
-    try {
-      const res = await fetch(`${BACKEND}/api/customers/orders/${order.id}/delivery-cost`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-        body: JSON.stringify({ deliveryCost: parsed }),
-      });
-      if (!res.ok) {
-        const errBody = await res.json().catch(() => null);
-        throw new Error(errBody?.detail || `HTTP ${res.status}`);
-      }
-      toast({
-        title: 'Delivery charge saved',
-        description: parsed > 0 ? `Updated to ${formatINR(parsed, false)}.` : 'Delivery charge set to ₹0.00.',
-      });
-      refetchOrder();
-    } catch (err: any) {
-      toast({
-        title: 'Could not save delivery charge',
-        description: err?.message || 'Please try again.',
-        variant: 'destructive',
-      });
-    } finally {
-      setSavingDelivery(false);
-    }
-  };
   const invoiceAbortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -376,7 +332,7 @@ export default function InternalOrderDetail() {
       }
       refetchOrder();
     } catch (err: any) {
-      alert(`Failed to update status: ${err.message}`);
+      toast({ title: "Couldn't update the status", description: extractErrorMessage(err, 'Please try again.'), variant: 'destructive' });
     } finally {
       setUpdating(false);
     }
@@ -410,7 +366,7 @@ export default function InternalOrderDetail() {
       // Production. An email copy goes out only when one is configured.
       refetchOrder();
     } catch (err: any) {
-      alert(`Failed to send to production: ${err.message}`);
+      toast({ title: "Couldn't send to production", description: extractErrorMessage(err, 'Please try again.'), variant: 'destructive' });
     } finally {
       setSending(false);
     }
@@ -436,7 +392,7 @@ export default function InternalOrderDetail() {
     // POST /api/quotes/ is a plain, unconditional create with no
     // idempotency check — nothing stops staff from building a second full
     // quote against an order that's already been quoted, which is exactly
-    // how "All Quotes" ended up with several rows for the same file/order.
+    // how "All quotes" ended up with several rows for the same file/order.
     // A hard block would be wrong (a genuine re-quote after a price
     // discussion is a real workflow), so warn instead — same soft-gate
     // pattern already used below for Send to Production. Found live
@@ -580,7 +536,7 @@ export default function InternalOrderDetail() {
       }
       refetchOrder();
     } catch (err: any) {
-      alert(err.message || 'Failed to send quote');
+      toast({ title: "Couldn't send the quote", description: extractErrorMessage(err, 'Please try again.'), variant: 'destructive' });
     } finally {
       setSendingQuote(false);
     }
@@ -589,7 +545,7 @@ export default function InternalOrderDetail() {
   const handleDirectApproveQuote = async () => {
     if (!id) return;
     if (!isOrderPriced) {
-      alert("Cannot approve order: The order subtotal is ₹0 or printable parts have no price. Please price the parts or cancel the order.");
+      toast({ title: "Can't mark it accepted yet", description: 'The order subtotal is ₹0 or some printable parts have no price. Price the parts, or cancel the order.', variant: 'destructive' });
       return;
     }
     setAgreedVia('');
@@ -613,7 +569,7 @@ export default function InternalOrderDetail() {
       setIsAgreedOpen(false);
       refetchOrder();
     } catch (err: any) {
-      alert(err.message || 'Failed to approve quote');
+      toast({ title: "Couldn't mark the quote accepted", description: extractErrorMessage(err, 'Please try again.'), variant: 'destructive' });
     } finally {
       setApprovingQuote(false);
     }
@@ -638,7 +594,7 @@ export default function InternalOrderDetail() {
       }
       refetchOrder();
     } catch (err: any) {
-      alert(err.message || 'Failed to recall quote');
+      toast({ title: "Couldn't recall the quote", description: extractErrorMessage(err, 'Please try again.'), variant: 'destructive' });
     } finally {
       setRecallingQuote(false);
     }
@@ -847,7 +803,7 @@ export default function InternalOrderDetail() {
       {order.quoteRejection && (
         <div className="card-industrial border-destructive/30 bg-destructive/5 p-4 text-sm" data-testid="quote-rejection">
           <p className="font-semibold text-destructive">
-            Quote rejected by {order.quoteRejection.by === 'staff' ? 'staff' : 'the customer'}: {order.quoteRejection.reasonLabel}
+            Quote declined by {order.quoteRejection.by === 'staff' ? 'staff' : 'the customer'}: {order.quoteRejection.reasonLabel}
           </p>
           {order.quoteRejection.reason && <p className="mt-1 text-foreground">“{order.quoteRejection.reason}”</p>}
           <p className="mt-1 text-xs text-muted-foreground">
@@ -1057,7 +1013,7 @@ export default function InternalOrderDetail() {
                       <User className="h-4 w-4 text-muted-foreground mt-0.5" />
                       <div>
                         <p className="text-sm font-medium text-foreground">{detailName || '—'}</p>
-                        <p className="text-xs text-muted-foreground">Full Name</p>
+                        <p className="text-xs text-muted-foreground">Full name</p>
                       </div>
                     </div>
                     {detailCompany && (
@@ -1288,11 +1244,11 @@ export default function InternalOrderDetail() {
                               title={
                                 isPaidOrFulfilling
                                   ? "Pricing is locked: this order is already paid / in production."
-                                  : "Pricing is locked: quote has already been declared to the customer. Click 'Recall Quote to Revise' below to make changes."
+                                  : "Pricing is locked: the quote has already been sent to the customer. Click 'Recall Quote to Revise' below to make changes."
                               }
                             >
                               <Lock className="h-3.5 w-3.5" />
-                              {isPaidOrFulfilling ? "Pricing Locked" : "Quote Declared"}
+                              {isPaidOrFulfilling ? "Pricing locked" : "Quote sent"}
                             </span>
                           ) : (
                             <>
@@ -1363,7 +1319,7 @@ export default function InternalOrderDetail() {
                     title={!isOrderPriced ? "Cannot approve an order with ₹0 subtotal or unpriced printable parts" : "Customer approved price verbally or via email"}
                   >
                     {approvingQuote ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle className="h-3.5 w-3.5 text-emerald-600" />}
-                    Mark Approved (Customer Agreed)
+                    Mark accepted (customer agreed)
                   </button>
                 </div>
               </div>
@@ -1417,7 +1373,7 @@ export default function InternalOrderDetail() {
                         title={!isOrderPriced ? "Cannot approve an order with ₹0 subtotal or unpriced printable parts" : "If the customer already agreed to this price verbally or via email"}
                       >
                         {approvingQuote ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle className="h-3.5 w-3.5 text-emerald-600" />}
-                        Mark Approved (Customer Agreed)
+                        Mark accepted (customer agreed)
                       </button>
                       <button
                         type="button"
@@ -1463,6 +1419,29 @@ export default function InternalOrderDetail() {
               </p>
             )}
             <div className="space-y-3 text-sm">
+              {Array.isArray((order as any).adjustments) && (order as any).adjustments.length > 0 && (
+                <>
+                  <div className="flex justify-between">
+                    <span className="text-muted-foreground">Parts</span>
+                    <span className="font-mono">
+                      {formatINR(
+                        (order.items || []).reduce((sum: number, it: OrderItem) => sum + (it.totalPrice || 0), 0),
+                        false
+                      )}
+                    </span>
+                  </div>
+                  {(order as any).adjustments.map((adj: any, idx: number) => (
+                    <div key={adj.id || idx} className="flex justify-between">
+                      <span className={adj.type === 'discount' ? 'text-emerald-600 dark:text-emerald-400' : 'text-muted-foreground'}>
+                        {adj.description}
+                      </span>
+                      <span className={`font-mono ${adj.type === 'discount' ? 'text-emerald-600 dark:text-emerald-400' : ''}`}>
+                        {adj.amount < 0 ? `-${formatINR(Math.abs(adj.amount), false)}` : formatINR(adj.amount, false)}
+                      </span>
+                    </div>
+                  ))}
+                </>
+              )}
               <div className="flex justify-between">
                 <span className="text-muted-foreground">Subtotal</span>
                 <span className="font-mono">{formatINR(order.subtotal, false)}</span>
@@ -1471,57 +1450,12 @@ export default function InternalOrderDetail() {
                 <span className="text-muted-foreground">GST (18%)</span>
                 <span className="font-mono">{formatINR(order.taxAmount, false)}</span>
               </div>
-              {(() => {
-                const isDeliveryEditable =
-                  order.deliveryMethod !== 'pickup' &&
-                  !['paid', 'confirmed', 'in_production', 'quality_check', 'ready', 'shipped', 'delivered', 'cancelled', 'refunded', 'quote_approved'].includes(order.status) &&
-                  order.reviewStage !== 'quote_sent';
-                if (isDeliveryEditable) {
-                  return (
-                    <div className="flex items-center justify-between gap-2">
-                      <label htmlFor="order-delivery-cost-input" className="text-muted-foreground whitespace-nowrap">
-                        Delivery (₹)
-                      </label>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          id="order-delivery-cost-input"
-                          data-testid="order-delivery-cost-input"
-                          type="number"
-                          min="0"
-                          step="0.01"
-                          inputMode="decimal"
-                          value={deliveryDraft}
-                          onChange={(e) => setDeliveryDraft(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleSaveDeliveryCost();
-                          }}
-                          placeholder="0.00"
-                          disabled={savingDelivery}
-                          className="input-field h-8 w-24 px-2 py-1 text-right font-mono text-sm"
-                        />
-                        <button
-                          type="button"
-                          onClick={handleSaveDeliveryCost}
-                          disabled={savingDelivery}
-                          data-testid="save-delivery-cost-btn"
-                          className="btn-secondary h-8 rounded-md px-2.5 py-1 text-xs whitespace-nowrap"
-                        >
-                          {savingDelivery ? 'Saving…' : 'Save'}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                }
-                if (order.deliveryCost > 0) {
-                  return (
-                    <div className="flex justify-between">
-                      <span className="text-muted-foreground">Delivery</span>
-                      <span className="font-mono">{formatINR(order.deliveryCost, false)}</span>
-                    </div>
-                  );
-                }
-                return null;
-              })()}
+              {order.deliveryCost > 0 && (
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Delivery</span>
+                  <span className="font-mono">{formatINR(order.deliveryCost, false)}</span>
+                </div>
+              )}
               <div className="flex justify-between pt-3 border-t border-border">
                 <span className="font-semibold text-foreground">{unpricedItems.length > 0 ? 'Total so far' : 'Total'}</span>
                 <span className="font-mono font-bold text-xl text-foreground">
@@ -1665,7 +1599,7 @@ export default function InternalOrderDetail() {
                 {existingStaffQuotes > 0 && (
                   <p role="alert" className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-amber-700 dark:text-amber-400">
                     This order already has {existingStaffQuotes} staff-created quote{existingStaffQuotes > 1 ? 's' : ''}.
-                    Building a new one creates another quote instead of editing it. Check "All Quotes" first if you
+                    Building a new one creates another quote instead of editing it. Check "All quotes" first if you
                     only need to resend or adjust the price.
                   </p>
                 )}
@@ -1728,7 +1662,7 @@ export default function InternalOrderDetail() {
                 void confirmDirectApproveQuote();
               }}
             >
-              {approvingQuote ? 'Approving...' : 'Mark approved'}
+              {approvingQuote ? 'Saving…' : 'Mark accepted'}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -1821,7 +1755,7 @@ export default function InternalOrderDetail() {
               </div>
               <div>
                 <span className="text-muted-foreground block text-[11px]">Material</span>
-                <span className="font-medium text-foreground truncate block">{pricingItem?.materialName || 'Standard PLA'}</span>
+                <span className="font-medium text-foreground truncate block">{pricingItem?.materialName || 'Not recorded'}</span>
               </div>
               <div>
                 <span className="text-muted-foreground block text-[11px]">Infill / Precision</span>

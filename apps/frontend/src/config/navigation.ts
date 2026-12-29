@@ -1,7 +1,6 @@
 import {
   LayoutDashboard,
   Plus,
-  ClipboardList,
   Package,
   Database,
   Gauge,
@@ -44,9 +43,9 @@ export const navSections: NavSection[] = [
     label: 'Sales & BD',
     items: [
       { icon: LayoutDashboard, label: 'Today', path: '/dashboard', allowedRoles: ['internal', 'admin'], end: true },
-      { icon: Plus, label: 'New Quote', path: '/dashboard/quote/new', allowedRoles: ['internal', 'admin'] },
-      { icon: ClipboardList, label: 'All Quotes', path: '/dashboard/quotes', allowedRoles: ['internal', 'admin'] },
-      { icon: Package, label: 'Orders', path: '/dashboard/orders', allowedRoles: ['internal', 'admin'] },
+      { icon: Plus, label: 'New quote', path: '/dashboard/quote/new', allowedRoles: ['internal', 'admin'] },
+      // One list for every request, from submission to delivery (task 1537).
+      { icon: Package, label: 'Orders & quotes', path: '/dashboard/orders', allowedRoles: ['internal', 'admin'] },
     ],
   },
   {
@@ -60,7 +59,7 @@ export const navSections: NavSection[] = [
       { icon: Database, label: 'Materials', path: '/dashboard/materials', allowedRoles: ['internal', 'admin'] },
       { icon: Gauge, label: 'Infill & Precision', path: '/dashboard/infill', allowedRoles: ['internal', 'admin'] },
       { icon: Printer, label: 'Machines', path: '/dashboard/machines', allowedRoles: ['internal', 'admin'] },
-      { icon: Code2, label: 'Pricing Engine', path: '/dashboard/engine', allowedRoles: ['internal', 'admin'] },
+      { icon: Code2, label: 'Pricing engine', path: '/dashboard/engine', allowedRoles: ['internal', 'admin'] },
       { icon: IndianRupee, label: 'Material × machine rates', path: '/dashboard/machine-materials', allowedRoles: ['internal', 'admin'], description: 'A different hourly rate for one material on one machine' },
       { icon: History, label: 'Change history', path: '/dashboard/change-history', allowedRoles: ['internal', 'admin'], description: 'Who changed a price, machine or DFM setting, and when' },
       { icon: Settings, label: 'Settings', path: '/dashboard/settings', allowedRoles: ['admin'] },
@@ -72,13 +71,12 @@ export const navSections: NavSection[] = [
 /** Route → breadcrumb/title label, extending TopNavbar's routeLabels map. */
 export const dashboardRouteLabels: Record<string, string> = {
   '/dashboard': 'Today',
-  '/dashboard/quote/new': 'New Quote',
-  '/dashboard/quotes': 'All Quotes',
-  '/dashboard/orders': 'Orders',
+  '/dashboard/quote/new': 'New quote',
+  '/dashboard/orders': 'Orders & quotes',
   '/dashboard/materials': 'Materials',
   '/dashboard/infill': 'Infill & Precision',
   '/dashboard/machines': 'Machines',
-  '/dashboard/engine': 'Pricing Engine',
+  '/dashboard/engine': 'Pricing engine',
   '/dashboard/machine-materials': 'Material × machine rates',
   '/dashboard/change-history': 'Change history',
   '/dashboard/settings': 'Settings',

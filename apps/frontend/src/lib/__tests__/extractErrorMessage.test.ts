@@ -40,8 +40,20 @@ describe('extractErrorMessage', () => {
   });
 
   it('falls back to err.message when there is no response.data.detail at all', () => {
-    const err = { message: 'Network Error' };
-    expect(extractErrorMessage(err)).toBe('Network Error');
+    const err = { message: 'This order changed. Refresh the page and try again.' };
+    expect(extractErrorMessage(err)).toBe('This order changed. Refresh the page and try again.');
+  });
+
+  it('turns a network failure into a step the person can take', () => {
+    expect(extractErrorMessage({ message: 'Network Error' })).toBe("We couldn't reach the server. Check your connection and try again.");
+    expect(extractErrorMessage({ code: 'ERR_NETWORK', message: 'x' })).toBe("We couldn't reach the server. Check your connection and try again.");
+    expect(extractErrorMessage(new TypeError('Failed to fetch'))).toBe("We couldn't reach the server. Check your connection and try again.");
+  });
+
+  it('never shows raw HTTP status text or a stringified object; the fallback is shown instead', () => {
+    expect(extractErrorMessage({ message: 'Request failed with status code 500', response: { status: 500, data: {} } }, 'Please try again.')).toBe('Please try again.');
+    expect(extractErrorMessage(new Error('HTTP 409'), 'Please try again.')).toBe('Please try again.');
+    expect(extractErrorMessage(new Error('[object Object]'), 'Please try again.')).toBe('Please try again.');
   });
 
   it('falls back to the provided default when nothing usable is present', () => {

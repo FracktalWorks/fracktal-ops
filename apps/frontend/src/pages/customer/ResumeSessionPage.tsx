@@ -15,7 +15,7 @@ export function ResumeSessionPage() {
 
   useEffect(() => {
     if (!token) {
-      setError('No resume token found in the URL.');
+      setError('This link is incomplete. Open the full link from your email.');
       return;
     }
 
@@ -28,9 +28,12 @@ export function ResumeSessionPage() {
         const projectId = data.project.id;
         
         // Sync project state
-        const { setActiveSessionProject, fetchProjectFromBackend } = useProjectStore.getState();
+        const { setActiveSessionProject, fetchProjectFromBackend, localIdFor } = useProjectStore.getState();
         await fetchProjectFromBackend(projectId, data.accessToken);
-        setActiveSessionProject(projectId);
+        // projectId is the backend id. A project this browser already holds
+        // keeps its local id, so point the session at that: an id no local
+        // project has made the home page create a duplicate project.
+        setActiveSessionProject(localIdFor(projectId) ?? projectId);
         
         toast({
           title: 'Session Resumed',

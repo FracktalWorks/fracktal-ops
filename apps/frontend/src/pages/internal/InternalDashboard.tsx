@@ -185,7 +185,7 @@ export default function InternalDashboard() {
         isError={needsQuoteError}
         onRetry={() => { needsQuoteQuery.refetch(); ordersQuery.refetch(); }}
         empty="No submitted orders are waiting for a quote."
-        footer={<><span>Oldest first</span><Link to="/dashboard/quotes?filter=needs_quote" className="text-primary hover:underline">View all {needsQuote.length} →</Link></>}
+        footer={<><span>Oldest first</span><Link to="/dashboard/orders?stage=needs_quote" className="text-primary hover:underline">View all {needsQuote.length} →</Link></>}
       >
         <ul className="divide-y divide-border">
           {needsQuote.slice(0, ROWS_PER_BLOCK).map((o) => {
@@ -197,7 +197,7 @@ export default function InternalDashboard() {
                 key={o.id}
                 order={o}
                 detail={rejected
-                  ? 'The customer rejected our quote: revise it or cancel the order'
+                  ? 'The customer declined our quote: revise it or cancel the order'
                   : unpriced > 0
                     ? `${unpriced} of ${total} part${total === 1 ? '' : 's'} need${unpriced === 1 ? 's' : ''} a price`
                     : `${total} part${total === 1 ? '' : 's'}, all priced: check and send the quote`}
@@ -221,7 +221,7 @@ export default function InternalDashboard() {
         isError={ordersQuery.isError}
         onRetry={() => ordersQuery.refetch()}
         empty="No placed order is waiting for a payment to be recorded."
-        footer={<><span>Oldest first</span><Link to="/dashboard/orders" className="text-primary hover:underline">All orders →</Link></>}
+        footer={<><span>Oldest first</span><Link to="/dashboard/orders?stage=awaiting_payment" className="text-primary hover:underline">Awaiting payment in Orders &amp; quotes →</Link></>}
       >
         <ul className="divide-y divide-border">
           {awaitingPayment.slice(0, ROWS_PER_BLOCK).map((o) => {
@@ -248,7 +248,7 @@ export default function InternalDashboard() {
         isError={ordersQuery.isError}
         onRetry={() => ordersQuery.refetch()}
         empty="Nothing paid is waiting to be sent to production."
-        footer={<><span>Oldest first</span><Link to="/dashboard/orders" className="text-primary hover:underline">All orders →</Link></>}
+        footer={<><span>Oldest first</span><Link to="/dashboard/orders?stage=ready_for_production" className="text-primary hover:underline">Ready for production in Orders &amp; quotes →</Link></>}
       >
         <ul className="divide-y divide-border">
           {ready.slice(0, ROWS_PER_BLOCK).map((o) => {
@@ -277,7 +277,7 @@ export default function InternalDashboard() {
         isError={ordersQuery.isError}
         onRetry={() => ordersQuery.refetch()}
         empty="Nothing is in production or with the courier."
-        footer={<><span>Due = estimated business days from the start of production</span><Link to="/dashboard/orders" className="text-primary hover:underline">All orders →</Link></>}
+        footer={<><span>Due = estimated business days from the start of production</span><Link to="/dashboard/orders?stage=in_production" className="text-primary hover:underline">In production in Orders &amp; quotes →</Link></>}
       >
         <div className="p-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {floor.map((col) => (
@@ -310,7 +310,7 @@ export default function InternalDashboard() {
 
       {ordersTruncated && (
         <p role="alert" className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-700 dark:text-amber-400" data-testid="today-truncated">
-          More than {WORK_QUEUE_LIMIT} open orders: the oldest aren't shown above. Use the Orders list to see them all.
+          More than {WORK_QUEUE_LIMIT} open orders: the oldest aren't shown above. Use Orders &amp; quotes to see them all.
         </p>
       )}
 

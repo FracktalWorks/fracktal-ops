@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react';
+import { formatINR } from '@/lib/money';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   FileText, Clock, CheckCircle, XCircle, Calendar,
   ArrowRight, Loader2, AlertCircle, Package, RefreshCw, Info, ChevronRight,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { getAuthHeaders } from '@/lib/api';
+import { getAuthHeaders, extractErrorMessage } from '@/lib/api';
+import { formatDate } from '@/lib/formatDate';
+import { useOnlinePayments } from '@/lib/checkoutMode';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
@@ -29,16 +32,17 @@ interface QuoteLineItem {
 }
 
 const STATUS_CONFIG: Record<string, { label: string; color: string; icon: typeof Clock }> = {
-  sent: { label: 'Pending Review', color: 'bg-amber-500/10 text-amber-700 dark:text-amber-500', icon: Clock },
-  quoted: { label: 'Pending Review', color: 'bg-amber-500/10 text-amber-700 dark:text-amber-500', icon: Clock },
-  accepted: { label: 'Approved', color: 'bg-success/10 text-success', icon: CheckCircle },
-  rejected: { label: 'Rejected', color: 'bg-destructive/10 text-destructive', icon: XCircle },
+  sent: { label: 'Awaiting your reply', color: 'bg-amber-500/10 text-amber-700 dark:text-amber-500', icon: Clock },
+  quoted: { label: 'Awaiting your reply', color: 'bg-amber-500/10 text-amber-700 dark:text-amber-500', icon: Clock },
+  accepted: { label: 'Accepted', color: 'bg-success/10 text-success', icon: CheckCircle },
+  rejected: { label: 'Declined', color: 'bg-destructive/10 text-destructive', icon: XCircle },
   superseded: { label: 'Superseded', color: 'bg-muted text-muted-foreground', icon: RefreshCw },
   cancelled: { label: 'Cancelled', color: 'bg-muted text-muted-foreground', icon: XCircle },
   expired: { label: 'Expired', color: 'bg-muted text-muted-foreground', icon: Clock },
 };
 
 export default function CustomerQuotesPage() {
+  const onlinePayments = useOnlinePayments();
   const [quotes, setQuotes]   = useState<QuoteLineItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState<string | null>(null);
@@ -53,7 +57,7 @@ export default function CustomerQuotesPage() {
       const data = await res.json();
       setQuotes(data.quotes || []);
     } catch (err: any) {
-      setError(err.message || 'Failed to load your quotes');
+      setError(extractErrorMessage(err, "We couldn't load your quotes. Refresh the page to try again."));
     } finally {
       setLoading(false);
     }
@@ -77,7 +81,7 @@ export default function CustomerQuotesPage() {
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-primary/10">
               <FileText className="h-5 w-5 text-primary" />
             </div>
-            <h1 className="text-3xl font-bold text-foreground">My Quotes</h1>
+            <h1 className="text-3xl font-bold text-foreground">My quotes</h1>
           </div>
           <button
             onClick={fetchQuotes}
@@ -90,7 +94,7 @@ export default function CustomerQuotesPage() {
         </div>
         <p className="text-muted-foreground ml-[52px]">
           Quotes our team has priced and sent you for review — different from{' '}
-          <Link to="/orders" className="text-primary hover:underline">My Orders</Link>,
+          <Link to="/orders" className="text-primary hover:underline">My orders</Link>,
           which are orders you've already placed.
         </p>
       </div>
@@ -102,8 +106,9 @@ export default function CustomerQuotesPage() {
           <div>
             <p className="text-sm font-semibold text-amber-800 dark:text-amber-500">Review required</p>
             <p className="text-xs text-amber-900 dark:text-amber-500/80 mt-0.5">
-              A quote below needs your approval before it becomes an order. Approving one creates
-              an order and takes you to payment; rejecting one closes it out.
+              A quote below needs your answer before it becomes an order. Accepting one creates
+              an order and {onlinePayments ? 'takes you to payment' : 'our team then sends you payment details'};
+              declining one closes it.
             </p>
           </div>
         </div>
@@ -142,7 +147,7 @@ export default function CustomerQuotesPage() {
             </div>
             <div>
               <p className="text-2xl font-bold text-foreground tracking-tight">
-                ₹{totalValue.toLocaleString(undefined, { maximumFractionDigits: 0 })}
+                ₹{totalValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
               </p>
               <p className="text-sm font-medium text-muted-foreground">Active Quote Value</p>
             </div>
@@ -265,11 +270,11 @@ export default function CustomerQuotesPage() {
                             <span>{quote.material?.name || 'Material'}{quote.color ? ` · ${quote.color}` : ''} × {quote.quantity}</span>
                             <span className="flex items-center gap-1">
                               <Calendar className="h-3 w-3" />
-                              Sent {new Date(quote.createdAt).toLocaleDateString()}
+                              Sent {formatDate(quote.createdAt)}
                             </span>
                             {status === 'sent' && quote.expiresAt && (
                               <span>
-                                Valid until {new Date(quote.expiresAt).toLocaleDateString()}
+                                Valid until {formatDate(quote.expiresAt)}
                               </span>
                             )}
                           </div>
@@ -277,7 +282,7 @@ export default function CustomerQuotesPage() {
 
                         <div className="text-right shrink-0">
                           <p className="font-mono text-xl font-bold text-foreground">
-                            ₹{total.toLocaleString()}
+                            {formatINR(total, false)}
                           </p>
                           <p className="text-xs text-muted-foreground">incl. GST</p>
 
@@ -285,7 +290,7 @@ export default function CustomerQuotesPage() {
                             onClick={() => navigate(`/quote/${quote.id}`)}
                             className="btn-primary mt-3 text-sm inline-flex"
                           >
-                            {status === 'sent' ? 'Review Quote' : status === 'accepted' ? 'View / Pay' : 'View Quote'}
+                            {status === 'sent' ? 'Review Quote' : status === 'accepted' && onlinePayments ? 'View / Pay' : 'View Quote'}
                             <ArrowRight className="h-3.5 w-3.5" />
                           </button>
                         </div>

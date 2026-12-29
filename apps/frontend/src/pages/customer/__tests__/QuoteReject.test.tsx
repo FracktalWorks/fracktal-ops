@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
-vi.mock('@/lib/api', () => ({ getAuthHeaders: () => ({ Authorization: 'Bearer t' }) }));
+vi.mock('@/lib/api', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/api')>()), getAuthHeaders: () => ({ Authorization: 'Bearer t' }) }));
 vi.mock('@/lib/razorpay', () => ({ openRazorpayCheckout: vi.fn(), pollForOrderPaid: vi.fn() }));
 vi.mock('@/components/quote/ModelViewer', () => ({ ModelViewer: () => null }));
 vi.mock('@/components/parts/ModelThumbnail', () => ({ ModelThumbnail: () => null }));
@@ -29,9 +29,9 @@ describe('rejecting a quote (#376)', () => {
         <Routes><Route path="/quotes/:id" element={<QuoteDetailPage />} /></Routes>
       </MemoryRouter>,
     );
-    fireEvent.click(await screen.findByRole('button', { name: /reject quote/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /decline quote/i }));
 
-    const confirm = screen.getAllByRole('button', { name: /^reject quote$/i }).at(-1)!;
+    const confirm = screen.getAllByRole('button', { name: /^decline quote$/i }).at(-1)!;
     expect(confirm).toBeDisabled();   // no reason chosen yet
 
     fireEvent.click(screen.getByLabelText('Other'));

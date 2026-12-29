@@ -75,7 +75,7 @@ function MaterialModal({ mode, initial, onSave, onClose }: MaterialModalProps) {
           <div>
             <label className="text-sm font-medium text-foreground">Colors (comma separated)</label>
             <p className="text-xs text-muted-foreground">
-              The colours customers can choose for this material. Leave empty to offer the standard list. Colour doesn't change the price.
+              The colors customers can choose for this material. Leave empty to offer the standard list. Color doesn't change the price.
             </p>
             <input
               type="text"

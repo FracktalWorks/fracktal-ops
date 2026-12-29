@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+const { toastMock } = vi.hoisted(() => ({ toastMock: vi.fn() }));
+vi.mock('@/hooks/use-toast', () => ({ toast: toastMock }));
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import InternalOrderDetail from '../InternalOrderDetail';
@@ -54,7 +56,7 @@ vi.mock('@/hooks/useInternalData', () => ({
   }),
 }));
 
-vi.mock('@/lib/api', () => ({
+vi.mock('@/lib/api', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/api')>()),
   getAuthHeaders: () => ({ Authorization: 'Bearer mock-token' }),
 }));
 
@@ -200,7 +202,7 @@ describe('InternalOrderDetail — Issue #338', () => {
     } as any);
     renderPage();
     const banner = screen.getByTestId('quote-rejection');
-    expect(banner).toHaveTextContent('Quote rejected by the customer: Price too high');
+    expect(banner).toHaveTextContent('Quote declined by the customer: Price too high');
     expect(banner).toHaveTextContent('cheaper locally');
   });
 
@@ -390,7 +392,7 @@ describe('InternalOrderDetail — Issue #338', () => {
     renderPage();
     expect(screen.getByTestId('all-cannot-print')).toHaveTextContent(/cancel the order/i);
     expect(screen.queryByRole('button', { name: /send quote to customer/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /mark approved/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /mark accepted/i })).not.toBeInTheDocument();
     expect(screen.queryByText(/ready to send to customer/i)).not.toBeInTheDocument();
   });
 
@@ -850,7 +852,7 @@ describe('InternalOrderDetail — quotes cache invalidation (#538)', () => {
 
   it('invalidates quotes, order, and orders caches after direct quote approval', async () => {
     renderPage();
-    fireEvent.click(screen.getByRole('button', { name: /mark approved \(customer agreed\)/i }));
+    fireEvent.click(screen.getByRole('button', { name: /mark accepted \(customer agreed\)/i }));
 
     fireEvent.change(screen.getByTestId('agreed-via'), { target: { value: 'phone' } });
     fireEvent.click(screen.getByTestId('confirm-agreed'));
@@ -898,7 +900,7 @@ describe('InternalOrderDetail — quotes cache invalidation (#538)', () => {
         error: null,
       } as any);
       vi.spyOn(window, 'confirm').mockReturnValue(true);
-      const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {});
+      toastMock.mockClear(); // each status is checked on its own
       window.fetch = vi.fn().mockResolvedValue({
         ok: false,
         status: 409,
@@ -914,9 +916,8 @@ describe('InternalOrderDetail — quotes cache invalidation (#538)', () => {
           expect.stringContaining('/api/customers/orders/ord_123/recall-quote'),
           expect.objectContaining({ method: 'POST' })
         );
-        expect(alertSpy).toHaveBeenCalledWith(expect.stringContaining('checkout is in flight'));
+        expect(toastMock).toHaveBeenCalledWith(expect.objectContaining({ description: expect.stringContaining('checkout is in flight'), variant: 'destructive' }));
       });
-      alertSpy.mockRestore();
       cleanup();
     }
   });
@@ -953,7 +954,7 @@ describe('InternalOrderDetail — quotes cache invalidation (#538)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Send Quote to Customer/i }));
 
     await waitFor(() => {
-      expect(window.alert).toHaveBeenCalledWith('Server error');
+      expect(toastMock).toHaveBeenCalledWith(expect.objectContaining({ description: 'Server error', variant: 'destructive' }));
     });
     expect(mockInvalidateQuotes).not.toHaveBeenCalled();
     expect(mockInvalidateOrder).not.toHaveBeenCalled();

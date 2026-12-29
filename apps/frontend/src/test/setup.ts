@@ -82,7 +82,15 @@ Object.defineProperty(window, "sessionStorage", { value: mockSS, writable: true,
 // Review before payment is the product default, but most page tests were
 // written for instant payment. Set globalThis.__reviewBeforePayment = true in
 // a test to exercise the review flow (lib/checkoutMode.ts).
-vi.mock("@/lib/checkoutMode", () => ({
-  useReviewBeforePayment: () => Boolean((globalThis as any).__reviewBeforePayment),
-  fetchReviewBeforePayment: async () => Boolean((globalThis as any).__reviewBeforePayment),
-}));
+// Online payment (off in production while payments are paused) is ON here, so
+// the Pay flows tests cover stay as they were; a test of the paused state sets
+// globalThis.__onlinePayments = false.
+vi.mock("@/lib/checkoutMode", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/checkoutMode")>();
+  return {
+    ...actual,
+    useReviewBeforePayment: () => Boolean((globalThis as any).__reviewBeforePayment),
+    fetchReviewBeforePayment: async () => Boolean((globalThis as any).__reviewBeforePayment),
+    useOnlinePayments: () => (globalThis as { __onlinePayments?: boolean }).__onlinePayments ?? true,
+  };
+});

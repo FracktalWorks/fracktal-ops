@@ -123,13 +123,13 @@ export default function AddStaffPage() {
           </label>
           <label className="block">
             <span className="text-sm font-medium text-foreground">Password</span>
-            <input type={showPassword ? 'text' : 'password'} name="password" required minLength={6}
+            <input type={showPassword ? 'text' : 'password'} name="password" required minLength={8}
               value={formData.password} onChange={handleChange} className="input-field mt-1.5"
               autoComplete="new-password" />
           </label>
           <label className="block">
             <span className="text-sm font-medium text-foreground">Confirm password</span>
-            <input type={showPassword ? 'text' : 'password'} name="confirm_password" required minLength={6}
+            <input type={showPassword ? 'text' : 'password'} name="confirm_password" required minLength={8}
               value={formData.confirm_password} onChange={handleChange} className="input-field mt-1.5"
               autoComplete="new-password" />
           </label>

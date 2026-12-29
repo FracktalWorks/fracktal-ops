@@ -24,6 +24,7 @@ _sentry_dsn = os.getenv("SENTRY_DSN")
 if _sentry_dsn:
     import sentry_sdk
     from sentry_sdk.integrations.logging import LoggingIntegration
+    from app.services.sentry_scrub import scrub_event
 
     sentry_sdk.init(
         dsn=_sentry_dsn,
@@ -42,6 +43,9 @@ if _sentry_dsn:
         # ERROR log line, and every other logger.error() call already in
         # this codebase, actually page/alert once a DSN is configured.
         integrations=[LoggingIntegration(level=logging.INFO, event_level=logging.ERROR)],
+        # No login, reset or quote-link token in a report: frame variables,
+        # messages and breadcrumbs carry them otherwise (sentry_scrub.py).
+        before_send=scrub_event,
     )
     sentry_sdk.set_tag("service", os.getenv("K_SERVICE", "backend"))
 from app.api.routes import upload

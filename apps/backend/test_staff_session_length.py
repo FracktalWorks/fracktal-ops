@@ -84,7 +84,8 @@ class LoginMintsByRole(unittest.IsolatedAsyncioTestCase):
 
     async def _login_lifetime(self, role, email):
         user = _user(role, auth.get_password_hash("a-long-password"), email=email)
-        with patch("app.api.routes.auth.db", _db_returning(user)):
+        # Two-factor login has its own tests (test_totp_login.py).
+        with patch("app.api.routes.auth.db", _db_returning(user)), patch.object(auth, "ADMIN_TOTP_REQUIRED", False):
             res = await self.client.post("/api/auth/login", json={"email": email, "password": "a-long-password"})
         self.assertEqual(res.status_code, 200, res.text)
         payload = jwt.decode(res.json()["access_token"], auth.SECRET_KEY, algorithms=[auth.ALGORITHM])

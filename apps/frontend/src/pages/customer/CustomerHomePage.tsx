@@ -42,7 +42,8 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { analyzeSTLFile } from '@/lib/stlAnalyzer';
-import { uploadFiles, getAuthHeaders } from '@/lib/api';
+import { uploadFiles, getAuthHeaders, extractErrorMessage } from '@/lib/api';
+import { FILE_TOO_LARGE_MESSAGE, FILES_TOO_LARGE_MESSAGE, MAX_UPLOAD_MB, isTooLarge } from '@/lib/uploadLimits';
 import { LocalFileCache } from '@/lib/blobRegistry';
 import { PROCESS_LABELS, type ProcessKey } from '@/lib/applicationMapping';
 import { getMaterialsForProcess, type ProcessId } from '@/lib/processConfig';
@@ -57,7 +58,6 @@ import {
 const ACCEPTED_EXTENSIONS = ['.stl'];
 const COMING_SOON_EXTENSIONS = ['.step', '.stp', '.3mf', '.obj', '.iges', '.igs'];
 const MAX_FILES = 50;
-const MAX_FILE_SIZE = 50 * 1000 * 1000; // 50MB (decimal) — matches Supabase's real bucket cap; see upload.py's matching constant
 
 interface FileWithStatus {
   id: string;
@@ -179,7 +179,7 @@ export function extractDfmReasons(item: any): string[] {
   const dfm = item.file?.dfm;
 
   if (verdict === 'block') {
-    reasons.push('Model geometry violates automated manufacturing rules.');
+    reasons.push("This part needs an engineer's review before we can price it.");
   }
   if (dfm?.thin_wall && dfm.thin_wall.thin_wall_percentage > 0) {
     reasons.push(`Thin walls detected (${dfm.thin_wall.thin_wall_percentage.toFixed(1)}% of surface)`);
@@ -188,7 +188,7 @@ export function extractDfmReasons(item: any): string[] {
     reasons.push(`Significant overhangs detected (${dfm.overhang.overhang_percentage.toFixed(1)}% requiring support)`);
   }
   if (dfm?.manifold?.is_manifold === false) {
-    reasons.push('Mesh is non-manifold (has holes or self-intersections)');
+    reasons.push('The mesh has holes or broken surfaces');
   }
   if (reasons.length === 0) {
     reasons.push('This geometry requires engineering review before manufacturing');
@@ -545,8 +545,8 @@ export default function CustomerHomePage() {
     if (!ACCEPTED_EXTENSIONS.includes(ext)) {
       return { valid: false, error: `Invalid file type. Supported format: .stl` };
     }
-    if (file.size > MAX_FILE_SIZE) {
-      return { valid: false, error: `File too large. Maximum size: ${MAX_FILE_SIZE / 1000 / 1000}MB` };
+    if (isTooLarge(file)) {
+      return { valid: false, error: FILE_TOO_LARGE_MESSAGE };
     }
     return { valid: true };
   };
@@ -624,7 +624,7 @@ export default function CustomerHomePage() {
       setFiles((prev) =>
         prev.map((f) =>
           f.id === fileWithStatus.id
-            ? { ...f, status: 'error', error: 'Analysis failed' }
+            ? { ...f, status: 'error', error: "We couldn't read this file" }
             : f
         )
       );
@@ -700,7 +700,18 @@ export default function CustomerHomePage() {
 
   // ── Handle incoming files (Intercept for Rename) ──────────────
   const handleFiles = useCallback((fileList: FileList | File[]) => {
-    const filesArray = Array.from(fileList);
+    // Over the upload limit: say so now, before asking for a name for a file
+    // that can't be uploaded.
+    const tooLarge = Array.from(fileList).filter(isTooLarge);
+    if (tooLarge.length > 0) {
+      toast({
+        title: tooLarge.length === 1 ? `${tooLarge[0].name} can't be added` : `${tooLarge.length} files can't be added`,
+        description: tooLarge.length === 1 ? FILE_TOO_LARGE_MESSAGE : FILES_TOO_LARGE_MESSAGE,
+        variant: 'destructive',
+      });
+    }
+    const filesArray = Array.from(fileList).filter((f) => !isTooLarge(f));
+    if (filesArray.length === 0) return;
 
     if (files.length + filesArray.length > MAX_FILES) {
       toast({ title: 'Upload Error', description: `Maximum ${MAX_FILES} files allowed`, variant: 'destructive' });
@@ -976,8 +987,8 @@ export default function CustomerHomePage() {
       toast({
         title: 'Cannot place order yet',
         description: targetItemId
-          ? 'This part scored below the printability threshold. Use "Get Help" for manual review before confirming.'
-          : `${failingDfmItems.length} part${failingDfmItems.length > 1 ? 's' : ''} scored below the printability threshold. Use "Get Help" on ${failingDfmItems.length > 1 ? 'those parts' : 'that part'} for manual review, or remove ${failingDfmItems.length > 1 ? 'them' : 'it'} before confirming.`,
+          ? 'This part scored below the printability threshold, so an engineer needs to review it first. Continue to send it for review.'
+          : `${failingDfmItems.length} part${failingDfmItems.length > 1 ? 's' : ''} scored below the printability threshold. Continue to send ${failingDfmItems.length > 1 ? 'them' : 'it'} to an engineer for review, or remove ${failingDfmItems.length > 1 ? 'them' : 'it'}.`,
         variant: 'destructive',
       });
       return;
@@ -1123,10 +1134,10 @@ export default function CustomerHomePage() {
     } catch (err: any) {
       console.error('Failed to confirm order:', err);
       toast({
-        title: 'Order Failed',
+        title: "Couldn't confirm your parts",
         description: err?.message && !err.message.startsWith('Server returned')
           ? err.message
-          : 'There was an error confirming your order.',
+          : 'Please try again.',
         variant: 'destructive',
       });
     } finally {
@@ -1157,7 +1168,7 @@ export default function CustomerHomePage() {
   const continueLabel = reviewBeforePayment
     ? 'Submit for review'
     : selectedReview.length === 0 ? 'Continue to checkout'
-      : selectedReady.length === 0 ? 'Send for manual review'
+      : selectedReady.length === 0 ? 'Send to an engineer'
         : 'Continue';
   const plural = (n: number) => (n === 1 ? '' : 's');
   const formatInr = (v: number) => `₹${v.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
@@ -1217,13 +1228,13 @@ export default function CustomerHomePage() {
         }
         toast({
           title: `${review.length} part${plural(review.length)} sent for manual review`,
-          description: 'Your quote will appear in My Quotes, usually within 1 business day.',
+          description: 'Your quote will appear in My quotes, usually within 1 business day.',
         });
       } catch (err: any) {
         console.error('Failed to send parts for engineering review:', err);
         toast({
           title: 'Could not send parts for review',
-          description: err?.message || 'Please try again.',
+          description: extractErrorMessage(err, 'Please try again.'),
           variant: 'destructive',
         });
         setIsSubmittingProject(false);
@@ -1653,8 +1664,8 @@ export default function CustomerHomePage() {
                                 {
                                   ordered: 'Ordered',
                                   quoted: 'Quoted',
-                                  in_review: 'In Review',
-                                  needs_help: 'Needs Help',
+                                  in_review: 'In review',
+                                  needs_help: 'Waiting for an engineer',
                                 }[activeProj.status]
                               }
                             </span>
@@ -1684,10 +1695,10 @@ export default function CustomerHomePage() {
               <div className="flex items-center justify-between">
                 <div>
                   <h1 className="text-2xl sm:text-3xl font-extrabold text-foreground tracking-tight bg-gradient-to-r from-foreground via-foreground to-primary/80 bg-clip-text">
-                    Get Instant Quote
+                    Get a quote
                   </h1>
                   <p className="text-sm text-muted-foreground mt-1 font-sans flex items-center gap-2">
-                    Upload your 3D files, configure parameters, and order directly
+                    Upload your 3D files, choose your settings, and submit
                   </p>
                 </div>
               </div>
@@ -1735,7 +1746,7 @@ export default function CustomerHomePage() {
 
                 <div className="mb-4">
                   <h2 className="text-base sm:text-lg font-bold text-foreground tracking-tight mb-1">
-                    Drag and drop files or Click to upload
+                    Drag and drop files, or click to upload
                   </h2>
                   <p className="text-[11px] sm:text-xs text-muted-foreground font-sans mb-0.5">
                     Supported file formats: <strong className="text-foreground">.stl</strong>
@@ -1743,7 +1754,7 @@ export default function CustomerHomePage() {
                   <p className="text-[11px] sm:text-xs text-muted-foreground/60 font-sans mb-1">
                     [Coming Soon : .step, .stp, .3mf, .obj, .iges, .igs]
                   </p>
-                  <p className="text-[10px] sm:text-[11px] text-muted-foreground font-mono tracking-wider uppercase font-semibold">Maximum file size: {MAX_FILE_SIZE / 1000 / 1000}MB</p>
+                  <p className="text-[10px] sm:text-[11px] text-muted-foreground font-mono tracking-wider uppercase font-semibold">Maximum file size: {MAX_UPLOAD_MB} MB</p>
                 </div>
 
                 <button
@@ -2093,7 +2104,7 @@ export default function CustomerHomePage() {
                                     )}
                                   </ul>
                                   <p>
-                                    Our team checks the whole order and sends one quote to My Quotes, usually within 1 business day.
+                                    Our team checks the whole order and sends one quote to My quotes, usually within 1 business day.
                                   </p>
                                   <p>You pay only after you accept the quote. Next: your contact and delivery details.</p>
                                 </>
@@ -2111,7 +2122,7 @@ export default function CustomerHomePage() {
                                   <span className="font-semibold text-foreground">
                                     {selectedReview.length} part{plural(selectedReview.length)} need{selectedReview.length === 1 ? 's' : ''} a manual review.
                                   </span>{' '}
-                                  Your quote will appear in My Quotes, usually within 1 business day.
+                                  Your quote will appear in My quotes, usually within 1 business day.
                                 </p>
                               )}
                             </div>
@@ -2143,7 +2154,7 @@ export default function CustomerHomePage() {
                       No Files Uploaded Yet
                     </h3>
                     <p className="text-sm text-muted-foreground max-w-sm">
-                      Upload your STL files above to begin instant AI manufacturing analysis and pricing.
+                      Upload your STL files above to check printability and get a price.
                     </p>
                   </div>
                 </div>
@@ -2245,7 +2256,7 @@ export default function CustomerHomePage() {
         <DialogContent className="bg-card border-border text-foreground max-w-lg rounded-2xl shadow-elevated">
           <DialogHeader className="space-y-3">
             <DialogTitle className="text-xl font-bold text-foreground tracking-tight">
-              Do you want to add this product to an existing project or create a new project?
+              Do you want to add this part to an existing project or create a new project?
             </DialogTitle>
             <DialogDescription className="text-muted-foreground text-sm">
               You have previously created projects. Choose how you would like to organize your newly uploaded {pendingUnanalyzedFiles.length === 1 ? 'part' : 'parts'}.

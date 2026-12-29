@@ -679,6 +679,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/customers/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search Customers
+         * @description Search customers case-insensitively by name, company, or email.
+         */
+        get: operations["search_customers_api_customers_search_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/customers/checkout-mode": {
         parameters: {
             query?: never;
@@ -803,6 +823,30 @@ export interface paths {
          *     Pass status_filter=model_confirmed to get them ("Awaiting checkout").
          */
         get: operations["list_orders_api_customers_orders_all_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/customers/orders/needs-quote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Needs Quote Orders
+         * @description Return the complete, deduplicated set of submitted orders needing a staff quote.
+         *
+         *     Canonical rule: reviewBeforePayment is True, status == "placed", and
+         *     reviewStage is "needs_quote" or "quote_rejected" (never capped by list_orders
+         *     or quote-line pagination limits, and includes orders with zero quote lines).
+         */
+        get: operations["list_needs_quote_orders_api_customers_orders_needs_quote_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1008,7 +1052,8 @@ export interface paths {
         /**
          * Recall Order Quote
          * @description Recall a declared quote from the customer to adjust pricing or part notes.
-         *     Cancels the active sent quote lines and returns the order to review/pricing mode ('needs_quote').
+         *     Cancels the quote's lines (sent, viewed, or accepted but unpaid) and returns
+         *     the order to review/pricing mode ('needs_quote').
          *     Cannot be recalled if the order is already paid or in production.
          */
         post: operations["recall_order_quote_api_customers_orders__order_id__recall_quote_post"];
@@ -1273,6 +1318,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/quotes/groups/{group_id}/claim": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Claim Quote Group
+         * @description Claim a quote from its email's link (Metorite 1567, quote_claims.py).
+         *
+         *     The link's code names the quote and the address it was sent to. The
+         *     signed-in account's address must be that address, and so must every line's
+         *     recipient. Then the account owns the quote as if it had been made after
+         *     the account. The code is never logged or stored.
+         */
+        post: operations["claim_quote_group_api_quotes_groups__group_id__claim_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/quotes/groups/{group_id}/status": {
         parameters: {
             query?: never;
@@ -1369,6 +1439,96 @@ export interface paths {
         get: operations["get_me_api_auth_me_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/totp/setup": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Totp Setup */
+        post: operations["totp_setup_api_auth_totp_setup_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/totp/enable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Totp Enable */
+        post: operations["totp_enable_api_auth_totp_enable_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/staff/{user_id}/totp/reset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Totp Reset
+         * @description Turn two-factor login off for a staff member who lost their phone.
+         *     Their next login asks them to set it up again (admins) or skips it
+         *     (internal).
+         */
+        post: operations["totp_reset_api_auth_staff__user_id__totp_reset_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/forgot-password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Forgot Password */
+        post: operations["forgot_password_api_auth_forgot_password_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/reset-password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reset Password */
+        post: operations["reset_password_api_auth_reset_password_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1666,6 +1826,28 @@ export interface paths {
         head?: never;
         /** Update Machine Material */
         patch: operations["update_machine_material_api_internal_machine_materials__id__patch"];
+        trace?: never;
+    };
+    "/api/internal/app-settings/test-email": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send Test Email
+         * @description Send one test email through the real sending path (#395), so an admin can
+         *     check the email settings (SMTP_* on the server, support address here) right
+         *     after changing them. Goes to the admin's own address unless another is given.
+         */
+        post: operations["send_test_email_api_internal_app_settings_test_email_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/internal/app-settings/": {
@@ -2219,6 +2401,28 @@ export interface components {
             /** Role */
             role: string;
         };
+        /** CustomLineItemInput */
+        CustomLineItemInput: {
+            /** Id */
+            id?: string | null;
+            /** Description */
+            description: string;
+            /**
+             * Category
+             * @default other
+             * @enum {string}
+             */
+            category: "design" | "finishing" | "assembly" | "shipping" | "rush" | "other";
+            /**
+             * Quantity
+             * @default 1
+             */
+            quantity: number;
+            /** Unitprice */
+            unitPrice: number;
+            /** Totalprice */
+            totalPrice?: number | null;
+        };
         /**
          * CustomerContact
          * @description An offline customer typed in by staff (#371).
@@ -2247,13 +2451,34 @@ export interface components {
             /** Company */
             company?: string | null;
         };
+        /** CustomerSearchItem */
+        CustomerSearchItem: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Email */
+            email: string;
+            /** Company */
+            company?: string | null;
+            /** Phone */
+            phone?: string | null;
+        };
+        /** CustomerSearchResponse */
+        CustomerSearchResponse: {
+            /** Customers */
+            customers: components["schemas"]["CustomerSearchItem"][];
+            /** Total */
+            total: number;
+        };
         /** DeliveryInfo */
         DeliveryInfo: {
             /**
              * Method
              * @default pickup
+             * @enum {string}
              */
-            method: string;
+            method: "pickup" | "courier";
             address?: components["schemas"]["AddressInfo"] | null;
         };
         /** DfmMeasurements */
@@ -2326,6 +2551,19 @@ export interface components {
             materialId?: string | null;
             /** Isactive */
             isActive?: boolean | null;
+        };
+        /** ForgotPasswordRequest */
+        ForgotPasswordRequest: {
+            /**
+             * Email
+             * Format: email
+             */
+            email: string;
+        };
+        /** ForgotPasswordResponse */
+        ForgotPasswordResponse: {
+            /** Message */
+            message: string;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -2441,6 +2679,8 @@ export interface components {
             email: string;
             /** Password */
             password: string;
+            /** Totpcode */
+            totpCode?: string | null;
         };
         /** LoginResponse */
         LoginResponse: {
@@ -3015,6 +3255,35 @@ export interface components {
             /** Expecteddeliverycostpaise */
             expectedDeliveryCostPaise?: number | null;
         };
+        /** QuoteClaimRequest */
+        QuoteClaimRequest: {
+            /** Token */
+            token: string;
+        };
+        /** QuoteClaimResponse */
+        QuoteClaimResponse: {
+            /** Quoteid */
+            quoteId: string;
+            /** Claimed */
+            claimed: boolean;
+        };
+        /**
+         * QuoteGroupCreatePayload
+         * @description Structured batch create payload carrying parts, custom services, and discount.
+         */
+        QuoteGroupCreatePayload: {
+            /** Items */
+            items: components["schemas"]["QuoteLineItemCreate"][];
+            /** Customlineitems */
+            customLineItems?: components["schemas"]["CustomLineItemInput"][];
+            /**
+             * Discountpercent
+             * @default 0
+             */
+            discountPercent: number;
+            /** Discountreason */
+            discountReason?: string | null;
+        };
         /** QuoteLineItemCreate */
         QuoteLineItemCreate: {
             /** Id */
@@ -3257,6 +3526,23 @@ export interface components {
             /** Message */
             message: string;
         };
+        /** ResetPasswordRequest */
+        ResetPasswordRequest: {
+            /** Token */
+            token: string;
+            /** Password */
+            password: string;
+        };
+        /** ResetPasswordResponse */
+        ResetPasswordResponse: {
+            /** Message */
+            message: string;
+            /**
+             * Signin
+             * @enum {string}
+             */
+            signIn: "staff" | "customer";
+        };
         /** ResolveReconciliation */
         ResolveReconciliation: {
             /** Note */
@@ -3409,6 +3695,33 @@ export interface components {
             status: string;
             /** Note */
             note?: string | null;
+        };
+        /** TestEmailRequest */
+        TestEmailRequest: {
+            /** To */
+            to?: string | null;
+        };
+        /** TotpEnableRequest */
+        TotpEnableRequest: {
+            /** Code */
+            code: string;
+        };
+        /** TotpResetResponse */
+        TotpResetResponse: {
+            /** Message */
+            message: string;
+        };
+        /** TotpSetupRequest */
+        TotpSetupRequest: {
+            /** Password */
+            password?: string | null;
+        };
+        /** TotpSetupResponse */
+        TotpSetupResponse: {
+            /** Secret */
+            secret: string;
+            /** Otpauthuri */
+            otpauthUri: string;
         };
         /** ValidationError */
         ValidationError: {
@@ -4624,6 +4937,38 @@ export interface operations {
             };
         };
     };
+    search_customers_api_customers_search_get: {
+        parameters: {
+            query?: {
+                q?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomerSearchResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     checkout_mode_api_customers_checkout_mode_get: {
         parameters: {
             query?: never;
@@ -4725,6 +5070,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_needs_quote_orders_api_customers_orders_needs_quote_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };
@@ -5294,7 +5659,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["QuoteLineItemCreate"][];
+                "application/json": components["schemas"]["QuoteGroupCreatePayload"] | components["schemas"]["QuoteLineItemCreate"][];
             };
         };
         responses: {
@@ -5433,6 +5798,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    claim_quote_group_api_quotes_groups__group_id__claim_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                group_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["QuoteClaimRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuoteClaimResponse"];
                 };
             };
             /** @description Validation Error */
@@ -5631,6 +6031,169 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CurrentUserOut"];
+                };
+            };
+        };
+    };
+    totp_setup_api_auth_totp_setup_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TotpSetupRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TotpSetupResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    totp_enable_api_auth_totp_enable_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TotpEnableRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LoginResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    totp_reset_api_auth_staff__user_id__totp_reset_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TotpResetResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    forgot_password_api_auth_forgot_password_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ForgotPasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ForgotPasswordResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reset_password_api_auth_reset_password_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResetPasswordRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResetPasswordResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -6331,6 +6894,39 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["MachineMaterialUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    send_test_email_api_internal_app_settings_test_email_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TestEmailRequest"];
             };
         };
         responses: {

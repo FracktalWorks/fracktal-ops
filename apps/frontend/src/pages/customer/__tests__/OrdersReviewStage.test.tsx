@@ -9,14 +9,14 @@ vi.mock('react-router-dom', async () => ({
   ...(await vi.importActual<object>('react-router-dom')),
   useNavigate: () => mockNavigate,
 }));
-vi.mock('@/lib/api', () => ({ getAuthHeaders: () => ({ Authorization: 'Bearer t' }) }));
+vi.mock('@/lib/api', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/api')>()), getAuthHeaders: () => ({ Authorization: 'Bearer t' }) }));
 
 const placed = (id: string, reviewStage: string | null) => ({
   id, orderNumber: `FW-${id}`, status: 'placed', reviewBeforePayment: true, reviewStage, totalAmount: 7072.78,
   placedAt: '2026-10-16T05:00:00Z', items: [{ id: 'i', quantity: 1 }],
 });
 
-describe('My Orders while a submitted order waits for its quote (no email yet)', () => {
+describe('My orders while a submitted order waits for its quote (no email yet)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     useCustomerAuthStore.setState({ user: { id: 'u1', email: 'a@b.c' } as any });

@@ -2,8 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
-vi.mock('axios', () => ({ default: { post: vi.fn(), get: vi.fn() } }));
-vi.mock('@/lib/api', () => ({ getAuthHeaders: () => ({ Authorization: 'Bearer t' }) }));
+// create(): the real @/lib/api builds its clients at import.
+vi.mock('axios', () => ({ default: { post: vi.fn(), get: vi.fn(), create: () => ({ interceptors: { request: { use: vi.fn() }, response: { use: vi.fn() } } }) } }));
+vi.mock('@/lib/api', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/api')>()), getAuthHeaders: () => ({ Authorization: 'Bearer t' }) }));
 vi.mock('@/lib/razorpay', () => ({ openRazorpayCheckout: vi.fn(), pollForOrderPaid: vi.fn() }));
 vi.mock('@/components/quote/ModelViewer', () => ({ ModelViewer: () => null }));
 vi.mock('@/hooks/use-toast', () => ({ toast: vi.fn() }));
@@ -53,9 +54,9 @@ function renderWith(group: any, patchStatus = 200) {
 describe('accepting a quote that has no order (#566)', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('shows shipping as "if delivered" with both totals', async () => {
+  it('shows the courier delivery cost with both totals', async () => {
     renderWith(noOrderGroup());
-    expect(await screen.findByText(/shipping \(if delivered\)/i)).toBeInTheDocument();
+    expect(await screen.findByText(/courier delivery/i)).toBeInTheDocument();
     expect(screen.getByTestId('quote-shipping')).toHaveTextContent('₹96.00');
     expect(screen.getByTestId('quote-total')).toHaveTextContent('₹1,866.00');
     expect(screen.getByTestId('quote-pickup-total')).toHaveTextContent('₹1,770.00');
@@ -63,7 +64,7 @@ describe('accepting a quote that has no order (#566)', () => {
 
   it('Approve asks Courier or Pickup before anything is sent', async () => {
     renderWith(noOrderGroup());
-    fireEvent.click(await screen.findByRole('button', { name: /approve quote/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /accept quote/i }));
     expect(await screen.findByText(/how should we get your parts/i)).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('accept-confirm'));
     expect(await screen.findByText(/choose courier or pickup/i)).toBeInTheDocument();
@@ -72,7 +73,7 @@ describe('accepting a quote that has no order (#566)', () => {
 
   it('pickup accepts at the pickup total with no address', async () => {
     renderWith(noOrderGroup());
-    fireEvent.click(await screen.findByRole('button', { name: /approve quote/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /accept quote/i }));
     fireEvent.click(await screen.findByLabelText(/pickup/i));
     expect(screen.getByTestId('accept-confirm')).toHaveTextContent('Accept for ₹1,770.00');
     fireEvent.click(screen.getByTestId('accept-confirm'));
@@ -82,7 +83,7 @@ describe('accepting a quote that has no order (#566)', () => {
 
   it('courier needs an address, then sends it with the shipping shown', async () => {
     renderWith(noOrderGroup());
-    fireEvent.click(await screen.findByRole('button', { name: /approve quote/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /accept quote/i }));
     fireEvent.click(await screen.findByLabelText(/courier/i));
     expect(screen.getByTestId('accept-confirm')).toHaveTextContent('Accept for ₹1,866.00');
     fireEvent.click(screen.getByTestId('accept-confirm'));
@@ -104,7 +105,7 @@ describe('accepting a quote that has no order (#566)', () => {
 
   it("courier fills in the customer's saved address", async () => {
     renderWith(noOrderGroup({ name: 'Jane', email: 'j@example.com', address: '5 Park St', city: 'Pune', state: 'MH', pincode: '411001' }));
-    fireEvent.click(await screen.findByRole('button', { name: /approve quote/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /accept quote/i }));
     fireEvent.click(await screen.findByLabelText(/courier/i));
     expect(screen.getByLabelText(/^address \*/i)).toHaveValue('5 Park St');
     expect(screen.getByLabelText(/pin code/i)).toHaveValue('411001');
@@ -115,7 +116,7 @@ describe('accepting a quote that has no order (#566)', () => {
 
   it('a changed shipping figure (409) keeps the dialog and what was typed', async () => {
     renderWith(noOrderGroup(), 409);
-    fireEvent.click(await screen.findByRole('button', { name: /approve quote/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /accept quote/i }));
     fireEvent.click(await screen.findByLabelText(/courier/i));
     fireEvent.change(screen.getByLabelText(/^address \*/i), { target: { value: '12 MG Road' } });
     fireEvent.change(screen.getByLabelText(/^city/i), { target: { value: 'Bengaluru' } });
@@ -134,7 +135,7 @@ describe('accepting a quote that has no order (#566)', () => {
     renderWith(orderGroup());
     expect(await screen.findByText(/^delivery$/i)).toBeInTheDocument();
     expect(screen.queryByTestId('quote-pickup-total')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /approve quote/i }));
+    fireEvent.click(screen.getByRole('button', { name: /accept quote/i }));
     await waitFor(() => expect(patches).toHaveLength(1));
     expect(patches[0]).toEqual({ status: 'accepted' });
   });

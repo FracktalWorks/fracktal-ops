@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useCustomerAuthStore, useStaffAuthStore } from '@/store/authStore';
 import { useCheckoutFormStore } from '@/store/checkoutFormStore';
-import { loginUser, registerUser, extractErrorMessage } from '@/lib/api';
+import { loginUser, registerUser, extractErrorMessage, secondFactorStep } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import { Mail, Lock, User, Building2, ArrowRight, Loader2, Eye, EyeOff } from 'lucide-react';
 import {
@@ -76,7 +76,10 @@ export function AuthModal({
       onOpenChange(false);
       onSuccess?.();
     } catch (err: any) {
-      const msg = extractErrorMessage(err, 'Invalid email or password.');
+      // Two-factor login (#527) has its steps on Team Login (/staff/login) only.
+      const msg = secondFactorStep(err)
+        ? 'Staff accounts sign in on the staff sign-in page.'
+        : extractErrorMessage(err, 'Invalid email or password.');
       setErrorMsg(msg);
       toast({
         title: 'Login Failed',
@@ -130,7 +133,7 @@ export function AuthModal({
       <DialogContent className="bg-card border-border text-foreground max-w-md rounded-2xl shadow-elevated p-6">
         <DialogHeader className="space-y-2">
           <DialogTitle className="text-xl font-bold text-foreground tracking-tight">
-            {title || (activeTab === 'login' ? 'Sign In to Continue' : 'Create an Account')}
+            {title || (activeTab === 'login' ? 'Sign in to continue' : 'Create an Account')}
           </DialogTitle>
           <DialogDescription className="text-muted-foreground text-xs">
             {description ||
@@ -155,7 +158,7 @@ export function AuthModal({
                 : 'border-transparent text-muted-foreground hover:text-foreground'
             )}
           >
-            Sign In
+            Sign in
           </button>
           <button
             type="button"
@@ -237,7 +240,7 @@ export function AuthModal({
                 <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
                 <>
-                  <span>Sign In</span>
+                  <span>Sign in</span>
                   <ArrowRight className="h-4 w-4" />
                 </>
               )}
@@ -315,7 +318,7 @@ export function AuthModal({
                 <input
                   type={showRegPassword ? 'text' : 'password'}
                   required
-                  minLength={6}
+                  minLength={8}
                   value={registerData.password}
                   onChange={(e) => setRegisterData({ ...registerData, password: e.target.value })}
                   className="w-full pl-9 pr-10 py-2 bg-secondary/80 border border-border rounded-xl text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent font-medium"
@@ -342,7 +345,7 @@ export function AuthModal({
                 <input
                   type={showRegConfirmPassword ? 'text' : 'password'}
                   required
-                  minLength={6}
+                  minLength={8}
                   value={registerData.confirm_password}
                   onChange={(e) => setRegisterData({ ...registerData, confirm_password: e.target.value })}
                   className="w-full pl-9 pr-10 py-2 bg-secondary/80 border border-border rounded-xl text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary focus:border-transparent font-medium"

@@ -8,7 +8,7 @@ back to the flat default machine rate and the default printer, and every
 later Calculate of the same file priced differently (found 2026-10-23 on
 staging: the same ULTEM part ₹310.27 first, ₹368.66 after).
 
-Reads vertex coordinates only (no mesh is built), so even a 50 MB file stays
+Reads vertex coordinates only (no mesh is built), so even a 30 MB file stays
 cheap on the busiest endpoint. Same extents as the slicer's own geometry
 (the un-rotated mesh); machine_selection applies the rotation itself.
 """

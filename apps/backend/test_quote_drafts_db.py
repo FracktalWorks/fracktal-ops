@@ -20,6 +20,7 @@ from app.api.core.db import db
 from app.api.routes.auth import create_access_token
 from app.api.routes.quotes import _sync_order_pricing_from_quotes
 from local_db_guard import require_local_database
+from money_fixtures import paise_rows
 
 FILE = "https://api.example.com/api/files/quote/" + "ab" * 32 + ".stl"
 
@@ -42,27 +43,27 @@ class StaffDrafts(unittest.IsolatedAsyncioTestCase):
         self.h = {"Authorization": f"Bearer {create_access_token(data={'sub': self.staff.id, 'role': 'internal'})}"}
         self.customer = await db.customer.create(data={"name": "Asha", "email": f"asha_{tag}@example.com"})
         self.order_id = str(uuid.uuid4())
-        await db.order.create(data=cast(Any, {
+        await db.order.create(data=paise_rows(cast(Any, {
             "id": self.order_id, "orderNumber": f"FW-D-{tag}", "status": OrderStatus.placed,
             "reviewBeforePayment": True, "deliveryMethod": "pickup", "deliveryCost": 0.0, "estimatedDays": 3,
             "paymentMethod": "pay_later", "subtotal": 100.0, "taxAmount": 18.0, "totalAmount": 118.0,
             "customer": {"connect": {"id": self.customer.id}},
-        }))
+        })))
         self.upload = await db.uploadedfile.create(data=cast(Any, {
             "originalName": "part.stl", "fileUrl": FILE, "fileSizeBytes": 1, "fileType": "stl",
             "geometryHash": "ab" * 32, "volumeMm3": 118300.0,
             "boundingBoxX": 224.0, "boundingBoxY": 80.0, "boundingBoxZ": 35.0,
         }))
         # The customer's own priced line, accepted when they placed the order.
-        self.customer_line = await db.quotelineitem.create(data=cast(Any, {
+        self.customer_line = await db.quotelineitem.create(data=paise_rows(cast(Any, {
             "calculatedPrice": 100.0, "quantity": 1, "status": "accepted", "folderPath": FILE,
             "order": {"connect": {"id": self.order_id}},
             "uploadedFile": {"connect": {"id": self.upload.id}},
-        }))
-        self.item = await db.orderitem.create(data=cast(Any, {
+        })))
+        self.item = await db.orderitem.create(data=paise_rows(cast(Any, {
             "quantity": 1, "unitPrice": 100.0, "totalPrice": 100.0, "fileName": "part.stl", "folderPath": FILE,
             "order": {"connect": {"id": self.order_id}}, "quoteLine": {"connect": {"id": self.customer_line.id}},
-        }))
+        })))
 
     async def asyncTearDown(self):
         await db.orderitem.delete_many(where={"orderId": self.order_id})

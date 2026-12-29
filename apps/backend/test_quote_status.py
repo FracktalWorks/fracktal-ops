@@ -8,6 +8,7 @@ from app.api.routes.auth import create_access_token  # adjust import if path dif
 import uuid
 
 from local_db_guard import connect_fresh, require_local_database
+from money_fixtures import paise_rows
 
 
 def setUpModule():
@@ -26,14 +27,14 @@ class TestQuoteStatus(unittest.IsolatedAsyncioTestCase):
         shared_email = f"test_{uuid.uuid4()}@example.com"
         self.user = await db.user.create(data={"id": str(uuid.uuid4()), "email": shared_email.upper(), "role": "customer", "name": "Test User"})
         self.customer = await db.customer.create(data={"id": str(uuid.uuid4()), "email": shared_email, "name": "Test Customer"})
-        self.quote_item = await db.quotelineitem.create(data={
+        self.quote_item = await db.quotelineitem.create(data=paise_rows({
             "id": str(uuid.uuid4()),
             "customer": {"connect": {"id": self.customer.id}},
             "status": "sent",
             "quantity": 1,
             "calculatedPrice": 100.0,
             "createdAt": datetime.utcnow()
-        })
+        }))
         # token for owning user
         self.owner_token = create_access_token(data={"sub": self.user.id, "role": "customer"})
         # create another user/non-owner
@@ -141,7 +142,7 @@ class TestQuoteStatus(unittest.IsolatedAsyncioTestCase):
         dfmVerdict is 'consult') cannot be accepted without an explicit staff override,
         while staff can override with a recorded reason.
         """
-        quote_fail = await db.quotelineitem.create(data={
+        quote_fail = await db.quotelineitem.create(data=paise_rows({
             "id": str(uuid.uuid4()),
             "customer": {"connect": {"id": self.customer.id}},
             "status": "sent",
@@ -150,7 +151,7 @@ class TestQuoteStatus(unittest.IsolatedAsyncioTestCase):
             "dfmScore": None,
             "dfmVerdict": "consult",
             "createdAt": datetime.utcnow()
-        })
+        }))
 
         try:
             # 1. Customer accepts without override -> 400 requires manual review
