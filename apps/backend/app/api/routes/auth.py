@@ -191,13 +191,17 @@ _capped_attempts: dict = defaultdict(deque)
 _CAPPED_SWEEP_SIZE = 1000
 
 
-def _memory_cap_reached(key: str, window_seconds: int, max_attempts: int) -> bool:
+def _memory_cap_reached(key: str, window_seconds: int, max_attempts: int, *, store: Optional[dict] = None) -> bool:
+    """In-memory count of `key` (one instance only). `store`: whose dict holds
+    it, _capped_attempts by default; keep one window per store, as the sweep
+    uses the window of the call that triggers it."""
+    store = _capped_attempts if store is None else store
     now = time.monotonic()
     with _login_attempts_lock:
-        if len(_capped_attempts) > _CAPPED_SWEEP_SIZE:
-            for stale in [k for k, dq in _capped_attempts.items() if not dq or now - dq[-1] > window_seconds]:
-                del _capped_attempts[stale]
-        hits = _capped_attempts[key]
+        if len(store) > _CAPPED_SWEEP_SIZE:
+            for stale in [k for k, dq in store.items() if not dq or now - dq[-1] > window_seconds]:
+                del store[stale]
+        hits = store[key]
         while hits and now - hits[0] > window_seconds:
             hits.popleft()
         if len(hits) >= max_attempts:
@@ -206,9 +210,11 @@ def _memory_cap_reached(key: str, window_seconds: int, max_attempts: int) -> boo
         return False
 
 
-async def cap_reached(name: str, *, window_seconds: int, max_attempts: int) -> bool:
+async def cap_reached(name: str, *, window_seconds: int, max_attempts: int,
+                      memory_store: Optional[dict] = None) -> bool:
     """True once `name` has been used `max_attempts` times in `window_seconds`,
-    from any IP, counted across every instance. Only allowed uses count."""
+    from any IP, counted across every instance. Only allowed uses count.
+    `memory_store`: the in-memory fallback's dict (see _memory_cap_reached)."""
     if timedelta(seconds=window_seconds) > _LOGIN_ATTEMPT_RETENTION:
         raise ValueError("A cap's window can't outlast login_attempts retention.")
     key = _hashed_key(f"<cap>:{(name or '').strip().lower()}")
@@ -217,9 +223,24 @@ async def cap_reached(name: str, *, window_seconds: int, max_attempts: int) -> b
         reached = await _shared_limit_reached(key, now, window_seconds, max_attempts)
     except Exception:
         _log_shared_limit_unavailable()
-        return _memory_cap_reached(key, window_seconds, max_attempts)
+        return _memory_cap_reached(key, window_seconds, max_attempts, store=memory_store)
     await _delete_old_login_attempts(now)
     return reached
+
+
+# Every login from one address, whatever the email, before any password is
+# checked: a spray across many emails (each with its own per-email budget)
+# would otherwise make the server run bcrypt for every guess. Counted across
+# every instance; the in-memory fallback shares _login_attempts' 60 s window.
+LOGINS_PER_IP_PER_MINUTE = 30
+
+
+async def _ip_login_cap_reached(request: Request) -> bool:
+    client_ip = request.client.host if request.client else "unknown"
+    return await cap_reached(
+        f"<login-ip>:{client_ip}", window_seconds=_LOGIN_WINDOW_SECONDS,
+        max_attempts=LOGINS_PER_IP_PER_MINUTE, memory_store=_login_attempts,
+    )
 
 # ──────────────────────────────────────────────
 # JWT Config
@@ -380,7 +401,9 @@ async def create_user_account(
 
     Returns (new_user, access_token).
     """
-    hashed_password = get_password_hash(password)
+    # bcrypt takes a fraction of a second: off the event loop, so one request
+    # doesn't hold up every other on this instance.
+    hashed_password = await asyncio.to_thread(get_password_hash, password)
     new_user = await db.user.create(
         data={
             "name": name,
@@ -727,6 +750,9 @@ async def login(body: LoginRequest, request: Request):
     # audit trail section below).
     try:
         await enforce_login_rate_limit(request, str(body.email))
+        # Then the address across all emails: only what would reach bcrypt counts.
+        if await _ip_login_cap_reached(request):
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _TOO_MANY_LOGINS)
     except HTTPException as err:
         if err.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
             await _log_rate_limited(request, email=str(body.email))
@@ -736,7 +762,8 @@ async def login(body: LoginRequest, request: Request):
     # Exactly one bcrypt check whatever is found: against the dummy hash when
     # there is no account or no password, so the answer takes as long either way.
     stored_hash = user.passwordHash if user and user.passwordHash else None
-    password_ok = verify_password(body.password, stored_hash or _DUMMY_PASSWORD_HASH)
+    # In a thread: bcrypt would otherwise stall the event loop for every login.
+    password_ok = await asyncio.to_thread(verify_password, body.password, stored_hash or _DUMMY_PASSWORD_HASH)
     if not user:
         reason = "no_account"
     elif not stored_hash:
@@ -1150,7 +1177,9 @@ async def totp_setup(request: Request, body: Optional[TotpSetupRequest] = None, 
     if not _came_with_setup_token(request):
         _check_login_rate_limit(request, user.email)
         password = body.password if body else None
-        if not password or not user.passwordHash or not verify_password(password, user.passwordHash):
+        if not password or not user.passwordHash or not await asyncio.to_thread(
+            verify_password, password, user.passwordHash
+        ):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Enter your current password to set up two-factor login.")
     if getattr(user, "totpEnabledAt", None):
         raise _already_on()
@@ -1361,9 +1390,10 @@ async def reset_password(body: ResetPasswordRequest, request: Request):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, _RESET_LINK_BAD)
     # Only if the password is still the one the link was issued for, in one
     # write, so two requests with the same link can't both set a password.
+    new_hash = await asyncio.to_thread(get_password_hash, body.password)
     changed = await db.user.update_many(
         where={"id": user.id, "passwordHash": user.passwordHash},
-        data={"passwordHash": get_password_hash(body.password)},
+        data={"passwordHash": new_hash},
     )
     if not changed:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, _RESET_LINK_BAD)

@@ -8,11 +8,13 @@ trusted-proxy rule (#426). Real routes; only the users and activity_logs
 tables are faked.
 """
 
+import asyncio
 import json
 import logging
 import os
 import pathlib
 import re
+import time
 import unittest
 from datetime import datetime
 from types import SimpleNamespace
@@ -407,6 +409,92 @@ class SameWorkWhetherOrNotTheAccountExists(Base):
         cost = lambda h: h.split("$")[2]  # noqa: E731  "$2b$12$..." -> "12"
         self.assertEqual(cost(auth._DUMMY_PASSWORD_HASH), cost(auth.get_password_hash("x")))
         self.assertFalse(auth.verify_password("", auth._DUMMY_PASSWORD_HASH))
+
+
+class BcryptOffTheEventLoop(Base):
+    """bcrypt (~0.3 s) ran on the event loop, holding up every other request
+    on the instance; since the dummy-hash check, unknown emails paid it too."""
+
+    async def _thread_targets(self, coro):
+        with patch("asyncio.to_thread", wraps=asyncio.to_thread) as to_thread:
+            r = await coro
+        return r, [c.args[0] for c in to_thread.call_args_list]
+
+    async def test_login_checks_the_password_in_a_thread(self):
+        for email in (UNKNOWN_EMAIL, "cust@example.com"):
+            with self.subTest(email=email):
+                _reset_limits()
+                r, targets = await self._thread_targets(_login(self.db, email, password="not-the-password"))
+                self.assertEqual(r.status_code, 401)
+                self.assertIn(auth.verify_password, targets)
+
+    async def test_a_slow_check_does_not_stall_other_work(self):
+        def slow_check(*_):
+            time.sleep(1.0)
+            return False
+
+        ticks = 0
+
+        async def ticker():
+            nonlocal ticks
+            while True:
+                await asyncio.sleep(0.01)
+                ticks += 1
+
+        tick_task = asyncio.create_task(ticker())
+        try:
+            with patch.object(auth, "verify_password", slow_check):
+                r = await _login(self.db, UNKNOWN_EMAIL)
+        finally:
+            tick_task.cancel()
+        self.assertEqual(r.status_code, 401)
+        # Blocked, it ticks only around the request (7 times when measured);
+        # free, about 60 times in that second.
+        self.assertGreaterEqual(ticks, 30)
+
+    async def test_hashing_a_new_password_runs_in_a_thread(self):
+        r, targets = await self._thread_targets(_call(self.db, "POST", "/api/auth/register", json_body={
+            "name": "New", "email": "new@example.com", "password": PASSWORD, "confirm_password": PASSWORD,
+        }))
+        self.assertEqual(r.status_code, 201, r.text)
+        self.assertIn(auth.get_password_hash, targets)
+
+    async def test_totp_setup_checks_the_password_in_a_thread(self):
+        r, targets = await self._thread_targets(_call(
+            self.db, "POST", "/api/auth/totp/setup", token=_staff_token(STAFF_ID, "internal"),
+            json_body={"password": PASSWORD},
+        ))
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIn(auth.verify_password, targets)
+
+    async def test_a_reset_hashes_in_a_thread(self):
+        from app.services.account_tokens import password_reset_tokens
+        with patch.object(auth, "_tell_password_changed", AsyncMock()):  # no email from a test
+            r, targets = await self._thread_targets(_call(self.db, "POST", "/api/auth/reset-password", json_body={
+                "token": password_reset_tokens.issue(self.customer), "password": "a-brand-new-password",
+            }))
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertIn(auth.get_password_hash, targets)
+
+
+class OneAddressManyEmails(Base):
+    async def test_the_31st_login_from_one_address_is_refused_before_any_password_check(self):
+        for i in range(30):  # LOGINS_PER_IP_PER_MINUTE
+            r = await _login(self.db, f"guess{i}@example.com")
+            self.assertEqual(r.status_code, 401, (i, r.text))
+        with patch.object(auth, "verify_password", wraps=auth.verify_password) as check:
+            r = await _login(self.db, "guess-last@example.com")
+        self.assertEqual(r.status_code, 429)
+        self.assertEqual(r.json(), {"detail": auth._TOO_MANY_LOGINS})
+        check.assert_not_called()
+        last = _sign_in_rows(self.db)[-1]
+        self.assertEqual((last["action"], last["details"]["reason"]), ("login_failed", "rate_limited"))
+
+    async def test_another_address_keeps_its_own_budget(self):
+        for i in range(30):
+            await _login(self.db, f"guess{i}@example.com")
+        r = await _login(self.db, "cust@example.com", client=("198.51.100.20", 5000))
+        self.assertEqual(r.status_code, 200, r.text)
 
 
 class LoggingNeverBreaksSignIn(Base):
