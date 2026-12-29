@@ -309,6 +309,14 @@ def get_password_hash(password: str) -> str:
     salt = bcrypt.gensalt()
     return bcrypt.hashpw(password.encode('utf-8'), salt).decode('utf-8')
 
+
+# Checked instead of a real hash when /login finds no account (or one with no
+# password), so every login does one bcrypt check at the same cost and an
+# unknown email doesn't answer faster than a wrong password. Made once at
+# import, from a random password nobody knows, by get_password_hash itself
+# (so its cost factor is always the real one).
+_DUMMY_PASSWORD_HASH = get_password_hash(uuid.uuid4().hex)
+
 def password_fingerprint(password_hash: Optional[str]) -> str:
     """A short keyed fingerprint of the account's current password hash (#527).
 
@@ -725,11 +733,15 @@ async def login(body: LoginRequest, request: Request):
         raise
     user = await db.user.find_unique(where={"email": str(body.email)})
 
+    # Exactly one bcrypt check whatever is found: against the dummy hash when
+    # there is no account or no password, so the answer takes as long either way.
+    stored_hash = user.passwordHash if user and user.passwordHash else None
+    password_ok = verify_password(body.password, stored_hash or _DUMMY_PASSWORD_HASH)
     if not user:
         reason = "no_account"
-    elif not user.passwordHash:
+    elif not stored_hash:
         reason = "disabled"
-    elif not verify_password(body.password, user.passwordHash):
+    elif not password_ok:
         reason = "wrong_password"
     else:
         reason = None

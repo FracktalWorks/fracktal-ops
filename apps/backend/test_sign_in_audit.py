@@ -375,6 +375,40 @@ class AnswersDoNotChange(Base):
         self.assertEqual([r["details"]["reason"] for r in _sign_in_rows(self.db)], ["no_account", "wrong_password"])
 
 
+class SameWorkWhetherOrNotTheAccountExists(Base):
+    """An unknown email used to skip bcrypt and answer faster than a wrong
+    password. Counted, not timed: a wall-clock test would be flaky."""
+
+    async def _checks(self, email, password="not-the-password"):
+        _reset_limits()
+        with patch.object(auth, "verify_password", wraps=auth.verify_password) as check:
+            r = await _login(self.db, email, password=password)
+        return r, check
+
+    async def test_one_bcrypt_check_on_every_refused_path(self):
+        self.staff.passwordHash = None  # disabled: no password to check
+        answers = []
+        for email in (UNKNOWN_EMAIL, "staff@example.com", "cust@example.com"):
+            with self.subTest(email=email):
+                r, check = await self._checks(email)
+                self.assertEqual(check.call_count, 1)
+                answers.append((r.status_code, r.content, r.headers.get("www-authenticate")))
+        self.assertEqual(len(set(answers)), 1, answers)
+        self.assertEqual(answers[0][0], 401)
+        _, check = await self._checks(UNKNOWN_EMAIL)
+        self.assertEqual(check.call_args.args[1], auth._DUMMY_PASSWORD_HASH)
+
+    async def test_a_right_password_is_still_one_check_and_signs_in(self):
+        r, check = await self._checks("cust@example.com", password=PASSWORD)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(check.call_count, 1)
+
+    def test_the_dummy_hash_costs_what_a_real_one_does(self):
+        cost = lambda h: h.split("$")[2]  # noqa: E731  "$2b$12$..." -> "12"
+        self.assertEqual(cost(auth._DUMMY_PASSWORD_HASH), cost(auth.get_password_hash("x")))
+        self.assertFalse(auth.verify_password("", auth._DUMMY_PASSWORD_HASH))
+
+
 class LoggingNeverBreaksSignIn(Base):
     def setUp(self):
         super().setUp()
