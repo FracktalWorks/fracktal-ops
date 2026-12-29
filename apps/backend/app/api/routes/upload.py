@@ -248,6 +248,29 @@ async def upload_files(request: Request, files: List[UploadFile] = File(...)):
     }
 
 
+def _is_customer_file_key(key: str) -> bool:
+    """A content-addressed model file (what the retention job deletes)."""
+    from app.services.storage_service import ORDER_PREFIX, QUOTE_PREFIX, _BARE_CONTENT_NAME
+    return key.startswith((QUOTE_PREFIX, ORDER_PREFIX)) or bool(_BARE_CONTENT_NAME.match(key))
+
+
+async def _deleted_file_detail() -> str:
+    """Why a record's file link no longer downloads: the retention job
+    deleted it (the record keeps the link -- the foreign keys are SET NULL).
+    Says how long files are kept, from the same settings the job reads."""
+    from app.services.retention_service import retention_service
+    try:
+        quote_days = await retention_service.get_quote_retention_days()
+        delivered_days = await retention_service.get_delivered_order_retention_days()
+    except Exception:
+        quote_days, delivered_days = 35, 21
+    return (
+        f"This file was deleted under our retention policy: model files are kept {quote_days} days "
+        f"after the last quote or a cancellation, and {delivered_days} days after delivery. "
+        "Upload the file again to quote or order it."
+    )
+
+
 @router.get("/{filename:path}")
 async def get_file(filename: str, request: Request, exp: Optional[str] = None, sig: Optional[str] = None,
                    name: Optional[str] = None):
@@ -275,6 +298,8 @@ async def get_file(filename: str, request: Request, exp: Optional[str] = None, s
             # A storage provider error: log it, don't send it (H2).
             logger.error(f"Could not read stored file {filename}: {err_msg}")
             raise HTTPException(status_code=status_code or 500, detail="Could not read the file. Please try again.")
+        if status_code == 404 and _is_customer_file_key(filename):
+            raise HTTPException(status_code=404, detail=await _deleted_file_detail())
         raise HTTPException(status_code=status_code, detail=err_msg or "File not found")
 
     from fastapi.responses import StreamingResponse

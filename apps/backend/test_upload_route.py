@@ -148,6 +148,34 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bare.content, content)
         self.assertEqual(unsigned.status_code, 403)
 
+    async def test_a_file_deleted_by_retention_is_a_404_that_says_why(self):
+        """After the retention job deletes a file, the quote line / project
+        item still holds its link (the foreign keys are SET NULL): the
+        download says what happened instead of a bare 'not found'."""
+        import shutil
+        import tempfile
+        from app.services.file_links import sign_file_url
+        from app.services.storage_service import StorageService
+
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        storage = StorageService(upload_dir=tmp, backend="local")
+        settings = {"quote_retention_days": "35", "delivered_order_retention_days": "21"}
+        with patch("app.api.routes.upload.storage_service", storage), \
+             patch("app.services.retention_service.get_app_setting",
+                   AsyncMock(side_effect=lambda key, default, description=None: settings[key])):
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                gone = await client.get(sign_file_url(f"/api/files/quote/{'a' * 64}.stl"))
+                other = await client.get(sign_file_url("/api/files/legacy-flat-name.stl"))
+        self.assertEqual(gone.status_code, 404)
+        detail = gone.json()["detail"]
+        self.assertIn("deleted under our retention policy", detail)
+        self.assertIn("35 days after the last quote", detail)
+        self.assertIn("21 days after delivery", detail)
+        # A key the job never deletes keeps the plain message.
+        self.assertEqual(other.status_code, 404)
+        self.assertNotIn("retention", other.json()["detail"])
+
     async def test_get_file_rejects_path_traversal(self):
         import shutil
         import tempfile
