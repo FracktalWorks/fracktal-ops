@@ -200,7 +200,7 @@ describe('canonical needs-a-quote rule across Today and Orders & quotes (#618)',
       render(<MemoryRouter><InternalDashboard /></MemoryRouter>);
       const block = screen.getByTestId('today-needs-quote');
       expect(screen.getByTestId('today-needs-quote-count')).toHaveTextContent(/^3$/);
-      expect(within(block).getByRole('link', { name: /view all 3/i })).toHaveAttribute('href', '/dashboard/quotes?filter=needs_quote');
+      expect(within(block).getByRole('link', { name: /view all 3/i })).toHaveAttribute('href', '/dashboard/orders?stage=needs_quote');
       expect(screen.getByTestId('dashboard-pipeline-value')).toHaveTextContent(/^₹0\.00$/);
       expect(within(block).getByText('FW-NQ-A')).toHaveAttribute('href', '/dashboard/orders/nq1');
       expect(within(block).getByText('FW-NQ-B')).toHaveAttribute('href', '/dashboard/orders/nq2');
