@@ -34,6 +34,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { AcceptQuoteDialog, type AcceptDelivery } from '@/components/customer/AcceptQuoteDialog';
 import { formatINR } from '@/lib/money';
+import { CONTACT_EMAIL } from '@/lib/contact';
 import { useOnlinePayments, OFFLINE_PAYMENT_NOTE } from '@/lib/checkoutMode';
 import { useCustomerAuthStore } from '@/store/authStore';
 import { AuthModal } from '@/components/auth/AuthModal';
@@ -1064,10 +1065,10 @@ export default function QuoteDetailPage() {
               Have questions regarding tolerance, material properties, or lead times? Contact our engineering team.
             </p>
             <a
-              href="mailto:quotes@fracktal.in"
+              href={`mailto:${CONTACT_EMAIL}`}
               className="text-xs font-medium text-primary hover:underline mt-2.5 inline-block"
             >
-              quotes@fracktal.in
+              {CONTACT_EMAIL}
             </a>
           </div>
         </div>
