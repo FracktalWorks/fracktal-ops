@@ -12,8 +12,9 @@ starting `eyJ` (base64 of `{"`, how every JWT header starts).
 
 It also blanks secrets that aren't JWTs (review of Metorite 1574): the value
 under any sensitive key (a password, a two-factor code, a token) anywhere in
-the event, frame variables and request data included, and any text that
-holds a password field, such as a request model's repr
+the event, frame variables and request data included, every bcrypt hash,
+and any text that holds a password or secret field (a user row's repr with
+passwordHash= or totpSecret=), such as a request model's repr
 (`LoginRequest(email=..., password='...')`) or a raw JSON body, or is a
 two-factor request model's repr (`TotpEnableRequest(code='...')`). A bare
 `code` key is blanked only when its value looks like a one-time code (6 to
@@ -36,8 +37,11 @@ SENSITIVE_KEYS = frozenset({
     "password", "newpassword", "currentpassword", "plain_password",
     "totpcode", "token", "access_token", "setuptoken", "secret", "totpsecret",
 })
-# A password field inside text: `password=` (a repr), `"password":` (JSON).
-_PASSWORD_FIELD = re.compile(r"password['\"]?\s*[:=]", re.IGNORECASE)
+# A password or secret field inside text: `password=`, `passwordHash=`,
+# `totpSecret=` (a repr such as a user row's), `"password":` (JSON).
+_PASSWORD_FIELD = re.compile(r"(password|secret)\w*['\"]?\s*[:=]", re.IGNORECASE)
+# A bcrypt hash anywhere in text (a stored password hash in a local).
+_BCRYPT_HASH = re.compile(r"\$2[aby]\$\d\d\$[./A-Za-z0-9]{53}")
 # A two-factor request model's repr: TotpEnableRequest(code='654321').
 _TOTP_MODEL = re.compile(r"\bTotp\w*\(")
 # A one-time code as a value or a frame variable's repr: 654321, '654321'.
@@ -61,7 +65,7 @@ def _is_sensitive(key: typing.Any, item: typing.Any) -> bool:
 def scrub_text(value: str) -> str:
     if _PASSWORD_FIELD.search(value) or _TOTP_MODEL.search(value):
         return REDACTED
-    return _JWT.sub(REDACTED, value)
+    return _BCRYPT_HASH.sub(REDACTED, _JWT.sub(REDACTED, value))
 
 
 def _scrub(value: typing.Any, depth: int = 0) -> typing.Any:

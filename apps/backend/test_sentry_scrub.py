@@ -195,6 +195,29 @@ class CodesThatAreNotSecrets(unittest.TestCase):
         self.assertEqual(out["request"]["data"]["code"], REDACTED)
 
 
+class HashesAndSecretsInText(unittest.TestCase):
+    """Final review of Metorite 1574: after the user lookup, a report carried
+    the bcrypt hash (stored_hash) and the user row's repr with passwordHash=
+    and totpSecret= (the field pattern wanted `password` right before =)."""
+
+    HASH = "$2b$12$" + "R9h/cIPz0gi.URNNX3kh2O" + "PST9/PgBkqquzi.Ss7KIUgO2t0jWMUW"  # 60 chars, bcrypt-shaped
+
+    def test_a_user_like_repr_is_blanked(self):
+        from app.services.sentry_scrub import REDACTED, scrub_event
+        for text in (
+            f"namespace(id='u1', role='admin', passwordHash='{self.HASH}', totpSecret=None)",
+            "User(id='u1', email='a@example.com', totpSecret='gAAAAABn-fernet-token', totpEnabledAt=None)",
+        ):
+            with self.subTest(text=text[:20]):
+                self.assertEqual(scrub_event({"vars": {"user": text}})["vars"]["user"], REDACTED)
+
+    def test_a_bare_bcrypt_hash_is_blanked(self):
+        from app.services.sentry_scrub import scrub_event
+        out = scrub_event({"vars": {"stored_hash": f"'{self.HASH}'"}, "message": f"hash was {self.HASH} here"})
+        self.assertNotIn(self.HASH, json.dumps(out))
+        self.assertEqual(out["message"], "hash was [redacted] here")
+
+
 class LoginFrameAfterThePasswordCheck(unittest.TestCase):
     """Re-review of Metorite 1574: /login held the plaintext password in a
     local (`checked`), so any error after a right password (a database error
@@ -249,8 +272,12 @@ class LoginFrameAfterThePasswordCheck(unittest.TestCase):
         frames = [f for v in events[0]["exception"]["values"] for f in (v.get("stacktrace") or {}).get("frames", [])]
         login = [f for f in frames if f.get("function") == "login"]
         self.assertTrue(login, "the login frame is in the report (so its vars were checked)")
-        self.assertIn("stored_hash", login[0].get("vars", {}))
-        self.assertNotIn(self.PASSWORD, json.dumps(events))
+        self.assertIn("too_long", login[0].get("vars", {}))
+        dumped = json.dumps(events)
+        self.assertNotIn(self.PASSWORD, dumped)
+        # Final review: the stored bcrypt hash (stored_hash, and the user row's
+        # repr) went out too.
+        self.assertNotIn("$2b$", dumped)
 
 
 class MainWiresIt(unittest.TestCase):
