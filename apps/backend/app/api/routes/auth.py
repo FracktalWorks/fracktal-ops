@@ -191,10 +191,11 @@ _capped_attempts: dict = defaultdict(deque)
 _CAPPED_SWEEP_SIZE = 1000
 
 
-def _memory_cap_reached(key: str, window_seconds: int, max_attempts: int, *, store: Optional[dict] = None) -> bool:
+def _memory_cap_reached(key: str, window_seconds: int, max_attempts: int, *, store: Optional[dict] = None,
+                        record: bool = True) -> bool:
     """In-memory count of `key` (one instance only). `store`: whose dict holds
     it, _capped_attempts by default; keep one window per store, as the sweep
-    uses the window of the call that triggers it."""
+    uses the window of the call that triggers it. record=False only looks."""
     store = _capped_attempts if store is None else store
     now = time.monotonic()
     with _login_attempts_lock:
@@ -206,24 +207,30 @@ def _memory_cap_reached(key: str, window_seconds: int, max_attempts: int, *, sto
             hits.popleft()
         if len(hits) >= max_attempts:
             return True
-        hits.append(now)
+        if record:
+            hits.append(now)
         return False
 
 
 async def cap_reached(name: str, *, window_seconds: int, max_attempts: int,
-                      memory_store: Optional[dict] = None) -> bool:
+                      memory_store: Optional[dict] = None, record: bool = True) -> bool:
     """True once `name` has been used `max_attempts` times in `window_seconds`,
     from any IP, counted across every instance. Only allowed uses count.
-    `memory_store`: the in-memory fallback's dict (see _memory_cap_reached)."""
+    `memory_store`: the in-memory fallback's dict (see _memory_cap_reached).
+    record=False only counts: it writes nothing, and this use doesn't count."""
     if timedelta(seconds=window_seconds) > _LOGIN_ATTEMPT_RETENTION:
         raise ValueError("A cap's window can't outlast login_attempts retention.")
     key = _hashed_key(f"<cap>:{(name or '').strip().lower()}")
     now = datetime.now(timezone.utc)
     try:
-        reached = await _shared_limit_reached(key, now, window_seconds, max_attempts)
+        if record:
+            reached = await _shared_limit_reached(key, now, window_seconds, max_attempts)
+        else:
+            window = {"key": key, "createdAt": {"gte": now - timedelta(seconds=window_seconds)}}
+            return await db.loginattempt.count(where=window) >= max_attempts
     except Exception:
         _log_shared_limit_unavailable()
-        return _memory_cap_reached(key, window_seconds, max_attempts, store=memory_store)
+        return _memory_cap_reached(key, window_seconds, max_attempts, store=memory_store, record=record)
     await _delete_old_login_attempts(now)
     return reached
 
@@ -235,11 +242,11 @@ async def cap_reached(name: str, *, window_seconds: int, max_attempts: int,
 LOGINS_PER_IP_PER_MINUTE = 30
 
 
-async def _ip_login_cap_reached(request: Request) -> bool:
+async def _ip_login_cap_reached(request: Request, *, record: bool = True) -> bool:
     client_ip = request.client.host if request.client else "unknown"
     return await cap_reached(
         f"<login-ip>:{client_ip}", window_seconds=_LOGIN_WINDOW_SECONDS,
-        max_attempts=LOGINS_PER_IP_PER_MINUTE, memory_store=_login_attempts,
+        max_attempts=LOGINS_PER_IP_PER_MINUTE, memory_store=_login_attempts, record=record,
     )
 
 # ──────────────────────────────────────────────
@@ -775,15 +782,22 @@ async def login(body: LoginRequest, request: Request):
     # Customers and staff alike, including the second step that adds the
     # authenticator code. Each outcome leaves one audit row (see the sign-in
     # audit trail section below).
+    # The address across all emails, first only counted: once it is over, a
+    # request writes nothing (no login_attempts row, one log row a minute).
+    if await _ip_login_cap_reached(request, record=False):
+        await _log_rate_limited(request, email=str(body.email), per_address=True)
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _TOO_MANY_LOGINS)
     try:
         await enforce_login_rate_limit(request, str(body.email))
-        # Then the address across all emails: only what would reach bcrypt counts.
-        if await _ip_login_cap_reached(request):
-            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _TOO_MANY_LOGINS)
     except HTTPException as err:
         if err.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
             await _log_rate_limited(request, email=str(body.email))
         raise
+    # Then this attempt counts against the address: only what would reach
+    # bcrypt does (not attempts the per-email limit refused).
+    if await _ip_login_cap_reached(request):
+        await _log_rate_limited(request, email=str(body.email), per_address=True)
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _TOO_MANY_LOGINS)
     user = await db.user.find_unique(where={"email": str(body.email)})
 
     # Exactly one bcrypt check whatever is found: against the dummy hash when
@@ -1156,12 +1170,14 @@ async def _log_login_failed(request: Request, reason: str, *, user: Any = None, 
     await _log_sign_in_event("login_failed", request, user=user, email=email, reason=reason)
 
 
-async def _log_rate_limited(request: Request, *, user: Any = None, email: Optional[str] = None) -> None:
-    """login_failed / rate_limited, at most once a minute per (address,
-    account) and instance: a flood of refused tries must not become a flood
-    of writes (the limit itself refuses them with one COUNT)."""
+async def _log_rate_limited(request: Request, *, user: Any = None, email: Optional[str] = None,
+                            per_address: bool = False) -> None:
+    """login_failed / rate_limited, at most once a minute per instance and
+    (address, account), or per address alone when the address cap refused
+    (per_address): a flood of refused tries, or a spray of new emails, must
+    not become a flood of permanent rows. details.limit says which refused."""
     try:
-        who = user.id if user is not None else sign_in_email_hash(email)
+        who = "<ip-cap>" if per_address else (user.id if user is not None else sign_in_email_hash(email))
         ip = request.client.host if request.client else "unknown"
         if _memory_cap_reached(_hashed_key(f"<rate-limited-log>:{ip}:{who}"), _LOGIN_WINDOW_SECONDS, 1,
                                store=_sign_in_limits):
@@ -1169,7 +1185,8 @@ async def _log_rate_limited(request: Request, *, user: Any = None, email: Option
     except Exception as e:
         logger.warning(f"Could not record login_failed ({type(e).__name__})")
         return
-    await _log_login_failed(request, "rate_limited", user=user, email=email)
+    await _log_sign_in_event("login_failed", request, user=user, email=email, reason="rate_limited",
+                             limit="address" if per_address else "account")
 
 
 def _second_factor_reason(err: HTTPException) -> Optional[str]:

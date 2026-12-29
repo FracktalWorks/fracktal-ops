@@ -519,6 +519,35 @@ class OneAddressManyEmails(Base):
         last = _sign_in_rows(self.db)[-1]
         self.assertEqual((last["action"], last["details"]["reason"]), ("login_failed", "rate_limited"))
 
+    async def test_a_spray_of_new_emails_past_the_cap_leaves_one_row(self):
+        # Re-review: dedupe was per (address, email hash), so each new email
+        # past the cap wrote a permanent row (130 emails gave 100 rows).
+        statuses = []
+        for i in range(130):
+            statuses.append((await _login(self.db, f"nobody{i}@example.com", password="x-guess-123")).status_code)
+        self.assertEqual((statuses.count(401), statuses.count(429)), (30, 100))
+        limited = [r for r in _sign_in_rows(self.db) if r["details"].get("reason") == "rate_limited"]
+        self.assertEqual(len(limited), 1, limited)
+        self.assertEqual(limited[0]["details"]["limit"], "address")
+
+    async def test_past_the_cap_a_request_writes_no_login_attempts_row(self):
+        from test_shared_login_rate_limit import FakeAttempts
+        self.db.loginattempt = FakeAttempts()
+        for i in range(30):
+            self.assertEqual((await _login(self.db, f"guess{i}@example.com")).status_code, 401)
+        written = len(self.db.loginattempt.rows)
+        for i in range(20):
+            self.assertEqual((await _login(self.db, f"more{i}@example.com")).status_code, 429)
+        self.assertEqual(len(self.db.loginattempt.rows), written)
+        limited = [r for r in _sign_in_rows(self.db) if r["details"].get("reason") == "rate_limited"]
+        self.assertEqual(len(limited), 1)
+
+    async def test_the_per_email_limit_still_logs_per_account(self):
+        for _ in range(auth._LOGIN_MAX_ATTEMPTS + 3):
+            await _login(self.db, "cust@example.com", password="wrong-one")
+        limited = [r for r in _sign_in_rows(self.db) if r["details"].get("reason") == "rate_limited"]
+        self.assertEqual([r["details"]["limit"] for r in limited], ["account"])
+
     async def test_another_address_keeps_its_own_budget(self):
         for i in range(30):
             await _login(self.db, f"guess{i}@example.com")
