@@ -163,22 +163,27 @@ describe('a file that is no longer stored', () => {
     vi.unstubAllGlobals();
   });
 
-  it("carries the server's reason on a 404 and is terminal", async () => {
-    const reason = 'This file was deleted under our retention policy: model files are kept 35 days after the last quote or a cancellation, and 21 days after delivery. Upload the file again to quote or order it.';
-    const fetchSpy = vi.fn().mockResolvedValue({
-      ok: false,
-      status: 404,
-      json: () => Promise.resolve({ detail: reason }),
-    });
+  const reason = 'This file was deleted under our retention policy: model files are kept 35 days after the last quote or a cancellation, and 21 days after delivery. Upload the file again to quote or order it.';
+
+  async function load404(body: unknown) {
+    const fetchSpy = vi.fn().mockResolvedValue({ ok: false, status: 404, json: () => Promise.resolve(body) });
     vi.stubGlobal('fetch', fetchSpy);
     const onError = vi.fn();
-
-    await loadStlSafely('https://example.com/api/files/quote/deleted.stl', vi.fn(), onError);
-
+    await loadStlSafely(`https://example.com/api/files/quote/${Math.random()}.stl`, vi.fn(), onError);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
-    const err = onError.mock.calls[0][0];
+    return onError.mock.calls[0][0];
+  }
+
+  it("carries the server's reason when the 404 is marked deleted_by_retention, and is terminal", async () => {
+    const err = await load404({ detail: { code: 'deleted_by_retention', message: reason } });
     expect(isTerminalStlError(err)).toBe(true);
     expect(missingFileMessage(err)).toBe(reason);
+  });
+
+  it('has no message for a 404 without the marker, even if its text mentions retention', async () => {
+    expect(missingFileMessage(await load404({ detail: 'File not found in storage.' }))).toBeNull();
+    expect(missingFileMessage(await load404({ detail: reason }))).toBeNull();
+    expect(missingFileMessage(await load404({ detail: { code: 'other', message: reason } }))).toBeNull();
   });
 
   it('has no message when the 404 body is not JSON, or for other errors', async () => {

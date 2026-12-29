@@ -24,13 +24,15 @@ export class StlLoadError extends Error {
   readonly kind: StlLoadErrorKind;
   readonly status?: number;
   readonly isTerminal: boolean;
-  /** The server's own explanation (FastAPI `detail`), e.g. why a file is gone. */
+  /** The server's own explanation (FastAPI `detail` text or `detail.message`). */
   readonly detail?: string;
+  /** Machine-readable reason (`detail.code`), e.g. `deleted_by_retention`. */
+  readonly code?: string;
 
   constructor(
     message: string,
     kind: StlLoadErrorKind,
-    options?: { status?: number; isTerminal?: boolean; cause?: unknown; detail?: string }
+    options?: { status?: number; isTerminal?: boolean; cause?: unknown; detail?: string; code?: string }
   ) {
     super(message);
     this.name = 'StlLoadError';
@@ -38,6 +40,7 @@ export class StlLoadError extends Error {
     this.status = options?.status;
     this.isTerminal = Boolean(options?.isTerminal);
     this.detail = options?.detail;
+    this.code = options?.code;
     if (options?.cause !== undefined) {
       (this as Error & { cause?: unknown }).cause = options.cause;
     }
@@ -48,19 +51,33 @@ export function isTerminalStlError(err: unknown): boolean {
   return err instanceof StlLoadError && err.isTerminal;
 }
 
-/** What to tell the user about a file that is no longer stored (e.g. deleted
- *  under the retention policy), or null when the error is something else. */
+/** The backend marks a 404 for a file its retention job deleted (and
+ *  recorded) with this code. Any other 404 is not a policy deletion. */
+export const DELETED_BY_RETENTION = 'deleted_by_retention';
+
+/** What to tell the user about a file deleted under the retention policy,
+ *  or null for any other error -- including a 404 without the marker. */
 export function missingFileMessage(err: unknown): string | null {
-  return err instanceof StlLoadError && err.kind === 'not_found' && err.detail ? err.detail : null;
+  return err instanceof StlLoadError && err.kind === 'not_found' && err.code === DELETED_BY_RETENTION && err.detail
+    ? err.detail
+    : null;
 }
 
-async function errorDetail(res: Response): Promise<string | undefined> {
+async function errorDetail(res: Response): Promise<{ detail?: string; code?: string }> {
   try {
     const body = await res.json();
-    return typeof body?.detail === 'string' ? body.detail : undefined;
+    const d = body?.detail;
+    if (typeof d === 'string') return { detail: d };
+    if (d && typeof d === 'object') {
+      return {
+        detail: typeof d.message === 'string' ? d.message : undefined,
+        code: typeof d.code === 'string' ? d.code : undefined,
+      };
+    }
   } catch {
-    return undefined;
+    // Not JSON: no detail.
   }
+  return {};
 }
 
 /** Starts (or joins) the download of an STL; the bytes aren't kept after. */
@@ -73,7 +90,7 @@ export function fetchStlBuffer(url: string): Promise<ArrayBuffer> {
           throw new StlLoadError('Failed to fetch model (HTTP 404)', 'not_found', {
             status: 404,
             isTerminal: true,
-            detail: await errorDetail(res),
+            ...(await errorDetail(res)),
           });
         }
         if (res.status === 403) {

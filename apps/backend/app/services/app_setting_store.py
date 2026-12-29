@@ -25,3 +25,13 @@ async def get_app_setting(key: str, *, default: str = "", description: str = "")
         data={"key": key, "value": default, "description": description}
     )
     return created.value
+
+
+async def read_app_setting(key: str, default: str) -> str:
+    """Read-only: the stored value, or `default` if there is no row or the
+    database can't be read. Never writes (for GET paths)."""
+    try:
+        row = await db.appsetting.find_unique(where={"key": key})
+    except Exception:
+        return default
+    return row.value if row else default

@@ -68,6 +68,32 @@ ENDED_STATUSES = ("cancelled", "refunded")
 STATUS_CHANGE_ACTIONS = ("status_updated", "draft_closed")
 
 
+# One ActivityLog row per file this job deletes, details exactly
+# {"contentName": <name>} (a hash-like file name, no PII). The file proxy
+# reads it to tell a policy deletion from a file that went missing.
+DELETED_BY_RETENTION_ACTION = "file_deleted_retention"
+
+
+def _deletion_details(name: str) -> Any:
+    from prisma import Json
+    return Json({"contentName": name})
+
+
+async def record_retention_deletion(name: str) -> None:
+    await db.activitylog.create(data={"action": DELETED_BY_RETENTION_ACTION, "details": _deletion_details(name)})
+
+
+async def was_deleted_by_retention(key: str) -> bool:
+    """True only if this job recorded deleting the file ``key`` names."""
+    name = content_name(key)
+    if not name:
+        return False
+    row = await db.activitylog.find_first(
+        where={"action": DELETED_BY_RETENTION_ACTION, "details": {"equals": _deletion_details(name)}}
+    )
+    return row is not None
+
+
 def content_name(key: str) -> str:
     """The file a key names, without the quote/ or order/ prefix."""
     for prefix in (QUOTE_PREFIX, ORDER_PREFIX):
@@ -483,6 +509,14 @@ class RetentionService:
                     continue
 
                 stats["storage_deleted"] += 1
+                # After the delete, so a record never claims a deletion that
+                # didn't happen. If it fails, the 404 reads as an unexpected
+                # missing file and logs an ERROR: loud, not silent.
+                try:
+                    await record_retention_deletion(n)
+                except Exception as e:
+                    logger.error(f"Deleted {n} but could not record it in the activity log: {e}")
+                    stats["errors"] += 1
 
                 # Every upload row of this file, under any host: its object is gone.
                 for f in uploads:

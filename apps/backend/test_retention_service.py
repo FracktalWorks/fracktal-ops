@@ -62,6 +62,12 @@ class FakeTable:
         self.delete_many = AsyncMock(side_effect=self._delete_many)
         self.find_many = AsyncMock(side_effect=self._find_many)
         self.find_unique = AsyncMock(side_effect=self._find_unique)
+        self.create = AsyncMock(side_effect=self._create)
+
+    async def _create(self, data):
+        row = Row(id=str(uuid.uuid4()), createdAt=datetime.now(timezone.utc), **data)
+        self.rows.append(row)
+        return row
 
     async def _find_unique(self, where, include=None):
         return next((r for r in self.rows if _matches(r, where)), None)
@@ -277,6 +283,17 @@ class TestBasics(RetentionTestCase):
         res = await self.run_job()
         self.assertEqual(res["errors"], 1)
         self.assertKept(f)
+
+    async def test_a_deletion_is_recorded_by_content_name_and_a_kept_file_is_not(self):
+        # The file proxy shows the retention message only when this row exists.
+        self.upload("quote/gone-rec.stl", days_old=40, host=HOST_B)
+        kept = self.upload("quote/kept-rec.stl", days_old=40)
+        self.quote(kept.fileUrl, days_old=40, expires_in_days=5)
+
+        await self.run_job()
+
+        logs = [r for r in self.db.activitylog.rows if r.action == "file_deleted_retention"]
+        self.assertEqual([r.details.data for r in logs], [{"contentName": "gone-rec.stl"}])
 
     async def test_dry_run_deletes_nothing(self):
         f = self.upload("quote/dry.stl", days_old=40)

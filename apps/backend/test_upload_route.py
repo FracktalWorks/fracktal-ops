@@ -148,10 +148,9 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bare.content, content)
         self.assertEqual(unsigned.status_code, 403)
 
-    async def test_a_file_deleted_by_retention_is_a_404_that_says_why(self):
-        """After the retention job deletes a file, the quote line / project
-        item still holds its link (the foreign keys are SET NULL): the
-        download says what happened instead of a bare 'not found'."""
+    async def _get_missing(self, path, recorded):
+        """GET a file that is not in storage. `recorded`: whether the
+        retention job's ActivityLog row for it exists."""
         import shutil
         import tempfile
         from app.services.file_links import sign_file_url
@@ -160,21 +159,56 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         storage = StorageService(upload_dir=tmp, backend="local")
-        settings = {"quote_retention_days": "35", "delivered_order_retention_days": "21"}
+        retention_db = MagicMock()
+        retention_db.activitylog.find_first = AsyncMock(return_value=MagicMock(id="log-1") if recorded else None)
+        settings_db = MagicMock()
+        settings_db.appsetting.find_unique = AsyncMock(
+            side_effect=lambda where: MagicMock(value="40") if where["key"] == "quote_retention_days" else None)
+        settings_db.appsetting.create = AsyncMock()
         with patch("app.api.routes.upload.storage_service", storage), \
-             patch("app.services.retention_service.get_app_setting",
-                   AsyncMock(side_effect=lambda key, default, description=None: settings[key])):
+             patch("app.services.retention_service.db", retention_db), \
+             patch("app.services.app_setting_store.db", settings_db), \
+             patch("app.api.routes.upload.logger") as log:
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
-                gone = await client.get(sign_file_url(f"/api/files/quote/{'a' * 64}.stl"))
-                other = await client.get(sign_file_url("/api/files/legacy-flat-name.stl"))
-        self.assertEqual(gone.status_code, 404)
-        detail = gone.json()["detail"]
-        self.assertIn("deleted under our retention policy", detail)
-        self.assertIn("35 days after the last quote", detail)
-        self.assertIn("21 days after delivery", detail)
-        # A key the job never deletes keeps the plain message.
-        self.assertEqual(other.status_code, 404)
-        self.assertNotIn("retention", other.json()["detail"])
+                res = await client.get(sign_file_url(path))
+        return res, log, retention_db, settings_db
+
+    async def test_a_file_the_retention_job_deleted_is_a_404_that_says_why(self):
+        """After the retention job deletes a file, the quote line / project
+        item still holds its link (the foreign keys are SET NULL): the
+        download says what happened, with a code the frontend keys on."""
+        name = f"{'a' * 64}.stl"
+        res, log, retention_db, settings_db = await self._get_missing(f"/api/files/quote/{name}", recorded=True)
+
+        self.assertEqual(res.status_code, 404)
+        detail = res.json()["detail"]
+        self.assertEqual(detail["code"], "deleted_by_retention")
+        self.assertIn("deleted under our retention policy", detail["message"])
+        self.assertIn("40 days after the last quote", detail["message"])   # the admin's setting
+        self.assertIn("21 days after delivery", detail["message"])         # no row: the default
+        # Looked up by the file's content name, exactly as the job records it.
+        where = retention_db.activitylog.find_first.await_args.kwargs["where"]
+        self.assertEqual(where["action"], "file_deleted_retention")
+        self.assertEqual(where["details"]["equals"].data, {"contentName": name})
+        settings_db.appsetting.create.assert_not_awaited()  # a GET never seeds settings
+        log.error.assert_not_called()
+
+    async def test_a_missing_file_with_no_retention_record_is_not_called_policy(self):
+        # A real data-loss incident must not read as "policy": plain 404 + ERROR (Sentry).
+        res, log, _, _ = await self._get_missing(f"/api/files/order/{'b' * 64}.stl", recorded=False)
+
+        self.assertEqual(res.status_code, 404)
+        self.assertIsInstance(res.json()["detail"], str)
+        self.assertIn("File not found", res.json()["detail"])
+        self.assertNotIn("retention", res.json()["detail"])
+        log.error.assert_called_once()
+        self.assertIn("no retention deletion is recorded", log.error.call_args.args[0])
+
+    async def test_a_missing_non_customer_key_keeps_the_plain_404(self):
+        res, log, retention_db, _ = await self._get_missing("/api/files/legacy-flat-name.stl", recorded=True)
+        self.assertEqual(res.status_code, 404)
+        self.assertNotIn("retention", res.json()["detail"])
+        retention_db.activitylog.find_first.assert_not_awaited()
 
     async def test_get_file_rejects_path_traversal(self):
         import shutil

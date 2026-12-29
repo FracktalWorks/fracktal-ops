@@ -261,21 +261,48 @@ def _is_customer_file_key(key: str) -> bool:
     return key.startswith((QUOTE_PREFIX, ORDER_PREFIX)) or bool(_BARE_CONTENT_NAME.match(key))
 
 
-async def _deleted_file_detail() -> str:
+DELETED_BY_RETENTION_CODE = "deleted_by_retention"
+
+
+async def _deleted_file_detail() -> dict:
     """Why a record's file link no longer downloads: the retention job
     deleted it (the record keeps the link -- the foreign keys are SET NULL).
-    Says how long files are kept, from the same settings the job reads."""
-    from app.services.retention_service import retention_service
+    Says how long files are kept, from the same settings the job reads --
+    read-only, so this GET never seeds a settings row."""
+    from app.services.app_setting_store import read_app_setting
+
+    async def days(key: str, default: int) -> int:
+        try:
+            return int(await read_app_setting(key, str(default)))
+        except ValueError:
+            return default
+
+    quote_days = await days("quote_retention_days", 35)
+    delivered_days = await days("delivered_order_retention_days", 21)
+    return {
+        "code": DELETED_BY_RETENTION_CODE,
+        "message": (
+            f"This file was deleted under our retention policy: model files are kept {quote_days} days "
+            f"after the last quote or a cancellation, and {delivered_days} days after delivery. "
+            "Upload the file again to quote or order it."
+        ),
+    }
+
+
+async def _missing_file_response(filename: str, err_msg: Optional[str]) -> HTTPException:
+    """404 for a customer model file: the policy text only if the retention
+    job recorded deleting it. Anything else is a file that should exist and
+    doesn't -- an ERROR, so it alerts, never passed off as policy."""
+    from app.services.retention_service import was_deleted_by_retention
     try:
-        quote_days = await retention_service.get_quote_retention_days()
-        delivered_days = await retention_service.get_delivered_order_retention_days()
-    except Exception:
-        quote_days, delivered_days = 35, 21
-    return (
-        f"This file was deleted under our retention policy: model files are kept {quote_days} days "
-        f"after the last quote or a cancellation, and {delivered_days} days after delivery. "
-        "Upload the file again to quote or order it."
-    )
+        by_policy = await was_deleted_by_retention(filename)
+    except Exception as e:
+        logger.error(f"Could not check the retention record for {filename}: {e}")
+        by_policy = False
+    if by_policy:
+        return HTTPException(status_code=404, detail=await _deleted_file_detail())
+    logger.error(f"Customer model file {filename} is missing from storage and no retention deletion is recorded")
+    return HTTPException(status_code=404, detail=err_msg or "File not found")
 
 
 @router.get("/{filename:path}")
@@ -306,7 +333,7 @@ async def get_file(filename: str, request: Request, exp: Optional[str] = None, s
             logger.error(f"Could not read stored file {filename}: {err_msg}")
             raise HTTPException(status_code=status_code or 500, detail="Could not read the file. Please try again.")
         if status_code == 404 and _is_customer_file_key(filename):
-            raise HTTPException(status_code=404, detail=await _deleted_file_detail())
+            raise await _missing_file_response(filename, err_msg)
         raise HTTPException(status_code=status_code, detail=err_msg or "File not found")
 
     from fastapi.responses import StreamingResponse
