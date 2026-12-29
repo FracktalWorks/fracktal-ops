@@ -115,6 +115,24 @@ describe('large-file preview', () => {
     expect(screen.getByText('Large file: preview not shown')).toBeInTheDocument();
   });
 
+  // Re-review P2: the preview limit is a browser-rendering limit (50 MB),
+  // not the 30 MB upload limit: a ~40 MB part, stored before #696 or sent
+  // directly, still previews as on main; ~60 MB does not.
+  it('a 40 MB part (in memory or by stored size) still previews; 60 MB does not', async () => {
+    mockGetUploadConfig.mockResolvedValue(FLAG_ON);
+    const stored = 'https://x/api/files/quote/' + 'cd'.repeat(32) + '.stl';
+    const { unmount } = render(<InlinePartCard {...baseProps({ rawFile: sizedFile(40_000_000) })} />);
+    expect(screen.getByTestId('thumbnail')).toBeInTheDocument();
+    unmount();
+    const second = render(<InlinePartCard {...baseProps({ rawFile: undefined, fileSizeBytes: 40_000_000, thumbnailUrl: stored, fileUrl: stored })} />);
+    await waitFor(() => expect(screen.getByTestId('thumbnail')).toBeInTheDocument());
+    expect(screen.queryByText('Large file: preview not shown')).not.toBeInTheDocument();
+    second.unmount();
+    render(<InlinePartCard {...baseProps({ rawFile: undefined, fileSizeBytes: 60_000_000, thumbnailUrl: stored, fileUrl: stored })} />);
+    expect(screen.getByText('Large file: preview not shown')).toBeInTheDocument();
+    expect(screen.queryByTestId('thumbnail')).not.toBeInTheDocument();
+  });
+
   it('a normal file keeps the 3D thumbnail', () => {
     render(<InlinePartCard {...baseProps()} />);
     expect(screen.queryByText('Large file: preview not shown')).not.toBeInTheDocument();

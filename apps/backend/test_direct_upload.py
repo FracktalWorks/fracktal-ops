@@ -689,7 +689,7 @@ class TestLargeFileManualReview(unittest.IsolatedAsyncioTestCase):
         deps.run_in_threadpool.assert_not_called()  # never downloaded
         deps.httpx_async_client.assert_not_called()  # never sent to the slicer
 
-    async def test_just_over_30_mb_with_flag_on(self):
+    async def test_just_over_the_forward_limit_with_flag_on(self):
         from app.services.quote_calculation import calculate_quote_price
 
         deps = _pricing_deps(self._file(FORWARD_MAX_BYTES + 1))
@@ -708,6 +708,35 @@ class TestLargeFileManualReview(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.status_code, 404)  # the mocked download said "missing"
         deps.run_in_threadpool.assert_called_once()
         self.assertIs(deps.run_in_threadpool.call_args.args[0], deps.storage_service.get_file_content)
+
+    async def test_forward_limit_is_31_mib_under_cloud_runs_32_mib(self):
+        self.assertEqual(FORWARD_MAX_BYTES, 32_505_856)
+        self.assertLess(FORWARD_MAX_BYTES + 1024 * 1024, 32 * 1024 * 1024 + 1)
+
+    async def test_flag_off_a_31_mb_stored_file_is_sliced_as_on_main(self):
+        """Re-review P2: files of 30 MB to ~32 MiB were stored before #696
+        (Cloud Run was the only cap) and main still slices them."""
+        from app.services.quote_calculation import calculate_quote_price
+
+        deps = _pricing_deps(self._file(31_000_000))
+        with patch.dict(os.environ, FLAG_OFF):
+            with self.assertRaises(HTTPException) as ctx:
+                await calculate_quote_price(self._request(), None, deps=deps)
+        self.assertEqual(ctx.exception.status_code, 404)  # downloaded (mock: missing), not 422
+        self.assertIs(deps.run_in_threadpool.call_args.args[0], deps.storage_service.get_file_content)
+
+    async def test_flag_off_31_5_mib_goes_to_manual_review_with_a_reason(self):
+        from app.services.quote_calculation import calculate_quote_price
+
+        deps = _pricing_deps(self._file(int(31.5 * 1024 * 1024)))
+        with patch.dict(os.environ, FLAG_OFF):
+            with self.assertRaises(HTTPException) as ctx:
+                await calculate_quote_price(self._request(), None, deps=deps)
+        self.assertEqual(ctx.exception.status_code, 422)
+        self.assertEqual(ctx.exception.detail["code"], "LARGE_FILE")
+        self.assertIn("31 MiB", ctx.exception.detail["reason"])
+        self.assertEqual(ctx.exception.detail["limitBytes"], 32_505_856)
+        deps.run_in_threadpool.assert_not_called()
 
     async def test_small_file_with_flag_on_is_downloaded(self):
         from app.services.quote_calculation import calculate_quote_price

@@ -87,14 +87,20 @@ export const SMALL_UPLOAD_MAX_BYTES = MAX_UPLOAD_BYTES;
 export const DIRECT_UPLOAD_MAX_BYTES = 300 * 1000 * 1000;
 
 // With direct uploads on, a file over this goes straight to the bucket;
-// anything smaller keeps the single request. Also the most the backend sends
-// to the slicer and DFM as bytes (FORWARD_MAX_BYTES): above it a part is
-// priced by our team.
+// anything smaller keeps the single request.
 export const DIRECT_UPLOAD_THRESHOLD_BYTES = MAX_UPLOAD_BYTES;
 
-// Over this, the 3D viewer and thumbnail don't load the file in the browser:
-// any file the single-request upload couldn't have taken.
-export const LARGE_FILE_PREVIEW_BYTES = MAX_UPLOAD_BYTES;
+// The most the backend sends to the slicer and DFM as bytes (backend
+// FORWARD_MAX_BYTES: 31 MiB, Cloud Run's 32 MiB request cap less 1 MiB of
+// multipart framing). Above it a part is priced by our team. The backend's
+// GET /upload/config says the real number; this is the default until then.
+export const FORWARD_MAX_BYTES = 31 * 1024 * 1024;
+
+// A browser-rendering limit, unrelated to any upload limit: over this the 3D
+// viewer and thumbnail don't load the file (a few hundred MB of STL stalls or
+// crashes the tab). Applies whatever the flag says, to the file's own size or
+// the server's stored fileSizeBytes for a reloaded part.
+export const LARGE_FILE_PREVIEW_BYTES = 50 * 1000 * 1000;
 
 // The backend's own words for a part routed to manual review for its size.
 export const LARGE_FILE_MESSAGE = 'Large file: priced by our team';
@@ -109,7 +115,7 @@ export interface UploadConfig {
 export const DIRECT_UPLOAD_DISABLED: UploadConfig = {
   directUploadEnabled: false,
   maxDirectUploadBytes: DIRECT_UPLOAD_MAX_BYTES,
-  forwardMaxBytes: DIRECT_UPLOAD_THRESHOLD_BYTES,
+  forwardMaxBytes: FORWARD_MAX_BYTES,
   chunkSizeBytes: 8 * 1024 * 1024,
 };
 

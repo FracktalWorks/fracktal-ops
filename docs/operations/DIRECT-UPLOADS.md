@@ -19,7 +19,7 @@ on the backend, the browser instead:
    and writes the same `UploadedFile` row.
 
 Only files over 30 MB take this path; smaller ones keep the single request.
-A part over 30 MB is not sent to the slicer or the DFM engine (they are
+A part over 31 MiB (32,505,856 bytes) is not sent to the slicer or the DFM engine (they are
 Cloud Run too and would refuse it): the price call answers "Large file:
 priced by our team" and the part goes to review before payment, where staff
 price it by hand. Code: `apps/backend/app/api/routes/direct_upload.py`,
@@ -257,7 +257,7 @@ Repeat checks 1, 3, 4 and 7 on `https://fracktal-quotes.appliedadditive.com`
 with one real large file.
 
 Rollback: the same command with `DIRECT_UPLOAD_ENABLED=false`. Uploads in
-progress fail. Files already stored stay readable, but with the flag off the
-backend loads a file whole again to serve it (no chunked streaming), and the
-"priced by our team" cut-off goes back to 50 MB, so a 30-50 MB file uploaded
-while the flag was on is sent to the slicer again (and may be refused there).
+progress fail. Files already stored stay readable and still stream in chunks,
+and the 31 MiB "priced by our team" cut-off doesn't depend on the flag, so a
+stored large file goes to manual review either way. A file between 30 MB and
+31 MiB (an old single-request upload, or a direct one) is sliced, as on main.
