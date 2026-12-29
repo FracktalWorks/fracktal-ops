@@ -293,6 +293,56 @@ class TheBug(_Base):
         self.assertEqual((await self.view(gid=legacy.id)).status_code, 200)
 
 
+L1, L2 = make_line(1).id, make_line(2).id
+
+
+class SingleLineLinkScope(_Base):
+    """A single send's link names one line of a group (its own id). It
+    proves that line's address, so it claims that line and no other."""
+
+    async def test_a_line_link_claims_that_line_and_not_the_rest_of_its_group(self):
+        r = await self.claim(claim_token(L1), gid=L1)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual([row["quoteLineId"] for row in self.fake.claim_rows()], [L1])
+        # The line itself opens (GET /groups/{line id} falls back to the line).
+        self.assertEqual((await self.view(gid=L1)).status_code, 200)
+        # The rest of the group was never checked against the link: refused.
+        self.assertEqual((await self.view(gid=GID)).status_code, 403)
+        self.assertEqual((await self.decline(gid=GID)).status_code, 403)
+        r, create = await self.accept(gid=GID)
+        self.assertEqual(r.status_code, 403)
+        create.assert_not_awaited()
+
+    async def test_my_quotes_shows_only_the_claimed_line(self):
+        self.assertEqual((await self.claim(claim_token(L1), gid=L1)).status_code, 200)
+        r = await self.call("GET", "/api/customers/quotes")
+        self.assertEqual(r.status_code, 200, r.text)
+        where = self.fake.quotelineitem.find_many.await_args.kwargs["where"]
+        self.assertEqual([line.id for line in self.fake.lines.values() if _matches(line, where)], [L1])
+
+    async def test_a_line_link_needs_that_lines_recipient(self):
+        # The line's customer is now someone else: its old link claims nothing.
+        other = make_customer(email="new.owner@example.com")
+        self.fake.lines[L1]["customer"] = other
+        r = await self.claim(claim_token(L1), gid=L1)
+        self.assertEqual(r.status_code, 403, r.text)
+        self.assertEqual(self.fake.claim_rows(), [])
+
+    async def test_a_group_link_still_claims_every_line_it_checked(self):
+        self.assertEqual((await self.claim(claim_token())).status_code, 200)
+        self.assertEqual(sorted(row["quoteLineId"] for row in self.fake.claim_rows()), [L1, L2])
+        self.assertEqual((await self.view(gid=GID)).status_code, 200)
+
+    async def test_a_line_added_to_the_group_after_the_claim_is_not_claimed(self):
+        self.assertEqual((await self.claim(claim_token())).status_code, 200)
+        later = make_line(3, customer=self.customer)
+        self.fake.lines[later.id] = later
+        # Until the next quote email's link claims it too.
+        self.assertEqual((await self.view(gid=GID)).status_code, 403)
+        self.assertEqual((await self.claim(claim_token())).status_code, 200)
+        self.assertEqual((await self.view(gid=GID)).status_code, 200)
+
+
 class TheWindowStays(_Base):
     async def test_another_account_with_the_address_but_no_link_is_still_refused(self):
         self.assertEqual((await self.claim(claim_token())).status_code, 200)

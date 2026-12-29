@@ -10,7 +10,9 @@ The email's link carries a signed code naming the quote and the address it
 went to (account_tokens.QuoteClaimToken). Opening it while signed in to an
 account with that address is proof the account reads that inbox, so
 POST /api/quotes/groups/{id}/claim records a claim: one `quote_claimed`
-activity row per quote line, with the account as its user. The owner checks
+activity row per quote line it checked, with the account as its user. A
+claim covers exactly those lines: a group's link claims the group's lines,
+a single line's link (a single send) claims that line and no other. The owner checks
 (quotes._assert_quote_owner, customer.list_my_quotes) accept an email match
 on a claimed quote as they accept one inside the window. The row is the
 durable record and the audit trail at once, and needs no schema change. It
@@ -56,15 +58,11 @@ def quote_link(frontend_url: str, quote_id: str, email: str, lines: typing.Itera
 
 
 def _claim_where(item: typing.Any, user_id: str) -> dict:
-    where: dict = {"action": QUOTE_CLAIMED_ACTION, "userId": user_id}
-    group_id = getattr(item, "quoteGroupId", None)
-    if group_id:
-        # A claim covers the whole quote: a line staff add to the group later
-        # is part of the quote the account proved it was sent.
-        where["OR"] = [{"quoteLineId": item.id}, {"quoteLine": {"is": {"quoteGroupId": group_id}}}]
-    else:
-        where["quoteLineId"] = item.id
-    return where
+    # Exactly the lines the claim route checked: never the rest of a group.
+    # A link for one line (a single send) proves that line's address only,
+    # and a line staff add to a group later has had no check at all; its
+    # next quote email has a new link, which claims every line again.
+    return {"action": QUOTE_CLAIMED_ACTION, "userId": user_id, "quoteLineId": item.id}
 
 
 async def claimed_through_link(db: typing.Any, item: typing.Any, user_id: typing.Optional[str]) -> bool:
@@ -82,28 +80,16 @@ async def claimed_through_link(db: typing.Any, item: typing.Any, user_id: typing
 
 
 async def claimed_scope(db: typing.Any, user_id: typing.Optional[str]) -> typing.Optional[dict]:
-    """A QuoteLineItem filter for the lines of every quote `user_id` claimed,
-    or None if it claimed none (or claims can't be read)."""
+    """A QuoteLineItem filter for exactly the lines `user_id` claimed (as
+    _claim_where), or None if it claimed none (or claims can't be read)."""
     if not user_id:
         return None
     try:
         rows = await db.activitylog.find_many(
             where={"action": QUOTE_CLAIMED_ACTION, "userId": str(user_id), "quoteLineId": {"not": None}},
-            include={"quoteLine": True},
         )
     except Exception:
         logger.warning("Could not read quote claims for My quotes.", exc_info=True)
         return None
     line_ids = sorted({r.quoteLineId for r in rows if getattr(r, "quoteLineId", None)})
-    group_ids = sorted({
-        r.quoteLine.quoteGroupId for r in rows
-        if getattr(r, "quoteLine", None) is not None and getattr(r.quoteLine, "quoteGroupId", None)
-    })
-    if not line_ids and not group_ids:
-        return None
-    scope: typing.List[dict] = []
-    if line_ids:
-        scope.append({"id": {"in": line_ids}})
-    if group_ids:
-        scope.append({"quoteGroupId": {"in": group_ids}})
-    return {"OR": scope}
+    return {"id": {"in": line_ids}} if line_ids else None
