@@ -175,6 +175,26 @@ class ThroughTheSentryClient(unittest.TestCase):
         self.assertIn("[redacted]", sent)
 
 
+class CodesThatAreNotSecrets(unittest.TestCase):
+    """Re-review of Metorite 1574: a bare `code` key blanked error codes too."""
+
+    def test_error_codes_and_details_stay_readable(self):
+        from app.services.sentry_scrub import scrub_event
+        event = {"extra": {"prisma": {"code": "P2002", "meta": {"target": ["email"]}},
+                           "detail": {"code": "totp_invalid", "message": "That code didn't work."},
+                           "http": {"code": 429}}}
+        self.assertEqual(scrub_event(event), event)
+
+    def test_one_time_codes_and_totp_models_are_blanked(self):
+        from app.services.sentry_scrub import REDACTED, scrub_event
+        out = scrub_event({"vars": {
+            "code": "'654321'", "body": "TotpEnableRequest(code='654321')",
+            "secret": "'JBSWY3DPEHPK3PXP'", "loginTotpCode": "'123456'",
+        }, "request": {"data": {"code": "654321"}}})
+        self.assertEqual(out["vars"], {k: REDACTED for k in ("code", "body", "secret", "loginTotpCode")})
+        self.assertEqual(out["request"]["data"]["code"], REDACTED)
+
+
 class LoginFrameAfterThePasswordCheck(unittest.TestCase):
     """Re-review of Metorite 1574: /login held the plaintext password in a
     local (`checked`), so any error after a right password (a database error
