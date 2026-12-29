@@ -175,6 +175,64 @@ class ThroughTheSentryClient(unittest.TestCase):
         self.assertIn("[redacted]", sent)
 
 
+class LoginFrameAfterThePasswordCheck(unittest.TestCase):
+    """Re-review of Metorite 1574: /login held the plaintext password in a
+    local (`checked`), so any error after a right password (a database error
+    in the two-factor step, say) sent it with the frame's variables. Through
+    the real route and the real sentry-sdk client."""
+
+    PASSWORD = "Hunter2-secret-0xBEEF"
+
+    SCRIPT = """
+        import asyncio, json, os
+        import sentry_sdk
+        from sentry_sdk.transport import Transport
+        sent = []
+        class Keep(Transport):
+            def capture_envelope(self, envelope):
+                for item in envelope.items:
+                    if item.type == "event":
+                        sent.append(item.payload.json)
+        from app.services.sentry_scrub import scrub_event
+        sentry_sdk.init(dsn="https://key@example.invalid/1", transport=Keep,
+                        default_integrations=False, before_send=scrub_event)
+        from datetime import datetime
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock, patch
+        from httpx import ASGITransport, AsyncClient
+        from app.api.routes import auth
+        from main import app
+        password = os.environ["PASSWORD"]
+        staff = SimpleNamespace(id="22222222-2222-2222-2222-222222222222", name="S", email="s@example.com",
+                                phone=None, company=None, role="internal", createdAt=datetime(2026, 1, 1),
+                                passwordHash=auth.get_password_hash(password), totpEnabledAt=None)
+        db = MagicMock()
+        db.user.find_unique = AsyncMock(return_value=staff)
+        db.activitylog.create = AsyncMock()
+        async def run():
+            with patch("app.api.routes.auth.db", db), \
+                 patch.object(auth, "_check_second_factor", AsyncMock(side_effect=RuntimeError("pool timeout"))):
+                async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+                    await c.post("/api/auth/login", json={"email": "s@example.com", "password": password})
+        try:
+            asyncio.run(run())
+        except BaseException:
+            sentry_sdk.capture_exception()
+        sentry_sdk.flush()
+        print(json.dumps(sent))
+    """
+
+    def test_the_password_is_not_in_the_report(self):
+        out = _child(self.SCRIPT, {"PASSWORD": self.PASSWORD, "JWT_SECRET_KEY": "local-test"})
+        events = json.loads(out.strip().splitlines()[-1])
+        self.assertEqual(len(events), 1)
+        frames = [f for v in events[0]["exception"]["values"] for f in (v.get("stacktrace") or {}).get("frames", [])]
+        login = [f for f in frames if f.get("function") == "login"]
+        self.assertTrue(login, "the login frame is in the report (so its vars were checked)")
+        self.assertIn("stored_hash", login[0].get("vars", {}))
+        self.assertNotIn(self.PASSWORD, json.dumps(events))
+
+
 class MainWiresIt(unittest.TestCase):
     def test_main_passes_scrub_event_as_before_send(self):
         out = _child("""

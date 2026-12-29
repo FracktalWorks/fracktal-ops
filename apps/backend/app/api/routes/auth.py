@@ -792,10 +792,13 @@ async def login(body: LoginRequest, request: Request):
     # A password bcrypt can't take (over 72 bytes) matches no account: it is
     # refused like a wrong one, after the same one check (on the dummy hash).
     too_long = password_too_long(body.password)
-    checked = "" if too_long else body.password
     # In a thread: bcrypt would otherwise stall the event loop for every login.
+    # The password goes straight in, never into a local of this frame: an
+    # error report carries this function's locals (only body's repr is blanked).
     password_ok = await asyncio.to_thread(
-        verify_password, checked, _DUMMY_PASSWORD_HASH if too_long or not stored_hash else stored_hash
+        verify_password,
+        "" if too_long else body.password,
+        _DUMMY_PASSWORD_HASH if too_long or not stored_hash else stored_hash,
     ) and not too_long
     if not user:
         reason = "no_account"
