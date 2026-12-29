@@ -24,17 +24,20 @@ export class StlLoadError extends Error {
   readonly kind: StlLoadErrorKind;
   readonly status?: number;
   readonly isTerminal: boolean;
+  /** The server's own explanation (FastAPI `detail`), e.g. why a file is gone. */
+  readonly detail?: string;
 
   constructor(
     message: string,
     kind: StlLoadErrorKind,
-    options?: { status?: number; isTerminal?: boolean; cause?: unknown }
+    options?: { status?: number; isTerminal?: boolean; cause?: unknown; detail?: string }
   ) {
     super(message);
     this.name = 'StlLoadError';
     this.kind = kind;
     this.status = options?.status;
     this.isTerminal = Boolean(options?.isTerminal);
+    this.detail = options?.detail;
     if (options?.cause !== undefined) {
       (this as Error & { cause?: unknown }).cause = options.cause;
     }
@@ -43,6 +46,21 @@ export class StlLoadError extends Error {
 
 export function isTerminalStlError(err: unknown): boolean {
   return err instanceof StlLoadError && err.isTerminal;
+}
+
+/** What to tell the user about a file that is no longer stored (e.g. deleted
+ *  under the retention policy), or null when the error is something else. */
+export function missingFileMessage(err: unknown): string | null {
+  return err instanceof StlLoadError && err.kind === 'not_found' && err.detail ? err.detail : null;
+}
+
+async function errorDetail(res: Response): Promise<string | undefined> {
+  try {
+    const body = await res.json();
+    return typeof body?.detail === 'string' ? body.detail : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Starts (or joins) the download of an STL; the bytes aren't kept after. */
@@ -55,6 +73,7 @@ export function fetchStlBuffer(url: string): Promise<ArrayBuffer> {
           throw new StlLoadError('Failed to fetch model (HTTP 404)', 'not_found', {
             status: 404,
             isTerminal: true,
+            detail: await errorDetail(res),
           });
         }
         if (res.status === 403) {

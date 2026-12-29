@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { loadStlSafely } from '../safeStlLoad';
+import { isTerminalStlError, loadStlSafely, missingFileMessage } from '../safeStlLoad';
 
 function makeCorruptedBinaryStl(triangleCount: number, actualByteLength: number): ArrayBuffer {
   const buf = new ArrayBuffer(actualByteLength);
@@ -153,5 +153,44 @@ describe('loadStlSafely', () => {
     await loadStlSafely('https://example.com/early.stl', vi.fn(), onError, Promise.resolve(new ArrayBuffer(10)));
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledTimes(1); // the 10-byte file itself is invalid
+  });
+});
+
+// A file deleted under the retention policy: its record still links to it,
+// and the 404 says why. That reason reaches the UI once, with no retry.
+describe('a file that is no longer stored', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("carries the server's reason on a 404 and is terminal", async () => {
+    const reason = 'This file was deleted under our retention policy: model files are kept 35 days after the last quote or a cancellation, and 21 days after delivery. Upload the file again to quote or order it.';
+    const fetchSpy = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: () => Promise.resolve({ detail: reason }),
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+    const onError = vi.fn();
+
+    await loadStlSafely('https://example.com/api/files/quote/deleted.stl', vi.fn(), onError);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const err = onError.mock.calls[0][0];
+    expect(isTerminalStlError(err)).toBe(true);
+    expect(missingFileMessage(err)).toBe(reason);
+  });
+
+  it('has no message when the 404 body is not JSON, or for other errors', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 404,
+      json: () => Promise.reject(new SyntaxError('not json')),
+    }));
+    const onError = vi.fn();
+    await loadStlSafely('https://example.com/api/files/quote/gone.stl', vi.fn(), onError);
+    expect(isTerminalStlError(onError.mock.calls[0][0])).toBe(true);
+    expect(missingFileMessage(onError.mock.calls[0][0])).toBeNull();
+    expect(missingFileMessage(new Error('boom'))).toBeNull();
   });
 });

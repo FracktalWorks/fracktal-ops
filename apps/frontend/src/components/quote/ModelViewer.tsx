@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { cn } from '@/lib/utils';
 import { Maximize2, Minimize2, RotateCcw, ZoomIn, ZoomOut, Move3D, Box, Loader2, X } from 'lucide-react';
 import { getCleanModelUrl, fileCacheKey } from '@/lib/blobRegistry';
-import { loadStlSafely } from '@/lib/safeStlLoad';
+import { loadStlSafely, missingFileMessage } from '@/lib/safeStlLoad';
 import { ErrorBoundary } from '@/components/shared/ErrorBoundary';
 // ModelMarker/FaceHighlight/MARKER_KIND_COLORS/MARKER_KIND_LABELS moved to
 // modelViewerTypes.ts (2026-08-24, code-splitting pass) so callers that only
@@ -449,6 +449,9 @@ export interface ModelViewerProps {
 export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.24, rotationDeg, markers, highlights, onClose }: ModelViewerProps) {
   const [geometry, setGeometry] = useState<THREE.BufferGeometry | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  // The server's reason a file no longer downloads (e.g. deleted under the
+  // retention policy), shown in place of the model.
+  const [missingReason, setMissingReason] = useState<string | null>(null);
   const [modelStats, setModelStats] = useState<{
     volumeCm3: number;
   } | null>(null);
@@ -533,6 +536,7 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
     // both the success and error callbacks bail out instead of applying a
     // slower, now-stale load's result on top of the newer file's state.
     let isCurrent = true;
+    setMissingReason(null);
 
     const cleanUrl = getCleanModelUrl(fileUrl);
     if (!cleanUrl) {
@@ -635,6 +639,7 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
       (error) => {
         if (!isCurrent) return; // stale load's failure — a newer load is already in flight
         console.error('Error loading STL:', error);
+        setMissingReason(missingFileMessage(error));
         setIsLoading(false);
       }
     );
@@ -727,6 +732,14 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
           className="flex-1 min-h-0 w-full relative"
         >
           {isLoading && <LoadingSpinner />}
+          {missingReason && !isLoading && (
+            <div
+              role="status"
+              className="absolute inset-0 z-10 flex items-center justify-center p-6 text-center text-sm text-muted-foreground"
+            >
+              {missingReason}
+            </div>
+          )}
           {/* Narrow boundary around the 3D content specifically: this renders
               arbitrary user-uploaded geometry, a realistic crash site (a
               malformed/adversarial STL producing NaN vertices, degenerate
