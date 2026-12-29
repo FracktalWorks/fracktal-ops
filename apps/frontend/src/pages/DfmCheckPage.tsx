@@ -326,17 +326,20 @@ export default function DfmCheckPage() {
     () => (report && selectedCheck ? getMarkersForCheck(report, selectedCheck) ?? undefined : undefined),
     [report, selectedCheck],
   );
-  // Over the engine's triangle limit, the checks ran on a decimated copy, so
-  // their face indices don't match the uploaded STL's triangles: painting
-  // them would colour the wrong faces. Markers are mm positions in the
-  // model's own frame, so they still land in the right place.
-  const simplifiedForAnalysis = !!report?.mesh_integrity?.simplified_for_analysis;
+  // Over the engine's triangle limit, every check but Mesh Integrity ran on a
+  // decimated copy, so their face indices don't match the uploaded STL's
+  // triangles: painting them would colour the wrong faces. Mesh Integrity is
+  // measured on the original mesh, so its faces are still right. Markers are
+  // mm positions in the model's own frame, so they still land correctly.
+  const indicesFromDecimatedCopy =
+    !!report?.mesh_integrity?.simplified_for_analysis && selectedCheck !== 'Mesh Integrity';
   const checkHighlights = useMemo(
     () => (report && selectedCheck ? getFaceHighlightsForCheck(report, selectedCheck) : null),
     [report, selectedCheck],
   );
-  const highlights = !simplifiedForAnalysis && checkHighlights ? checkHighlights : undefined;
-  const highlightsHidden = simplifiedForAnalysis && checkHighlights !== null;
+  const highlights = !indicesFromDecimatedCopy && checkHighlights ? checkHighlights : undefined;
+  const highlightsHidden =
+    indicesFromDecimatedCopy && !!checkHighlights?.some((g) => g.faceIndices?.length);
   const checksWithMarkers = useMemo(
     () => new Set(report ? report.checks.filter((c) => getMarkersForCheck(report, c.name) !== null).map((c) => c.name) : []),
     [report],

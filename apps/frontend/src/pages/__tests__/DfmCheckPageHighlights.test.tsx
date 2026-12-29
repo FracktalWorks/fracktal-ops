@@ -41,22 +41,25 @@ function makeGeometry(): THREE.BufferGeometry {
   return g;
 }
 
-function makeReport(simplified: boolean) {
+function makeReport(simplified: boolean, overhangFaces: number[] = [1]) {
   return {
     score: 72,
-    checks: [{ name: 'Overhang', verdict: 'warn', detail: '12% of the surface overhangs.' }],
+    checks: [
+      { name: 'Overhang', verdict: 'warn', detail: '12% of the surface overhangs.' },
+      { name: 'Mesh Integrity', verdict: 'warn', detail: 'Some bad triangles.' },
+    ],
     mesh_integrity: {
       triangle_count: simplified ? 400_000 : FACE_COUNT,
       hole_locations: [],
       degenerate_face_locations: [],
-      degenerate_face_indices: [],
-      non_manifold_face_indices: [],
+      degenerate_face_indices: [2],
+      non_manifold_face_indices: [3],
       simplified_for_analysis: simplified,
       analysis_triangle_count: simplified ? 250_000 : null,
     },
     overhang: {
       overhang_face_centroids: [[1, 2, 3]],
-      overhang_face_indices: [1],
+      overhang_face_indices: overhangFaces,
     },
     auto_orient: null,
     recommendations: [],
@@ -75,13 +78,13 @@ function rgb(hex: string): [number, number, number] {
   return Array.from(new Float32Array([c.r, c.g, c.b])) as [number, number, number]; // buffer precision
 }
 
-async function uploadAndSelectOverhang(report: ReturnType<typeof makeReport>) {
+async function uploadAndSelect(report: ReturnType<typeof makeReport>, check: RegExp = /^Overhang/) {
   mockAnalyzeDfm.mockResolvedValue(report);
   const utils = render(<DfmCheckPage />);
   const input = utils.container.querySelector('input[type="file"]') as HTMLInputElement;
   const file = new File(['solid x'], 'part.stl', { type: 'model/stl' });
   fireEvent.change(input, { target: { files: [file] } });
-  fireEvent.click(await screen.findByRole('button', { name: /Overhang/ }));
+  fireEvent.click(await screen.findByRole('button', { name: check }));
   await screen.findByTestId('viewer');
   return utils;
 }
@@ -105,7 +108,7 @@ describe('DfmCheckPage face highlights', () => {
   afterEach(() => cleanup());
 
   it('paints the selected check’s faces for a normal report', async () => {
-    await uploadAndSelectOverhang(makeReport(false));
+    await uploadAndSelect(makeReport(false));
 
     expect(lastProps().highlights).toEqual([
       { faceIndices: [1], color: MARKER_KIND_COLORS.overhang },
@@ -116,7 +119,7 @@ describe('DfmCheckPage face highlights', () => {
   });
 
   it('paints no faces for a simplified report, keeps the markers, and says why', async () => {
-    await uploadAndSelectOverhang(makeReport(true));
+    await uploadAndSelect(makeReport(true));
 
     expect(lastProps().highlights).toBeUndefined();
     for (let f = 0; f < FACE_COUNT; f++) expect(faceColor(f)).toEqual(rgb(BASE_MESH_COLOR));
@@ -127,7 +130,7 @@ describe('DfmCheckPage face highlights', () => {
   });
 
   it('does not rebuild the colour buffer when the page re-renders with the same report', async () => {
-    const { rerender } = await uploadAndSelectOverhang(makeReport(false));
+    const { rerender } = await uploadAndSelect(makeReport(false));
     const colourBuilds = () => setAttribute.mock.calls.filter(([name]) => name === 'color').length;
     const before = colourBuilds();
     const rendersBefore = viewer.props.length;
@@ -139,5 +142,26 @@ describe('DfmCheckPage face highlights', () => {
     expect(lastProps().highlights).toBe(viewer.props[rendersBefore - 1].highlights);
     expect(lastProps().markers).toBe(viewer.props[rendersBefore - 1].markers);
     expect(colourBuilds()).toBe(before);
+  });
+
+  it('still paints Mesh Integrity faces on a simplified report: they come from the original mesh', async () => {
+    await uploadAndSelect(makeReport(true), /^Mesh Integrity/);
+
+    expect(lastProps().highlights).toEqual([
+      { faceIndices: [2], color: MARKER_KIND_COLORS['degenerate-face'] },
+      { faceIndices: [3], color: MARKER_KIND_COLORS.hole },
+    ]);
+    expect(faceColor(2)).toEqual(rgb(MARKER_KIND_COLORS['degenerate-face']));
+    expect(faceColor(3)).toEqual(rgb(MARKER_KIND_COLORS.hole));
+    expect(faceColor(1)).toEqual(rgb(BASE_MESH_COLOR));
+    expect(screen.queryByText(/Highlights hidden/)).toBeNull();
+  });
+
+  it('shows no hint on a simplified report when the check has no faces to paint', async () => {
+    await uploadAndSelect(makeReport(true, []));
+
+    expect(lastProps().highlights).toBeUndefined();
+    expect(screen.getByText(/Highlighting/)).toBeInTheDocument(); // the check is selected
+    expect(screen.queryByText(/Highlights hidden/)).toBeNull();
   });
 });
