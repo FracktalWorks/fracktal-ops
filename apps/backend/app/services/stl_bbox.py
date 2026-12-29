@@ -75,7 +75,10 @@ def _ascii_vertices(content: bytes) -> Optional[np.ndarray]:
 
 
 _HEAD_BYTES = 4096
-# An ASCII file with no line breaks still can't grow the carry-over forever.
+# The longest unbroken run (no line break, no space) an ASCII STL may hold.
+# No real token ("vertex", a number, a solid name) comes near it; anything
+# longer is not an STL, and refusing it keeps the carry-over (and so memory)
+# bounded however the bytes arrive.
 _MAX_ASCII_CARRY = 64 * 1024
 
 
@@ -181,9 +184,14 @@ class StlStreamInspector:
             cut = len(data)
         else:
             cut = data.rfind(b"\n") + 1
-            if cut == 0 and len(data) > _MAX_ASCII_CARRY:
-                cut = max(data.rfind(b" "), data.rfind(b"\t")) + 1
-        self._carry = data[cut:]
+            if cut == 0:
+                # No line break yet: fall back to the last space or tab.
+                cut = max(data.rfind(b" "), data.rfind(b"\t"), data.rfind(b"\r")) + 1
+        carry = data[cut:]
+        if len(carry) > _MAX_ASCII_CARRY:
+            # Never kept: a run this long means it isn't an ASCII STL.
+            raise NotAnStl("The ASCII STL has a run of more than 64 KB with no line break or space.")
+        self._carry = carry
         found = _ASCII_VERTEX.findall(data[:cut])
         if found:
             try:
@@ -207,8 +215,9 @@ class StlStreamInspector:
             self._consume(pending)
         if self._kind == "ascii":
             self._consume_ascii(b"", final=True)
-            if self._ascii_vertices == 0:
-                raise NotAnStl("The ASCII STL has no vertices.")
+            if self._ascii_vertices < 3:
+                # Not even one facet (three vertices).
+                raise NotAnStl("The ASCII STL has no complete facet.")
             count = self._ascii_vertices // 3
         else:
             if self._tri_bytes_left > 0:

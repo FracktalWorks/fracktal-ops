@@ -456,6 +456,38 @@ class TestStlStreamInspector(unittest.TestCase):
         with self.assertRaises(NotAnStl):
             ins.feed(junk[:4096])
 
+    def test_whitespace_free_payload_refused_with_bounded_memory(self):
+        """Security review P1: "solid" + 290 MB with no space or line break
+        once grew the carry-over to the whole file (~585 MB peak) and then
+        passed as an ASCII STL. Fed 1 MiB at a time, 32 MiB of it must be
+        refused early, with memory a small multiple of one chunk."""
+        import tracemalloc
+
+        chunk = 1024 * 1024
+        total = 32 * chunk
+        ins = StlStreamInspector(total + 20)
+        tracemalloc.start()
+        try:
+            with self.assertRaises(NotAnStl):
+                ins.feed(b"solid" + b"x" * (chunk - 5))
+                for _ in range(31):
+                    ins.feed(b"x" * chunk)
+                ins.feed(b"\nvertex 1 2 3\n")
+                ins.finish()
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 6 * chunk, f"peak {peak / chunk:.1f} MiB for 1 MiB chunks")
+
+    def test_ascii_with_no_complete_facet_refused(self):
+        for content in (
+            b"solid empty\nendsolid empty\n",
+            b"solid one\n facet normal 0 0 1\n  outer loop\n   vertex 1 2 3\n",
+        ):
+            with self.subTest(content=content[:20]):
+                with self.assertRaises(NotAnStl):
+                    self._inspect(content, 7)
+
     def test_truncated_binary_refused(self):
         content = CUBE_ISH[:-10]
         with self.assertRaises(NotAnStl):
