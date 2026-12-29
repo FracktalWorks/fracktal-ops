@@ -474,6 +474,31 @@ class NeverLogged(_Base):
         for row in self.fake.logs:
             self.assertNotIn(good, repr(row))
 
+    async def test_the_code_is_not_in_any_frame_an_error_report_captures(self):
+        # sentry-sdk sends every frame's local variables with the exception
+        # server_error logs. The route must not hold the raw code by then.
+        import sys
+        from fastapi import HTTPException
+
+        seen: list = []
+
+        def recording_server_error(status_code, message):
+            tb = sys.exc_info()[2]
+            while tb is not None:
+                seen.append((tb.tb_frame.f_code.co_name, repr(tb.tb_frame.f_locals)))
+                tb = tb.tb_next
+            return HTTPException(status_code=status_code, detail=message)
+
+        good = claim_token()
+        self.fake.quotelineitem.find_many.side_effect = RuntimeError("database down")
+        with patch("app.api.routes.quotes.server_error", recording_server_error):
+            r = await self.claim(good)
+        self.assertEqual(r.status_code, 500)
+        self.assertIn("claim_quote_group", [name for name, _ in seen])
+        for name, local_vars in seen:
+            self.assertNotIn(good, local_vars, f"the code is a local variable of {name}")
+            self.assertNotIn(good.split(".")[2], local_vars, name)
+
     def test_a_logged_quote_email_has_its_code_redacted(self):
         from app.services.email import send_email
         token = claim_token()

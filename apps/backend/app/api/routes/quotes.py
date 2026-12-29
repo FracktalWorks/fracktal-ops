@@ -1988,10 +1988,17 @@ async def claim_quote_group(
     signed-in account's address must be that address, and so must every line's
     recipient. Then the account owns the quote as if it had been made after
     the account. The code is never logged or stored."""
+    # Read the code, then drop it before anything can fail: an error report
+    # (sentry-sdk) captures this frame's local variables, and `body` would
+    # carry the raw code. Only what it names (the quote, the address) stays.
+    claim = quote_claim_tokens.read(body.token)
+    del body
+
     user_id = str(current_user.get("id") or current_user.get("sub") or "")
     if not user_id:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
-    # Per (IP, account), counted across instances like login.
+    # Per (IP, account), counted across instances like login. Before any
+    # answer about the code, so the limit covers every try.
     try:
         await enforce_login_rate_limit(request, f"<quote-claim>:{user_id}")
     except HTTPException as err:
@@ -1999,7 +2006,6 @@ async def claim_quote_group(
             raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=_CLAIM_TOO_MANY)
         raise
 
-    claim = quote_claim_tokens.read(body.token)
     if claim is None or claim.quote_id != group_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_CLAIM_LINK_BAD)
     if normalize_customer_email(current_user.get("email")) != claim.email:
