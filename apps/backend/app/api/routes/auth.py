@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, status, Depends, Request
+from fastapi import APIRouter, HTTPException, status, Depends, Request, Response
 from pydantic import BaseModel, EmailStr
 import asyncio
 import bcrypt
@@ -691,6 +691,8 @@ async def register(body: RegisterRequest, request: Request):
         role="customer",
         company=body.company,
     )
+    # Registering signs the customer in (the response carries a session).
+    await log_sign_in(request, new_user, method="register")
 
     return {
         "message": "Registration successful",
@@ -712,25 +714,46 @@ async def register(body: RegisterRequest, request: Request):
 
 @router.post("/login", status_code=status.HTTP_200_OK, response_model=LoginResponse)
 async def login(body: LoginRequest, request: Request):
-    await enforce_login_rate_limit(request, str(body.email))
+    # Customers and staff alike, including the second step that adds the
+    # authenticator code. Each outcome leaves one audit row (see the sign-in
+    # audit trail section below).
+    try:
+        await enforce_login_rate_limit(request, str(body.email))
+    except HTTPException as err:
+        if err.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+            await _log_rate_limited(request, email=str(body.email))
+        raise
     user = await db.user.find_unique(where={"email": str(body.email)})
-    
-    if not user or not user.passwordHash:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-        
-    if not verify_password(body.password, user.passwordHash):
+
+    if not user:
+        reason = "no_account"
+    elif not user.passwordHash:
+        reason = "disabled"
+    elif not verify_password(body.password, user.passwordHash):
+        reason = "wrong_password"
+    else:
+        reason = None
+    if reason:
+        # One call for every refusal, account or not; the answer is the same.
+        await _log_login_failed(request, reason, user=user, email=str(body.email))
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    await _check_second_factor(user, body.totpCode)
-    return _login_response(user)
+    try:
+        await _check_second_factor(user, body.totpCode)
+    except HTTPException as err:
+        factor_reason = _second_factor_reason(err)
+        if factor_reason:
+            await _log_login_failed(request, factor_reason, user=user)
+        raise
+    response = _login_response(user)
+    # After the check: an unreadable secret was cleared, and then no code was asked for.
+    used_code = user.role in STAFF_ROLES and bool(getattr(user, "totpEnabledAt", None))
+    await log_sign_in(request, user, method="password", two_factor=used_code)
+    return response
 
 
 def _login_response(user: Any) -> dict:
@@ -966,12 +989,128 @@ def _already_on() -> HTTPException:
 
 
 async def _log_security_event(action: str, actor_id: Optional[str], details: dict) -> None:
-    """Best effort: an audit row for a two-factor change. Logged, not raised,
-    if it fails, since the change itself already happened."""
+    """Best effort: an audit row for a sign-in or account-security change.
+    Logged, not raised, if it fails, since the change itself already happened.
+    The warning names the action and error type only: the details (emails,
+    addresses) and the error text (which can echo them) stay out of logs."""
     try:
         await db.activitylog.create(data={"userId": actor_id, "action": action, "details": Json(details)})
     except Exception as e:
-        logger.error(f"Could not record {action} for {details}: {e}")
+        logger.warning(f"Could not record {action} ({type(e).__name__})")
+
+
+# ──────────────────────────────────────────────
+# Sign-in audit trail (Metorite 1574)
+# ──────────────────────────────────────────────
+# Every sign-in, refused sign-in and sign-out leaves one activity_logs row:
+# login_succeeded, login_failed (details.reason, one of
+# LOGIN_FAILURE_REASONS) and logout. A row never holds a password, token or
+# code. A known account is the row's userId; an email with no account is kept
+# only as a keyed hash (details.emailHash), so repeated tries at one address
+# can be grouped without keeping a list of what people typed.
+#
+# The address is request.client.host, the one the login rate limit uses:
+# uvicorn's proxy-headers middleware sets it from X-Forwarded-For only when
+# the peer is Cloud Run's proxy (--forwarded-allow-ips=169.254.0.0/16 in the
+# Dockerfile, #426), so a caller can't choose what is recorded.
+#
+# A refused login writes its row in the same call whether or not the account
+# exists, and the answer is unchanged, so the log tells a caller nothing.
+
+LOGIN_FAILURE_REASONS = (
+    "no_account", "wrong_password", "rate_limited",
+    "totp_required", "totp_invalid", "totp_locked", "disabled",
+)
+USER_AGENT_MAX_CHARS = 200
+# Sign-out is cheap to call; this keeps one address from turning it into a
+# stream of session lookups and writes.
+LOGOUT_PER_IP_PER_MINUTE = 30
+
+# Its own key, derived from JWT_SECRET_KEY under a label (like file_links.py),
+# so an email hash here can't be compared with any other keyed value.
+_SIGN_IN_EMAIL_KEY = hmac.new(SECRET_KEY.encode("utf-8"), b"fracktal-sign-in-audit-email-v1", hashlib.sha256).digest()
+
+
+def sign_in_email_hash(email: Optional[str]) -> str:
+    """Keyed hash of a typed email (trimmed, lower-cased) for login_failed rows."""
+    return hmac.new(_SIGN_IN_EMAIL_KEY, (email or "").strip().lower().encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _client_details(request: Request) -> dict:
+    return {
+        "ip": request.client.host if request.client else "unknown",
+        "userAgent": (request.headers.get("user-agent") or "")[:USER_AGENT_MAX_CHARS],
+    }
+
+
+async def _log_sign_in_event(action: str, request: Request, *, user: Any = None,
+                             email: Optional[str] = None, **extra: Any) -> None:
+    """One audit row for a sign-in event. Never raises."""
+    try:
+        details = {**_client_details(request), **extra}
+        if user is not None:
+            actor_id = user.id
+            details["role"] = user.role
+            details["accountKind"] = "staff" if user.role in STAFF_ROLES else "customer"
+        else:
+            actor_id = None
+            details["emailHash"] = sign_in_email_hash(email)
+    except Exception as e:
+        logger.warning(f"Could not record {action} ({type(e).__name__})")
+        return
+    await _log_security_event(action, actor_id, details)
+
+
+async def log_sign_in(request: Request, user: Any, *, method: str, two_factor: bool = False) -> None:
+    """login_succeeded, once a session token has been issued for `user`.
+    `method`: password, totp_setup, register or checkout."""
+    await _log_sign_in_event("login_succeeded", request, user=user, method=method, twoFactor=two_factor)
+
+
+async def _log_login_failed(request: Request, reason: str, *, user: Any = None, email: Optional[str] = None) -> None:
+    await _log_sign_in_event("login_failed", request, user=user, email=email, reason=reason)
+
+
+async def _log_rate_limited(request: Request, *, user: Any = None, email: Optional[str] = None) -> None:
+    """login_failed / rate_limited, at most once a minute per (address,
+    account) and instance: a flood of refused tries must not become a flood
+    of writes (the limit itself refuses them with one COUNT)."""
+    try:
+        who = user.id if user is not None else sign_in_email_hash(email)
+        ip = request.client.host if request.client else "unknown"
+        if _memory_cap_reached(_hashed_key(f"<rate-limited-log>:{ip}:{who}"), _LOGIN_WINDOW_SECONDS, 1):
+            return
+    except Exception as e:
+        logger.warning(f"Could not record login_failed ({type(e).__name__})")
+        return
+    await _log_login_failed(request, "rate_limited", user=user, email=email)
+
+
+def _second_factor_reason(err: HTTPException) -> Optional[str]:
+    """The login_failed reason for a refusal from _check_second_factor, or None
+    (totp_setup_required is a step of signing in, not a refusal)."""
+    code = err.detail.get("code") if isinstance(err.detail, dict) else None
+    return code if code in ("totp_required", "totp_invalid", "totp_locked") else None
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
+async def logout(request: Request) -> Response:
+    """Records a sign-out (`logout`). The browser forgets its token whatever
+    this answers. No token, or one that isn't a valid session: 204 and
+    nothing is recorded. This does not revoke the token; it still expires on
+    its own (staff 12 h, customers 7 days)."""
+    client_ip = request.client.host if request.client else "unknown"
+    if _memory_cap_reached(_hashed_key(f"<logout>:{client_ip}"), 60, LOGOUT_PER_IP_PER_MINUTE):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many requests. Try again in a minute.")
+    try:
+        user = await _authenticated_user(request)
+    except HTTPException:
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    except Exception as e:
+        logger.warning(f"Sign-out not recorded: session check failed ({type(e).__name__})")
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    await _log_sign_in_event("logout", request, user=user)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 # The "your password was changed" email waits at most this long, inside the
@@ -1014,7 +1153,11 @@ async def totp_setup(request: Request, body: Optional[TotpSetupRequest] = None, 
 @router.post("/totp/enable", response_model=LoginResponse)
 async def totp_enable(body: TotpEnableRequest, request: Request, user: Any = Depends(get_totp_enrolling_user)):
     # Code guesses count against the same limit as login attempts.
-    _check_login_rate_limit(request, user.email)
+    try:
+        _check_login_rate_limit(request, user.email)
+    except HTTPException:
+        await _log_rate_limited(request, user=user)
+        raise
     if getattr(user, "totpEnabledAt", None):
         raise _already_on()
     secret = totp.decrypt_secret(getattr(user, "totpSecret", None))
@@ -1022,6 +1165,7 @@ async def totp_enable(body: TotpEnableRequest, request: Request, user: Any = Dep
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Start two-factor setup again.")
     step = totp.matching_step(secret, body.code)
     if step is None:
+        await _log_login_failed(request, "totp_invalid", user=user)
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             {"code": "totp_invalid", "message": "That code didn't work. Enter the newest code from your app."},
@@ -1033,7 +1177,10 @@ async def totp_enable(body: TotpEnableRequest, request: Request, user: Any = Dep
     if not enabled:
         raise _already_on()
     await _log_security_event("totp_enabled", user.id, {"userId": user.id, "email": user.email})
-    return _login_response(user)
+    # Turning it on signs the user in, with the code just checked.
+    response = _login_response(user)
+    await log_sign_in(request, user, method="totp_setup", two_factor=True)
+    return response
 
 
 @router.post("/staff/{user_id}/totp/reset", response_model=TotpResetResponse)
