@@ -1,5 +1,5 @@
-import { useEffect, useState, useMemo, lazy, Suspense } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
+import { useEffect, useState, useMemo, useRef, lazy, Suspense } from 'react';
+import { useParams, useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { toast } from '@/hooks/use-toast';
 import { getAuthHeaders, extractErrorMessage } from '@/lib/api';
 import { formatDate } from '@/lib/formatDate';
@@ -35,6 +35,15 @@ import { Textarea } from '@/components/ui/textarea';
 import { AcceptQuoteDialog, type AcceptDelivery } from '@/components/customer/AcceptQuoteDialog';
 import { formatINR } from '@/lib/money';
 import { useOnlinePayments, OFFLINE_PAYMENT_NOTE } from '@/lib/checkoutMode';
+import { useCustomerAuthStore } from '@/store/authStore';
+import { AuthModal } from '@/components/auth/AuthModal';
+import {
+  claimQuote,
+  forgetQuoteClaim,
+  isFinalClaimError,
+  stripClaimFromAddressBar,
+  takeQuoteClaim,
+} from '@/lib/quoteClaim';
 
 // Must match apps/backend/app/services/quote_rejection.py REJECTION_REASONS.
 const REJECTION_REASONS: Array<{ code: string; label: string }> = [
@@ -151,6 +160,20 @@ export default function QuoteDetailPage() {
   const onlinePayments = useOnlinePayments();
   const { id } = useParams();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  // The quote email's claim code (Metorite 1567): read once, then dropped
+  // from the address bar (below). Kept in this tab until it's used, so it
+  // survives signing in or creating an account.
+  const [claim, setClaim] = useState(() => {
+    const token = takeQuoteClaim(id, searchParams.get('claim'));
+    return id && token ? { quoteId: id, token } : null;
+  });
+  const claimError = useRef<string | null>(null);
+  const claimRun = useRef<Promise<void> | null>(null);
+  // Signing in (on this page or another) changes it, and the page loads again.
+  const sessionToken = useCustomerAuthStore((s) => s.token);
+  const [needsSignIn, setNeedsSignIn] = useState(false);
+  const [authTab, setAuthTab] = useState<'login' | 'register' | null>(null);
   const [quoteGroup, setQuoteGroup] = useState<QuoteGroup | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -171,7 +194,16 @@ export default function QuoteDetailPage() {
       if (!silent) setLoading(true);
       setError(null);
       const res = await fetch(`${BACKEND}/api/quotes/groups/${id}`, { headers: getAuthHeaders() });
-      if (res.status === 403) throw new Error('You need to be logged in to view this quote.');
+      if (res.status === 401) {
+        setNeedsSignIn(true);
+        return;
+      }
+      if (res.status === 403) {
+        throw new Error(
+          claimError.current ??
+            "This quote isn't on your account. Sign in with the email address the quote was sent to, then open the link in the quote email again.",
+        );
+      }
       if (res.status === 404) throw new Error('This quote does not exist or has expired.');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
@@ -184,8 +216,47 @@ export default function QuoteDetailPage() {
   };
 
   useEffect(() => {
-    fetchQuote();
-  }, [id]);
+    stripClaimFromAddressBar();
+  }, []);
+
+  // Claim the quote once, after sign-in, then load it.
+  const runClaim = async (quoteId: string, token: string) => {
+    try {
+      await claimQuote(quoteId, token);
+      forgetQuoteClaim();
+      setClaim(null);
+    } catch (err) {
+      // A bad link or another account's address won't work on a retry.
+      if (isFinalClaimError(err)) {
+        forgetQuoteClaim();
+        setClaim(null);
+      }
+      claimError.current = extractErrorMessage(err, "We couldn't link this quote to your account. Try again in a minute.");
+    }
+  };
+
+  useEffect(() => {
+    if (!id) return;
+    let cancelled = false;
+    (async () => {
+      if (!getAuthHeaders().Authorization) {
+        setNeedsSignIn(true);
+        setLoading(false);
+        return;
+      }
+      setNeedsSignIn(false);
+      setAuthTab(null);
+      if (claim && claim.quoteId === id && !claimRun.current) {
+        setLoading(true);
+        claimRun.current = runClaim(id, claim.token);
+      }
+      if (claimRun.current) await claimRun.current;
+      if (!cancelled) await fetchQuote();
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [id, sessionToken]);
 
   const updateStatus = async (
     target: 'accepted' | 'rejected',
@@ -287,6 +358,39 @@ export default function QuoteDetailPage() {
       <div className="max-w-2xl mx-auto text-center py-24">
         <Loader2 className="h-10 w-10 animate-spin mx-auto text-primary" />
         <p className="text-sm text-muted-foreground mt-4">Loading quote details...</p>
+      </div>
+    );
+  }
+
+  if (needsSignIn) {
+    return (
+      <div className="max-w-md mx-auto text-center py-16">
+        <div className="mx-auto h-20 w-20 rounded-md bg-muted flex items-center justify-center mb-6">
+          <FileText className="h-10 w-10 text-muted-foreground" />
+        </div>
+        <h1 className="text-2xl font-bold text-foreground">Sign in to see your quote</h1>
+        <p className="text-muted-foreground mt-2">
+          Use the email address the quote was sent to. New here? Create an account with that address.
+        </p>
+        <div className="mt-6 flex flex-col sm:flex-row gap-3 justify-center">
+          <button type="button" onClick={() => setAuthTab('login')} className="btn-primary">
+            Sign in
+          </button>
+          <button type="button" onClick={() => setAuthTab('register')} className="btn-secondary">
+            Create an account
+          </button>
+        </div>
+        {authTab && (
+          <AuthModal
+            key={authTab}
+            open
+            defaultTab={authTab}
+            onOpenChange={(open) => {
+              if (!open) setAuthTab(null);
+            }}
+            description="Use the email address the quote was sent to."
+          />
+        )}
       </div>
     );
   }
