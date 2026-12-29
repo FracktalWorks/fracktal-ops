@@ -120,23 +120,71 @@ def url(key, host=HOST_A):
     return f"{host}/api/files/{key}"
 
 
+class FakeStorage:
+    """The bucket: key -> version. A touch (customTime patch) bumps the
+    version, as it bumps a GCS object's metageneration."""
+
+    def __init__(self):
+        self.objects = {}
+        self.deleted = []
+        self.fail_deletes = False
+        self.before_delete = None  # runs once, just before the first delete
+        self.touch = MagicMock(side_effect=self._touch)
+        self.delete = MagicMock(side_effect=self._delete)
+        self.object_version = MagicMock(side_effect=lambda k: self.objects.get(k))
+        self.delete_if_unchanged = MagicMock(side_effect=self._delete_if_unchanged)
+
+    def put(self, key):
+        self.objects.setdefault(key, "1")
+
+    def _touch(self, key):
+        if key not in self.objects:
+            return False
+        self.objects[key] = str(int(self.objects[key]) + 1)
+        return True
+
+    def _hook(self):
+        hook, self.before_delete = self.before_delete, None
+        if hook:
+            hook()
+
+    def _remove(self, key):
+        if key in self.objects:
+            del self.objects[key]
+            self.deleted.append(key)
+
+    def _delete(self, key):
+        self._hook()
+        if self.fail_deletes:
+            return False
+        self._remove(key)
+        return True
+
+    def _delete_if_unchanged(self, key, version):
+        self._hook()
+        if self.fail_deletes:
+            return "failed"
+        if self.objects.get(key) != version:
+            return "changed"
+        self._remove(key)
+        return "deleted"
+
+
 class RetentionTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         self.db = FakeDB()
+        self.storage = FakeStorage()
         patches = [
             patch("app.services.retention_service.db", self.db),
-            patch("app.services.retention_service.storage_service"),
+            patch("app.services.retention_service.storage_service", self.storage),
             patch("app.services.retention_service.get_app_setting",
                   AsyncMock(side_effect=lambda key, default, description=None: default)),
             patch("app.services.order_drafts.close_expired_drafts", AsyncMock(return_value=[])),
         ]
-        mocks = [p.start() for p in patches]
         for p in patches:
+            p.start()
             self.addCleanup(p.stop)
-        self.storage = mocks[1]
-        self.storage.delete.return_value = True
-        self.storage.touch.return_value = True
 
     # -- rows -------------------------------------------------------------
 
@@ -144,6 +192,7 @@ class RetentionTestCase(unittest.IsolatedAsyncioTestCase):
         row = Row(id=id or str(uuid.uuid4()), fileUrl=url(key, host), uploadedAt=ago(days_old),
                   geometryHash=key.rsplit("/", 1)[-1].split(".")[0], retentionCheckedAt=checked)
         self.db.uploadedfile.rows.append(row)
+        self.storage.put(key)
         return row
 
     def quote(self, folder_path, days_old, expires_in_days=None, order_id=None, uploaded_file_id=None,
@@ -182,7 +231,7 @@ class RetentionTestCase(unittest.IsolatedAsyncioTestCase):
         return await retention_service.cleanup_unreferenced_files(**kw)
 
     def assertKept(self, *uploads):
-        self.storage.delete.assert_not_called()
+        self.assertEqual(self.storage.deleted, [])
         for u in uploads:
             self.assertIn(u, self.db.uploadedfile.rows)
 
@@ -197,7 +246,7 @@ class TestBasics(RetentionTestCase):
         f = self.upload("quote/sha256.stl", days_old=40)
         res = await self.run_job(batch_limit=10)
         self.assertEqual((res["quote_inspected"], res["quote_eligible"], res["db_deleted"]), (1, 1, 1))
-        self.storage.delete.assert_called_once_with("quote/sha256.stl")
+        self.assertEqual(self.storage.deleted, ["quote/sha256.stl"])
         self.assertDeleted(f)
 
     async def test_recent_file_is_never_a_candidate(self):
@@ -216,7 +265,7 @@ class TestBasics(RetentionTestCase):
         self.assertEqual(f.retentionCheckedAt.date(), NOW.date())
 
     async def test_storage_deletion_failure_prevents_db_deletion(self):
-        self.storage.delete.return_value = False
+        self.storage.fail_deletes = True
         f = self.upload("quote/fail.stl", days_old=40)
         res = await self.run_job()
         self.assertEqual((res["errors"], res["db_deleted"]), (1, 0))
@@ -285,7 +334,7 @@ class TestKeysNotUrls(RetentionTestCase):
         a = self.upload("quote/gone.stl", days_old=50, host=HOST_A)
         b = self.upload("quote/gone.stl", days_old=45, host=HOST_B)
         res = await self.run_job()
-        self.storage.delete.assert_called_once_with("quote/gone.stl")
+        self.assertEqual(self.storage.deleted, ["quote/gone.stl"])
         self.assertEqual(res["db_deleted"], 2)
         self.assertDeleted(a, b)
 
@@ -314,6 +363,7 @@ class TestOrders(RetentionTestCase):
 
     async def _delivered(self, days):
         f = self.upload("quote/delivered.stl", days_old=60)
+        self.storage.put("order/delivered.stl")  # promoted at order creation
         o = self.order("delivered", updated_days=days, delivered_days=days, created_days=60)
         self.quote(f.fileUrl, days_old=60, order_id=o.id)
         res = await self.run_job()
@@ -327,9 +377,9 @@ class TestOrders(RetentionTestCase):
     async def test_a_delivered_order_file_is_deleted_after_21_days(self):
         f, res = await self._delivered(21.05)
         self.assertEqual(res["ordered_eligible"], 1)
-        self.storage.delete.assert_any_call("quote/delivered.stl")
-        self.storage.delete.assert_any_call("order/delivered.stl")
-        self.assertEqual(self.storage.delete.call_count, 2)
+        self.assertIn("quote/delivered.stl", self.storage.deleted)
+        self.assertIn("order/delivered.stl", self.storage.deleted)
+        self.assertEqual(len(self.storage.deleted), 2)
         self.assertDeleted(f)
 
     async def _cancelled(self, status="cancelled", updated_days=10, activity=None):
@@ -365,6 +415,50 @@ class TestOrders(RetentionTestCase):
         self.assertDeleted(f)
 
 
+class TestReReferencedDuringTheRun(RetentionTestCase):
+    """References are read once per chunk of 100, then files are deleted one
+    after another. A customer re-uploading the same bytes in between
+    (store_deduped touches quote/x and adds an UploadedFile row) must not
+    lose the file to the stale snapshot."""
+
+    def _re_upload(self, key):
+        def happen():
+            self.storage.touch(key)  # the dedupe hit restarts the clock
+            self.new_row = self.upload(key, days_old=0, host=HOST_B)
+        return happen
+
+    async def test_a_re_upload_just_before_the_delete_keeps_the_file_and_its_rows(self):
+        old = self.upload("quote/race.stl", days_old=50)
+        self.storage.before_delete = self._re_upload("quote/race.stl")
+
+        res = await self.run_job()
+
+        self.assertIn("quote/race.stl", self.storage.objects)
+        self.assertEqual(self.storage.deleted, [])
+        self.assertIn(old, self.db.uploadedfile.rows)
+        self.assertIn(self.new_row, self.db.uploadedfile.rows)
+        self.assertEqual((res["kept_changed"], res["db_deleted"]), (1, 0))
+
+    async def test_a_new_reference_after_the_chunk_snapshot_keeps_the_file(self):
+        # Local disk (or any re-reference that leaves the object as it was):
+        # only the re-check of this file's references sees it.
+        old = self.upload("quote/late.stl", days_old=50)
+        gather = self.db.projectitem.find_many.side_effect
+
+        async def snapshot_then_re_upload(**kw):
+            rows = await gather(**kw)
+            if not getattr(self, "new_row", None):
+                self.new_row = self.upload("quote/late.stl", days_old=0, host=HOST_B)
+            return rows
+        self.db.projectitem.find_many.side_effect = snapshot_then_re_upload
+
+        res = await self.run_job()
+
+        self.assertEqual(self.storage.deleted, [])
+        self.assertIn(old, self.db.uploadedfile.rows)
+        self.assertEqual(res["kept_changed"], 1)
+
+
 class TestProjects(RetentionTestCase):
 
     async def _run_with_project_activity(self, days_since_project_update):
@@ -377,7 +471,7 @@ class TestProjects(RetentionTestCase):
         counted from the project's LAST activity."""
         f, res = await self._run_with_project_activity(36)
         self.assertEqual(res["db_deleted"], 1)
-        self.storage.delete.assert_called_once_with("quote/proj.stl")
+        self.assertEqual(self.storage.deleted, ["quote/proj.stl"])
 
     async def test_recent_project_activity_keeps_an_old_file(self):
         f, res = await self._run_with_project_activity(10)
@@ -396,7 +490,7 @@ class TestPaging(RetentionTestCase):
         res = await self.run_job(batch_limit=151)
 
         self.assertEqual((res["quote_inspected"], res["quote_eligible"], res["db_deleted"]), (151, 1, 1))
-        self.storage.delete.assert_called_once_with("quote/expired.stl")
+        self.assertEqual(self.storage.deleted, ["quote/expired.stl"])
         self.assertDeleted(expired)
         for call in self.db.uploadedfile.update.call_args_list:
             self.assertEqual(set(call.kwargs["data"]), {"retentionCheckedAt"}, "uploadedAt must never be mutated")
@@ -411,7 +505,7 @@ class TestPaging(RetentionTestCase):
 
         stats = await self.run_job(batch_limit=1000)
 
-        self.storage.delete.assert_any_call("quote/new.stl")
+        self.assertIn("quote/new.stl", self.storage.deleted)
         self.assertDeleted(newcomer)
         self.assertEqual(stats["quote_eligible"], 1)
 
@@ -421,7 +515,7 @@ class TestPaging(RetentionTestCase):
         stats = await self.run_job(dry_run=True)
         # Nothing is marked checked in a dry run, yet each row is counted once.
         self.assertEqual((stats["quote_inspected"], stats["quote_eligible"]), (250, 250))
-        self.storage.delete.assert_not_called()
+        self.assertEqual(self.storage.deleted, [])
 
 
 class TestTheJobStartsWithoutTheWebAppsSecrets(unittest.TestCase):

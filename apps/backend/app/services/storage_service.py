@@ -161,6 +161,26 @@ class _LocalProvider:
         except FileNotFoundError:
             pass
 
+    def version(self, key: str) -> Optional[str]:
+        """mtime (ns) stands in for GCS's generation:metageneration."""
+        path = self._path(key)
+        try:
+            return str(path.stat().st_mtime_ns)
+        except FileNotFoundError:
+            return None
+
+    def delete_if_version(self, key: str, version: str) -> bool:
+        """Delete only if unchanged since ``version``. False = it changed.
+        Not atomic on local disk (dev and tests only)."""
+        path = self._path(key)
+        try:
+            if str(path.stat().st_mtime_ns) != version:
+                return False
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        return True
+
 
 
 class _GcsProvider:
@@ -227,6 +247,34 @@ class _GcsProvider:
             if _http_code(e) == 404:
                 return
             raise
+
+    def version(self, key: str) -> Optional[str]:
+        """``generation:metageneration`` of the object, or None if absent.
+        A rewrite changes the generation; ``touch`` (a customTime patch)
+        bumps the metageneration."""
+        blob = self._bucket().get_blob(key)
+        if blob is None:
+            return None
+        return f"{blob.generation}:{blob.metageneration}"
+
+    def delete_if_version(self, key: str, version: str) -> bool:
+        """Delete only if the object is still at ``version`` (GCS
+        preconditions, so no read-then-delete race). False = it changed
+        (412): someone re-referenced or rewrote it since."""
+        generation, metageneration = (int(p) for p in version.split(":", 1))
+        try:
+            self._bucket().blob(key).delete(
+                if_generation_match=generation, if_metageneration_match=metageneration
+            )
+        except Exception as e:
+            code = _http_code(e)
+            if code == 412:
+                return False
+            if code == 404:
+                return True
+            raise
+        logger.info(f"Deleted {key} from GCS (unchanged since {version})")
+        return True
 
     def touch(self, key: str) -> bool:
         """customTime = now. False if the object does not exist (404)."""
@@ -510,6 +558,40 @@ class StorageService:
         except Exception as e:
             logger.error(f"{provider.label} delete error for {key}: {e}", exc_info=True)
             return False
+
+    # -- conditional delete (the retention job) --------------------------------
+
+    def object_version(self, key: str) -> Optional[str]:
+        """A token that changes whenever ``key`` is rewritten or touched
+        (GCS ``generation:metageneration``; local mtime), or None if the
+        object does not exist. Raises on provider errors."""
+        if not is_safe_key(key):
+            raise StorageKeyError(key)
+        return self._provider().version(key)
+
+    def delete_if_unchanged(self, key: str, version: Optional[str]) -> str:
+        """Delete ``key`` only if it is still at ``version`` (from
+        object_version). Returns:
+
+        * ``"deleted"`` -- deleted, or it was absent then and still is;
+        * ``"changed"`` -- touched, rewritten or (re)created since: keep it;
+        * ``"failed"``  -- a provider error (logged).
+
+        An object absent when its version was taken is never deleted: if it
+        exists now, a new upload created it.
+        """
+        if not is_safe_key(key):
+            raise StorageKeyError(key)
+        try:
+            provider = self._provider()
+            if version is None:
+                return "changed" if provider.exists(key) else "deleted"
+            return "deleted" if provider.delete_if_version(key, version) else "changed"
+        except StorageKeyError:
+            raise
+        except Exception as e:
+            logger.error(f"Conditional delete error for {key}: {e}", exc_info=True)
+            return "failed"
 
 
 # Global storage service instance

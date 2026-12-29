@@ -35,6 +35,14 @@ Python. A substring match can't use the btree indexes, so each is one
 sequential scan of that table per chunk -- at most 10 chunks a run, once a
 day. A query per file (the obvious alternative) would be up to 1000 scans of
 each table.
+
+Races. The references are a snapshot, and a customer can re-upload the same
+bytes while the run is deleting (store_deduped touches ``quote/x`` and adds
+an UploadedFile row). Two guards: each object's version (GCS
+generation:metageneration) is taken BEFORE its references are read and the
+delete is conditional on it (``delete_if_unchanged``; a touch bumps the
+metageneration, so the delete is a 412 and the file is kept with its rows);
+and each file's references are read again just before it is deleted.
 """
 
 import logging
@@ -287,6 +295,22 @@ class RetentionService:
                     keys.append(order_key_for(k))
         return keys
 
+    @staticmethod
+    def _twin_keys(uploads: List[Any]) -> List[str]:
+        """Every key a row links to, plus its quote/ <-> order/ twin."""
+        keys: List[str] = []
+        for f in uploads:
+            k = key_from_file_url(getattr(f, "fileUrl", "") or "")
+            if not k:
+                continue
+            twins = [k]
+            if k.startswith(QUOTE_PREFIX):
+                twins.append(order_key_for(k))
+            elif k.startswith(ORDER_PREFIX):
+                twins.append(QUOTE_PREFIX + k[len(ORDER_PREFIX):])
+            keys.extend(t for t in twins if t not in keys)
+        return keys
+
     async def cleanup_unreferenced_files(self, dry_run: bool = False, batch_limit: int = 1000) -> dict:
         quote_days = await self.get_quote_retention_days()
         delivered_days = await self.get_delivered_order_retention_days()
@@ -305,6 +329,8 @@ class RetentionService:
             "db_deleted": 0,
             "errors": 0,
             "drafts_closed": 0,
+            # Eligible, but re-referenced while this run was deleting: kept.
+            "kept_changed": 0,
         }
 
         # Drafts whose prices expired close first (#574): an open draft keeps
@@ -369,6 +395,17 @@ class RetentionService:
             if not by_name:
                 continue
 
+            # Each object's version BEFORE its references are read: a
+            # re-reference after this point (a re-upload touches the object)
+            # changes the version, and the delete below then refuses (412).
+            versions: Dict[str, Optional[str]] = {}
+            if not dry_run:
+                for k in sorted({k for files in by_name.values() for k in self._twin_keys(files)}):
+                    try:
+                        versions[k] = await run_in_threadpool(storage_service.object_version, k)
+                    except Exception as e:
+                        logger.error(f"Could not read the version of {k}; keeping it: {e}")
+
             try:
                 refs_by_name, orders, ended_at = await self._gather_refs(set(by_name))
             except Exception as e:
@@ -413,13 +450,35 @@ class RetentionService:
                     stats["db_deleted"] += len(uploads)
                     continue
 
-                failed_key = None
+                # Second guard: the chunk's references are a snapshot, and
+                # deleting a chunk takes time. Look again, for this file only.
+                try:
+                    fresh, fresh_orders, fresh_ended = await self._gather_refs({n})
+                except Exception as e:
+                    logger.error(f"Retention re-check of {n} failed; keeping it: {e}", exc_info=True)
+                    stats["errors"] += 1
+                    continue
+                if self._decide(fresh[n], fresh_orders, fresh_ended, now, quote_days, delivered_days)[0]:
+                    logger.info(f"File {n} was re-referenced during the run; keeping it")
+                    stats["kept_changed"] += 1
+                    continue
+                uploads = fresh[n].uploads or files
+                keys = self._storage_keys(uploads, ordered=file_type == "ordered")
+
+                outcome = "deleted"
                 for k in keys:
-                    if not await run_in_threadpool(storage_service.delete, k):
-                        failed_key = k
+                    if k not in versions:
+                        outcome = "changed"  # no version taken before the snapshot: keep
+                    else:
+                        outcome = await run_in_threadpool(storage_service.delete_if_unchanged, k, versions[k])
+                    if outcome != "deleted":
                         break
-                if failed_key:
-                    logger.warning(f"Storage deletion failed for {failed_key}, not deleting DB rows")
+                if outcome == "changed":
+                    logger.info(f"File {n} changed in storage during the run (re-referenced); keeping its rows")
+                    stats["kept_changed"] += 1
+                    continue
+                if outcome == "failed":
+                    logger.warning(f"Storage deletion failed for {n}, not deleting DB rows")
                     stats["errors"] += 1
                     continue
 
