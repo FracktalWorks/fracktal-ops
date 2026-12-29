@@ -217,6 +217,37 @@ export const loginUser = async (data: ApiSchemas['LoginRequest']): Promise<ApiSc
   return response.data;
 };
 
+// How long a sign-out notice may take before it is dropped.
+export const LOGOUT_NOTICE_TIMEOUT_MS = 3000;
+
+/**
+ * Tell the backend this session is being signed out, so it is recorded in
+ * the activity log (POST /auth/logout). Fire and forget: call it with the
+ * token BEFORE clearing it, and don't wait for it. Sign-out never depends on
+ * it: offline, slow or refused, the session is cleared locally all the same.
+ * fetch with keepalive (not sendBeacon, which can't send the Authorization
+ * header), so the request survives the page navigating away.
+ */
+export function notifyServerLogout(token: string | null | undefined): void {
+  if (!token) return;
+  try {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), LOGOUT_NOTICE_TIMEOUT_MS) : null;
+    void fetch(`${BACKEND_BASE_URL}/auth/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      keepalive: true,
+      signal: controller?.signal,
+    })
+      .catch(() => undefined)
+      .finally(() => {
+        if (timer) clearTimeout(timer);
+      });
+  } catch {
+    // Sign-out must finish whatever happens here.
+  }
+}
+
 // ── Legacy upload types (kept for compatibility) ───────────────────────────
 
 export interface SlicerAnalysis {
