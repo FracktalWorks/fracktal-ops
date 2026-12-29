@@ -287,6 +287,8 @@ export interface MaterialOption {
   density?: number;
   /** One process family per material, e.g. "fdm" | "sla" | "sls" — see apps/frontend/src/config/processFamilies.ts */
   family: string;
+  /** Staff see inactive materials too (materials.py); customers only active ones. */
+  isActive?: boolean;
   // Per-material pricing overrides — omitted/undefined falls back to the backend's global defaults
   marginPercent?: number;
   pricePerArea?: number;

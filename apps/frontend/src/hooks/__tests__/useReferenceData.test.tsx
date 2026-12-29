@@ -92,6 +92,20 @@ describe('useReferenceData React Query Hooks', () => {
     ]);
   });
 
+  // Staff get inactive materials too; a new staff-quote part must not start
+  // on one (Metorite 1559), so the flag is kept.
+  it("keeps a material's active flag", async () => {
+    vi.mocked(apiModule.fetchMaterialsApi).mockResolvedValueOnce({
+      materials: [
+        { id: 'mat-1', name: 'PLA', colors: [], pricePerGram: 3, family: 'fdm', isActive: true },
+        { id: 'mat-2', name: 'Old PLA', colors: [], pricePerGram: 2, family: 'fdm', isActive: false },
+      ],
+    });
+    const { result } = renderHook(() => useMaterialsQuery(), { wrapper: createWrapper() });
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+    expect(result.current.data!.map((m) => m.isActive)).toEqual([true, false]);
+  });
+
   it('fetches and maps machines query correctly', async () => {
     // useMachinesQuery is staff-gated -- machines.py's GET / requires
     // internal/admin (would otherwise leak costPerHour to anyone), so the

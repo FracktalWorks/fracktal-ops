@@ -33,7 +33,7 @@ import { cn } from '@/lib/utils';
 import { uploadFiles, analyzeFile, calculatePrice, getAuthHeaders, extractErrorMessage } from '@/lib/api';
 import { useInvalidateInternalData } from '@/hooks/useInternalData';
 import { useSearchParams} from 'react-router-dom';
-import { defaultMaterial } from '@/lib/defaultMaterial';
+import { defaultQuoteMaterial } from '@/lib/defaultMaterial';
 import { formatINR } from '@/lib/money';
 import { toast } from '@/hooks/use-toast';
 import { priceSourceFor } from '@/lib/priceSource';
@@ -214,7 +214,7 @@ export default function InternalQuoteBuilder() {
                 const matchedMaterial = quoteLine.materialId
                   ? materials.find((m) => m.id === quoteLine.materialId)
                   : (item.materialName ? materials.find((m) => m.name.toLowerCase() === item.materialName.toLowerCase()) : undefined);
-                const defaultMaterialId = materials.length > 0 ? defaultMaterial(materials).id : undefined;
+                const defaultMaterialId = defaultQuoteMaterial(materials)?.id;
                 const matchedPrecision = cfg.precisionId
                   ? precisionOptions.find(
                       (p) => p.id === cfg.precisionId || p.name.toLowerCase() === String(cfg.precisionId).toLowerCase()
@@ -267,7 +267,7 @@ export default function InternalQuoteBuilder() {
               const matchedMaterial = item.materialName
                 ? materials.find((m) => m.name.toLowerCase() === item.materialName.toLowerCase())
                 : undefined;
-              const defaultMaterialId = materials.length > 0 ? defaultMaterial(materials).id : undefined;
+              const defaultMaterialId = defaultQuoteMaterial(materials)?.id;
 
               const infillMatch = typeof item.infillLabel === 'string' ? item.infillLabel.match(/(\d+(?:\.\d+)?)/) : null;
               const infillPercent = infillMatch ? parseFloat(infillMatch[1]) : 20;
@@ -363,12 +363,16 @@ export default function InternalQuoteBuilder() {
         isManifold: true,
         analysisStatus: 'ready' as const,
       }));
-      addItemsToQuote(newFiles);
+      // Not priced here: Analyse prices each part once, with its slice.
+      // Pricing here too cost a second /pricing/calculate per part, and the
+      // two results raced (Metorite 1559, #372).
+      addItemsToQuote(newFiles, { price: false });
       // Immediately run a real slice for each new part — matching how an
       // order/project-loaded item is always handled, not left on
       // addItemsToQuote's instant mock estimate.
       for (const f of newFiles) {
-        handleAnalyzeItem(f.id, f.url, f.name);
+        // If Analyse fails, price the part once on its own instead.
+        handleAnalyzeItem(f.id, f.url, f.name).then((analysed) => { if (!analysed) calculateItemPricing(f.id); });
       }
     } catch (err: any) {
       toast({ title: 'Upload failed', description: extractErrorMessage(err, 'Please try again.'), variant: 'destructive' });
@@ -391,7 +395,8 @@ export default function InternalQuoteBuilder() {
 
   const handleAnalyzeItem = async (itemId: string, url: string, filename: string) => {
     try {
-      const item = currentInternalQuote?.items.find((i) => i.id === itemId);
+      const latestQuote = useInternalQuoteStore.getState().currentInternalQuote;
+      const item = latestQuote?.items.find((i) => i.id === itemId);
       if (!item) throw new Error('Item not found in the current quote.');
 
       // Strip query params and extract the stored filename from the Supabase URL
@@ -478,9 +483,11 @@ export default function InternalQuoteBuilder() {
 
       // Update item with actual slicer output to fix UI display
       updateItemSlicerOutput(itemId, result.slicer);
+      return true;
     } catch (err: any) {
       console.error('Analyze failed:', err);
       toast({ title: "Couldn't analyze this file", description: extractErrorMessage(err, 'Try again, or price it by hand.'), variant: 'destructive' });
+      return false;
     }
   };
 
@@ -851,7 +858,9 @@ export default function InternalQuoteBuilder() {
             supportTimeSeconds: priceData.supportTimeSeconds,
             engineSnapshotJson: priceData.engineSnapshotJson,
             engineVersion: priceData.engineVersion,
-          }, configKey);
+            // With the slice this price came from, so the part saves its
+            // layers and print time, not the earlier slice's (Metorite 1559).
+          }, configKey, priceData.slicer);
         } catch (err) {
           console.warn(`Could not re-price "${item.file.name}":`, err);
           failed.push(item.file.name);
@@ -1128,7 +1137,7 @@ export default function InternalQuoteBuilder() {
                       updateItemConfig(item.id, config);
                       calculateItemPricing(item.id);
                     }}
-                    onAnalyze={() => handleAnalyzeItem(item.id, item.file.url || '', item.file.name)}
+                    onAnalyze={async () => { await handleAnalyzeItem(item.id, item.file.url || '', item.file.name); }}
                     onOverridePrice={(unitPrice) => overrideItemPrice(item.id, unitPrice)}
                     onToggleCannotPrint={(cannotPrint) =>
                       useInternalQuoteStore.getState().setCannotPrint(item.id, cannotPrint)

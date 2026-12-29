@@ -40,6 +40,8 @@ from app.services.workflow_service import validate_quote_transition, validate_qu
 from app.services.quote_rejection import validate_rejection, record_rejection
 from app.api.core.errors import server_error
 from app.services.review_stage import review_stage
+from app.services.reference_cache import get_active_materials
+from app.services.resolve import resolve_by_id_or_label
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -72,6 +74,30 @@ def is_valid_uuid(val: str) -> bool:
         return True
     except ValueError:
         return False
+
+
+async def _material_id_for(ref: Optional[str], file_name: Optional[str]) -> Optional[str]:
+    """The Material a quote line's materialId names, matched by id or by name
+    the same way /pricing/calculate matches it (quote_calculation's
+    _resolve_material), so a line sent as "PLA" links the PLA row it was
+    priced with. Only a UUID used to be linked: a staff quote's parts were
+    saved, sent and turned into an order with no material (Metorite 1559).
+
+    Omitted or blank: no material, as before. A UUID of an existing but
+    inactive material still links, as before. Anything else that matches
+    nothing is a 422, never a line saved without its material."""
+    if ref is None or not str(ref).strip():
+        return None
+    ref = str(ref).strip()
+    match = resolve_by_id_or_label(await get_active_materials(), ref, label_attr="name")
+    if match is None and is_valid_uuid(ref):
+        match = await db.material.find_unique(where={"id": ref})
+    if match is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Material '{ref}' doesn't exist. Choose a material for {file_name or 'this part'}.",
+        )
+    return match.id
 
 # Ownership helper — raise 403 unless current_user owns this quote via a
 # Customer-email match or Project.userId. User and Customer are
@@ -1288,6 +1314,11 @@ async def create_quote_line_items(
         if not body:
             return {"items": []}
 
+        # Every part's material first, before anything is written (a Customer
+        # for an offline contact included): one unknown material refuses the
+        # whole quote, never a part of it.
+        material_ids = [await _material_id_for(item.materialId, snapshot_file_name(item)) for item in body]
+
         # Generate one quote group ID for the whole batch
         group_id = str(uuid.uuid4())
 
@@ -1402,8 +1433,8 @@ async def create_quote_line_items(
                     data["order"] = {"connect": {"id": item.orderId}}
                 if item.projectId and is_valid_uuid(item.projectId):
                     data["project"] = {"connect": {"id": item.projectId}}
-                if item.materialId and is_valid_uuid(item.materialId):
-                    data["material"] = {"connect": {"id": item.materialId}}
+                if material_ids[i]:
+                    data["material"] = {"connect": {"id": material_ids[i]}}
                 if item.processId and is_valid_uuid(item.processId):
                     data["process"] = {"connect": {"id": item.processId}}
                 if item.machineId and is_valid_uuid(item.machineId):
@@ -1502,6 +1533,10 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
 
         # Extract connections
         connections: typing.Dict[str, typing.Any] = {}
+        if update_data.get("materialId"):
+            # By id or by name, like a new line; an unknown one is a 422, not
+            # a silent disconnect.
+            update_data["materialId"] = await _material_id_for(update_data["materialId"], snapshot_file_name(current))
         for key in ["customerId", "orderId", "projectId", "materialId", "processId", "machineId"]:
             if key in update_data:
                 val = update_data.pop(key)

@@ -541,6 +541,13 @@ export const sendQuote = async (quoteId: string): Promise<any> => {
   return response.data;
 };
 
+// Every part of one staff quote at once (the builder's Save & Send uses the
+// same endpoint): /quotes/{id}/send on one part sends that part only.
+export const sendQuoteGroup = async (groupId: string): Promise<any> => {
+  const response = await apiClient.post(`/quotes/groups/${groupId}/send`);
+  return response.data;
+};
+
 export const updateQuoteStatus = async (quoteId: string, status: 'accepted' | 'rejected'): Promise<any> => {
   const response = await apiClient.patch(`/quotes/${quoteId}/status`, { status });
   return response.data;
