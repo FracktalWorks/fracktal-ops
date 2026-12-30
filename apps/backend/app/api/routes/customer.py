@@ -24,6 +24,7 @@ import uuid
 import typing
 import inspect
 from fastapi.concurrency import run_in_threadpool
+from app.services.file_sizes import add_file_sizes
 from app.services.checkout_mode import review_before_payment, online_payments_enabled
 from app.services.status_labels import order_status_label, delivery_method_label, is_pickup
 from app.services.money import format_rupees
@@ -1696,6 +1697,10 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
         # always re-slicing in the raw upload orientation. Flattened onto
         # the item rather than left nested in quoteLine.configJson so the
         # frontend doesn't need to know that internal shape.
+        # The stored size of each part's file (file_sizes.py): a large direct
+        # upload has no quote line to carry it, and the staff builder and the
+        # customer's pages must not preview or download it whole.
+        await add_file_sizes(db, o_dict.get("items") or [], "folderPath")
         for item_dict in (o_dict.get("items") or []):
             item_dict["cannotPrint"] = is_unprintable(item_dict)
             quote_line = item_dict.get("quoteLine")

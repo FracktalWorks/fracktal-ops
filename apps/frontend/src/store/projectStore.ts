@@ -33,6 +33,9 @@ export interface SavedProjectItem {
   fileId?: string;
   fileName: string;
   fileUrl?: string;
+  /** The stored file's size (GET /projects/{id}, file_sizes.py): a reloaded
+   *  part has no File in the browser to read it from. */
+  fileSizeBytes?: number;
   materialName?: string;
   processName?: string;
   applicationCategory?: string;
@@ -494,6 +497,7 @@ export const useProjectStore = create<ProjectState & ProjectActions>()(
                 quoteLineId: item.quoteLineId || undefined,
                 fileName: item.fileName,
                 fileUrl: item.fileUrl || undefined,
+                fileSizeBytes: item.fileSizeBytes || undefined,
                 materialName: item.materialName || undefined,
                 processName: item.processName || undefined,
                 applicationCategory: item.applicationCategory || undefined,

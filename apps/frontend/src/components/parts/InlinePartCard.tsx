@@ -51,6 +51,11 @@ import {
   getRecommendedProcesses,
 } from '@/lib/applicationMapping';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
+import { isUploadCancelled } from '@/lib/directUpload';
+import { previewBlocked, useUploadConfigState } from '@/hooks/useUploadConfig';
+import { LARGE_FILE_MESSAGE, LARGE_FILE_PREVIEW_BYTES, isTooLargeForEngines } from '@/lib/uploadLimits';
+import { UploadProgressBar } from '@/components/upload/UploadProgressBar';
+import { LargeFilePreview } from '@/components/upload/LargeFilePreview';
 import { defaultMaterial } from '@/lib/defaultMaterial';
 import { materialColors } from '@/lib/materialColors';
 import {
@@ -72,6 +77,8 @@ export interface InlinePartCardProps {
   thumbnailUrl?: string;
   fileUrl?: string;
   rawFile?: File;
+  /** The file's size when rawFile isn't in memory (a reloaded part). */
+  fileSizeBytes?: number;
   status: 'analyzing' | 'ready' | 'error' | 'needs_recalculation';
   boundingBox?: [number, number, number];
   volumeMm3?: number;
@@ -222,6 +229,7 @@ export function InlinePartCard({
   thumbnailUrl,
   fileUrl,
   rawFile,
+  fileSizeBytes,
   status,
   boundingBox,
   volumeMm3,
@@ -283,6 +291,27 @@ export function InlinePartCard({
   const [isDfmReportExpanded, setIsDfmReportExpanded] = useState(false);
   const [isRecommendationsExpanded, setIsRecommendationsExpanded] = useState(true);
   const [isPriceBreakdownExpanded, setIsPriceBreakdownExpanded] = useState(false);
+
+  // ── Large files (direct uploads, up to 300 MB) ─────────────────
+  const { config: uploadConfig, loaded: uploadConfigLoaded } = useUploadConfigState();
+  // A reloaded part has no File: its size is the server's (fileSizeBytes).
+  const partSizeBytes = rawFile?.size || fileSizeBytes || 0;
+  const hasStoredUrl = Boolean(storedUrlOf(fileUrl, thumbnailUrl));
+  // Stored, size unknown, direct uploads on: it could be a 300 MB file.
+  const sizeUnknownStored = !partSizeBytes && hasStoredUrl && uploadConfig.directUploadEnabled;
+  // Never sent to the slicer or DFM as bytes: priced by our team.
+  const tooLargeForEngines = isTooLargeForEngines(partSizeBytes, uploadConfig);
+  // Not loaded into the browser's 3D viewer or thumbnail.
+  const tooLargeForPreview = previewBlocked({
+    sizeBytes: partSizeBytes,
+    storedUrl: hasStoredUrl && !rawFile,
+    config: uploadConfig,
+    configLoaded: uploadConfigLoaded,
+    previewLimitBytes: LARGE_FILE_PREVIEW_BYTES,
+  });
+  const [uploadProgress, setUploadProgress] = useState<{ percent: number; loaded: number; total: number } | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
+  const [serverBoundingBox, setServerBoundingBox] = useState<[number, number, number] | null>(null);
 
   // ── Real pricing state ──────────────────────────────────────────
   const [isCalculating, setIsCalculating] = useState(false);
@@ -557,6 +586,12 @@ export function InlinePartCard({
 
   const runFullDfmReport = async () => {
     if (!rawFile) return;
+    if (tooLargeForEngines) {
+      // Sending it would 413 at Cloud Run; the part goes to manual review.
+      setDfmV2Requested(true);
+      setDfmV2Error(LARGE_FILE_MESSAGE);
+      return;
+    }
     setDfmV2Requested(true);
     setDfmV2Loading(true);
     setDfmV2Error(null);
@@ -949,7 +984,12 @@ export function InlinePartCard({
     let fileToAnalyze = rawFile;
 
     // ── Step 1: Resolve a File object to send to the slicer ───────
-    if (!fileToAnalyze) {
+    // A large part already in storage isn't downloaded again: the server
+    // prices it by hand and needs only its link. Nor is one whose size is
+    // unknown with direct uploads on: the server answers from the link alone
+    // (a price, or "priced by our team"), so the bytes are never needed here.
+    const skipDownload = hasStoredUrl && (tooLargeForEngines || sizeUnknownStored);
+    if (!fileToAnalyze && !skipDownload) {
       // No raw file in memory — try to fetch from the stored URL
       const sourceUrl = thumbnailUrl;
       if (!sourceUrl) {
@@ -1013,8 +1053,15 @@ export function InlinePartCard({
     let localUploadError = '';
     if (!alreadyUploaded && fileToAnalyze) {
       try {
-        const uploadRes = await uploadFiles([fileToAnalyze]);
+        const controller = new AbortController();
+        uploadAbortRef.current = controller;
+        const uploadRes = await uploadFiles([fileToAnalyze], undefined, {
+          signal: controller.signal,
+          onProgress: (p) => setUploadProgress(p),
+        });
         const persistentUrl = uploadRes.files?.[0]?.url;
+        const bbox = uploadRes.files?.[0]?.boundingBoxMm;
+        if (bbox) setServerBoundingBox(bbox);
         if (persistentUrl) {
           finalFileUrl = persistentUrl;
           // Persist to config.fileUrl and file.url in the store
@@ -1024,8 +1071,17 @@ export function InlinePartCard({
           localUploadError = "Upload successful but no URL returned by backend.";
         }
       } catch (uploadErr: any) {
+        if (isUploadCancelled(uploadErr)) {
+          setCalcError('Upload cancelled.');
+          setIsCalculating(false);
+          isCalculatingRef.current = false;
+          return;
+        }
         console.warn('Upload before calculate failed — proceeding without stored URL:', uploadErr);
         localUploadError = extractErrorMessage(uploadErr, String(uploadErr));
+      } finally {
+        uploadAbortRef.current = null;
+        setUploadProgress(null);
       }
     }
 
@@ -1045,7 +1101,7 @@ export function InlinePartCard({
     setSlicerResult(null);
 
     try {
-      if (!fileToAnalyze) {
+      if (!fileToAnalyze && !skipDownload) {
         throw new Error('No file available to slice.');
       }
 
@@ -1255,6 +1311,13 @@ export function InlinePartCard({
                     </button>
                   )}
                 </div>
+              ) : tooLargeForPreview ? (
+                <LargeFilePreview
+                  fileName={rawFile?.name || name}
+                  sizeBytes={partSizeBytes}
+                  boundingBox={serverBoundingBox ?? (boundingBox && boundingBox.some((v) => v > 0) ? boundingBox : null)}
+                  note={partSizeBytes > 0 ? undefined : (uploadConfigLoaded ? 'Preview not shown: file size unknown' : 'Loading preview…')}
+                />
               ) : (
                 <Dialog open={is3DActive} onOpenChange={setIs3DActive}>
                   <DialogTrigger asChild>
@@ -1316,6 +1379,17 @@ export function InlinePartCard({
                 </Dialog>
               )}
             </div>
+
+            {uploadProgress && (
+              <div className="px-4 pt-3">
+                <UploadProgressBar
+                  percent={uploadProgress.percent}
+                  loaded={uploadProgress.loaded}
+                  total={uploadProgress.total}
+                  onCancel={() => uploadAbortRef.current?.abort()}
+                />
+              </div>
+            )}
 
             {/* Info below thumbnail: Dimensions and Volume combined */}
             <div className="w-full px-4 py-3 flex items-center justify-between bg-card/60 backdrop-blur-md relative overflow-hidden border-t border-border/40">

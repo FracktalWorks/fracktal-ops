@@ -30,6 +30,7 @@ from app.services.money import with_paise
 from app.services.order_drafts import QUOTE_VALIDITY_DAYS
 from app.services.precision import normalize_precision_ref
 from app.services.pricing_engine import PRICING_ENGINE_VERSION
+from app.api.core.upload_limits import large_file_detail, too_large_to_forward
 from app.services.storage_service import key_from_file_url
 
 logger = logging.getLogger("uvicorn")
@@ -88,6 +89,21 @@ async def _load_uploaded_file_and_content(
 
     if not uploaded_file:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"File {file_id} not found.")
+
+    # A direct upload (up to 300 MB) too big to send to slicer-service or the
+    # DFM engine as bytes: they are Cloud Run over HTTP/1 too, and would 413.
+    # Refused before the download, so the file never enters this instance's
+    # memory. The 422 is the same "our engineers price this part" outcome a
+    # slice timeout gets (slice_outcomes.py): the part goes to review before
+    # payment. Every automatic price still comes from a real slice.
+    if too_large_to_forward(getattr(uploaded_file, "fileSizeBytes", None)):
+        logger.info(
+            f"{uploaded_file.originalName} is {uploaded_file.fileSizeBytes} bytes: "
+            "not sliced automatically, routed to engineers"
+        )
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, large_file_detail(uploaded_file.fileSizeBytes)
+        )
 
     # Key = everything after /api/files/ (may contain a slash: quote/<sha>.stl).
     filename = key_from_file_url(uploaded_file.fileUrl)

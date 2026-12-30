@@ -151,6 +151,58 @@ class _LocalProvider:
         except FileNotFoundError:
             pass
 
+    # -- direct uploads (routes/direct_upload.py) ----------------------------
+    # The local provider plays the bucket's part in dev and tests: a chunked,
+    # resumable PUT into ``<key>.part``, renamed to ``<key>`` once complete.
+
+    def size(self, key: str) -> Optional[int]:
+        path = self._path(key)
+        return path.stat().st_size if path.is_file() else None
+
+    def open_read(self, key: str, chunk_size: int):
+        return open(self._path(key), "rb")
+
+    def create_upload_session(self, key: str, size: int, content_type: str, origin: Optional[str]) -> Optional[str]:
+        return None  # the route hands out its own local PUT URL
+
+    def _part_path(self, key: str) -> Path:
+        path = self._path(key)
+        return path.with_name(path.name + ".part")
+
+    def upload_offset(self, key: str) -> int:
+        """Bytes received so far; the full size once the upload completed."""
+        done = self.size(key)
+        if done is not None:
+            return done
+        part = self._part_path(key)
+        return part.stat().st_size if part.is_file() else 0
+
+    def write_chunk(self, key: str, start: int, data: bytes, total: int) -> int:
+        """Append ``data`` at ``start`` (must equal the current offset).
+        Returns the new offset; at ``total`` the object is complete."""
+        part = self._part_path(key)
+        part.parent.mkdir(parents=True, exist_ok=True)
+        current = part.stat().st_size if part.is_file() else 0
+        if start != current:
+            raise ValueError(f"chunk starts at {start}, expected {current}")
+        if start + len(data) > total:
+            raise ValueError("chunk runs past the declared size")
+        with open(part, "ab") as f:
+            f.write(data)
+        offset = start + len(data)
+        if offset == total:
+            os.replace(part, self._path(key))
+        return offset
+
+    def move(self, src_key: str, dst_key: str) -> None:
+        """Rename src -> dst, keeping an existing dst (same bytes) and dropping src."""
+        src, dst = self._path(src_key), self._path(dst_key)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.is_file():
+            src.unlink(missing_ok=True)
+        else:
+            os.replace(src, dst)
+
 
 
 class _GcsProvider:
@@ -254,6 +306,52 @@ class _GcsProvider:
         new_blob.custom_time = self._now()
         new_blob.patch()
         logger.info(f"Promoted {src_key} -> {dst_key}")
+
+    # -- direct uploads (routes/direct_upload.py) ----------------------------
+
+    def size(self, key: str) -> Optional[int]:
+        blob = self._bucket().get_blob(key)
+        return None if blob is None else int(blob.size or 0)
+
+    def open_read(self, key: str, chunk_size: int):
+        # BlobReader: ranged GETs of chunk_size each, never the whole object.
+        return self._bucket().blob(key).open("rb", chunk_size=chunk_size)
+
+    def create_upload_session(self, key: str, size: int, content_type: str, origin: Optional[str]) -> Optional[str]:
+        """A resumable upload session the browser PUTs to directly.
+
+        No signBlob needed: the backend's own credentials start the session
+        and the session URI is the browser's capability. ``size`` makes GCS
+        refuse a byte more than declared; customTime puts an unclaimed
+        object under the quote/ lifecycle rule like every other upload.
+        """
+        blob = self._bucket().blob(key)
+        blob.custom_time = self._now()
+        return blob.create_resumable_upload_session(
+            content_type=content_type,
+            size=size,
+            origin=origin,
+            # The browser sends the bytes, so the library has nothing to
+            # verify; complete() hashes the stored object itself.
+            checksum=None,
+            if_generation_match=0,
+        )
+
+    def move(self, src_key: str, dst_key: str) -> None:
+        """Server-side copy src -> dst (create-only), customTime = now, then
+        delete src. An existing dst holds the same bytes (content key), so it
+        is kept and only touched."""
+        bucket = self._bucket()
+        try:
+            new_blob = bucket.copy_blob(bucket.blob(src_key), bucket, new_name=dst_key, if_generation_match=0)
+            new_blob.custom_time = self._now()
+            new_blob.patch()
+        except Exception as e:
+            if _http_code(e) != 412:
+                raise
+            self.touch(dst_key)
+        self.delete(src_key)
+
 
 
 # --------------------------------------------------------------------------
@@ -500,6 +598,90 @@ class StorageService:
         except Exception as e:
             logger.error(f"{provider.label} delete error for {key}: {e}", exc_info=True)
             return False
+
+
+    # -- direct uploads (routes/direct_upload.py, Metorite 1569) --------------
+    # These raise on provider errors; the route turns them into responses.
+
+    @property
+    def provider_name(self) -> str:
+        return self._provider().name
+
+    def _checked(self, key: str):
+        if not is_safe_key(key):
+            raise StorageKeyError(key)
+        return self._provider()
+
+    def create_direct_upload_session(
+        self, key: str, size: int, content_type: str, origin: Optional[str]
+    ) -> Optional[str]:
+        """GCS: a resumable session URI for ``key``. Local: None (the route
+        serves its own chunked PUT endpoint instead)."""
+        return self._checked(key).create_upload_session(key, size, content_type, origin)
+
+    def object_size(self, key: str) -> Optional[int]:
+        """Size in bytes of exactly ``key`` (no quote/order fallback), or None."""
+        return self._checked(key).size(key)
+
+    def resolve_readable(self, key: str) -> Optional[Tuple[str, int]]:
+        """(stored key, size) of the object a read of ``key`` would serve,
+        using the same quote/ -> order/ fallback as get_file_content."""
+        if not is_safe_key(key):
+            return None
+        provider = self._provider()
+        for cand in self._read_candidates(key):
+            size = provider.size(cand)
+            if size is not None:
+                return cand, size
+        return None
+
+    def open_reader(self, key: str, chunk_size: int):
+        """A binary file-like object over ``key``; reading it fetches at most
+        about ``chunk_size`` bytes at a time. Use as a context manager."""
+        return self._checked(key).open_read(key, chunk_size)
+
+    def iter_chunks(self, key: str, chunk_size: int):
+        """Yield ``key``'s bytes in chunks of at most ``chunk_size``."""
+        with self.open_reader(key, chunk_size) as reader:
+            while chunk := reader.read(chunk_size):
+                yield chunk
+
+    def local_upload_offset(self, key: str) -> int:
+        provider = self._checked(key)
+        if provider.name != "local":
+            raise StorageConfigError("Local chunked uploads exist only with STORAGE_BACKEND=local.")
+        return provider.upload_offset(key)
+
+    def local_write_chunk(self, key: str, start: int, data: bytes, total: int) -> int:
+        provider = self._checked(key)
+        if provider.name != "local":
+            raise StorageConfigError("Local chunked uploads exist only with STORAGE_BACKEND=local.")
+        return provider.write_chunk(key, start, data, total)
+
+    def adopt_direct_upload(self, session_key: str, sha256_hex: str, ext: str) -> str:
+        """Move a checked direct upload to its content-addressed key
+        (``quote/<sha256><ext>``, what store_deduped would have used) and
+        return that key. If the content key, or its promoted order/ twin,
+        already exists the upload is a dedupe hit: that object is touched and
+        the session object deleted, so no second copy is ever kept."""
+        provider = self._checked(session_key)
+        ext = (ext or "").lower()
+        if not _EXT.match(ext):
+            raise ValueError(f"Invalid file extension '{ext}'.")
+        if not re.fullmatch(r"[0-9a-f]{64}", sha256_hex or ""):
+            raise ValueError("sha256 must be 64 lowercase hex characters.")
+        key = f"{QUOTE_PREFIX}{sha256_hex}{ext}"
+        candidates = [key]
+        if provider.supports_retention:
+            candidates.append(order_key_for(key))
+        for cand in candidates:
+            if provider.exists(cand) and self._touch(provider, cand):
+                logger.info(f"Direct upload dedupe hit: {cand} already stored.")
+                provider.delete(session_key)
+                return key
+        provider.move(session_key, key)
+        logger.info(f"Direct upload {session_key} stored as {key}")
+        return key
 
 
 # Global storage service instance
