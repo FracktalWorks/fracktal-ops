@@ -456,10 +456,6 @@ class Wildcards(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([d["email"] for d in users.created], ["john_doe@x.com"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 # ── Login after #700: one dummy-hash check unless exactly one account ───────
 
 class LoginTakesTheSamePathUnlessExactlyOneAccount(unittest.IsolatedAsyncioTestCase):
@@ -580,3 +576,7 @@ class ForgotPasswordFindsWhatLoginFinds(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ask_admin.await_count, 0)
         self.assertEqual((res.status_code, res.json()), (unknown.status_code, unknown.json()))
         self.assertEqual(res.status_code, 200)
+
+
+if __name__ == "__main__":
+    unittest.main()
