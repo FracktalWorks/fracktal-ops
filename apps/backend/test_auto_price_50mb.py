@@ -446,6 +446,53 @@ class NoDownloadOnTheKeyPath(PricingHarness):
         self.assertEqual(self.dfm_calls[0]["content"], STL)
 
 
+class TransientStorageLookup(PricingHarness):
+    """A GCS metadata error while looking up a big file is temporary: a
+    retryable 503, never "priced by our team"."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.env = STORAGE_ON
+        self.provider = "gcs"
+        self.size = 40_000_000
+
+    async def _with_lookup(self, **mock_kwargs):
+        real = self._storage
+
+        def storage():
+            s = real()
+            s.resolve_readable = MagicMock(**mock_kwargs)
+            return s
+
+        self._storage = storage
+        return await self._calculate()
+
+    async def test_a_transient_gcs_error_is_a_retryable_503(self):
+        class ServiceUnavailable(Exception):
+            code = 503
+
+        res = await self._with_lookup(side_effect=ServiceUnavailable("503 GET storage.googleapis.com: backendError"))
+        self.assertEqual(res.status_code, 503, res.text)
+        detail = res.json()["detail"]
+        self.assertIn("try again", detail.lower())
+        self.assertNotIn("LARGE_FILE", res.text)
+        self.assertNotIn("googleapis", res.text)
+        self.assertEqual(self.slicer_posts, [])
+        self.assertEqual(self.dfm_calls, [])
+        self.storage.get_file_content.assert_not_called()
+
+    async def test_a_missing_object_is_404_not_large(self):
+        res = await self._with_lookup(return_value=None)
+        self.assertEqual(res.status_code, 404, res.text)
+        self.assertEqual(self.slicer_posts, [])
+
+    async def test_a_small_file_never_looks_it_up(self):
+        self.size = 1_000
+        res = await self._with_lookup(side_effect=AssertionError("looked up"))
+        self.assertEqual(res.status_code, 200, res.text)
+        self._slicer_got_bytes()
+
+
 class FlagOffIsMain(PricingHarness):
     """ENGINES_READ_FROM_STORAGE off: bytes, and the 31 MiB cut-off, as on main."""
 

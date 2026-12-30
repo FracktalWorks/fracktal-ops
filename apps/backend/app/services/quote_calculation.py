@@ -114,15 +114,27 @@ async def _engine_storage_key(
     if isinstance(size_bytes, int) and not isinstance(size_bytes, bool) and 0 < size_bytes <= FORWARD_MAX_BYTES:
         return None, None
     try:
-        if deps.storage_service.provider_name != "gcs":
-            return None, None
+        provider = deps.storage_service.provider_name
+    except Exception as e:
+        # Storage not configured (StorageConfigError): the download below
+        # reports it, exactly as on main.
+        logger.warning(f"Storage provider unavailable for the engines ({e}); sending bytes")
+        return None, None
+    if provider != "gcs":
+        return None, None
+    try:
         found = await deps.run_in_threadpool(deps.storage_service.resolve_readable, filename)
     except Exception as e:
-        # The download below reports a real storage failure; bytes it is.
-        logger.warning(f"Could not look up {filename} for the engines ({e}); sending its bytes")
-        return None, None
+        # A transient GCS metadata error (5xx, timeout) says nothing about
+        # the file: ask the customer to try again rather than send a part
+        # that could be priced automatically to our team as "large".
+        logger.warning(f"Could not look up {filename} in storage: {e!r}")
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "We couldn't read this file just now. Please try again in a moment.",
+        )
     if not found:
-        return None, None
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found in storage.")
     key, stored_size = found
     if stored_size <= FORWARD_MAX_BYTES or not is_engine_readable_key(key):
         return None, stored_size
