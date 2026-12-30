@@ -24,6 +24,7 @@ import logging
 import typing
 from datetime import datetime
 
+from app.api.core.request_context import get_request_id
 from app.services.customer_snapshot import (
     email_match_filter,
     normalize_customer_email,
@@ -35,6 +36,10 @@ logger = logging.getLogger(__name__)
 
 # Where sole_account_for_email keeps its answer on the request's current_user
 # dict, so it runs one query per request however many records are checked.
+# The answer is stored with the request id, account id and email it was
+# worked out for, and reused only while all three still match: a dict that
+# outlives one request (a test's overridden current_user), or whose id or
+# email changed, is looked up again.
 _SOLE_ACCOUNT_KEY = "_soleAccountForEmail"
 
 
@@ -61,11 +66,15 @@ async def sole_account_for_email(db: typing.Any, current_user: typing.Optional[d
     Fails closed: if the users table can't be read, no email claim holds."""
     if not current_user:
         return False
-    cached = current_user.get(_SOLE_ACCOUNT_KEY)
-    if isinstance(cached, bool):
-        return cached
     email = normalize_customer_email(current_user.get("email"))
     caller_id = str(current_user.get("id") or current_user.get("sub") or "")
+    # Outside a request ("-") there is no request to scope the answer to.
+    request_id = get_request_id()
+    scope = (request_id, caller_id, email)
+    cached = current_user.get(_SOLE_ACCOUNT_KEY)
+    if (request_id != "-" and isinstance(cached, dict) and cached.get("scope") == scope
+            and isinstance(cached.get("sole"), bool)):
+        return cached["sole"]
     sole = False
     if email and caller_id:
         try:
@@ -81,7 +90,7 @@ async def sole_account_for_email(db: typing.Any, current_user: typing.Optional[d
             logger.warning("Could not check for case-duplicate accounts; no email claim holds.", exc_info=True)
             sole = False
     try:
-        current_user[_SOLE_ACCOUNT_KEY] = sole
+        current_user[_SOLE_ACCOUNT_KEY] = {"scope": scope, "sole": sole}
     except TypeError:
         pass
     return sole

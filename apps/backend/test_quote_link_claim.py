@@ -770,5 +770,54 @@ class AnUnreadableUsersTableFailsClosed(_Base):
         self.assertEqual(self.fake.claim_rows(), [])
 
 
+class TheSoleAccountAnswerIsNotReusedAcrossRequests(_Base):
+    """sole_account_for_email keeps its answer on current_user. Here the
+    overridden current_user is one dict for the whole test, as a dict that
+    outlives a request would be: a twin account added between two requests
+    must be seen by the second."""
+
+    def setUp(self):
+        super().setUp()
+        self.user = {**ACCOUNT, "createdAt": QUOTE_MADE - timedelta(days=1)}  # owns the quote by email
+        self.accounts = _Accounts(Row(id=ACCOUNT["id"], email=EMAIL))
+        self.fake.user = self.accounts
+
+    async def test_a_twin_added_between_requests_is_seen(self):
+        same_dict = self.user
+        self.assertEqual((await self.view()).status_code, 200)
+        self.accounts.rows.append(Row(id="66666666-6666-6666-6666-666666666666", email=EMAIL.upper()))
+        self.assertIs(self.user, same_dict)
+        self.assertEqual((await self.view()).status_code, 403)
+
+    async def test_within_one_request_the_answer_is_reused_only_for_the_same_id_and_email(self):
+        from app.api.core.request_context import request_id_ctx
+        from app.services.email_claims import sole_account_for_email
+        seen = []
+        real = self.accounts.find_many
+
+        async def counting(where, take=None, **kw):
+            seen.append(where["email"]["equals"])
+            return await real(where, take=take, **kw)
+
+        self.accounts.find_many = counting
+        self.accounts.rows.append(Row(id="77777777-7777-7777-7777-777777777777", email="other@example.com"))
+        caller = dict(self.user)
+        token = request_id_ctx.set("req-under-test")
+        try:
+            self.assertTrue(await sole_account_for_email(self.fake, caller))
+            self.assertTrue(await sole_account_for_email(self.fake, caller))
+            self.assertEqual(len(seen), 1, "the same request, id and email: one lookup")
+            # The same dict now names another account id: looked up again,
+            # and that account doesn't hold asha@'s address.
+            caller["id"] = "77777777-7777-7777-7777-777777777777"
+            self.assertFalse(await sole_account_for_email(self.fake, caller))
+            # And with that account's own email: looked up again, and it does.
+            caller["email"] = "other@example.com"
+            self.assertTrue(await sole_account_for_email(self.fake, caller))
+            self.assertEqual(seen, [EMAIL, EMAIL, "other@example.com"])
+        finally:
+            request_id_ctx.reset(token)
+
+
 if __name__ == "__main__":
     unittest.main()
