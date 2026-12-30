@@ -12,7 +12,17 @@ import type { SlicerAnalysisResult, PricingBreakdown } from '@/types';
 // FastAPI derives those from the Pydantic parameter type regardless of
 // response_model).
 import type { components } from '@/types/api-schema';
-import { FILE_TOO_LARGE_MESSAGE, FileTooLargeError, assertUploadable, batchBySize } from '@/lib/uploadLimits';
+import { directUploadFile, type UploadOptions } from './directUpload';
+import {
+  DIRECT_UPLOAD_DISABLED,
+  DIRECT_UPLOAD_THRESHOLD_BYTES,
+  FILE_TOO_LARGE_MESSAGE,
+  FileTooLargeError,
+  assertUploadable,
+  batchBySize,
+  fileTooLargeMessage,
+  type UploadConfig,
+} from '@/lib/uploadLimits';
 type ApiSchemas = components['schemas'];
 
 // Customer and staff (internal+admin) portals live on separate URL
@@ -100,10 +110,15 @@ export function extractErrorMessage(err: any, fallback = 'Something went wrong.'
   // Every 413 means the file is over the upload limit. Cloud Run's own 413
   // (a body over 32 MiB) carries no JSON, so the message is ours, not the
   // response's (Metorite 1569).
+  const detail = err?.response?.data?.detail;
+  // A direct upload's own 413 (start/complete: "larger than 300 MB") is
+  // the backend's JSON answer, not Cloud Run's: keep its words.
+  if (err?.response?.status === 413 && String(err?.config?.url ?? '').includes('/upload/direct/') && typeof detail === 'string' && detail.trim()) {
+    return detail;
+  }
   if (err instanceof FileTooLargeError || err?.response?.status === 413) {
     return FILE_TOO_LARGE_MESSAGE;
   }
-  const detail = err?.response?.data?.detail;
   // Sanitize any internal paths or commands leaking from CuraEngine / slicer
   if (typeof detail === 'string' && (detail.includes('/tmp/') || detail.includes('Command:') || detail.includes('CuraEngine'))) {
     if (detail.toLowerCase().includes('finish') || detail.toLowerCase().includes('timeout') || detail.toLowerCase().includes('too long')) {
@@ -217,6 +232,37 @@ export const loginUser = async (data: ApiSchemas['LoginRequest']): Promise<ApiSc
   return response.data;
 };
 
+// How long a sign-out notice may take before it is dropped.
+export const LOGOUT_NOTICE_TIMEOUT_MS = 3000;
+
+/**
+ * Tell the backend this session is being signed out, so it is recorded in
+ * the activity log (POST /auth/logout). Fire and forget: call it with the
+ * token BEFORE clearing it, and don't wait for it. Sign-out never depends on
+ * it: offline, slow or refused, the session is cleared locally all the same.
+ * fetch with keepalive (not sendBeacon, which can't send the Authorization
+ * header), so the request survives the page navigating away.
+ */
+export function notifyServerLogout(token: string | null | undefined): void {
+  if (!token) return;
+  try {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), LOGOUT_NOTICE_TIMEOUT_MS) : null;
+    void fetch(`${BACKEND_BASE_URL}/auth/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      keepalive: true,
+      signal: controller?.signal,
+    })
+      .catch(() => undefined)
+      .finally(() => {
+        if (timer) clearTimeout(timer);
+      });
+  } catch {
+    // Sign-out must finish whatever happens here.
+  }
+}
+
 // ── Legacy upload types (kept for compatibility) ───────────────────────────
 
 export interface SlicerAnalysis {
@@ -253,41 +299,137 @@ export interface UploadResponse {
     analysisError?: string | null;
     dfm?: DFMAnalysisResult | null;
     dfmError?: string | null;
+    /** Direct uploads only: the stored file's extents, read server-side. */
+    boundingBoxMm?: [number, number, number] | null;
+    triangleCount?: number | null;
+    /** Direct uploads only: too big for the automatic slice; priced by our team. */
+    largeFile?: boolean;
   }[];
+}
+
+// ── Upload config (direct-to-bucket uploads, behind a backend flag) ─────────
+
+let uploadConfigPromise: Promise<UploadConfig> | null = null;
+const UPLOAD_CONFIG_RETRY_MS = 60_000;
+
+/** GET /upload/config, once per page load. Any failure reads as "off", so the
+ *  old single-request upload is what runs when in doubt. */
+export function getUploadConfig(): Promise<UploadConfig> {
+  if (!uploadConfigPromise) {
+    uploadConfigPromise = apiClient
+      .get<UploadConfig>('/upload/config')
+      .then((res) => ({ ...DIRECT_UPLOAD_DISABLED, ...res.data }))
+      .catch(() => {
+        // Ask again, but not from every part card at once: a failure stands
+        // for a minute (every card and page shares this one answer).
+        setTimeout(() => { uploadConfigPromise = null; }, UPLOAD_CONFIG_RETRY_MS);
+        return DIRECT_UPLOAD_DISABLED;
+      });
+  }
+  return uploadConfigPromise;
+}
+
+/** Tests only. */
+export function resetUploadConfigCache(): void {
+  uploadConfigPromise = null;
 }
 
 /**
  * Uploads an array of 3D model files to the backend endpoint.
  * Accepts: .stl, .step, .stp, .3mf, .obj, .iges, .igs
- * Max file size: MAX_UPLOAD_BYTES (30 MB, lib/uploadLimits.ts) — Max files: 50
+ * Max file size: MAX_UPLOAD_BYTES (30 MB, lib/uploadLimits.ts), or
+ * DIRECT_UPLOAD_MAX_BYTES (300 MB) with direct uploads on — Max files: 50
  *
  * The limit is on the whole request (Cloud Run refuses a body over 32 MiB),
  * so files go in as many requests as it takes to keep each one within it and
- * at most MAX_FILES_PER_UPLOAD (50) files, one after another, in order. A file over the limit throws
- * FileTooLargeError before anything is sent. onUploadProgress reports each
- * request on its own.
+ * at most MAX_FILES_PER_UPLOAD (50) files, one after another, in order. With
+ * direct uploads off, a file over the limit throws FileTooLargeError before
+ * anything is sent. onUploadProgress reports each request on its own.
+ *
+ * With direct uploads on (backend DIRECT_UPLOAD_ENABLED), a file over
+ * DIRECT_UPLOAD_THRESHOLD_BYTES (= MAX_UPLOAD_BYTES) goes straight to the
+ * bucket in resumable chunks (lib/directUpload.ts); smaller ones keep the
+ * batched single requests. The answer has the same shape either way, in the
+ * order the files were given. The config is only asked for when some file is
+ * over the threshold, so with only small files nothing changes at all.
  */
 export const uploadFiles = async (
   files: File[],
-  onUploadProgress?: (progressEvent: any) => void
+  onUploadProgress?: (progressEvent: any) => void,
+  options: UploadOptions = {},
 ): Promise<UploadResponse> => {
   if (files.length === 0) throw new Error('No files provided for upload.');
-  files.forEach(assertUploadable);
 
+  const big = files.filter((f) => f.size > DIRECT_UPLOAD_THRESHOLD_BYTES);
+  const config = big.length > 0 ? await getUploadConfig() : DIRECT_UPLOAD_DISABLED;
+  if (!config.directUploadEnabled) {
+    files.forEach(assertUploadable);
+    return batchedUpload(files, onUploadProgress, options);
+  }
+  const tooBig = big.find((f) => f.size > config.maxDirectUploadBytes);
+  if (tooBig) throw new Error(fileTooLargeMessage(config));
+
+  const total = files.reduce((sum, f) => sum + f.size, 0);
+  const loaded = new Map<string, number>();
+  const emit = () => {
+    const done = Array.from(loaded.values()).reduce((a, b) => a + b, 0);
+    options.onProgress?.({ loaded: done, total, percent: total ? Math.floor((done / total) * 100) : 100 });
+  };
+  const results = new Map<File, UploadResponse['files'][number]>();
+
+  const small = files.filter((f) => !big.includes(f));
+  if (small.length > 0) {
+    const res = await batchedUpload(small, onUploadProgress, {
+      signal: options.signal,
+      onProgress: (p) => { loaded.set('small', p.loaded); emit(); },
+    });
+    small.forEach((f, i) => results.set(f, res.files[i]));
+    loaded.set('small', small.reduce((sum, f) => sum + f.size, 0));
+    emit();
+  }
+  for (const [i, file] of big.entries()) {
+    const res = await directUploadFile<UploadResponse>(apiClient, file, {
+      signal: options.signal,
+      chunkSize: config.chunkSizeBytes,
+      onProgress: (p) => { loaded.set(`big-${i}`, p.loaded); emit(); },
+    });
+    results.set(file, res.files[0]);
+  }
+  return { message: 'Files uploaded successfully', files: files.map((f) => results.get(f)!) };
+};
+
+/** PUT /files/upload, in batchBySize batches (30 MB / 50 files), in order. */
+async function batchedUpload(
+  files: File[],
+  onUploadProgress: ((progressEvent: any) => void) | undefined,
+  options: UploadOptions,
+): Promise<UploadResponse> {
+  const total = files.reduce((sum, f) => sum + f.size, 0);
+  let sent = 0;
   let result: UploadResponse | null = null;
   for (const batch of batchBySize(files)) {
     const formData = new FormData();
     batch.forEach((file) => formData.append('files', file));
+    const batchBytes = batch.reduce((sum, f) => sum + f.size, 0);
+    const progress = options.onProgress
+      ? (event: any) => {
+          onUploadProgress?.(event);
+          const done = sent + Math.min(event?.loaded ?? 0, batchBytes);
+          options.onProgress?.({ loaded: done, total, percent: total ? Math.floor((done / total) * 100) : 100 });
+        }
+      : onUploadProgress;
 
     const response = await apiClient.put<UploadResponse>('/files/upload', formData, {
-      onUploadProgress,
+      onUploadProgress: progress,
       timeout: 0,
+      ...(options.signal ? { signal: options.signal } : {}),
     });
+    sent += batchBytes;
     result = result ? { ...response.data, files: [...result.files, ...response.data.files] } : response.data;
   }
 
   return result as UploadResponse;
-};
+}
 
 // ── Files: Rotation Bake ───────────────────────────────────────────────────
 

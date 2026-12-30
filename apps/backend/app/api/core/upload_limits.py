@@ -1,3 +1,5 @@
+import os
+
 from fastapi import HTTPException, UploadFile
 
 _CHUNK_BYTES = 1024 * 1024
@@ -74,3 +76,61 @@ async def read_upload_capped(file: UploadFile, max_bytes: int, too_large_detail:
         if len(buf) > max_bytes:
             raise HTTPException(status_code=413, detail=too_large_detail)
     return bytes(buf)
+
+
+# ── Direct-to-bucket uploads (Metorite 1569, phase 2a) ─────────────────────
+# Cloud Run refuses HTTP/1 request bodies over 32 MiB, so anything bigger
+# can't come through the backend: the browser uploads it straight to the
+# bucket (routes/direct_upload.py). Off unless DIRECT_UPLOAD_ENABLED=true.
+# Decimal, like every other cap in this app.
+MAX_DIRECT_UPLOAD_BYTES = 300 * 1000 * 1000
+
+# The biggest stored file the backend still sends as bytes to slicer-service
+# or DFM-Engine. Both are Cloud Run over HTTP/1, which refuses a request body
+# over 32 MiB (33,554,432 bytes), so one multipart request can carry at most
+# that, less its framing (boundaries, part headers, the small form fields):
+# 31 MiB, leaving 1 MiB for it. Above it a part is priced by our team.
+#
+# Not MAX_UPLOAD_BYTES: that is what the backend accepts in one upload
+# request today (30 MB, #696). Files between 30 MB and about 32 MiB were
+# stored before #696, when the only cap was Cloud Run's, and main still
+# slices them; this limit keeps doing so, flag or not.
+FORWARD_MAX_BYTES = 31 * 1024 * 1024  # 32,505,856
+
+LARGE_FILE_CODE = "LARGE_FILE"
+LARGE_FILE_MESSAGE = "Large file: priced by our team"
+
+
+def direct_upload_enabled() -> bool:
+    """Read at call time so a test (or an env change on a new revision) applies."""
+    return os.getenv("DIRECT_UPLOAD_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def too_large_to_forward(size_bytes: int | None) -> bool:
+    """True when a stored file must not be sent as bytes to slicer/DFM.
+
+    Anything over FORWARD_MAX_BYTES (31 MiB), whatever the flag says: such a
+    request would be refused by Cloud Run before slicer-service or the DFM
+    engine saw it. Every file a single-request upload could ever store (up
+    to Cloud Run's 32 MiB, before #696's 30 MB) that fits is still sent as
+    on main; only bigger ones -- in practice direct uploads -- go to manual
+    review, also after a rollback.
+    """
+    if not isinstance(size_bytes, int) or size_bytes <= 0:
+        return False
+    return size_bytes > FORWARD_MAX_BYTES
+
+
+def large_file_detail(size_bytes: int | None) -> dict:
+    """The 422 detail for a part that goes to manual review for its size."""
+    return {
+        "code": LARGE_FILE_CODE,
+        "message": LARGE_FILE_MESSAGE,
+        "sizeBytes": size_bytes,
+        "limitBytes": FORWARD_MAX_BYTES,
+        "reason": (
+            "The file is larger than 31 MiB, the most the slicer and the "
+            "printability check can take in one request, so our team prices it."
+        ),
+        "requiresManualReview": True,
+    }

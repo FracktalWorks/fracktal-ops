@@ -7,11 +7,11 @@ import typing
 from datetime import datetime, timezone
 from typing import List, Optional
 from fastapi import APIRouter, UploadFile, File, HTTPException, status, Request, Depends
-from starlette.concurrency import run_in_threadpool
+from starlette.concurrency import iterate_in_threadpool, run_in_threadpool
 from app.api.core.db import db
 from app.api.core.request_context import outbound_request_id_header
 from app.api.core.rate_limit import ComputeRateLimit
-from app.api.core.upload_limits import read_upload_capped, MAX_UPLOAD_BYTES, FILE_TOO_LARGE_MESSAGE, MAX_FILES_PER_UPLOAD
+from app.api.core.upload_limits import read_upload_capped, MAX_UPLOAD_BYTES, FILE_TOO_LARGE_MESSAGE, MAX_FILES_PER_UPLOAD, FORWARD_MAX_BYTES
 
 from app.services.storage_service import storage_service
 from app.services import file_links
@@ -34,6 +34,8 @@ ALLOWED_EXTENSIONS = {".stl", ".step", ".stp", ".3mf", ".obj", ".iges", ".igs"}
 # Supabase bucket never let through. Same failure both times: a limit no
 # request could reach, and an error the app could not explain.
 MAX_FILE_SIZE = MAX_UPLOAD_BYTES
+# Chunk size when a big stored file is streamed back (get_file).
+STREAM_CHUNK_BYTES = 8 * 1024 * 1024
 
 # NOTE: analyze_slicer() was removed 2026-09-10 (single-slice architecture).
 # The upload endpoint no longer calls the slicer-service. Geometry extraction
@@ -303,6 +305,16 @@ async def _missing_file_response(filename: str, err_msg: Optional[str]) -> HTTPE
         return HTTPException(status_code=404, detail=await _deleted_file_detail())
     logger.error(f"Customer model file {filename} is missing from storage and no retention deletion is recorded")
     return HTTPException(status_code=404, detail=err_msg or "File not found")
+def _resolve_streamed(filename: str) -> Optional[tuple]:
+    """(stored key, size) when the file is big enough to stream, else None.
+    Any storage error -> None: the normal path below reports it as before."""
+    try:
+        found = storage_service.resolve_readable(filename)
+    except Exception:
+        return None
+    if found and found[1] > FORWARD_MAX_BYTES:
+        return found
+    return None
 
 
 @router.get("/{filename:path}")
@@ -324,6 +336,25 @@ async def get_file(filename: str, request: Request, exp: Optional[str] = None, s
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="This file link has expired or is not valid. Reload the page to get a fresh link.",
             )
+    # A direct upload (up to 300 MB) is streamed from storage in chunks
+    # rather than loaded whole -- whatever DIRECT_UPLOAD_ENABLED says now, so
+    # turning the flag off (a rollback) never loads a stored 300 MB file into
+    # this 1 GiB instance. Costs one metadata read per download; any error
+    # in it falls through to the normal path, which reports it as before.
+    large = await run_in_threadpool(_resolve_streamed, filename)
+    if large is not None:
+        stored_key, size = large
+        from fastapi.responses import StreamingResponse
+
+        return StreamingResponse(
+            iterate_in_threadpool(storage_service.iter_chunks(stored_key, STREAM_CHUNK_BYTES)),
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": file_links.content_disposition(name, filename.rsplit("/", 1)[-1]),
+                "Content-Length": str(size),
+            },
+        )
+
     # Same event-loop-blocking concern as store_deduped above -- offload the
     # synchronous download call to the threadpool.
     content, err_msg, status_code = await run_in_threadpool(storage_service.get_file_content, filename)

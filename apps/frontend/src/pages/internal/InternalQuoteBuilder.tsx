@@ -37,7 +37,10 @@ import { defaultQuoteMaterial } from '@/lib/defaultMaterial';
 import { formatINR } from '@/lib/money';
 import { toast } from '@/hooks/use-toast';
 import { priceSourceFor } from '@/lib/priceSource';
-import { MAX_UPLOAD_MB, isTooLarge } from '@/lib/uploadLimits';
+import { useUploadConfig } from '@/hooks/useUploadConfig';
+import { isUploadCancelled } from '@/lib/directUpload';
+import { isTooLargeForEngines, maxUploadBytes } from '@/lib/uploadLimits';
+import { UploadProgressBar } from '@/components/upload/UploadProgressBar';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
@@ -157,7 +160,9 @@ export default function InternalQuoteBuilder() {
               return {
                 id: item.id, // we can use the order item ID
                 name: fileName,
-                size: 0,
+                // The stored size (GET /customers/orders/{id}, file_sizes.py),
+                // so a 300 MB part isn't previewed or downloaded here.
+                size: item.fileSizeBytes || upload?.fileSizeBytes || 0,
                 type: '.' + fileName.split('.').pop()?.toLowerCase(),
                 url,
                 uploadedAt: new Date(),
@@ -312,6 +317,11 @@ export default function InternalQuoteBuilder() {
   // real analysis path an order/project-loaded item goes through, not a
   // separate one.
   const [isUploading, setIsUploading] = useState(false);
+  // Direct uploads (backend DIRECT_UPLOAD_ENABLED): up to 300 MB, with progress.
+  const uploadConfig = useUploadConfig();
+  const maxFileBytes = maxUploadBytes(uploadConfig);
+  const [uploadProgress, setUploadProgress] = useState<{ percent: number; loaded: number; total: number } | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
   // Built from a customer's portal order or request: their details and part
   // list are theirs (#371, #373). Offline quotes are built by staff.
   const isPortalQuote = Boolean(orderId);
@@ -329,8 +339,9 @@ export default function InternalQuoteBuilder() {
         rejected.push(`${f.name}: unsupported type (use ${ACCEPTED_TYPES.join(', ')})`);
         return false;
       }
-      if (isTooLarge(f)) {
-        rejected.push(`${f.name}: over the ${MAX_UPLOAD_MB} MB upload limit`);
+      // 300 MB with direct uploads on, MAX_UPLOAD_BYTES (30 MB) otherwise.
+      if (f.size > maxFileBytes) {
+        rejected.push(`${f.name}: over the ${maxFileBytes / 1_000_000} MB upload limit`);
         return false;
       }
       return true;
@@ -346,8 +357,13 @@ export default function InternalQuoteBuilder() {
     if (validFiles.length === 0) return;
 
     setIsUploading(true);
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
     try {
-      const uploadRes = await uploadFiles(validFiles);
+      const uploadRes = await uploadFiles(validFiles, undefined, {
+        signal: controller.signal,
+        onProgress: (p) => setUploadProgress(p),
+      });
       const newFiles: AnalyzedFile[] = uploadRes.files.map((f) => ({
         id: crypto.randomUUID(),
         name: f.original_name,
@@ -371,12 +387,25 @@ export default function InternalQuoteBuilder() {
       // order/project-loaded item is always handled, not left on
       // addItemsToQuote's instant mock estimate.
       for (const f of newFiles) {
+        if (isTooLargeForEngines(f.size, uploadConfig)) {
+          // Analyse would download it and send it to the slicer as bytes
+          // (413). The price call answers "Large file: priced by our team"
+          // without either, and the part waits for a price by hand.
+          calculateItemPricing(f.id);
+          continue;
+        }
         // If Analyse fails, price the part once on its own instead.
         handleAnalyzeItem(f.id, f.url, f.name).then((analysed) => { if (!analysed) calculateItemPricing(f.id); });
       }
     } catch (err: any) {
-      toast({ title: 'Upload failed', description: extractErrorMessage(err, 'Please try again.'), variant: 'destructive' });
+      if (isUploadCancelled(err)) {
+        toast({ title: 'Upload cancelled' });
+      } else {
+        toast({ title: 'Upload failed', description: extractErrorMessage(err, 'Please try again.'), variant: 'destructive' });
+      }
     } finally {
+      uploadAbortRef.current = null;
+      setUploadProgress(null);
       setIsUploading(false);
     }
   };
@@ -1118,6 +1147,15 @@ export default function InternalQuoteBuilder() {
                 </label>
               )}
             </div>
+
+            {uploadProgress && (
+              <UploadProgressBar
+                percent={uploadProgress.percent}
+                loaded={uploadProgress.loaded}
+                total={uploadProgress.total}
+                onCancel={() => uploadAbortRef.current?.abort()}
+              />
+            )}
 
             {/* Job Items */}
             {currentInternalQuote.items.length > 0 && (

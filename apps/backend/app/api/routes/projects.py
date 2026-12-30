@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request, status, Depends
 from app.api.core.rate_limit import ComputeRateLimit
 from pydantic import BaseModel, EmailStr
 from app.services.project_names import with_display_name
+from app.services.file_sizes import add_file_sizes
 from app.services.file_links import StoredFileUrl
 from app.services.money import with_paise
 from app.api.core.db import db      # shared connected Prisma instance
@@ -557,7 +558,11 @@ async def get_project(
         if not project:
             raise _project_not_found(project_id)
         _assert_project_access(project, request, current_user)
-        return {"project": with_display_name(project)}
+        data = with_display_name(project)
+        # The stored size of each part's file, so a reloaded 300 MB direct
+        # upload isn't previewed or downloaded in the browser (file_sizes.py).
+        await add_file_sizes(db, data.get("items") or [], "fileUrl")
+        return {"project": data}
     except HTTPException:
         raise
     except Exception:

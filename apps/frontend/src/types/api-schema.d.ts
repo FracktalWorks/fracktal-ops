@@ -81,6 +81,81 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/upload/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Upload Config */
+        get: operations["upload_config_api_upload_config_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/upload/direct/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start Direct Upload */
+        post: operations["start_direct_upload_api_upload_direct_start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/upload/direct/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Complete Direct Upload */
+        post: operations["complete_direct_upload_api_upload_direct_complete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/upload/direct/local/{token}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Direct Upload Local Put
+         * @description The GCS resumable-upload protocol, as much of it as the browser uses:
+         *     ``Content-Range: bytes a-b/total`` appends a chunk, ``bytes *\/total`` asks
+         *     for the offset. 308 + ``Range: bytes=0-n`` while incomplete, 200 at the end.
+         *     Only with STORAGE_BACKEND=local; the token is the capability, like a GCS
+         *     session URI.
+         */
+        put: operations["direct_upload_local_put_api_upload_direct_local__token__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/internal/materials/": {
         parameters: {
             query?: never;
@@ -1445,6 +1520,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Logout
+         * @description Records a sign-out (`logout`). The browser forgets its token whatever
+         *     this answers. No token, or one that isn't a valid session: 204 and
+         *     nothing is recorded. This does not revoke the token; it still expires on
+         *     its own (staff 12 h, customers 7 days).
+         */
+        post: operations["logout_api_auth_logout_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/totp/setup": {
         parameters: {
             query?: never;
@@ -2551,6 +2649,46 @@ export interface components {
             materialId?: string | null;
             /** Isactive */
             isActive?: boolean | null;
+        };
+        /** DirectUploadCompleteRequest */
+        DirectUploadCompleteRequest: {
+            /** Objectkey */
+            objectKey: string;
+            /** Sessiontoken */
+            sessionToken: string;
+        };
+        /** DirectUploadCompleteResponse */
+        DirectUploadCompleteResponse: {
+            /** Message */
+            message: string;
+            /** Files */
+            files: components["schemas"]["UploadedFileResult"][];
+        };
+        /** DirectUploadStartRequest */
+        DirectUploadStartRequest: {
+            /** Filename */
+            fileName: string;
+            /** Sizebytes */
+            sizeBytes: number;
+            /** Sha256 */
+            sha256?: string | null;
+            /** Contenttype */
+            contentType?: string | null;
+        };
+        /** DirectUploadStartResponse */
+        DirectUploadStartResponse: {
+            /** Uploadurl */
+            uploadUrl: string;
+            /** Objectkey */
+            objectKey: string;
+            /** Expiresat */
+            expiresAt: string;
+            /** Sessiontoken */
+            sessionToken: string;
+            /** Chunksizebytes */
+            chunkSizeBytes: number;
+            /** Provider */
+            provider: string;
         };
         /** ForgotPasswordRequest */
         ForgotPasswordRequest: {
@@ -3723,6 +3861,45 @@ export interface components {
             /** Otpauthuri */
             otpauthUri: string;
         };
+        /** UploadConfigResponse */
+        UploadConfigResponse: {
+            /** Directuploadenabled */
+            directUploadEnabled: boolean;
+            /** Maxdirectuploadbytes */
+            maxDirectUploadBytes: number;
+            /** Forwardmaxbytes */
+            forwardMaxBytes: number;
+            /** Chunksizebytes */
+            chunkSizeBytes: number;
+        };
+        /** UploadedFileResult */
+        UploadedFileResult: {
+            /** Original Name */
+            original_name: string;
+            /** Stored Name */
+            stored_name: string;
+            /** Url */
+            url: string;
+            /** Size */
+            size: number;
+            /** Uploadedfileid */
+            uploadedFileId?: string | null;
+            /** Geometryhash */
+            geometryHash: string;
+            /** Dfm */
+            dfm?: unknown | null;
+            /** Dfmerror */
+            dfmError?: string | null;
+            /** Boundingboxmm */
+            boundingBoxMm?: number[] | null;
+            /** Trianglecount */
+            triangleCount?: number | null;
+            /**
+             * Largefile
+             * @default false
+             */
+            largeFile: boolean;
+        };
         /** ValidationError */
         ValidationError: {
             /** Location */
@@ -3838,6 +4015,123 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RotateAndSaveResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upload_config_api_upload_config_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadConfigResponse"];
+                };
+            };
+        };
+    };
+    start_direct_upload_api_upload_direct_start_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DirectUploadStartRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectUploadStartResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    complete_direct_upload_api_upload_direct_complete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DirectUploadCompleteRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectUploadCompleteResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    direct_upload_local_put_api_upload_direct_local__token__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -6032,6 +6326,24 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["CurrentUserOut"];
                 };
+            };
+        };
+    };
+    logout_api_auth_logout_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
