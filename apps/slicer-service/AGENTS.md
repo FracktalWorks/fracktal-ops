@@ -25,3 +25,7 @@ these numbers, so a change here changes customer prices. Load the
   values (see `docs/FDM-COSTING-RESEARCH.md`) instead of relying on them.
 - Changing the Docker image or Cloud Run flags is a deploy change: say so in the
   PR. `deploy.yml` ships it on merge.
+- `/analyze` takes the model as `file` (bytes) or as `storageKey` (the backend's
+  `quote/<sha256>.stl` / `order/<sha256>.stl`, streamed from `GCS_BUCKET` by
+  `storage_source.py`). Keep the key pattern strict: the service must never
+  read any other object. The DFM engine has its own copy of that module.
