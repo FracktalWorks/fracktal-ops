@@ -48,6 +48,10 @@ async def analyze_dfm(
     thinWallLimit: Optional[float] = Form(None),
     autoOrient: bool = Form(True),
     materialKey: Optional[str] = Form(None),
+    # The selected Material row's id. Preferred over materialKey for picking
+    # the admin DfmRule thresholds, since materials can share a slicer key;
+    # /pricing/calculate resolves the material by id too.
+    materialId: Optional[str] = Form(None),
     rotationXDeg: float = Form(0.0),
     rotationYDeg: float = Form(0.0),
     rotationZDeg: float = Form(0.0),
@@ -77,42 +81,35 @@ async def analyze_dfm(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-    trapped_volume_limit = 1000.0
-    powder_escape_limit = 3.0
+    # None = not sent, as before: apps/dfm uses its own defaults. Set only
+    # when the material's admin DfmRules resolve below.
+    trapped_volume_limit: Optional[float] = None
+    powder_escape_limit: Optional[float] = None
     if materialKey is None:
         overhangThreshold = 45.0 if overhangThreshold is None else overhangThreshold
         thinWallLimit = 2.0 if thinWallLimit is None else thinWallLimit
     elif overhangThreshold is None or thinWallLimit is None:
-        # Resolve admin DfmRule thresholds from the same source /pricing/calculate
-        # uses so both calls share the exact same score and #340 DFM cache key.
+        # The thresholds /pricing/calculate sends for this material, so both
+        # calls give the part the same score and share the #340 DFM cache key.
+        from app.services.quote_calculation import dfm_thresholds_for_material
         try:
-            from app.api.core.db import db
-            from app.services.config import get_config
-            from app.services.quote_calculation import _extract_dfm_thresholds
-
-            db_config = await get_config()
-            mat_id = None
-            proc_id = None
-            if db.is_connected():
-                key_norm = materialKey.strip().lower()
-                for mat in await db.material.find_many(where={"isActive": True}):
-                    slicer_key = (getattr(mat, "slicerMaterialKey", None) or "").strip().lower()
-                    name = (getattr(mat, "name", None) or "").strip().lower()
-                    if key_norm and (slicer_key == key_norm or name == key_norm):
-                        mat_id = getattr(mat, "id", None)
-                        proc_id = getattr(mat, "processId", None)
-                        break
-            db_overhang, db_thin_wall, db_trapped, db_powder = _extract_dfm_thresholds(
-                db_config, (processFamily or "fdm").lower(), mat_id, proc_id
+            resolved = await dfm_thresholds_for_material(materialId, materialKey, processFamily)
+        except Exception as e:
+            # Same call as on main without the rules: apps/dfm resolves the
+            # thresholds from materialKey alone. The score may then differ
+            # from the price's.
+            resolved = None
+            logger.warning(
+                "DFM analyze: admin DfmRule thresholds unavailable, using the engine's "
+                f"material defaults (materialId={materialId!r}, materialKey={materialKey!r}, "
+                f"process={processFamily!r}): {type(e).__name__}"
             )
+        if resolved is not None:
+            db_overhang, db_thin_wall, trapped_volume_limit, powder_escape_limit = resolved
             if overhangThreshold is None:
                 overhangThreshold = db_overhang
             if thinWallLimit is None:
                 thinWallLimit = db_thin_wall
-            trapped_volume_limit = db_trapped
-            powder_escape_limit = db_powder
-        except Exception:
-            logger.debug("Skipping DB DfmRule resolution on /api/dfm/analyze", exc_info=True)
 
     analyze = analyze_raw_with_dfm_engine if raw else analyze_with_dfm_engine
     try:
