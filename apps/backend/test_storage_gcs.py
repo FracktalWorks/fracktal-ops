@@ -14,6 +14,7 @@ semantics (customTime, lifecycle evaluation, copy behavior) -- see the PR notes.
 """
 
 import hashlib
+import os
 import shutil
 import tempfile
 import unittest
@@ -60,10 +61,13 @@ class FakeBlob:
             raise self.client.fail_with
         if if_generation_match == 0 and self.name in self.client.objects:
             raise FakePreconditionFailed("object already exists")
+        self.client.generation += 1
         self.client.objects[self.name] = {
             "data": bytes(data),
             "content_type": content_type,
             "custom_time": self.custom_time,
+            "generation": self.client.generation,
+            "metageneration": 1,
         }
 
     def download_as_bytes(self):
@@ -82,14 +86,22 @@ class FakeBlob:
         self.client.calls.append(("patch", self.name))
         if self.name not in self.client.objects:
             raise FakeNotFound("no such object")
-        self.client.objects[self.name]["custom_time"] = self.custom_time
+        obj = self.client.objects[self.name]
+        obj["custom_time"] = self.custom_time
+        # A metadata patch bumps the metageneration, as on real GCS.
+        obj["metageneration"] = obj.get("metageneration", 1) + 1
 
-    def delete(self):
+    def delete(self, if_generation_match=None, if_metageneration_match=None):
         self.client.calls.append(("delete", self.name))
         if self.client.fail_with:
             raise self.client.fail_with
         if self.name not in self.client.objects:
             raise FakeNotFound("no such object")
+        obj = self.client.objects[self.name]
+        if if_generation_match is not None and obj.get("generation", 1) != if_generation_match:
+            raise FakePreconditionFailed("generation changed")
+        if if_metageneration_match is not None and obj.get("metageneration", 1) != if_metageneration_match:
+            raise FakePreconditionFailed("metageneration changed")
         del self.client.objects[self.name]
 
 
@@ -100,6 +112,16 @@ class FakeBucket:
 
     def blob(self, name):
         return FakeBlob(self.client, name)
+
+    def get_blob(self, name):
+        self.client.calls.append(("get_blob", name))
+        obj = self.client.objects.get(name)
+        if obj is None:
+            return None
+        blob = FakeBlob(self.client, name)
+        blob.generation = obj.get("generation", 1)
+        blob.metageneration = obj.get("metageneration", 1)
+        return blob
 
     def copy_blob(self, blob, destination_bucket, new_name=None, if_generation_match=None):
         self.client.calls.append(("copy", blob.name, new_name))
@@ -119,6 +141,7 @@ class FakeGcsClient:
         self.objects = {}
         self.calls = []
         self.fail_with = None
+        self.generation = 1000
 
     def bucket(self, name):
         return FakeBucket(self, name)
@@ -463,6 +486,66 @@ class TestRetention(_Base):
         content, err, code = self.gcs_service().get_file_content("quote/a.stl")
         self.assertIsNone(content)
         self.assertEqual(code, 500)
+
+
+class TestDeleteIfUnchanged(_Base):
+    """The retention job deletes only what it saw: a touch (dedupe hit) or
+    rewrite after it took the version makes the delete a 412 -> keep."""
+
+    def _stored(self, svc, content=b"part"):
+        ok, key, err = svc.store_deduped(content, ".stl", "model/stl")
+        self.assertTrue(ok, err)
+        return key
+
+    def test_gcs_unchanged_object_is_deleted(self):
+        svc = self.gcs_service()
+        key = self._stored(svc)
+        version = svc.object_version(key)
+        self.assertEqual(svc.delete_if_unchanged(key, version), "deleted")
+        self.assertNotIn(key, self.gcs.objects)
+
+    def test_gcs_a_re_upload_after_the_version_was_taken_keeps_the_object(self):
+        svc = self.gcs_service()
+        key = self._stored(svc)
+        version = svc.object_version(key)
+        self._stored(svc)  # same bytes again: dedupe hit, touch -> metageneration + 1
+        self.assertEqual(svc.delete_if_unchanged(key, version), "changed")
+        self.assertIn(key, self.gcs.objects)
+
+    def test_gcs_a_rewrite_after_the_version_was_taken_keeps_the_object(self):
+        svc = self.gcs_service()
+        key = self._stored(svc)
+        version = svc.object_version(key)
+        del self.gcs.objects[key]  # the lifecycle removed it ...
+        self._stored(svc)          # ... and a customer uploaded it again
+        self.assertEqual(svc.delete_if_unchanged(key, version), "changed")
+        self.assertIn(key, self.gcs.objects)
+
+    def test_an_object_absent_when_versioned_is_never_deleted(self):
+        svc = self.gcs_service()
+        self.assertIsNone(svc.object_version("quote/later.stl"))
+        self.assertEqual(svc.delete_if_unchanged("quote/later.stl", None), "deleted")  # still absent
+        key = self._stored(svc, b"later")
+        self.assertEqual(svc.delete_if_unchanged(key, None), "changed")  # created since
+        self.assertIn(key, self.gcs.objects)
+
+    def test_a_provider_error_is_failed_not_deleted(self):
+        svc = self.gcs_service()
+        key = self._stored(svc)
+        version = svc.object_version(key)
+        self.gcs.fail_with = FakeForbidden("denied")
+        self.assertEqual(svc.delete_if_unchanged(key, version), "failed")
+
+    def test_local_uses_mtime(self):
+        svc = self.local_service()
+        key = self._stored(svc)
+        version = svc.object_version(key)
+        path = Path(self.tmp) / key
+        os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 5_000_000_000))
+        self.assertEqual(svc.delete_if_unchanged(key, version), "changed")
+        self.assertTrue(path.is_file())
+        self.assertEqual(svc.delete_if_unchanged(key, svc.object_version(key)), "deleted")
+        self.assertFalse(path.is_file())
 
 
 class TestPathTraversal(_Base):

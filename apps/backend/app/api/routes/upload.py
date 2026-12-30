@@ -257,6 +257,54 @@ async def upload_files(request: Request, files: List[UploadFile] = File(...)):
     }
 
 
+def _is_customer_file_key(key: str) -> bool:
+    """A content-addressed model file (what the retention job deletes)."""
+    from app.services.storage_service import ORDER_PREFIX, QUOTE_PREFIX, _BARE_CONTENT_NAME
+    return key.startswith((QUOTE_PREFIX, ORDER_PREFIX)) or bool(_BARE_CONTENT_NAME.match(key))
+
+
+DELETED_BY_RETENTION_CODE = "deleted_by_retention"
+
+
+async def _deleted_file_detail() -> dict:
+    """Why a record's file link no longer downloads: the retention job
+    deleted it (the record keeps the link -- the foreign keys are SET NULL).
+    Says how long files are kept, from the same settings the job reads --
+    read-only, so this GET never seeds a settings row."""
+    from app.services.app_setting_store import read_app_setting
+
+    async def days(key: str, default: int) -> int:
+        try:
+            return int(await read_app_setting(key, str(default)))
+        except ValueError:
+            return default
+
+    quote_days = await days("quote_retention_days", 35)
+    delivered_days = await days("delivered_order_retention_days", 21)
+    return {
+        "code": DELETED_BY_RETENTION_CODE,
+        "message": (
+            f"This file was deleted under our retention policy: model files are kept {quote_days} days "
+            f"after the last quote or a cancellation, and {delivered_days} days after delivery. "
+            "Upload the file again to quote or order it."
+        ),
+    }
+
+
+async def _missing_file_response(filename: str, err_msg: Optional[str]) -> HTTPException:
+    """404 for a customer model file: the policy text only if the retention
+    job recorded deleting it. Anything else is a file that should exist and
+    doesn't -- an ERROR, so it alerts, never passed off as policy."""
+    from app.services.retention_service import was_deleted_by_retention
+    try:
+        by_policy = await was_deleted_by_retention(filename)
+    except Exception as e:
+        logger.error(f"Could not check the retention record for {filename}: {e}")
+        by_policy = False
+    if by_policy:
+        return HTTPException(status_code=404, detail=await _deleted_file_detail())
+    logger.error(f"Customer model file {filename} is missing from storage and no retention deletion is recorded")
+    return HTTPException(status_code=404, detail=err_msg or "File not found")
 def _resolve_streamed(filename: str) -> Optional[tuple]:
     """(stored key, size) when the file is big enough to stream, else None.
     Any storage error -> None: the normal path below reports it as before."""
@@ -315,6 +363,8 @@ async def get_file(filename: str, request: Request, exp: Optional[str] = None, s
             # A storage provider error: log it, don't send it (H2).
             logger.error(f"Could not read stored file {filename}: {err_msg}")
             raise HTTPException(status_code=status_code or 500, detail="Could not read the file. Please try again.")
+        if status_code == 404 and _is_customer_file_key(filename):
+            raise await _missing_file_response(filename, err_msg)
         raise HTTPException(status_code=status_code, detail=err_msg or "File not found")
 
     from fastapi.responses import StreamingResponse
