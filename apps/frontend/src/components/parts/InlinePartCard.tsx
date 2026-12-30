@@ -639,6 +639,8 @@ export function InlinePartCard({
       // actually scored.
       const report = await analyzeDfm({
         file: rawFile, autoOrient: true, materialKey: selectedMaterial?.slicerMaterialKey ?? selectedMaterial?.name,
+        // The id picks this material's admin DFM rules, as pricing does.
+        materialId: selectedMaterial?.id,
         rotationXDeg: appliedOrientation?.[0], rotationYDeg: appliedOrientation?.[1], rotationZDeg: appliedOrientation?.[2],
         processFamily: selectedProcessId || 'fdm',
       });

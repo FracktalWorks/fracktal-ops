@@ -191,6 +191,9 @@ export interface AnalyzeParams {
    * overhang thresholds server-side. Ignored per-field wherever an explicit
    * overhangThreshold/thinWallLimit is also given (explicit always wins). */
   materialKey?: string;
+  /** The selected Material row's id. The backend picks the admin DFM rules
+   * by it (as pricing does), since materials can share a slicer key. */
+  materialId?: string;
   /** Score the pose-dependent checks (overhang/thin-wall/support-risk/
    * warping/build-volume) as if the mesh were rotated by this much first —
    * e.g. after the customer applies auto-orient's recommendation. Omit for
@@ -210,6 +213,7 @@ export const analyzeDfm = async (params: AnalyzeParams): Promise<DFMReport> => {
   const formData = new FormData();
   formData.append('file', params.file);
   if (params.materialKey) formData.append('materialKey', params.materialKey);
+  if (params.materialId) formData.append('materialId', params.materialId);
   // Only fall back to the flat 45/0.4 defaults when no material was given --
   // otherwise let the backend resolve material-specific thresholds instead
   // of silently overriding them with these defaults on every call.

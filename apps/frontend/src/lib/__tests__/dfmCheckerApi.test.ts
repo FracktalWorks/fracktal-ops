@@ -21,6 +21,13 @@ describe('analyzeDfm', () => {
     expect(url).toMatch(/\/api\/dfm\/analyze$/);
     expect(form.get('raw')).toBe('true');
     expect(form.get('materialKey')).toBe('pla');
+    expect(form.get('materialId')).toBeNull();
+  });
+
+  it('sends the material id when it has one', async () => {
+    await analyzeDfm({ file: new File(['solid x'], 'part.stl'), materialKey: 'pla', materialId: 'mat-1' });
+    const [, form] = vi.mocked(axios.post).mock.calls[0] as [string, FormData];
+    expect(form.get('materialId')).toBe('mat-1');
   });
 
   it('never creates a client for the dfm service itself', async () => {

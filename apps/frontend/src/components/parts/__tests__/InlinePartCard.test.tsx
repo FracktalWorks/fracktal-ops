@@ -407,6 +407,7 @@ describe('InlinePartCard — material-aware DFM recheck (Task 2)', () => {
       expect(mockAnalyzeDfm).toHaveBeenCalledTimes(1);
     });
     expect(mockAnalyzeDfm.mock.calls[0][0].materialKey).toBe(fdmMaterial.name);
+    expect(mockAnalyzeDfm.mock.calls[0][0].materialId).toBe(fdmMaterial.id);
   });
 });
 
