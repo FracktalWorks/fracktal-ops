@@ -639,6 +639,8 @@ export function InlinePartCard({
       // actually scored.
       const report = await analyzeDfm({
         file: rawFile, autoOrient: true, materialKey: selectedMaterial?.slicerMaterialKey ?? selectedMaterial?.name,
+        // The id picks this material's admin DFM rules, as pricing does.
+        materialId: selectedMaterial?.id,
         rotationXDeg: appliedOrientation?.[0], rotationYDeg: appliedOrientation?.[1], rotationZDeg: appliedOrientation?.[2],
         processFamily: selectedProcessId || 'fdm',
       });
@@ -763,6 +765,12 @@ export function InlinePartCard({
   const isResolutionSelected = isColorSelected && (!isFDM || !!precisionOptionId);
   const isDensitySelected = isResolutionSelected && (!isFDM || infillPercent > 0);
   const isAllConfigured = isProcessSelected && isMaterialSelected && isColorSelected && isResolutionSelected && isDensitySelected;
+  const [customInfillSelected, setCustomInfillSelected] = useState(false);
+  const matchedInfillOption =
+    !customInfillSelected && !infillOptionId
+      ? infillOptions.find((o) => o.percent === infillPercent)
+      : undefined;
+  const effectiveInfillOptionId = infillOptionId ?? matchedInfillOption?.id ?? null;
 
   // Sync default precision option from database if it is null.
   // onConfigChange is deliberately NOT a dependency here -- CustomerHomePage.tsx
@@ -1409,25 +1417,32 @@ export function InlinePartCard({
               </div>
             )}
 
-            {/* Info below thumbnail: Dimensions and Volume combined */}
-            <div className="w-full px-4 py-3 flex items-center justify-between bg-card/60 backdrop-blur-md relative overflow-hidden border-t border-border/40">
+            {/* Info below thumbnail: Filename, Dimensions and Volume combined */}
+            <div className="w-full px-4 py-3 bg-card/60 backdrop-blur-md relative overflow-hidden border-t border-border/40">
               {/* Subtle top glow */}
               <div className="absolute top-0 inset-x-0 h-[1px] bg-gradient-to-r from-transparent via-primary/30 to-transparent"></div>
-
-              {boundingBox && (
-                <div className="text-[10px] sm:text-[11px] text-muted-foreground font-mono tracking-wider flex-1">
-                  {boundingBox[0].toFixed(1)} <span className="text-muted-foreground/50 mx-0.5">×</span> {boundingBox[1].toFixed(1)} <span className="text-muted-foreground/50 mx-0.5">×</span> {boundingBox[2].toFixed(1)} mm
-                </div>
+              {/* The large-file placeholder above already names the file. */}
+              {!(tooLargeForPreview && status !== 'analyzing' && status !== 'error') && (
+                <p className="truncate font-mono text-xs font-medium text-foreground mb-1" title={name}>
+                  {name}
+                </p>
               )}
+              <div className="flex items-center justify-between">
+                {boundingBox && (
+                  <div className="text-[10px] sm:text-[11px] text-muted-foreground font-mono tracking-wider flex-1">
+                    {boundingBox[0].toFixed(1)} <span className="text-muted-foreground/50 mx-0.5">×</span> {boundingBox[1].toFixed(1)} <span className="text-muted-foreground/50 mx-0.5">×</span> {boundingBox[2].toFixed(1)} mm
+                  </div>
+                )}
 
-              {status === 'ready' && (
-                <div className="flex items-center gap-1.5 pl-2 border-l border-border/50">
-                  <span className="text-[8px] uppercase tracking-[0.1em] text-muted-foreground">Vol:</span>
-                  <span className="font-mono text-foreground font-bold text-[11px] tracking-tight">
-                    {volumeCm3 > 0 ? volumeCm3.toFixed(2) : '0.00'} <span className="text-[9px] text-muted-foreground font-normal">cm³</span>
-                  </span>
-                </div>
-              )}
+                {status === 'ready' && (
+                  <div className="flex items-center gap-1.5 pl-2 border-l border-border/50">
+                    <span className="text-[8px] uppercase tracking-[0.1em] text-muted-foreground">Vol:</span>
+                    <span className="font-mono text-foreground font-bold text-[11px] tracking-tight">
+                      {volumeCm3 > 0 ? volumeCm3.toFixed(2) : '0.00'} <span className="text-[9px] text-muted-foreground font-normal">cm³</span>
+                    </span>
+                  </div>
+                )}
+              </div>
             </div>
             <div className="px-4 pb-3">
                 {/* ── DFM Analysis ── */}
@@ -1957,14 +1972,16 @@ export function InlinePartCard({
                         <>
                           <div className="mt-2.5 animate-in fade-in slide-in-from-top-2 duration-300">
                             <select
-                              value={infillOptionId || 'custom'}
+                              value={effectiveInfillOptionId || 'custom'}
                               onChange={(e) => {
                                 const val = e.target.value;
                                 if (val === 'custom') {
+                                  setCustomInfillSelected(true);
                                   onConfigChange({ infillOptionId: null }, { skipRecalc: true });
                                 } else {
                                   const opt = infillOptions.find((o) => o.id === val);
                                   if (opt) {
+                                    setCustomInfillSelected(false);
                                     onConfigChange({ infillOptionId: opt.id, infillPercent: opt.percent }, { skipRecalc: true });
                                   }
                                 }
@@ -1980,7 +1997,7 @@ export function InlinePartCard({
                               <option value="custom">Custom Infill</option>
                             </select>
 
-                            {!infillOptionId && (
+                            {!effectiveInfillOptionId && (
                               <div className="space-y-0.5 mt-1.5">
                                 <div className="flex justify-between text-[10px] text-muted-foreground">
                                   <span>Custom Infill:</span>

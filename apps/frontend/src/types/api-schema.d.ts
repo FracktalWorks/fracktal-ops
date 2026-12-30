@@ -2327,6 +2327,8 @@ export interface components {
             autoOrient: boolean;
             /** Materialkey */
             materialKey?: string | null;
+            /** Materialid */
+            materialId?: string | null;
             /**
              * Rotationxdeg
              * @default 0

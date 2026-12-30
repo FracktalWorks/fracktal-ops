@@ -57,6 +57,118 @@ class TestDfmRoutes(unittest.TestCase):
         _, kwargs = mock_analyze.call_args
         self.assertEqual(kwargs.get("process_family"), "sls")
 
+    def _post_with_catalog(self, data, materials, rules):
+        """POST /api/dfm/analyze (raw) against a fake catalog and DfmRules;
+        returns (response, the args analyze was called with)."""
+        from datetime import datetime
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+        from prisma.enums import ProcessFamily
+        from app.services import reference_cache
+
+        cfg = {"settings": {}, "processParams": {}, "dfmRules": {"fdm": rules}, "charges": []}
+        process = SimpleNamespace(id="proc-fdm", name="FDM", family=ProcessFamily.fdm, createdAt=datetime(2026, 1, 1))
+        ref_db = SimpleNamespace(
+            material=SimpleNamespace(find_many=AsyncMock(return_value=materials)),
+            process=SimpleNamespace(find_many=AsyncMock(return_value=[process])),
+        )
+        reference_cache.invalidate()
+        try:
+            with patch("app.api.routes.dfm.analyze_raw_with_dfm_engine",
+                       new=AsyncMock(return_value={"score": 64, "checks": []})) as analyze, \
+                 patch("app.services.config.get_config", new=AsyncMock(return_value=cfg)), \
+                 patch("app.services.reference_cache.db", ref_db):
+                response = client.post(
+                    "/api/dfm/analyze",
+                    data={"raw": "true", "processFamily": "fdm", "autoOrient": "true", **data},
+                    files={"file": ("top.stl", b"solid test\nendsolid test\n", "application/octet-stream")},
+                )
+        finally:
+            reference_cache.invalidate()
+        return response, analyze.await_args
+
+    def test_dfm_analyze_route_uses_the_materials_db_rules(self):
+        from types import SimpleNamespace
+        rules = [
+            {"check": "overhang", "threshold": 50.0, "materialId": "mat-pla", "processId": "proc-fdm"},
+            {"check": "thin_wall", "threshold": 0.8, "materialId": "mat-pla", "processId": "proc-fdm"},
+            {"check": "trapped_volume", "threshold": 900.0, "materialId": None, "processId": None},
+            {"check": "powder_escape", "threshold": 2.5, "materialId": None, "processId": None},
+        ]
+        mats = [SimpleNamespace(id="mat-pla", name="PLA", slicerMaterialKey="pla")]
+        response, (args, kwargs) = self._post_with_catalog({"materialKey": "pla"}, mats, rules)
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(args[3], 50.0)
+        self.assertEqual(args[4], 0.8)
+        self.assertEqual(kwargs.get("trapped_volume_limit"), 900.0)
+        self.assertEqual(kwargs.get("powder_escape_limit"), 2.5)
+        self.assertEqual(kwargs.get("material_key"), "pla")
+
+    def test_dfm_analyze_route_prefers_material_id_over_a_shared_slicer_key(self):
+        # Two materials slice as "pla"; pricing resolves the one the customer
+        # picked by its id, so the route must too, not the first "pla" row.
+        from types import SimpleNamespace
+        rules = [
+            {"check": "overhang", "threshold": 50.0, "materialId": "mat-pla", "processId": None},
+            {"check": "overhang", "threshold": 60.0, "materialId": "mat-pla-matte", "processId": None},
+        ]
+        mats = [
+            SimpleNamespace(id="mat-pla", name="PLA", slicerMaterialKey="pla"),
+            SimpleNamespace(id="mat-pla-matte", name="PLA Matte", slicerMaterialKey="pla"),
+        ]
+        response, (args, _) = self._post_with_catalog({"materialKey": "pla", "materialId": "mat-pla-matte"}, mats, rules)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(args[3], 60.0)
+
+        # Without an id the slicer key still picks a material (older clients).
+        response, (args, _) = self._post_with_catalog({"materialKey": "pla"}, mats, rules)
+        self.assertEqual(args[3], 50.0)
+
+    def test_dfm_analyze_route_falls_back_and_warns_when_the_db_lookup_fails(self):
+        from unittest.mock import AsyncMock
+        with patch("app.api.routes.dfm.analyze_raw_with_dfm_engine",
+                   new=AsyncMock(return_value={"score": 64, "checks": []})) as analyze, \
+             patch("app.services.reference_cache.get_active_materials",
+                   new=AsyncMock(side_effect=RuntimeError("db down"))), \
+             self.assertLogs("uvicorn", level="WARNING") as logs:
+            response = client.post(
+                "/api/dfm/analyze",
+                data={"raw": "true", "materialKey": "pla", "materialId": "mat-pla", "processFamily": "fdm"},
+                files={"file": ("top.stl", b"solid test\nendsolid test\n", "application/octet-stream")},
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        # As on main: no explicit thresholds, apps/dfm resolves them from the material.
+        args, kwargs = analyze.await_args
+        self.assertIsNone(args[3])
+        self.assertIsNone(args[4])
+        self.assertIsNone(kwargs.get("trapped_volume_limit"))
+        self.assertIsNone(kwargs.get("powder_escape_limit"))
+        self.assertEqual(kwargs.get("material_key"), "pla")
+        warning = "\n".join(logs.output)
+        self.assertIn("DfmRule thresholds unavailable", warning)
+        self.assertIn("mat-pla", warning)
+        self.assertIn("RuntimeError", warning)
+        self.assertNotIn("db down", warning)
+
+    def test_dfm_analyze_route_without_a_material_sends_what_main_sent(self):
+        from unittest.mock import AsyncMock
+        with patch("app.api.routes.dfm.analyze_raw_with_dfm_engine",
+                   new=AsyncMock(return_value={"score": 64, "checks": []})) as analyze, \
+             patch("app.services.reference_cache.get_active_materials", new=AsyncMock()) as materials:
+            response = client.post(
+                "/api/dfm/analyze",
+                data={"raw": "true", "processFamily": "fdm"},
+                files={"file": ("top.stl", b"solid test\nendsolid test\n", "application/octet-stream")},
+            )
+        self.assertEqual(response.status_code, 200, response.text)
+        args, kwargs = analyze.await_args
+        self.assertEqual((args[3], args[4]), (45.0, 2.0))
+        self.assertIsNone(kwargs.get("trapped_volume_limit"))
+        self.assertIsNone(kwargs.get("powder_escape_limit"))
+        materials.assert_not_awaited()
+
     @patch("app.api.routes.dfm.analyze_with_dfm_engine")
     def test_dfm_analyze_route_complexity_notice_returns_422(self, mock_analyze):
         from app.services.dfm_engine import DfmComplexityNotice

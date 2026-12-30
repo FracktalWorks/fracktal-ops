@@ -48,6 +48,10 @@ async def analyze_dfm(
     thinWallLimit: Optional[float] = Form(None),
     autoOrient: bool = Form(True),
     materialKey: Optional[str] = Form(None),
+    # The selected Material row's id. Preferred over materialKey for picking
+    # the admin DfmRule thresholds, since materials can share a slicer key;
+    # /pricing/calculate resolves the material by id too.
+    materialId: Optional[str] = Form(None),
     rotationXDeg: float = Form(0.0),
     rotationYDeg: float = Form(0.0),
     rotationZDeg: float = Form(0.0),
@@ -77,9 +81,35 @@ async def analyze_dfm(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+    # None = not sent, as before: apps/dfm uses its own defaults. Set only
+    # when the material's admin DfmRules resolve below.
+    trapped_volume_limit: Optional[float] = None
+    powder_escape_limit: Optional[float] = None
     if materialKey is None:
         overhangThreshold = 45.0 if overhangThreshold is None else overhangThreshold
         thinWallLimit = 2.0 if thinWallLimit is None else thinWallLimit
+    elif overhangThreshold is None or thinWallLimit is None:
+        # The thresholds /pricing/calculate sends for this material, so both
+        # calls give the part the same score and share the #340 DFM cache key.
+        from app.services.quote_calculation import dfm_thresholds_for_material
+        try:
+            resolved = await dfm_thresholds_for_material(materialId, materialKey, processFamily)
+        except Exception as e:
+            # Same call as on main without the rules: apps/dfm resolves the
+            # thresholds from materialKey alone. The score may then differ
+            # from the price's.
+            resolved = None
+            logger.warning(
+                "DFM analyze: admin DfmRule thresholds unavailable, using the engine's "
+                f"material defaults (materialId={materialId!r}, materialKey={materialKey!r}, "
+                f"process={processFamily!r}): {type(e).__name__}"
+            )
+        if resolved is not None:
+            db_overhang, db_thin_wall, trapped_volume_limit, powder_escape_limit = resolved
+            if overhangThreshold is None:
+                overhangThreshold = db_overhang
+            if thinWallLimit is None:
+                thinWallLimit = db_thin_wall
 
     analyze = analyze_raw_with_dfm_engine if raw else analyze_with_dfm_engine
     try:
@@ -90,6 +120,8 @@ async def analyze_dfm(
             overhangThreshold,
             thinWallLimit,
             autoOrient,
+            trapped_volume_limit=trapped_volume_limit,
+            powder_escape_limit=powder_escape_limit,
             process_family=processFamily,
             material_key=materialKey,
             rotation_x_deg=rotationXDeg,

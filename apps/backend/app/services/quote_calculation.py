@@ -315,7 +315,7 @@ async def _resolve_process(
             f"{len(candidate_procs)} active {effective_family} processes "
             f"({', '.join(sorted(p.name for p in candidate_procs))}); quoting with the oldest. Deactivate the extra ones."
         )
-    default_proc = min(candidate_procs, key=lambda p: p.createdAt) if candidate_procs else None
+    default_proc = _default_process(processes, effective_family)
     if default_proc is None:
         return None, effective_family
     return {
@@ -572,6 +572,46 @@ def _extract_dfm_thresholds(
         elif rule["check"] == "powder_escape" and rule.get("threshold") is not None:
             powder_escape_limit = rule["threshold"]
     return overhang_threshold, thin_wall_limit, trapped_volume_limit, powder_escape_limit
+
+
+def _default_process(processes: list, family: Any) -> Any:
+    """The process a quote uses when no processId is given: the oldest
+    active one of the family (see _resolve_process)."""
+    candidates = [p for p in processes if p.family == family]
+    return min(candidates, key=lambda p: p.createdAt) if candidates else None
+
+
+async def dfm_thresholds_for_material(
+    material_id: Optional[str],
+    material_key: Optional[str],
+    process_family: str,
+) -> Optional[tuple[Optional[float], Optional[float], float, float]]:
+    """The DFM thresholds /pricing/calculate sends for this material, so the
+    part card's /api/dfm/analyze call scores the part the same way and hits
+    the same DFM cache entry. Resolves the material and process from the same
+    catalog cache pricing reads: the material by id first (as pricing does),
+    else by slicer key or name; the process as the family's default. None
+    when no active material matches. Raises if the catalog can't be read."""
+    from app.services import reference_cache
+    from app.services.config import get_config
+    from app.services.resolve import resolve_by_id_or_label
+
+    materials = await reference_cache.get_active_materials()
+    match = resolve_by_id_or_label(materials, material_id, label_attr="name") if material_id else None
+    if match is None and material_key and material_key.strip():
+        key = material_key.strip().lower()
+        match = next(
+            (
+                m for m in materials
+                if key in ((m.slicerMaterialKey or "").strip().lower(), (m.name or "").strip().lower())
+            ),
+            None,
+        )
+    if match is None:
+        return None
+    family = (process_family or "fdm").strip().lower()
+    process = _default_process(await reference_cache.get_active_processes(), family)
+    return _extract_dfm_thresholds(await get_config(), family, match.id, process.id if process else None)
 
 
 def _raise_slicer_http_error(
@@ -1217,7 +1257,7 @@ async def calculate_quote_price(
     dfm_score: Optional[int] = None
     if not dfm_error and dfm_result is not None:
         try:
-            dfm_score = int(float(dfm_result["printability_score"]) * 100.0)
+            dfm_score = round(float(dfm_result["printability_score"]) * 100.0)
         except (KeyError, TypeError, ValueError):
             logger.error(f"Malformed DFM score for {uploaded_file.originalName}; routing to manual review")
 
