@@ -154,5 +154,44 @@ class TestDfmStateClassification(unittest.TestCase):
         self.assertEqual(get_dfm_state(quote, 30.0), DfmState.PASSED)
 
 
+class TestStaleProjectIdIsNotWritten(unittest.IsolatedAsyncioTestCase):
+    """confirm-order and checkout pass the client's projectId straight here
+    (PR #701): this function's own project check is what keeps a stale id
+    from failing orders_projectId_fkey with a 500."""
+
+    async def _create(self, reuse):
+        from types import SimpleNamespace
+        quote = MagicMock(
+            id=str(uuid.uuid4()), expiresAt=None, dfmScore=None, dfmVerdict=None, quantity=1,
+            calculatedPrice=100.0, calculatedPricePaise=10000,
+            geometryHash=None, configJson={}, color=None, material=None, process=None,
+        )
+        with patch("app.services.orders.db") as mock_db, \
+             patch("app.services.config.get_config", AsyncMock(return_value={"settings": {}})), \
+             patch("app.services.orders.resolve_file_names", AsyncMock(return_value={})), \
+             patch("app.services.orders._promote_quote_files", AsyncMock()):
+            mock_db.quotelineitem.find_unique = AsyncMock(return_value=quote)
+            mock_db.quotelineitem.update = AsyncMock()
+            mock_db.orderitem.find_first = AsyncMock(return_value=None)
+            mock_db.order.find_first = AsyncMock(return_value=None)  # no open order to reuse
+            mock_db.project.find_unique = AsyncMock(return_value=None)  # the stale id
+            mock_db.order.create = AsyncMock(side_effect=lambda data: SimpleNamespace(id="ord-new", **data))
+            mock_db.order.update = AsyncMock(return_value=SimpleNamespace(id="ord-new", orderNumber="FW-1", items=[]))
+            await create_order_from_quote_lines(
+                [quote.id], project_id="stale", reuse_confirmed_order_for_project=reuse,
+            )
+            return mock_db.order.create.call_args.kwargs["data"], mock_db.project.find_unique
+
+    async def test_reusing_an_open_order(self):
+        data, lookup = await self._create(reuse=True)
+        self.assertNotIn("projectId", data)
+        lookup.assert_awaited_with(where={"id": "stale"})
+
+    async def test_always_a_new_order(self):
+        data, lookup = await self._create(reuse=False)
+        self.assertNotIn("projectId", data)
+        lookup.assert_awaited_with(where={"id": "stale"})
+
+
 if __name__ == "__main__":
     unittest.main()

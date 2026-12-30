@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils';
 import { getAuthHeaders, downloadOrderInvoice, extractErrorMessage } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import { StatusBadge } from '@/components/shared/StatusBadge';
+import { orderStatusLabel } from '@/components/shared/statusLabels';
 import { ReviewStageBadge } from '@/components/internal/ReviewStageBadge';
 import { RecordPaymentDialog } from '@/components/internal/RecordPaymentDialog';
 import { SendUnpaidDialog } from '@/components/internal/SendUnpaidDialog';
@@ -644,9 +645,21 @@ export default function InternalOrderDetail() {
   const isPaymentPending = order.status === 'pending_payment';
   const isTerminalException = order.status === 'cancelled' || order.status === 'refunded';
   // The server refuses these (customer.py _NOT_SENDABLE); a sent order shows
-  // as sent instead, whatever its status.
+  // a stage-matched confirmation label instead of staying stuck on "Sent to Production ✓".
   const pastHandoff = !order.sentToProductionAt
     && ['in_production', 'quality_check', 'ready', 'shipped', 'delivered', 'cancelled', 'refunded'].includes(order.status);
+  // Status wording from orderStatusLabel, so the pill reads like the badge.
+  const sentStageLabel = (() => {
+    switch (order.status) {
+      case 'ready': return order.deliveryMethod === 'pickup' ? 'Ready for pickup ✓' : 'Ready to ship ✓';
+      case 'quality_check':
+      case 'shipped':
+      case 'delivered': return `${orderStatusLabel(order.status)} ✓`;
+      case 'cancelled':
+      case 'refunded': return orderStatusLabel(order.status);
+      default: return 'Sent to Production ✓';
+    }
+  })();
   const isPaidOrFulfilling = order.status === 'paid' || !!order.sentToProductionAt || ['confirmed', 'in_production', 'quality_check', 'ready', 'shipped', 'delivered', 'cancelled', 'refunded'].includes(order.status);
   const isQuoteDeclared = order.reviewStage === 'quote_sent' || order.status === 'quote_approved';
   const isPriceLocked = isPaidOrFulfilling || isQuoteDeclared;
@@ -755,11 +768,15 @@ export default function InternalOrderDetail() {
                   : 'Move this order to In Production, where the factory picks it up'}
                 className={cn(
                   'btn-primary h-10 shrink-0 whitespace-nowrap px-4 text-sm',
-                  order.sentToProductionAt && '!bg-emerald-600 hover:!bg-emerald-700 disabled:!opacity-100 cursor-default'
+                  order.sentToProductionAt && (
+                    ['cancelled', 'refunded'].includes(order.status)
+                      ? '!bg-destructive/80 disabled:!opacity-100 cursor-default'
+                      : '!bg-emerald-600 hover:!bg-emerald-700 disabled:!opacity-100 cursor-default'
+                  )
                 )}
               >
                 {sending ? <Loader2 className="h-4 w-4 shrink-0 animate-spin" /> : <Factory className="h-4 w-4 shrink-0" />}
-                {order.sentToProductionAt ? 'Sent to Production ✓' : 'Send to Production'}
+                {order.sentToProductionAt ? sentStageLabel : 'Send to Production'}
               </button>
             )}
             <select
