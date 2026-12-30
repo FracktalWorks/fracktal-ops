@@ -644,9 +644,20 @@ export default function InternalOrderDetail() {
   const isPaymentPending = order.status === 'pending_payment';
   const isTerminalException = order.status === 'cancelled' || order.status === 'refunded';
   // The server refuses these (customer.py _NOT_SENDABLE); a sent order shows
-  // as sent instead, whatever its status.
+  // a stage-matched confirmation label instead of staying stuck on "Sent to Production ✓".
   const pastHandoff = !order.sentToProductionAt
     && ['in_production', 'quality_check', 'ready', 'shipped', 'delivered', 'cancelled', 'refunded'].includes(order.status);
+  const sentStageLabel = (() => {
+    switch (order.status) {
+      case 'quality_check': return 'Quality Check ✓';
+      case 'ready': return order.deliveryMethod === 'pickup' ? 'Ready for Pickup ✓' : 'Ready to Ship ✓';
+      case 'shipped': return 'Shipped ✓';
+      case 'delivered': return 'Delivered ✓';
+      case 'cancelled': return 'Cancelled';
+      case 'refunded': return 'Refunded';
+      default: return 'Sent to Production ✓';
+    }
+  })();
   const isPaidOrFulfilling = order.status === 'paid' || !!order.sentToProductionAt || ['confirmed', 'in_production', 'quality_check', 'ready', 'shipped', 'delivered', 'cancelled', 'refunded'].includes(order.status);
   const isQuoteDeclared = order.reviewStage === 'quote_sent' || order.status === 'quote_approved';
   const isPriceLocked = isPaidOrFulfilling || isQuoteDeclared;
@@ -755,11 +766,15 @@ export default function InternalOrderDetail() {
                   : 'Move this order to In Production, where the factory picks it up'}
                 className={cn(
                   'btn-primary h-10 shrink-0 whitespace-nowrap px-4 text-sm',
-                  order.sentToProductionAt && '!bg-emerald-600 hover:!bg-emerald-700 disabled:!opacity-100 cursor-default'
+                  order.sentToProductionAt && (
+                    ['cancelled', 'refunded'].includes(order.status)
+                      ? '!bg-destructive/80 disabled:!opacity-100 cursor-default'
+                      : '!bg-emerald-600 hover:!bg-emerald-700 disabled:!opacity-100 cursor-default'
+                  )
                 )}
               >
                 {sending ? <Loader2 className="h-4 w-4 shrink-0 animate-spin" /> : <Factory className="h-4 w-4 shrink-0" />}
-                {order.sentToProductionAt ? 'Sent to Production ✓' : 'Send to Production'}
+                {order.sentToProductionAt ? sentStageLabel : 'Send to Production'}
               </button>
             )}
             <select

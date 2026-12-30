@@ -305,6 +305,22 @@ async def estimate_checkout_shipping(
 # ──────────────────────────────────────────────────────────────────────────────
 
 
+async def _resolve_existing_project_id(project_id: Optional[str]) -> Optional[str]:
+    """Return project_id only if it exists in DB; otherwise log and return None.
+
+    Prevents stale or local-only client project IDs (e.g. after a failed
+    POST /api/projects/) from triggering a 500 ForeignKeyViolationError on
+    orders_projectId_fkey during checkout or order confirmation.
+    """
+    if not project_id:
+        return None
+    existing_project = await db.project.find_unique(where={"id": project_id})
+    if not existing_project:
+        logger.warning(f"Ignoring unknown projectId '{project_id}' during order write (no matching project row).")
+        return None
+    return project_id
+
+
 @router.post("/confirm-order", status_code=status.HTTP_201_CREATED)
 async def confirm_order(
     body: ConfirmOrderRequest,
@@ -360,9 +376,10 @@ async def confirm_order(
     try:
         from app.services.orders import create_order_from_quote_lines
 
+        valid_project_id = await _resolve_existing_project_id(body.projectId)
         result = await create_order_from_quote_lines(
             [item.quoteLineId for item in body.items],
-            project_id=body.projectId,
+            project_id=valid_project_id,
             user_id=body.userId,
             project_name=body.projectName,
             allow_dfm_override=any_override_requested,
@@ -660,10 +677,11 @@ async def place_order(
                 "notes": body.notes[:500] if body.notes else None,
                 **order_snapshot,
             }
+            valid_project_id = await _resolve_existing_project_id(body.projectId)
             if body.projectName:
                 update_data["projectName"] = body.projectName
-            if body.projectId:
-                update_data["projectId"] = body.projectId
+            if valid_project_id:
+                update_data["projectId"] = valid_project_id
             # Backfill userId if confirm-order didn't set it (e.g. the
             # customer logged in between confirming and checking out) —
             # never overwrite an existing link.
@@ -743,9 +761,10 @@ async def place_order(
 
             from app.services.orders import create_order_from_quote_lines
 
+            valid_project_id = await _resolve_existing_project_id(body.projectId)
             result = await create_order_from_quote_lines(
                 [item.quoteLineId for item in body.cart],
-                project_id=body.projectId,
+                project_id=valid_project_id,
                 # Links the order to the logged-in customer's own userId so
                 # it shows up in their order history (/orders/all scopes
                 # by userId for a logged-in JWT). Previously left unset

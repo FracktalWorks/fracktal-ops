@@ -409,6 +409,28 @@ describe('InternalOrderDetail — Issue #338', () => {
     expect(window.fetch).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['quality_check', 'standard', 'Quality Check ✓'],
+    ['ready', 'standard', 'Ready to Ship ✓'],
+    ['ready', 'pickup', 'Ready for Pickup ✓'],
+    ['shipped', 'standard', 'Shipped ✓'],
+    ['delivered', 'standard', 'Delivered ✓'],
+    ['cancelled', 'standard', 'Cancelled'],
+  ])(
+    'updates the sent button label to match the current stage (%s / %s -> %s)',
+    (status, deliveryMethod, expectedLabel) => {
+      vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+        data: { ...mockOrder, status, deliveryMethod, sentToProductionAt: '2026-10-24T10:08:00Z' },
+        isLoading: false,
+        error: null,
+      } as any);
+      renderPage();
+      const pill = screen.getByRole('button', { name: expectedLabel });
+      expect(pill).toBeDisabled();
+      cleanup();
+    }
+  );
+
   it('still renders "Send to Production" button and triggers production action', async () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
 

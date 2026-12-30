@@ -1125,3 +1125,51 @@ class TestConfirmOrderLinksOnlyYourOwnAccount(unittest.IsolatedAsyncioTestCase):
                         res = await client.post("/api/customers/confirm-order", json=body)
                 self.assertEqual(res.status_code, 403, res.text)
                 create.assert_not_awaited()
+
+
+class TestCheckoutProjectIdGuard(unittest.IsolatedAsyncioTestCase):
+    """Ensure unknown/stale projectId values never trigger orders_projectId_fkey 500s."""
+
+    async def test_resolve_existing_project_id_handles_missing_and_existing_rows(self):
+        from app.api.routes.customer import _resolve_existing_project_id
+
+        with patch("app.api.routes.customer.db") as mock_db:
+            mock_db.project.find_unique = AsyncMock(return_value=None)
+            self.assertIsNone(await _resolve_existing_project_id(None))
+            mock_db.project.find_unique.assert_not_awaited()
+
+            self.assertIsNone(await _resolve_existing_project_id("missing-proj-id"))
+            mock_db.project.find_unique.assert_awaited_once_with(where={"id": "missing-proj-id"})
+
+            mock_db.project.find_unique = AsyncMock(return_value=MagicMock(id="real-proj-id"))
+            self.assertEqual(await _resolve_existing_project_id("real-proj-id"), "real-proj-id")
+
+    async def test_confirm_order_drops_unknown_project_id_before_order_create(self):
+        ql_id = str(uuid.uuid4())
+        body = {"items": [{"quoteLineId": ql_id, "quantity": 1}], "projectId": "stale-local-project"}
+        fake_order = MagicMock(
+            id="ord-1",
+            orderNumber="FW-TEST",
+            status="model_confirmed",
+            subtotal=100.0,
+            taxAmount=18.0,
+            deliveryCost=0.0,
+            totalAmount=118.0,
+            items=[],
+        )
+        with patch("app.api.routes.customer.db") as mock_db, \
+             patch("app.services.orders.create_order_from_quote_lines", new_callable=AsyncMock) as create:
+            mock_db.project.find_unique = AsyncMock(return_value=None)
+            create.return_value = {
+                "orderId": "ord-1",
+                "orderNumber": "FW-TEST",
+                "subtotal": 100.0,
+                "taxAmount": 18.0,
+                "totalAmount": 118.0,
+                "order": fake_order,
+            }
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+                res = await client.post("/api/customers/confirm-order", json=body)
+
+        self.assertEqual(res.status_code, 201, res.text)
+        self.assertIsNone(create.call_args.kwargs["project_id"])
