@@ -731,5 +731,44 @@ class CaseDuplicateAccountsClaimNothingByEmail(_Base):
         self.assertEqual(len(seen), 1, seen)
 
 
+class AnUnreadableUsersTableFailsClosed(_Base):
+    """If the users table can't be read, nobody is known to be the only
+    account with the address, so no email claim holds: the guest quote is
+    refused (never a 500), and My quotes asks by account id only. The
+    account predates the quote, so with a working table it would own it."""
+
+    def setUp(self):
+        super().setUp()
+        self.user = {**ACCOUNT, "createdAt": QUOTE_MADE - timedelta(days=1)}
+        self.fake.user.find_many = AsyncMock(side_effect=RuntimeError("users table unavailable"))
+
+    async def test_my_quotes_asks_by_account_id_only(self):
+        captured = {}
+        real = self.fake.quotelineitem.find_many.side_effect
+
+        async def capture(where=None, **kw):
+            captured["where"] = where
+            return await real(where=where, **kw)
+
+        self.fake.quotelineitem.find_many = AsyncMock(side_effect=capture)
+        r = await self.call("GET", "/api/customers/quotes")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["quotes"], [])
+        self.assertEqual(captured["where"]["OR"], [
+            {"project": {"is": {"userId": ACCOUNT["id"]}}},
+            {"order": {"is": {"userId": ACCOUNT["id"]}}},
+        ])
+
+    async def test_an_email_matched_guest_quote_is_refused(self):
+        line_id = next(iter(self.fake.lines))
+        self.assertEqual((await self.call("GET", f"/api/quotes/{line_id}")).status_code, 403)
+        self.assertEqual((await self.view()).status_code, 403)
+
+    async def test_the_claim_link_is_refused(self):
+        r = await self.claim(claim_token())
+        self.assertEqual(r.status_code, 403, r.text)
+        self.assertEqual(self.fake.claim_rows(), [])
+
+
 if __name__ == "__main__":
     unittest.main()
