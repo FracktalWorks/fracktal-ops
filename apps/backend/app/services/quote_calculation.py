@@ -1090,8 +1090,7 @@ async def calculate_quote_price(
     # provenance, so the two can never disagree.
     dfm_material_key = (match.slicerMaterialKey or match.name) if match else None
 
-    slicer_pre, (dfm_result, dfm_error, dfm_error_code), _ = await asyncio.gather(
-        _run_legacy_slicer(),
+    (dfm_result, dfm_error, dfm_error_code), _ = await asyncio.gather(
         _run_dfm_check(
             content=content,
             original_name=uploaded_file.originalName,
@@ -1152,7 +1151,23 @@ async def calculate_quote_price(
     # same verdict, score and reasons the 200 did. Staff still get the slice
     # and price: a block can be overridden at checkout with a reason
     # (orders.py), which needs a real price to override with.
-    slicer_result = slicer_pre or {}
+    if dfm_verdict == "block" and not deps.is_staff_caller(current_user):
+        logger.info(
+            f"DFM blocked {uploaded_file.originalName} (score {dfm_score}): not sliced, routed to engineers"
+        )
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            {
+                "code": DFM_BLOCKED_CODE,
+                "message": DFM_BLOCKED_MESSAGE,
+                "requiresManualReview": True,
+                "dfmVerdict": dfm_verdict,
+                "dfmScore": dfm_score,
+                "fitReport": dfm_violations,
+            },
+        )
+
+    slicer_result = await _run_legacy_slicer() or {}
 
     # Store the calculated geometry values back to the UploadedFile table.
     # We update unconditionally to capture the latest rotation/configuration changes.

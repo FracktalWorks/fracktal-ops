@@ -1,4 +1,4 @@
-"""Automatic prices up to 50 MB (Metorite 1588).
+"""Automatic prices up to 50 MB; DFM before the slice (Metorite 1588).
 
 - A file of AUTO_PRICE_MAX_BYTES (50,000,000) or more is not downloaded,
   sliced or DFM-checked: 422 LARGE_FILE, priced by our team.
@@ -397,6 +397,64 @@ class FlagOffIsMain(PricingHarness):
         self.assertEqual(self.dfm_calls, [])
 
 
+class DfmFirst(PricingHarness):
+
+    async def test_a_clean_part_is_checked_then_sliced(self):
+        self.dfm = CLEAN
+        res = await self._calculate()
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()["dfmVerdict"], "pass")
+        self.assertEqual(self.events, ["dfm-start", "dfm-end", "slicer"])
+
+    async def test_a_blocked_part_is_never_sent_to_the_slicer(self):
+        self.dfm = BLOCKED
+        res = await self._calculate()
+        self.assertEqual(res.status_code, 422, res.text)
+        detail = res.json()["detail"]
+        self.assertEqual(detail["code"], "DFM_BLOCKED")
+        self.assertEqual(detail["message"], "This part needs an engineer's review before we can price it.")
+        self.assertTrue(detail["requiresManualReview"])
+        # The verdict, score and reasons the 200 used to carry.
+        self.assertEqual(detail["dfmVerdict"], "block")
+        self.assertEqual(detail["dfmScore"], 10)
+        self.assertTrue(any(v["check"] == "overall_score" for v in detail["fitReport"]))
+        self.assertEqual(self.slicer_posts, [])
+        self.assertNotIn("slicer", self.events)
+        self.db.quotelineitem.create.assert_not_called()  # no price without a slice
+
+    async def test_staff_still_get_a_slice_and_price_for_a_blocked_part(self):
+        # A block can be overridden at checkout with a reason (orders.py).
+        self.dfm = BLOCKED
+        self.staff = True
+        res = await self._calculate()
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()["dfmVerdict"], "block")
+        self.assertEqual(self.events, ["dfm-start", "dfm-end", "slicer"])
+
+    async def test_a_dfm_error_still_slices(self):
+        self.dfm = RuntimeError("DFM service unreachable: connection refused")
+        res = await self._calculate()
+        self.assertEqual(res.status_code, 200, res.text)
+        body = res.json()
+        self.assertEqual(body["dfmVerdict"], "consult")
+        self.assertIsNone(body["dfmScore"])
+        self.assertEqual(self.events, ["dfm-start", "dfm-end", "slicer"])
+
+    async def test_a_dfm_too_complex_notice_still_slices(self):
+        self.dfm = DfmComplexityNotice("too detailed", triangle_count=300_000, limit=250_000)
+        res = await self._calculate()
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()["dfmVerdict"], "consult")
+        self.assertIn("slicer", self.events)
+
+    async def test_a_part_known_too_complex_to_slice_skips_dfm_too(self):
+        from app.services import slice_outcomes
+        with patch.object(slice_outcomes.TOO_COMPLEX, "seen", return_value=True):
+            res = await self._calculate()
+        self.assertEqual(res.status_code, 422)
+        self.assertEqual(self.events, [])
+
+
 class EngineWithoutStorageKeySupport(PricingHarness):
     """Flag on, but the deployed DFM predates storageKey (pin not bumped)."""
 
@@ -419,8 +477,7 @@ class EngineWithoutStorageKeySupport(PricingHarness):
         self.content = b"\0" * (FORWARD_MAX_BYTES + 1)
         self.dfm = [DfmStorageKeyUnsupported("HTTP 422"), CLEAN]
         res = await self._calculate()
-        self.assertEqual(res.status_code, 422, res.text)
-        self.assertEqual(res.json()["detail"]["code"], "LARGE_FILE")
+        self._assert_large_file(res, FORWARD_MAX_BYTES + 1)
         self.assertEqual(len(self.dfm_calls), 1)  # never resent as bytes
 
 

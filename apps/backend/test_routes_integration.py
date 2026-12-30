@@ -416,7 +416,7 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
     # ── Task 4 & 6: pricing.py DFM-threshold config read + slicer/DFM
     # parallelism ─────────────────────────────────────────────────────────
 
-    async def test_pricing_calculate_dfm_gate_reads_configured_threshold_and_runs_concurrently(self):
+    async def test_pricing_calculate_dfm_gate_reads_configured_threshold_and_blocks_before_slicing(self):
         """Combined regression test for Task 4 and Task 6, updated for the
         2026-08-28 fix that folds the score-based gate into dfm_policy.py's
         verdict system instead of a separate hard HTTPException(400).
@@ -436,10 +436,9 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         action) and a synthetic `overall_score` entry in fitReport — same
         graceful path, not a separate cruder one.
 
-        Task 6: the mocked slicer call and DFM call each sleep 0.2s. Total
-        wall time must stay well under the ~0.4s two sequential `await`s
-        would take — proves they're actually running concurrently via
-        asyncio.gather, not sequentially."""
+        Task 6 (the slicer and DFM ran concurrently) was reversed by
+        Metorite 1588: DFM runs first, and the part it blocks here never
+        reaches the slicer, so a customer gets the manual-review 422."""
         import uuid as uuid_mod
         from prisma.enums import ProcessFamily
 
@@ -570,38 +569,28 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
         for key in ("materials", "processes", "precision_options", "parameter_sets", "machines"):
             reference_cache.invalidate(key)
 
-        self.assertEqual(res.status_code, 200)
-        body = res.json()
-        self.assertEqual(body["dfmVerdict"], "block")
+        # Metorite 1588: DFM runs first, and a part it blocks is not sliced.
+        # The below-threshold score (50 < the configured 90, not a hardcoded
+        # 30) forces "block"; a guest caller gets the manual-review 422 with
+        # the same verdict, score and reasons, and no quote line (no price
+        # without a slice). test_auto_price_50mb.py covers the staff path
+        # (still sliced) and the order DFM-then-slice for a passing part.
+        self.assertEqual(res.status_code, 422, res.text)
+        detail = res.json()["detail"]
+        self.assertEqual(detail["code"], "DFM_BLOCKED")
+        self.assertEqual(detail["dfmVerdict"], "block")
+        self.assertEqual(detail["dfmScore"], 50)
+        self.assertTrue(
+            any(v.get("check") == "overall_score" for v in (detail.get("fitReport") or [])),
+            f"expected an overall_score entry in fitReport, got {detail.get('fitReport')}",
+        )
+        mock_db.quotelineitem.create.assert_not_called()
         # Pricing reads the file via StorageService (not a provider client) and
         # restarts its retention clock -- quote creation re-references the file.
-        # The quote line snapshots the priced upload's own name (scoped to this
-        # quote; later displays must not look it up by shared fileUrl/hash).
-        created = mock_db.quotelineitem.create.call_args.kwargs["data"]
-        self.assertEqual(created["configJson"].data["fileName"], "part.stl")
-        self.assertEqual(created["configJson"].data["materialId"], "PLA")
         mock_storage.get_file_content.assert_called_once()
         mock_storage.touch.assert_called_once_with(mock_storage.get_file_content.call_args.args[0])
-        self.assertEqual(body["unit_price"], 500.0)
-        self.assertTrue(
-            any(v.get("check") == "overall_score" for v in (body.get("fitReport") or [])),
-            f"expected an overall_score entry in fitReport, got {body.get('fitReport')}",
-        )
-        # Concurrency is proven by the two mocked calls' time SPANS overlapping
-        # (each starts before the other ends), which holds however slow or
-        # loaded the machine is -- a wall-clock bound (was `elapsed < 0.35`)
-        # flaked under load. Run serially (slicer then DFM) the spans would be
-        # disjoint. The generous elapsed cap only guards against a hang.
-        # Issue #248: the slicer must receive the material key exactly as stored
-        # (bare 'cf-nylon'). This route used to send 'fracktal_cf-nylon', which the
-        # live slicer-service rejects with 400 'Invalid material id' -- failing every
-        # quote for every material that has a slicerMaterialKey.
-        self.assertEqual(len(slicer_posts), 1)
-        self.assertEqual(slicer_posts[0]["data"]["materialKey"], "cf-nylon")
-        self.assertEqual(set(spans), {"slicer", "dfm"})
-        (s_start, s_end), (d_start, d_end) = spans["slicer"], spans["dfm"]
-        self.assertLess(s_start, d_end, "slicer + DFM calls do not appear to have run concurrently")
-        self.assertLess(d_start, s_end, "slicer + DFM calls do not appear to have run concurrently")
+        self.assertEqual(slicer_posts, [], "a blocked part must not reach the slicer")
+        self.assertEqual(set(spans), {"dfm"})
         self.assertLess(elapsed, 5.0)
 
     async def test_pricing_calculate_dfm_failure_forces_review(self):
@@ -929,8 +918,11 @@ class TestDfmPolicy(unittest.IsolatedAsyncioTestCase):
             {"check": "overhang", "threshold": 45.0, "action": "block", "severity": 4, "processFamily": "fdm"}
         ]
         res = await self._run_pricing_calc("test-1", fake_dfm, rules)
-        self.assertEqual(res.status_code, 200)
-        self.assertEqual(res.json()["dfmVerdict"], "block")
+        # A blocked part is not sliced (Metorite 1588): manual-review 422.
+        self.assertEqual(res.status_code, 422)
+        detail = res.json()["detail"]
+        self.assertEqual(detail["dfmVerdict"], "block")
+        self.assertTrue(any(v.get("check") == "overhang" for v in detail["fitReport"]))
 
     async def test_server_thin_wall_violation(self):
         async def fake_dfm(*args, **kwargs):
@@ -1206,8 +1198,9 @@ class TestDfmPolicy(unittest.IsolatedAsyncioTestCase):
         for key in ("materials", "processes", "precision_options", "parameter_sets", "machines"):
             reference_cache.invalidate(key)
 
-        self.assertEqual(res.status_code, 200)
-        body = res.json()
+        # A blocked part is not sliced (Metorite 1588): manual-review 422.
+        self.assertEqual(res.status_code, 422)
+        body = res.json()["detail"]
 
         # Server DFM returned score 10 (0.1), which is < 30.
         # It should NOT use the spoofed client score of 99.
