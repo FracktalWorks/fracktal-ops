@@ -1421,9 +1421,12 @@ export function InlinePartCard({
             <div className="w-full px-4 py-3 bg-card/60 backdrop-blur-md relative overflow-hidden border-t border-border/40">
               {/* Subtle top glow */}
               <div className="absolute top-0 inset-x-0 h-[1px] bg-gradient-to-r from-transparent via-primary/30 to-transparent"></div>
-              <p className="truncate font-mono text-xs font-medium text-foreground mb-1" title={name}>
-                {name}
-              </p>
+              {/* The large-file placeholder above already names the file. */}
+              {!(tooLargeForPreview && status !== 'analyzing' && status !== 'error') && (
+                <p className="truncate font-mono text-xs font-medium text-foreground mb-1" title={name}>
+                  {name}
+                </p>
+              )}
               <div className="flex items-center justify-between">
                 {boundingBox && (
                   <div className="text-[10px] sm:text-[11px] text-muted-foreground font-mono tracking-wider flex-1">
