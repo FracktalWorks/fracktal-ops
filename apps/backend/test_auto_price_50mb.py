@@ -38,7 +38,7 @@ from app.api.core.upload_limits import (  # noqa: E402
 )
 from app.services import reference_cache  # noqa: E402
 from app.services.circuit_breaker import CircuitBreaker  # noqa: E402
-from app.services.dfm_engine import DfmComplexityNotice, DfmStorageKeyUnsupported  # noqa: E402
+from app.services.dfm_engine import DfmComplexityNotice, DfmStorageReadFailed  # noqa: E402
 from app.services.storage_service import is_engine_readable_key  # noqa: E402
 
 SLICE = {
@@ -317,15 +317,34 @@ class ThresholdThroughTheRoute(PricingHarness):
         self._slicer_got_key(ORDER_KEY)
         self.assertEqual(self.dfm_calls[0]["storage_key"], ORDER_KEY)
 
-    async def test_a_small_file_also_goes_by_key(self):
-        self.size = 1_000
+    async def test_31_mib_and_under_still_goes_as_bytes_with_the_flag_on(self):
+        for size in (1_000, FORWARD_MAX_BYTES):
+            with self.subTest(size=size):
+                self.slicer_posts.clear()
+                self.dfm_calls.clear()
+                self.size = size
+                res = await self._calculate()
+                self.assertEqual(res.status_code, 200, res.text)
+                self._slicer_got_bytes()
+                self.assertIsNone(self.dfm_calls[0]["storage_key"])
+                self.storage.resolve_readable.assert_not_called()
+
+    async def test_one_byte_over_31_mib_goes_by_key(self):
+        self.size = FORWARD_MAX_BYTES + 1
         res = await self._calculate()
         self.assertEqual(res.status_code, 200, res.text)
         self._slicer_got_key(QUOTE_KEY)
 
+    async def test_a_stored_object_of_31_mib_or_less_goes_as_bytes(self):
+        self.size = None  # unknown on the row: the stored size decides
+        self.stored = (QUOTE_KEY, 1_000)
+        res = await self._calculate()
+        self.assertEqual(res.status_code, 200, res.text)
+        self._slicer_got_bytes()
+
     async def test_the_slice_cache_key_is_the_same_by_key_or_by_bytes(self):
         from app.services import slice_cache
-        self.size = 1_000
+        self.size = 40_000_000
         res = await self._calculate()
         self.assertEqual(res.status_code, 200)
         data = dict(self.slicer_posts[0]["data"])
@@ -422,40 +441,82 @@ class BlockedPartIsStillPriced(PricingHarness):
         self.assertLess(self.events.index("slicer"), self.events.index("dfm-end"))
 
 
-class EngineWithoutStorageKeySupport(PricingHarness):
-    """Flag on, but the deployed DFM predates storageKey (pin not bumped)."""
+class DfmCannotReadStorage(PricingHarness):
+    """Flag on, a file over 31 MiB, but DFM can't read the key (pin not
+    bumped, bucket or internal key missing): the part goes to staff."""
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.env = STORAGE_ON
         self.provider = "gcs"
+        self.size = 40_000_000
 
-    async def test_a_file_that_fits_one_request_is_resent_as_bytes(self):
-        self.size = 1_000
-        self.dfm = [DfmStorageKeyUnsupported("HTTP 422"), CLEAN]
+    async def test_each_storage_failure_goes_to_our_team(self):
+        for reason in ("STORAGE_KEY_UNSUPPORTED", "STORAGE_KEY_FORBIDDEN", "STORAGE_UNAVAILABLE", "STORAGE_OBJECT_MISSING"):
+            with self.subTest(reason=reason):
+                self.dfm_calls.clear()
+                self.dfm = DfmStorageReadFailed("DFM could not read it", reason)
+                res = await self._calculate()
+                self.assertEqual(res.status_code, 422, res.text)
+                detail = res.json()["detail"]
+                self.assertEqual(detail["code"], "LARGE_FILE")
+                self.assertEqual(detail["message"], LARGE_FILE_MESSAGE)
+                self.assertEqual(len(self.dfm_calls), 1)  # never resent as bytes
+                self.db.quotelineitem.create.assert_not_called()
+
+    async def test_an_ordinary_dfm_failure_still_prices(self):
+        self.dfm = RuntimeError("DFM service returned 500")
         res = await self._calculate()
         self.assertEqual(res.status_code, 200, res.text)
-        self.assertEqual([c["storage_key"] for c in self.dfm_calls], [QUOTE_KEY, None])
-        self.assertEqual(res.json()["dfmVerdict"], "pass")
-        self._slicer_got_key(QUOTE_KEY)  # the slicer ships with this backend
-
-    async def test_a_file_too_big_for_one_request_goes_to_our_team(self):
-        self.size = 40_000_000
-        self.content = b"\0" * (FORWARD_MAX_BYTES + 1)
-        self.dfm = [DfmStorageKeyUnsupported("HTTP 422"), CLEAN]
-        res = await self._calculate()
-        self.assertEqual(res.status_code, 422, res.text)
-        self.assertEqual(res.json()["detail"]["code"], "LARGE_FILE")
-        self.assertEqual(len(self.dfm_calls), 1)  # never resent as bytes
+        self.assertEqual(res.json()["dfmVerdict"], "consult")
+        self._slicer_got_key(QUOTE_KEY)
 
 
 class SlicerStorageErrors(PricingHarness):
+    """The slicer can't read the key: staff price it, and the slicer's
+    breaker is not touched (the slicer itself is up)."""
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.env = STORAGE_ON
         self.provider = "gcs"
         self.size = 40_000_000
+
+    def _failures(self):
+        return self.breaker._consecutive_failures
+
+    async def _assert_staff_not_outage(self, status_code, body, times=1):
+        self.slicer_status, self.slicer_json = status_code, body
+        for _ in range(times):
+            res = await self._calculate()
+            self.assertEqual(res.status_code, 422, res.text)
+            detail = res.json()["detail"]
+            self.assertEqual(detail["code"], "LARGE_FILE")
+            self.assertEqual(detail["message"], LARGE_FILE_MESSAGE)
+            self.assertNotIn("Field required", res.text)
+        self.assertEqual(self._failures(), 0)
+        self.breaker.before_call()  # still closed
+        self.db.quotelineitem.create.assert_not_called()
+
+    async def test_an_old_slicer_without_storagekey_gives_large_file_not_field_required(self):
+        await self._assert_staff_not_outage(
+            422, {"detail": [{"type": "missing", "loc": ["body", "file"], "msg": "Field required"}]})
+
+    async def test_gcs_bucket_missing_on_the_slicer_doesnt_trip_the_breaker(self):
+        await self._assert_staff_not_outage(
+            503, {"error_code": "STORAGE_UNAVAILABLE", "detail": "Could not read the file from storage. Try again shortly."},
+            times=4)  # over the breaker's threshold of 3
+
+    async def test_missing_object_goes_to_our_team(self):
+        await self._assert_staff_not_outage(
+            404, {"error_code": "STORAGE_OBJECT_MISSING", "detail": "No stored file under that storageKey."})
+
+    async def test_a_plain_slicer_5xx_is_still_an_outage(self):
+        self.slicer_status = 503
+        self.slicer_json = {"detail": "Service Unavailable"}
+        res = await self._calculate()
+        self.assertGreaterEqual(res.status_code, 500)
+        self.assertEqual(self._failures(), 1)
 
     async def test_slicer_size_cap_below_the_threshold_goes_to_our_team(self):
         self.slicer_status = 413
@@ -466,19 +527,6 @@ class SlicerStorageErrors(PricingHarness):
         detail = res.json()["detail"]
         self.assertEqual(detail["code"], "LARGE_FILE")
         self.assertEqual(detail["sizeBytes"], 40_000_000)
-
-    async def test_slicer_missing_object_is_404(self):
-        self.slicer_status = 404
-        self.slicer_json = {"detail": "No stored file under that storageKey."}
-        res = await self._calculate()
-        self.assertEqual(res.status_code, 404)
-
-    async def test_slicer_storage_outage_is_an_error_not_a_price(self):
-        self.slicer_status = 503
-        self.slicer_json = {"detail": "Could not read the file from storage. Try again shortly."}
-        res = await self._calculate()
-        self.assertGreaterEqual(res.status_code, 500)
-        self.db.quotelineitem.create.assert_not_called()
 
 
 class UploadConfig(unittest.IsolatedAsyncioTestCase):
@@ -542,27 +590,34 @@ class DfmClientStorageKey(unittest.IsolatedAsyncioTestCase):
         self.assertIn("file", kwargs["files"])
         self.assertNotIn("storageKey", kwargs["data"])
 
-    async def test_an_engine_that_wants_a_file_is_unsupported_not_down(self):
+    async def test_storage_failures_are_not_a_dfm_outage(self):
         from app.services.dfm_engine import DFM_SERVICE_BREAKER, analyze_raw_with_dfm_engine
-        old_engine = self._response(422, {"detail": [{"type": "missing", "loc": ["body", "file"]}]})
-        refused_key = self._response(403, {"detail": "storageKey is accepted only from the Fracktal backend."})
-        for resp in (old_engine, refused_key):
-            with self.subTest(status=resp.status_code), \
+        cases = {
+            "STORAGE_KEY_UNSUPPORTED": self._response(422, {"detail": [{"type": "missing", "loc": ["body", "file"], "msg": "Field required"}]}),
+            "STORAGE_KEY_FORBIDDEN": self._response(403, {"detail": "storageKey is accepted only from the Fracktal backend.", "error_code": "STORAGE_KEY_FORBIDDEN"}),
+            "STORAGE_UNAVAILABLE": self._response(503, {"detail": "Could not read the file from storage. Try again shortly.", "error_code": "STORAGE_UNAVAILABLE"}),
+            "STORAGE_OBJECT_MISSING": self._response(404, {"detail": "No stored file under that storageKey.", "error_code": "STORAGE_OBJECT_MISSING"}),
+        }
+        for reason, resp in cases.items():
+            with self.subTest(reason=reason), \
                  patch("httpx.AsyncClient.post", new=AsyncMock(return_value=resp)), \
                  patch("app.services.dfm_engine.get_cloud_run_identity_token", return_value=None), \
                  patch.object(DFM_SERVICE_BREAKER, "record_failure") as failure:
-                with self.assertRaises(DfmStorageKeyUnsupported):
+                with self.assertRaises(DfmStorageReadFailed) as ctx:
                     await analyze_raw_with_dfm_engine(STL, "part.stl", storage_key=QUOTE_KEY)
+                self.assertEqual(ctx.exception.reason, reason)
                 failure.assert_not_called()
 
-    async def test_a_storage_outage_in_the_engine_is_an_ordinary_dfm_failure(self):
-        from app.services.dfm_engine import analyze_raw_with_dfm_engine
-        resp = self._response(503, {"detail": "Could not read the file from storage. Try again shortly."})
+    async def test_a_plain_dfm_5xx_is_still_an_outage(self):
+        from app.services.dfm_engine import DFM_SERVICE_BREAKER, analyze_raw_with_dfm_engine
+        resp = self._response(503, {"detail": "Service Unavailable"})
         with patch("httpx.AsyncClient.post", new=AsyncMock(return_value=resp)), \
-             patch("app.services.dfm_engine.get_cloud_run_identity_token", return_value=None):
+             patch("app.services.dfm_engine.get_cloud_run_identity_token", return_value=None), \
+             patch.object(DFM_SERVICE_BREAKER, "record_failure") as failure:
             with self.assertRaises(RuntimeError) as ctx:
                 await analyze_raw_with_dfm_engine(STL, "part.stl", storage_key=QUOTE_KEY)
-        self.assertNotIsInstance(ctx.exception, DfmStorageKeyUnsupported)
+        self.assertNotIsInstance(ctx.exception, DfmStorageReadFailed)
+        failure.assert_called_once()
 
 
 class DfmTriangleCapEnv(unittest.TestCase):

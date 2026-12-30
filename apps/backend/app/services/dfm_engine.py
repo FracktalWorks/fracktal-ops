@@ -47,6 +47,7 @@ from typing import Optional
 import httpx
 
 from app.services.dfm_adapter import adapt_dfm_response_to_legacy_shape
+from app.services.engine_storage import storage_read_failure
 from app.services.circuit_breaker import DFM_SERVICE_BREAKER, CircuitOpenError
 from app.api.core.request_context import outbound_request_id_header
 from app.api.core.gcp_auth import get_cloud_run_identity_token
@@ -158,10 +159,15 @@ class DfmComplexityNotice(RuntimeError):
             self.code = code
 
 
-class DfmStorageKeyUnsupported(RuntimeError):
-    """The engine did not take a storageKey (an engine from before that
-    support, which wants `file`, or one that refused the internal key). The
-    caller may send the bytes instead if they fit in one request."""
+class DfmStorageReadFailed(RuntimeError):
+    """The engine could not read the storageKey it was sent: a storage
+    error_code (bucket unset or not allowed, object gone, key or internal key
+    refused) or an engine from before storageKey. Not a DFM outage: the
+    breaker doesn't count it. The caller sends the part to staff."""
+
+    def __init__(self, message: str, reason: str):
+        super().__init__(message)
+        self.reason = reason
 
 
 class DfmFileRejected(RuntimeError):
@@ -307,6 +313,17 @@ async def analyze_raw_with_dfm_engine(
         DFM_SERVICE_BREAKER.record_failure()
         raise RuntimeError(f"DFM service unreachable: {e}")
 
+    if response.status_code != 200 and storage_key:
+        reason = storage_read_failure(response)
+        if reason:
+            # Checked before the breaker below: the engine is up, it just
+            # can't read the bucket (or doesn't know storageKey yet).
+            logger.warning(f"DFM could not read {filename} from storage (HTTP {response.status_code}, {reason})")
+            raise DfmStorageReadFailed(
+                f"DFM service could not read the file from storage (HTTP {response.status_code}, {reason})",
+                reason,
+            )
+
     if response.status_code != 200:
         # A real DFM-Engine error is JSON with a "detail" field. A
         # platform-level failure (a proxy's own HTML error page while the
@@ -324,13 +341,6 @@ async def analyze_raw_with_dfm_engine(
             detail = response.json().get("detail") or response.text
         except ValueError:
             detail = f"DFM service is temporarily unavailable (HTTP {response.status_code}). Please try again in a moment."
-        if storage_key and response.status_code in (403, 422):
-            # 422: an engine without storageKey support asks for `file`;
-            # 403: it refused our internal key for a storage read.
-            logger.warning(
-                f"DFM did not take storageKey for {filename} (HTTP {response.status_code}): {detail}"
-            )
-            raise DfmStorageKeyUnsupported(f"DFM service did not take storageKey (HTTP {response.status_code})")
         if response.status_code == 413:
             raise DfmComplexityNotice(
                 FILE_TOO_LARGE_MESSAGE,

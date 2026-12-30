@@ -148,6 +148,7 @@ class TestStorageKeyValidation(StorageKeyBase):
                 resp = self._post({"storageKey": key})
                 self.assertEqual(resp.status_code, 400)
                 self.assertEqual(resp.json()["detail"], "Invalid storageKey.")
+                self.assertEqual(resp.json()["error_code"], "STORAGE_KEY_INVALID")
         self.assertEqual(self.bucket.requested, [])
 
     def test_file_and_key_together_is_400(self):
@@ -210,6 +211,7 @@ class TestStorageKeyRead(StorageKeyBase):
         with patch("main.slice_object") as slice_mock:
             resp = self._post({"storageKey": "quote/" + "0" * 64 + ".stl"})
         self.assertEqual(resp.status_code, 404)
+        self.assertEqual(resp.json()["error_code"], "STORAGE_OBJECT_MISSING")
         slice_mock.assert_not_called()
 
     def test_storage_not_found_error_is_404(self):
@@ -222,6 +224,7 @@ class TestStorageKeyRead(StorageKeyBase):
         with self.assertLogs("uvicorn", level="ERROR"):
             resp = self._post({"storageKey": QUOTE_KEY})
         self.assertEqual(resp.status_code, 503)
+        self.assertEqual(resp.json()["error_code"], "STORAGE_UNAVAILABLE")
         self.assertNotIn("iam", resp.text)
         self.assertNotIn("sa-123", resp.text)
 
@@ -240,6 +243,7 @@ class TestStorageKeyRead(StorageKeyBase):
         with patch.dict(os.environ, {"GCS_BUCKET": ""}), self.assertLogs("uvicorn", level="ERROR"):
             resp = self._post({"storageKey": QUOTE_KEY})
         self.assertEqual(resp.status_code, 503)
+        self.assertEqual(resp.json()["error_code"], "STORAGE_UNAVAILABLE")
         self.assertEqual(self.bucket.requested, [])
 
     def test_file_upload_path_is_unchanged(self):

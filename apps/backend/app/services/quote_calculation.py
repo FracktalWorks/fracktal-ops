@@ -38,6 +38,7 @@ from app.services.money import with_paise
 from app.services.order_drafts import QUOTE_VALIDITY_DAYS
 from app.services.precision import normalize_precision_ref
 from app.services.pricing_engine import PRICING_ENGINE_VERSION
+from app.services.engine_storage import storage_read_failure
 from app.services.storage_service import is_engine_readable_key, key_from_file_url
 
 logger = logging.getLogger("uvicorn")
@@ -90,18 +91,26 @@ def _refuse_large_file(uploaded_file: Any, size_bytes: Optional[int], limit_byte
     raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, large_file_detail(size_bytes, limit_bytes))
 
 
-async def _engine_storage_key(filename: str, deps: PricingDeps) -> tuple[Optional[str], Optional[int]]:
-    """(key, size) slicer-service and DFM can read this file by themselves,
-    or (None, None) to send the bytes as before.
+async def _engine_storage_key(
+    filename: str, size_bytes: Optional[int], deps: PricingDeps
+) -> tuple[Optional[str], Optional[int]]:
+    """(key, size): the key slicer-service and DFM read this file by
+    themselves, or None to send its bytes as on main; size is the stored
+    object's real size when it was looked up, else None.
 
-    Only with ENGINES_READ_FROM_STORAGE on and STORAGE_BACKEND=gcs (the
-    engines read the bucket, never this instance's disk), and only for a
+    Only for a file over FORWARD_MAX_BYTES (31 MiB), or of unknown size: at
+    or under it the bytes go in one request as they always have, flag or
+    not, so the new path carries only the files that need it. Only with
+    ENGINES_READ_FROM_STORAGE on and STORAGE_BACKEND=gcs (the engines read
+    the bucket, never this instance's disk), and only for a
     content-addressed STL key (quote/ or order/<sha256>.stl): the one key
     shape both engines accept. The key is the object a read would serve
     (quote/ falls back to its promoted order/ copy, as get_file_content
-    does), and size is that object's real size.
+    does).
     """
     if not engines_read_from_storage():
+        return None, None
+    if isinstance(size_bytes, int) and not isinstance(size_bytes, bool) and 0 < size_bytes <= FORWARD_MAX_BYTES:
         return None, None
     try:
         if deps.storage_service.provider_name != "gcs":
@@ -111,9 +120,12 @@ async def _engine_storage_key(filename: str, deps: PricingDeps) -> tuple[Optiona
         # The download below reports a real storage failure; bytes it is.
         logger.warning(f"Could not look up {filename} for the engines ({e}); sending its bytes")
         return None, None
-    if not found or not is_engine_readable_key(found[0]):
+    if not found:
         return None, None
-    return found[0], found[1]
+    key, stored_size = found
+    if stored_size <= FORWARD_MAX_BYTES or not is_engine_readable_key(key):
+        return None, stored_size
+    return key, stored_size
 
 
 async def _load_uploaded_file_and_content(
@@ -150,7 +162,7 @@ async def _load_uploaded_file_and_content(
     # to a Cloud Run service over HTTP/1, which refuses a body over 32 MiB:
     # sending bytes, anything over FORWARD_MAX_BYTES (31 MiB) goes to our
     # engineers too, as on main.
-    engine_key, stored_size = await _engine_storage_key(filename, deps)
+    engine_key, stored_size = await _engine_storage_key(filename, size_bytes, deps)
     if stored_size is not None:
         size_bytes = stored_size
     limit_bytes = auto_price_limit(engines_read_by_key=engine_key is not None)
@@ -532,8 +544,6 @@ def _raise_slicer_http_error(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             large_file_detail(measured if isinstance(measured, int) else None, auto_price_max_bytes()),
         )
-    if storage_key and slicer_response.status_code == 404:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found in storage.")
     if slicer_response.status_code == 413:
         logger.warning(f"Slice rejected for {original_name} (HTTP 413): file exceeds size limit")
         raise HTTPException(
@@ -627,6 +637,22 @@ async def _reuse_or_slice(
                 timeout=300.0,
                 headers=headers,
             )
+            if slicer_response.status_code != 200 and storage_key:
+                reason = storage_read_failure(slicer_response)
+                if reason:
+                    # The slicer is up but can't read the bucket (GCS_BUCKET
+                    # or access missing, object gone) or predates storageKey.
+                    # Not an outage: the breaker doesn't count it. The file
+                    # is over 31 MiB (only those go by key), too big to
+                    # resend as bytes, so our engineers price it.
+                    logger.warning(
+                        f"Slicer could not read {uploaded_file.originalName} from storage "
+                        f"(HTTP {slicer_response.status_code}, {reason}): routed to engineers"
+                    )
+                    raise HTTPException(
+                        status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        large_file_detail(getattr(uploaded_file, "fileSizeBytes", None), FORWARD_MAX_BYTES + 1),
+                    )
             if slicer_response.status_code != 200:
                 _raise_slicer_http_error(
                     slicer_response,
@@ -671,52 +697,40 @@ async def _run_dfm_check(
     storage_key: Optional[str] = None,
 ) -> tuple[Optional[dict], Optional[str], Optional[str]]:
     """(result, error, error code). Never raises for a DFM failure: the
-    caller still slices (DFM is not a single point of failure), and a part
-    without a DFM score goes to manual review (verdict "consult"). The one
-    exception: a storage-key read the engine doesn't take, for a file too
-    big to send as bytes -- that part goes to our engineers (422 LARGE_FILE)."""
+    slice runs alongside, and a part without a DFM score goes to manual
+    review (verdict "consult"). The one exception: the engine can't read the
+    storage key it was sent (only files over 31 MiB go by key, too big to
+    resend as bytes) -- that part goes to our engineers (422 LARGE_FILE)."""
     from app.services.dfm_engine import (
         DfmComplexityNotice,
-        DfmStorageKeyUnsupported,
+        DfmStorageReadFailed,
         analyze_with_dfm_engine,
     )
 
-    async def _call(key: Optional[str]) -> dict:
-        return await analyze_with_dfm_engine(
-            content,
-            original_name,
-            "application/octet-stream",
-            overhang_threshold,
-            thin_wall_limit,
-            False,
-            trapped_volume_limit=trapped_volume_limit,
-            powder_escape_limit=powder_escape_limit,
-            process_family=process_family,
-            material_key=dfm_material_key,
-            rotation_x_deg=config.rotationXDeg,
-            rotation_y_deg=config.rotationYDeg,
-            rotation_z_deg=config.rotationZDeg,
-            storage_key=key,
-        )
-
     try:
         try:
-            result = await _call(storage_key)
-        except DfmStorageKeyUnsupported:
-            # The deployed engine predates storageKey (its pin not bumped
-            # yet) or refused the internal key. Bytes still work for a file
-            # that fits in one request; a bigger one must never be sent as
-            # bytes (Cloud Run would refuse it), so our engineers price it.
-            if len(content) > FORWARD_MAX_BYTES:
-                logger.warning(
-                    f"DFM can't read {original_name} from storage and it is too big to send: "
-                    "routed to engineers"
-                )
-                raise HTTPException(
-                    status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    large_file_detail(len(content), FORWARD_MAX_BYTES + 1),
-                )
-            result = await _call(None)
+            result = await analyze_with_dfm_engine(
+                content,
+                original_name,
+                "application/octet-stream",
+                overhang_threshold,
+                thin_wall_limit,
+                False,
+                trapped_volume_limit=trapped_volume_limit,
+                powder_escape_limit=powder_escape_limit,
+                process_family=process_family,
+                material_key=dfm_material_key,
+                rotation_x_deg=config.rotationXDeg,
+                rotation_y_deg=config.rotationYDeg,
+                rotation_z_deg=config.rotationZDeg,
+                storage_key=storage_key,
+            )
+        except DfmStorageReadFailed as e:
+            logger.warning(f"DFM can't read {original_name} from storage ({e.reason}): routed to engineers")
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                large_file_detail(len(content) if content is not None else None, FORWARD_MAX_BYTES + 1),
+            )
         return result, None, None
     except HTTPException:
         raise

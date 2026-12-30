@@ -275,13 +275,21 @@ Cloud Run refuses a request body over 32 MiB, so the backend can't send a
 it sends them the file's storage key instead (`storageKey`,
 `quote/<sha256>.stl` or `order/<sha256>.stl`, nothing else is accepted) and
 each reads the object from the uploads bucket itself, streamed to a temp
-file. This is used for every content-addressed STL, whatever its size: one
-path, not a size-based branch. Bytes are still sent when the flag is off,
-when storage is local (dev), or for an old flat key.
+file. Only files over 31 MiB go by key: at or under it the bytes go in one
+request as they always have, flag or not. Bytes are also sent when storage
+is local (dev) or for an old flat key.
+
+If an engine can't read the key (`GCS_BUCKET` or bucket access missing on
+that service, the object gone, the internal key refused, or an engine from
+before storageKey), it answers with an `error_code` (`STORAGE_UNAVAILABLE`,
+`STORAGE_OBJECT_MISSING`, `STORAGE_KEY_INVALID`, `STORAGE_KEY_FORBIDDEN`)
+or FastAPI's "Field required" for `file`. The part then goes to our team
+(422 `LARGE_FILE`); it is too big to resend as bytes. Neither circuit
+breaker counts these: the engine is up, it just can't read the bucket.
 
 | File size | Flag off (default) | Flag on |
 |---|---|---|
-| up to 31 MiB | sliced + DFM, bytes (as on main) | sliced + DFM, by key |
+| up to 31 MiB | sliced + DFM, bytes (as on main) | sliced + DFM, bytes (as on main) |
 | over 31 MiB, under `AUTO_PRICE_MAX_BYTES` | priced by our team | sliced + DFM, by key |
 | `AUTO_PRICE_MAX_BYTES` (50,000,000) and over | priced by our team | priced by our team |
 
@@ -322,9 +330,9 @@ git commit -m "dfm: bump pin for storageKey reads (DFM-Engine feat/storage-key)"
 ```
 
 Open a PR; it touches `apps/dfm`, so a person merges it. Until the pin is
-bumped and deployed, DFM answers a key with 422: the backend then resends
-the bytes for a file up to 31 MiB and sends a bigger one to our team. It
-never sends more than 31 MiB of bytes.
+bumped and deployed, DFM answers a key with 422 ("Field required"): files
+over 31 MiB then go to our team; smaller ones are unaffected (they go as
+bytes). The backend never sends more than 31 MiB of bytes.
 
 **2. Let the engines read the bucket.** Find each service's account (an
 empty answer means the default compute account,

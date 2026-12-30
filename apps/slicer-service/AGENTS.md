@@ -28,4 +28,8 @@ these numbers, so a change here changes customer prices. Load the
 - `/analyze` takes the model as `file` (bytes) or as `storageKey` (the backend's
   `quote/<sha256>.stl` / `order/<sha256>.stl`, streamed from `GCS_BUCKET` by
   `storage_source.py`). Keep the key pattern strict: the service must never
-  read any other object. The DFM engine has its own copy of that module.
+  read any other object. The DFM engine has its own copy of that module. A
+  failed key read answers with `error_code` `STORAGE_*` (`_storage_error`):
+  the backend reads it to send the part to staff without counting a slicer
+  outage, so don't change those codes without the backend's
+  `engine_storage.py`.

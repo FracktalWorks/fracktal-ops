@@ -157,6 +157,16 @@ def health_check():
         raise HTTPException(status_code=503, detail={"status": "unhealthy", "cura_engine": "unavailable"})
     return {"status": "ok", "cura_engine": "available"}
 
+def _storage_error(status_code: int, error_code: str, message: str) -> JSONResponse:
+    """A storageKey read that failed for a storage reason, not the slicer's:
+    error_code tells the backend so (it routes the part to staff and does
+    not count it as a slicer outage). `detail` stays a string, as for every
+    other error here."""
+    return JSONResponse(status_code=status_code, content={
+        "error_code": error_code, "message": message, "detail": message,
+    })
+
+
 def _file_too_large(cfg, size_bytes: int) -> JSONResponse:
     message = f"File exceeds the {cfg.max_file_size_bytes // (1000 * 1000)}MB limit."
     return JSONResponse(status_code=413, content={
@@ -196,7 +206,7 @@ async def analyze_file(
         raise HTTPException(status_code=422, detail="file or storageKey is required.")
     if storageKey is not None and not is_valid_storage_key(storageKey):
         # Only the backend's own model keys; never an arbitrary object.
-        raise HTTPException(status_code=400, detail="Invalid storageKey.")
+        return _storage_error(400, "STORAGE_KEY_INVALID", "Invalid storageKey.")
     # What the logs call this file: the upload's name, or its storage key.
     source_name = storageKey if storageKey is not None else (file.filename or "")
 
@@ -260,11 +270,11 @@ async def analyze_file(
             except StorageObjectTooLarge as e:
                 return _file_too_large(cfg, e.size_bytes)
             except StorageObjectMissing:
-                raise HTTPException(status_code=404, detail="No stored file under that storageKey.")
+                return _storage_error(404, "STORAGE_OBJECT_MISSING", "No stored file under that storageKey.")
             except StorageUnavailable as e:
                 # The cause (bucket, permission, outage) goes to the log only.
                 logger.error("Could not read %s from storage: %s", storageKey, e)
-                raise HTTPException(status_code=503, detail="Could not read the file from storage. Try again shortly.")
+                return _storage_error(503, "STORAGE_UNAVAILABLE", "Could not read the file from storage. Try again shortly.")
         else:
             with os.fdopen(fd, 'wb') as f:
                 while chunk := await file.read(1024 * 1024):
