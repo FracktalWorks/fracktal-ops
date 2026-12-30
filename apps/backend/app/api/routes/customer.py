@@ -24,6 +24,7 @@ import uuid
 import typing
 import inspect
 from fastapi.concurrency import run_in_threadpool
+from app.services.file_sizes import add_file_sizes
 from app.services.checkout_mode import review_before_payment, online_payments_enabled
 from app.services.status_labels import order_status_label, delivery_method_label, is_pickup
 from app.services.money import format_rupees
@@ -34,7 +35,7 @@ from app.services.project_names import project_display_name
 import re
 from typing import List, Optional
 from pydantic import BaseModel, EmailStr, Field
-from fastapi import APIRouter, HTTPException, Query, status, Depends, Response
+from fastapi import APIRouter, HTTPException, Query, status, Depends, Request, Response
 from app.api.core.db import db
 from app.api.routes.auth import get_current_user_optional, require_role, get_current_user
 from app.services.money import to_paise, rupees_of, DEFAULT_GST_RATE, compute_shipping_price, calculate_order_delivery_cost
@@ -50,6 +51,7 @@ from app.services.production_gate import (
     production_block_reason,
 )
 from app.services.email_claims import email_claim_window, is_guest_order_owner
+from app.services.quote_claims import claimed_scope
 from app.services.guest_security import mask_order_response
 from app.services.workflow_service import validate_order_transition
 from datetime import datetime, timezone
@@ -410,6 +412,7 @@ async def _submits_for_review(body: "CheckoutRequest", existing_order: typing.An
 @router.post("/checkout", status_code=status.HTTP_201_CREATED)
 async def place_order(
     body: CheckoutRequest,
+    request: Request,
     current_user: Optional[dict] = Depends(get_current_user_optional),
 ):
     """
@@ -417,6 +420,11 @@ async def place_order(
     Otherwise creates a new order (legacy flow).
     """
     try:
+        # A password bcrypt can't take is refused before anything is placed.
+        if body.password:
+            from app.api.routes.auth import check_password_fits
+            check_password_fits(body.password)
+
         # ── 1. Check existing order ownership (CRIT-8) ────────────────────────
         existing_order = None
         if body.orderId:
@@ -835,6 +843,9 @@ async def place_order(
                 order = linked_order
                 account_created = True
                 new_account_user = new_user
+                # The response carries a session for the new account: a sign-in.
+                from app.api.routes.auth import log_sign_in
+                await log_sign_in(request, new_user, method="checkout")
 
         # ── 5. Move the ordered parts out of the project ─────────────────────
         # They live on the order now. The project becomes 'ordered' only when
@@ -1131,21 +1142,22 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
         if caller_id:
             ownership_conditions.append({"project": {"is": {"userId": str(caller_id)}}})
             ownership_conditions.append({"order": {"is": {"userId": str(caller_id)}}})
-        # By email only for quotes made since the account (email_claims.py).
+        # By email only for quotes made since the account (email_claims.py),
+        # or quotes the account claimed from their email's link
+        # (quote_claims.py). Either way the address must still match.
+        email_matches: typing.List[typing.Dict[str, typing.Any]] = [
+            {"customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}}},
+            {"order": {"is": {"customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}}}}},
+            {"project": {"is": {"customerEmail": {"equals": caller_email, "mode": "insensitive"}}}},
+        ]
         claim_window = email_claim_window(current_user)
         if caller_email and claim_window:
-            ownership_conditions.append({
-                "createdAt": claim_window,
-                "customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}},
-            })
-            ownership_conditions.append({
-                "createdAt": claim_window,
-                "order": {"is": {"customer": {"is": {"email": {"equals": caller_email, "mode": "insensitive"}}}}},
-            })
-            ownership_conditions.append({
-                "createdAt": claim_window,
-                "project": {"is": {"customerEmail": {"equals": caller_email, "mode": "insensitive"}}},
-            })
+            for match in email_matches:
+                ownership_conditions.append({"createdAt": claim_window, **match})
+        claimed = await claimed_scope(db, caller_id) if caller_email else None
+        if claimed:
+            for match in email_matches:
+                ownership_conditions.append({**claimed, **match})
         if not ownership_conditions:
             return {"quotes": []}
 
@@ -1685,6 +1697,10 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
         # always re-slicing in the raw upload orientation. Flattened onto
         # the item rather than left nested in quoteLine.configJson so the
         # frontend doesn't need to know that internal shape.
+        # The stored size of each part's file (file_sizes.py): a large direct
+        # upload has no quote line to carry it, and the staff builder and the
+        # customer's pages must not preview or download it whole.
+        await add_file_sizes(db, o_dict.get("items") or [], "folderPath")
         for item_dict in (o_dict.get("items") or []):
             item_dict["cannotPrint"] = is_unprintable(item_dict)
             quote_line = item_dict.get("quoteLine")

@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { cn } from '@/lib/utils';
 import { Maximize2, Minimize2, RotateCcw, ZoomIn, ZoomOut, Move3D, Box, Loader2, X } from 'lucide-react';
 import { getCleanModelUrl, fileCacheKey } from '@/lib/blobRegistry';
-import { loadStlSafely } from '@/lib/safeStlLoad';
+import { loadStlSafely, missingFileMessage } from '@/lib/safeStlLoad';
 import { ErrorBoundary } from '@/components/shared/ErrorBoundary';
 // ModelMarker/FaceHighlight/MARKER_KIND_COLORS/MARKER_KIND_LABELS moved to
 // modelViewerTypes.ts (2026-08-24, code-splitting pass) so callers that only
@@ -19,9 +19,9 @@ import type { ModelMarker, FaceHighlight } from './modelViewerTypes';
 import { MARKER_KIND_COLORS, MARKER_KIND_LABELS } from './modelViewerTypes';
 export type { ModelMarker, FaceHighlight } from './modelViewerTypes';
 export { MARKER_KIND_COLORS, MARKER_KIND_LABELS } from './modelViewerTypes';
+import { BASE_MESH_COLOR, useFaceHighlightColors, usePreparedGeometry } from './useFaceHighlightColors';
 
 const DEFAULT_MARKER_COLOR = '#ef4444';
-const BASE_MESH_COLOR = '#14b8a6';
 
 /** Scale + center-offset applied to the loaded geometry, captured once at
  * load time so a marker's raw mm location can be put through the exact same
@@ -68,62 +68,14 @@ function Model({ geometry, rotationDeg, markers, transform, highlights }: ModelP
     flatShading: false,
   }), []);
 
-  // Paint the REAL affected triangles directly onto the model surface, not
-  // just a nearby point marker -- a per-vertex color attribute on the
-  // (non-indexed, STLLoader-produced) geometry, so every face's 3 vertices
-  // are exclusively its own and coloring one face can't bleed into a
-  // neighbor that happens to share a position. Defaults every vertex to the
-  // base teal, then overwrites each highlight group's faces with its own
-  // color (more than one group at once, e.g. Mesh Integrity's degenerate
-  // faces and non-manifold faces are two distinct defect types that both
-  // want their own color simultaneously) -- recomputed whenever the geometry
-  // loads or the selected check changes.
-  useEffect(() => {
-    if (!geometry) return;
-    const positionAttr = geometry.getAttribute('position');
-    if (!positionAttr) return;
-    const vertexCount = positionAttr.count;
-
-    const base = new THREE.Color(BASE_MESH_COLOR);
-    const colors = new Float32Array(vertexCount * 3);
-    for (let i = 0; i < vertexCount; i++) {
-      colors[i * 3] = base.r;
-      colors[i * 3 + 1] = base.g;
-      colors[i * 3 + 2] = base.b;
-    }
-
-    if (highlights && highlights.length > 0) {
-      const faceCount = vertexCount / 3;
-      for (const group of highlights) {
-        // Defensive: a server running older code (schema drift between an
-        // in-progress backend deploy and this frontend) can omit the new
-        // face-index fields entirely, arriving as undefined/null rather than
-        // an empty array -- degrade to "skip this group's highlight"
-        // instead of crashing the whole viewer over one missing field.
-        if (!Array.isArray(group.faceIndices)) continue;
-        const hColor = new THREE.Color(group.color);
-        for (const faceIdx of group.faceIndices) {
-          if (faceIdx < 0 || faceIdx >= faceCount) continue; // defensive: ignore stale/out-of-range indices
-          const base3 = faceIdx * 3;
-          for (let v = 0; v < 3; v++) {
-            const vi = (base3 + v) * 3;
-            colors[vi] = hColor.r;
-            colors[vi + 1] = hColor.g;
-            colors[vi + 2] = hColor.b;
-          }
-        }
-      }
-    }
-
-    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    geometry.attributes.color.needsUpdate = true;
-  }, [geometry, highlights]);
+  // Paint the real affected triangles onto the model surface, not just a
+  // nearby point marker. Rebuilt only when the geometry loads or the
+  // highlights change, not on every render (see useFaceHighlightColors).
+  useFaceHighlightColors(geometry, highlights);
+  // Bounding box and normals once per geometry, not in the render body.
+  usePreparedGeometry(geometry);
 
   if (geometry) {
-    // Show the loaded geometry at its real physical size
-    geometry.computeBoundingBox();
-    geometry.computeVertexNormals();
-
     // Order matters here, not just the angles: apps/dfm's auto_orient composes
     // its rotation matrix as Rz . Ry . Rx (checks/orientation.py's
     // _rotation_matrix -- rx applied to the mesh first, then ry, then rz) and
@@ -449,6 +401,9 @@ export interface ModelViewerProps {
 export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.24, rotationDeg, markers, highlights, onClose }: ModelViewerProps) {
   const [geometry, setGeometry] = useState<THREE.BufferGeometry | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  // The server's reason a file no longer downloads (e.g. deleted under the
+  // retention policy), shown in place of the model.
+  const [missingReason, setMissingReason] = useState<string | null>(null);
   const [modelStats, setModelStats] = useState<{
     volumeCm3: number;
   } | null>(null);
@@ -533,6 +488,7 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
     // both the success and error callbacks bail out instead of applying a
     // slower, now-stale load's result on top of the newer file's state.
     let isCurrent = true;
+    setMissingReason(null);
 
     const cleanUrl = getCleanModelUrl(fileUrl);
     if (!cleanUrl) {
@@ -635,6 +591,7 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
       (error) => {
         if (!isCurrent) return; // stale load's failure — a newer load is already in flight
         console.error('Error loading STL:', error);
+        setMissingReason(missingFileMessage(error));
         setIsLoading(false);
       }
     );
@@ -727,6 +684,14 @@ export function ModelViewer({ className, fileUrl, fileName, materialDensity = 1.
           className="flex-1 min-h-0 w-full relative"
         >
           {isLoading && <LoadingSpinner />}
+          {missingReason && !isLoading && (
+            <div
+              role="status"
+              className="absolute inset-0 z-10 flex items-center justify-center p-6 text-center text-sm text-muted-foreground"
+            >
+              {missingReason}
+            </div>
+          )}
           {/* Narrow boundary around the 3D content specifically: this renders
               arbitrary user-uploaded geometry, a realistic crash site (a
               malformed/adversarial STL producing NaN vertices, degenerate

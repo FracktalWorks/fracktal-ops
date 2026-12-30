@@ -67,6 +67,7 @@ export function useMaterialsQuery() {
         description: m.description || undefined,
         density: m.density || undefined,
         family: m.family || 'fdm',
+        isActive: typeof m.isActive === 'boolean' ? m.isActive : undefined,
         marginPercent: m.marginPercent ?? undefined,
         pricePerArea: m.pricePerArea ?? undefined,
         startupCostBase: m.startupCostBase ?? undefined,

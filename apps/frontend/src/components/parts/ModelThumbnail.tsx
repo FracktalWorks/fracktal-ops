@@ -3,7 +3,7 @@ import { Box, RotateCcw } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import * as THREE from 'three';
 import { getCleanModelUrl } from '@/lib/blobRegistry';
-import { fetchStlBuffer, isTerminalStlError, loadStlSafely, StlLoadError } from '@/lib/safeStlLoad';
+import { fetchStlBuffer, isTerminalStlError, loadStlSafely, missingFileMessage, StlLoadError } from '@/lib/safeStlLoad';
 import { frameThumbnail } from './thumbnailFraming';
 
 interface ModelThumbnailProps {
@@ -18,14 +18,16 @@ const thumbnailCache = new Map<string, string>();
 // Bounded set of URLs that permanently failed (404 / invalid STL) so we don't
 // repeatedly refetch missing files on remounts without leaking memory.
 const MAX_TERMINAL_FAILED_URLS = 500;
-const terminalFailedUrls = new Set<string>();
+// Value: the server's reason the file is gone (e.g. deleted under the
+// retention policy), shown on the tile, or null.
+const terminalFailedUrls = new Map<string, string | null>();
 
-function rememberTerminalFailure(url: string) {
+function rememberTerminalFailure(url: string, reason: string | null) {
   if (terminalFailedUrls.size >= MAX_TERMINAL_FAILED_URLS) {
-    const oldest = terminalFailedUrls.values().next().value;
+    const oldest = terminalFailedUrls.keys().next().value;
     if (oldest !== undefined) terminalFailedUrls.delete(oldest);
   }
-  terminalFailedUrls.add(url);
+  terminalFailedUrls.set(url, reason);
 }
 
 // Render queue to process one at a time and avoid WebGL context issues.
@@ -91,6 +93,8 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
   const [thumbnailUrl, setThumbnailUrl] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [hasError, setHasError] = useState(false);
+  // Why the file is gone (server detail, e.g. retention policy), shown once on the tile.
+  const [missingReason, setMissingReason] = useState<string | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -108,6 +112,7 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
       // cache hit for this url always renders instead of silently staying
       // on the error/fallback icon.
       setHasError(false);
+      setMissingReason(null);
       setIsLoading(false);
       return;
     }
@@ -116,6 +121,7 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
     if (!cleanUrl) {
       setThumbnailUrl(null);
       setHasError(modelUrl ? true : false);
+      setMissingReason(null);
       setIsLoading(false);
       return;
     }
@@ -123,6 +129,7 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
     if (terminalFailedUrls.has(cleanUrl)) {
       setThumbnailUrl(null);
       setHasError(true);
+      setMissingReason(terminalFailedUrls.get(cleanUrl) ?? null);
       setIsLoading(false);
       return;
     }
@@ -138,6 +145,7 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
     const loadModel = async () => {
       setIsLoading(true);
       setHasError(false);
+      setMissingReason(null);
 
       // Download now, in parallel with the other parts' downloads; only the
       // GPU render waits its turn. The queue used to hold the download too,
@@ -251,14 +259,16 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
         },
         (err) => {
           const isTerminal = isTerminalStlError(err);
+          const reason = missingFileMessage(err);
           if (isTerminal) {
-            rememberTerminalFailure(cleanUrl);
+            rememberTerminalFailure(cleanUrl, reason);
           } else if (!(err instanceof StlLoadError && err.kind === 'forbidden')) {
             console.warn('Transient STL thumbnail load failure:', err);
           }
           if (mountedRef.current) {
             if (isTerminal) {
               setThumbnailUrl(null);
+              setMissingReason(reason);
             }
             setHasError(true);
             setIsLoading(false);
@@ -282,6 +292,7 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
   return (
     <button
       onClick={onClick}
+      title={missingReason ?? undefined}
       className={cn(
         'w-32 h-24 rounded-lg bg-secondary flex items-center justify-center shrink-0 relative overflow-hidden group border border-border/50 hover:border-primary hover:-translate-y-1 transition-all duration-300 cursor-pointer shadow-sm hover:shadow-[0_8px_30px_rgb(242,94,80,0.2)]',
         className
@@ -306,6 +317,12 @@ export function ModelThumbnail({ modelUrl, className, rotationDeg, onClick }: Mo
         />
       ) : isLoading && !hasError ? (
         <div className="w-6 h-6 border-2 border-gray-500 border-t-transparent rounded-full animate-spin" />
+      ) : missingReason ? (
+        <span className="flex flex-col items-center gap-1 px-2 text-center">
+          <Box className="h-8 w-8 text-muted-foreground" aria-hidden="true" />
+          <span className="text-[11px] leading-tight text-muted-foreground">File deleted</span>
+          <span className="sr-only">{missingReason}</span>
+        </span>
       ) : (
         <Box className="h-12 w-12 text-purple-500 group-hover:text-primary/70 transition-colors" />
       )}

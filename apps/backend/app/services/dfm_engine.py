@@ -47,19 +47,32 @@ from typing import Optional
 import httpx
 
 from app.services.dfm_adapter import adapt_dfm_response_to_legacy_shape
+from app.services.engine_storage import storage_read_failure
 from app.services.circuit_breaker import DFM_SERVICE_BREAKER, CircuitOpenError
 from app.api.core.request_context import outbound_request_id_header
 from app.api.core.gcp_auth import get_cloud_run_identity_token
+from app.api.core.upload_limits import MAX_UPLOAD_BYTES, FILE_TOO_LARGE_MESSAGE
 
 # DFM's own triangle cap, not the slicer's 3M (app/core/mesh_limits.py): DFM
 # needs ~4.6 KB of RAM per triangle, and one legal 996k-triangle upload
 # OOM-killed the 4 GiB service (#203, measured 2026-09-30 -- see DFM-Engine's
-# checks/mesh_limits.py). DFM enforces the same number itself; checking here
-# too means the backend never ships it a file it will refuse. Keep in step
-# with DFM's DFM_MAX_TRIANGLES. A part over the cap is still priced (the
-# slicer takes it); only its DFM check is skipped, which routes the order to
-# staff review exactly like any other DFM failure.
-DFM_MAX_TRIANGLES = int(os.environ.get("DFM_MAX_TRIANGLES", "250000"))
+# checks/mesh_limits.py). A part over the cap is still priced (the slicer
+# takes it); only its DFM check is skipped, which routes the order to staff
+# review exactly like any other DFM failure.
+#
+# Since DFM-Engine #11 the engine no longer refuses a mesh over its own
+# 250k analysis budget: it checks a simplified copy, and refuses only above
+# its DFM_MAX_LOAD_TRIANGLES (1.5M). This backend still stops at 250k by
+# default, so most files over ~12 MB never reach DFM. To DFM-check files up
+# to 50 MB (about 1M triangles), a person sets DFM_MAX_LOAD_TRIANGLES on the
+# backend to DFM's own load ceiling once the dfm service has the memory for
+# it (docs/operations/DIRECT-UPLOADS.md, "Automatic prices up to 50 MB").
+# Unset, DFM_MAX_TRIANGLES (the old name) is read as before.
+def _dfm_max_triangles_from_env() -> int:
+    return int(os.environ.get("DFM_MAX_LOAD_TRIANGLES") or os.environ.get("DFM_MAX_TRIANGLES", "250000"))
+
+
+DFM_MAX_TRIANGLES = _dfm_max_triangles_from_env()
 
 logger = logging.getLogger("uvicorn")
 
@@ -82,7 +95,7 @@ def clear_dfm_cache() -> None:
 
 
 def _dfm_cache_key(
-    content: bytes,
+    content_sha256: str,
     material_key: Optional[str],
     process_family: Optional[str],
     overhang_threshold: Optional[float],
@@ -95,7 +108,7 @@ def _dfm_cache_key(
         return "-" if v is None else f"{float(v):.3f}"
 
     return "|".join([
-        hashlib.sha256(content).hexdigest(),
+        content_sha256,
         (material_key or "").strip().lower(),
         (process_family or "fdm").strip().lower(),
         num(overhang_threshold), num(thin_wall_limit),
@@ -146,6 +159,17 @@ class DfmComplexityNotice(RuntimeError):
             self.code = code
 
 
+class DfmStorageReadFailed(RuntimeError):
+    """The engine could not read the storageKey it was sent: a storage
+    error_code (bucket unset or not allowed, object gone, key or internal key
+    refused) or an engine from before storageKey. Not a DFM outage: the
+    breaker doesn't count it. The caller sends the part to staff."""
+
+    def __init__(self, message: str, reason: str):
+        super().__init__(message)
+        self.reason = reason
+
+
 class DfmFileRejected(RuntimeError):
     """The DFM engine answered 400: it could not read this file. Subclasses
     RuntimeError so callers that treat any DFM failure alike are unchanged."""
@@ -179,6 +203,15 @@ async def analyze_raw_with_dfm_engine(
     rotation_x_deg: float = 0.0,
     rotation_y_deg: float = 0.0,
     rotation_z_deg: float = 0.0,
+    # The file's key in the uploads bucket (quote/<sha256>.stl): sent
+    # instead of the bytes when the engine reads storage itself
+    # (ENGINES_READ_FROM_STORAGE, files over 31 MiB). Then `content` is None
+    # -- the backend never downloads such a file -- and the cache key and
+    # triangle pre-check use these two instead: the content hash (the key's
+    # own, checked when the file was stored) and the stored triangle count.
+    storage_key: Optional[str] = None,
+    content_sha256: Optional[str] = None,
+    triangle_count: Optional[int] = None,
 ) -> dict:
     """Calls apps/dfm's /analyze with the internal-key exemption and
     returns apps/dfm's own report (the part card's shape; see
@@ -214,7 +247,9 @@ async def analyze_raw_with_dfm_engine(
     anyway, wasn't worth preserving.
     """
     dfm_url = os.environ.get("DFM_SERVICE_URL", "http://localhost:8006")
-    files = {"file": (filename, content, content_type)}
+    if content is None and not (storage_key and content_sha256):
+        raise ValueError("DFM needs the file's bytes, or its storage key and content hash.")
+    files = None if storage_key else {"file": (filename, content, content_type)}
     data = {
         # Only include overhangThreshold/thinWallLimit when explicitly set by
         # an admin DfmRule. When None, the field is omitted from the form body
@@ -229,6 +264,7 @@ async def analyze_raw_with_dfm_engine(
         "rotationXDeg": str(rotation_x_deg) if rotation_x_deg else None,
         "rotationYDeg": str(rotation_y_deg) if rotation_y_deg else None,
         "rotationZDeg": str(rotation_z_deg) if rotation_z_deg else None,
+        "storageKey": storage_key or None,
     }
     # Filter out None values
     data = {k: v for k, v in data.items() if v is not None}
@@ -245,7 +281,15 @@ async def analyze_raw_with_dfm_engine(
 
     from app.core.mesh_limits import check_mesh_complexity_preload, MeshTooComplexError
     try:
-        check_mesh_complexity_preload(content, max_triangles=DFM_MAX_TRIANGLES)
+        if content is not None:
+            check_mesh_complexity_preload(content, max_triangles=DFM_MAX_TRIANGLES)
+        elif isinstance(triangle_count, int) and triangle_count > DFM_MAX_TRIANGLES:
+            raise MeshTooComplexError(
+                f"This mesh has {triangle_count:,} triangles, above the "
+                f"{DFM_MAX_TRIANGLES:,}-triangle limit of the printability check.",
+                triangle_count=triangle_count,
+                limit=DFM_MAX_TRIANGLES,
+            )
     except MeshTooComplexError as e:
         logger.warning(f"DFM pre-check rejected mesh {filename}: {e}")
         raise DfmComplexityNotice(
@@ -255,7 +299,7 @@ async def analyze_raw_with_dfm_engine(
         ) from e
 
     cache_key = _dfm_cache_key(
-        content, material_key, process_family, overhang_threshold, thin_wall_limit,
+        content_sha256 or hashlib.sha256(content).hexdigest(), material_key, process_family, overhang_threshold, thin_wall_limit,
         trapped_volume_limit, powder_escape_limit, (rotation_x_deg, rotation_y_deg, rotation_z_deg),
     )
     cached = _cache_get(cache_key, need_auto_orient=auto_orient)
@@ -283,6 +327,17 @@ async def analyze_raw_with_dfm_engine(
         DFM_SERVICE_BREAKER.record_failure()
         raise RuntimeError(f"DFM service unreachable: {e}")
 
+    if response.status_code != 200 and storage_key:
+        reason = storage_read_failure(response)
+        if reason:
+            # Checked before the breaker below: the engine is up, it just
+            # can't read the bucket (or doesn't know storageKey yet).
+            logger.warning(f"DFM could not read {filename} from storage (HTTP {response.status_code}, {reason})")
+            raise DfmStorageReadFailed(
+                f"DFM service could not read the file from storage (HTTP {response.status_code}, {reason})",
+                reason,
+            )
+
     if response.status_code != 200:
         # A real DFM-Engine error is JSON with a "detail" field. A
         # platform-level failure (a proxy's own HTML error page while the
@@ -302,9 +357,9 @@ async def analyze_raw_with_dfm_engine(
             detail = f"DFM service is temporarily unavailable (HTTP {response.status_code}). Please try again in a moment."
         if response.status_code == 413:
             raise DfmComplexityNotice(
-                "File is larger than 50MB. Please upload a smaller file.",
+                FILE_TOO_LARGE_MESSAGE,
                 triangle_count=0,
-                limit=50 * 1000 * 1000,
+                limit=MAX_UPLOAD_BYTES,
                 code="FILE_TOO_LARGE",
             )
         if response.status_code == 400:

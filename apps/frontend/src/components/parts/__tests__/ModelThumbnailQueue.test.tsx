@@ -134,3 +134,36 @@ describe('part thumbnails (2026-10-26)', () => {
     vi.unstubAllGlobals();
   });
 });
+
+// Retention (Metorite 1576): "File deleted" only when the backend says the
+// retention job deleted the file (detail.code). Any other 404 -- possibly a
+// real data loss -- keeps the plain fallback.
+describe('a part whose file is gone', () => {
+  const reason = 'This file was deleted under our retention policy: model files are kept 35 days after the last quote or a cancellation, and 21 days after delivery. Upload the file again to quote or order it.';
+
+  function stub404(detail: unknown) {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404, json: async () => ({ detail }) })));
+  }
+
+  it('shows "File deleted" with the reason when the 404 is marked deleted_by_retention', async () => {
+    stub404({ code: 'deleted_by_retention', message: reason });
+    const { unmount } = render(<ModelThumbnail modelUrl="https://x/api/files/quote/retired-1.stl" />);
+    await waitFor(() => expect(screen.getByText('File deleted')).toBeInTheDocument());
+    expect(screen.getByRole('button')).toHaveAttribute('title', reason);
+
+    // Remembered with the terminal failure: a remount shows it without refetching.
+    unmount();
+    render(<ModelThumbnail modelUrl="https://x/api/files/quote/retired-1.stl" />);
+    expect(screen.getByText('File deleted')).toBeInTheDocument();
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps the plain fallback for a 404 without the marker', async () => {
+    stub404('File not found in storage.');
+    render(<ModelThumbnail modelUrl="https://x/api/files/quote/lost-1.stl" />);
+    await waitFor(() => expect(document.querySelector('.animate-spin')).toBeNull());
+    expect(screen.queryByText('File deleted')).not.toBeInTheDocument();
+    expect(screen.getByRole('button')).not.toHaveAttribute('title');
+    vi.unstubAllGlobals();
+  });
+});

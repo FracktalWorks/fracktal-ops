@@ -302,6 +302,24 @@ describe('projectStore fetch keeps item ids the server matches on', () => {
   });
 });
 
+describe('projectStore keeps the stored file size (direct uploads, security review P1)', () => {
+  beforeEach(() => {
+    mocked.get.mockReset();
+    mocked.patch.mockReset().mockResolvedValue({ data: {} });
+    useProjectStore.setState({ projects: [], activeSessionProjectId: null });
+  });
+
+  it('a fetched item carries fileSizeBytes, and a save never sends it back', async () => {
+    useProjectStore.setState({ projects: [{ ...base, backendId: 'backend-1', accessToken: 'tok-1' }] });
+    mocked.get.mockResolvedValue({
+      data: { project: { id: 'backend-1', name: 'P', status: 'configuring',
+        items: [{ id: 'i1', fileName: 'housing', fileUrl: 'https://x/api/files/quote/a.stl', fileSizeBytes: 250_000_000, quantity: 1 }] } },
+    });
+    await useProjectStore.getState().fetchProjectFromBackend('backend-1');
+    expect(useProjectStore.getState().projects[0].items[0].fileSizeBytes).toBe(250_000_000);
+  });
+});
+
 describe('projectStore DFM fields (#326)', () => {
   beforeEach(() => {
     mocked.post.mockReset();

@@ -6,7 +6,7 @@ import { useProjectStore } from '@/store/projectStore';
 import { buildProjectDropdownOptions } from '@/lib/projectDropdownUtils';
 import { useCustomerAuthStore } from '@/store/authStore';
 import { toast } from '@/hooks/use-toast';
-import { getAuthHeaders } from '@/lib/api';
+import { getAuthHeaders, notifyServerLogout } from '@/lib/api';
 import { guestOrderIdsQueryParam } from '@/lib/guestOrders';
 import { BrandLogo } from '@/components/layout/BrandLogo';
 import { TopNavbar } from '@/components/layout/TopNavbar';
@@ -29,7 +29,6 @@ import {
   User,
   LogOut,
   LogIn,
-  KeyRound,
 } from 'lucide-react';
 import {
   AlertDialog,
@@ -43,6 +42,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
 import { DRAFTS_CHANGED_EVENT } from '@/components/customer/DiscardDraftButton';
+import { signInPathFrom } from '@/lib/quoteClaim';
 
 
 export function CustomerLayout() {
@@ -76,6 +76,8 @@ export function CustomerLayout() {
   const [quotes, setQuotes] = useState<any[]>([]);
 
   const handleLogout = () => {
+    // Recorded on the server, not waited for: sign-out is instant, even offline.
+    notifyServerLogout(useCustomerAuthStore.getState().token);
     logout();
     useCustomerJobStore.getState().clearJob();
     useProjectStore.getState().clearProjects();
@@ -587,7 +589,7 @@ export function CustomerLayout() {
                 </button>
               ) : (
                 <button
-                  onClick={() => navigate('/login')}
+                  onClick={() => navigate(signInPathFrom(location.pathname))}
                   className="h-9 w-9 rounded-lg bg-primary text-primary-foreground flex items-center justify-center transition-colors hover:bg-primary/90 active:scale-95 border border-primary"
                   title="Log in / Sign up"
                 >
@@ -613,28 +615,18 @@ export function CustomerLayout() {
                       </span>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      onClick={() => navigate('/account/password')}
-                      className="p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted rounded-md transition-colors"
-                      title="Change password"
-                      aria-label="Change password"
-                    >
-                      <KeyRound className="h-4 w-4" />
-                    </button>
-                    <button
-                      onClick={handleLogout}
-                      className="p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-md transition-colors"
-                      title="Sign out"
-                    >
-                      <LogOut className="h-4 w-4" />
-                    </button>
-                  </div>
+                  <button
+                    onClick={handleLogout}
+                    className="p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-md transition-colors shrink-0"
+                    title="Sign out"
+                  >
+                    <LogOut className="h-4 w-4" />
+                  </button>
                 </div>
               ) : (
                 <div className="border-b border-border/50 pb-4">
                   <button
-                    onClick={() => navigate('/login')}
+                    onClick={() => navigate(signInPathFrom(location.pathname))}
                     className="w-full flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl font-semibold text-sm transition-colors border border-primary bg-primary text-primary-foreground hover:bg-primary/90 active:scale-95"
                   >
                     <LogIn className="h-4 w-4" />

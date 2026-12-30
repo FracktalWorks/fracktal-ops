@@ -167,17 +167,7 @@ async def update_app_setting(key: str, body: AppSettingValueUpdate, current_user
     return {"setting": updated}
 
 
-async def get_app_setting(key: str, *, default: str = "", description: str = "") -> str:
-    """Read-through: creates the row with `default` on first access rather
-    than requiring a separate seed script for a single row. Subsequent
-    calls just read the (possibly admin-edited) value."""
-    if not getattr(db, "is_connected", lambda: True)():
-        if "Mock" not in type(db).__name__ and "Mock" not in type(getattr(db, "appsetting", None)).__name__:
-            return default
-    row = await db.appsetting.find_unique(where={"key": key})
-    if row:
-        return row.value
-    created = await db.appsetting.create(
-        data={"key": key, "value": default, "description": description}
-    )
-    return created.value
+# The getter lives in services/app_setting_store.py so the retention job can
+# read settings without importing auth (which refuses to import without
+# JWT_SECRET_KEY). Re-exported here for every existing caller and test patch.
+from app.services.app_setting_store import get_app_setting  # noqa: E402,F401

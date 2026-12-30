@@ -8,15 +8,17 @@ import logging
 from typing import List, Literal, Optional, Any, Union
 from datetime import datetime
 import uuid
-from fastapi import APIRouter, HTTPException, status, Depends, Query
+from fastapi import APIRouter, HTTPException, status, Depends, Query, Request
 from pydantic import BaseModel, BeforeValidator, Field
 from app.services.email_claims import may_claim_by_email
+from app.services.quote_claims import QUOTE_CLAIMED_ACTION, claimed_through_link, quote_link
+from app.services.account_tokens import quote_claim_tokens
 from app.services.status_labels import order_status_label
 from app.services.money import format_rupees
-from app.services.customer_snapshot import resolve_order_customer_identity
+from app.services.customer_snapshot import normalize_customer_email, resolve_order_customer_identity
 from app.services.file_links import StoredFileUrl, canonical_file_url
 from app.api.core.db import db
-from app.api.routes.auth import require_role, get_current_user
+from app.api.routes.auth import require_role, get_current_user, enforce_login_rate_limit
 from app.services.money import to_paise, with_paise, DEFAULT_GST_RATE, calculate_order_delivery_cost
 from app.services.shipping import shipping_rates
 from app.services.team_alerts import alert_team
@@ -40,6 +42,8 @@ from app.services.workflow_service import validate_quote_transition, validate_qu
 from app.services.quote_rejection import validate_rejection, record_rejection
 from app.api.core.errors import server_error
 from app.services.review_stage import review_stage
+from app.services.reference_cache import get_active_materials
+from app.services.resolve import resolve_by_id_or_label
 
 router = APIRouter()
 logger = logging.getLogger("uvicorn")
@@ -73,6 +77,30 @@ def is_valid_uuid(val: str) -> bool:
     except ValueError:
         return False
 
+
+async def _material_id_for(ref: Optional[str], file_name: Optional[str]) -> Optional[str]:
+    """The Material a quote line's materialId names, matched by id or by name
+    the same way /pricing/calculate matches it (quote_calculation's
+    _resolve_material), so a line sent as "PLA" links the PLA row it was
+    priced with. Only a UUID used to be linked: a staff quote's parts were
+    saved, sent and turned into an order with no material (Metorite 1559).
+
+    Omitted or blank: no material, as before. A UUID of an existing but
+    inactive material still links, as before. Anything else that matches
+    nothing is a 422, never a line saved without its material."""
+    if ref is None or not str(ref).strip():
+        return None
+    ref = str(ref).strip()
+    match = resolve_by_id_or_label(await get_active_materials(), ref, label_attr="name")
+    if match is None and is_valid_uuid(ref):
+        match = await db.material.find_unique(where={"id": ref})
+    if match is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Material '{ref}' doesn't exist. Choose a material for {file_name or 'this part'}.",
+        )
+    return match.id
+
 # Ownership helper — raise 403 unless current_user owns this quote via a
 # Customer-email match or Project.userId. User and Customer are
 # deliberately decoupled (no FK between them, see schema.prisma) — a
@@ -80,10 +108,19 @@ def is_valid_uuid(val: str) -> bool:
 # email against the linked Customer's email at check time, rather than
 # through a stored relation.
 #
-# Email matches count only for quotes made since the account (email_claims.py).
+# Email matches count only for quotes made since the account (email_claims.py),
+# or for a quote the account claimed through its email's link (quote_claims.py).
 # [DATA GOVERNANCE RISK]: Quote ownership relies on email matching (no User FK) —
 # see schema.prisma's Customer model comment for the full explanation and
 # the residual risk this creates if email-change support is ever added.
+async def _email_claim_holds(item, current_user, user_id: str) -> bool:
+    """An email match counts for a quote made since the account, or for one
+    the account claimed through the quote email's link (quote_claims.py)."""
+    if may_claim_by_email(current_user, item.createdAt):
+        return True
+    return await claimed_through_link(db, item, user_id)
+
+
 async def _assert_quote_owner(item, current_user):
     """
     item: the QuoteLineItem row returned from db
@@ -117,7 +154,7 @@ async def _assert_quote_owner(item, current_user):
                 caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
                 if (order.customer and order.customer.email and caller_email
                         and order.customer.email.strip().lower() == caller_email
-                        and may_claim_by_email(current_user, item.createdAt)):
+                        and await _email_claim_holds(item, current_user, jwt_sub)):
                     return
                 # A guest order: the caller may still own the project it came
                 # from (checked next), as on main.
@@ -135,7 +172,7 @@ async def _assert_quote_owner(item, current_user):
             else:
                 caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
                 if (project.customerEmail and caller_email and project.customerEmail.strip().lower() == caller_email
-                        and may_claim_by_email(current_user, item.createdAt)):
+                        and await _email_claim_holds(item, current_user, jwt_sub)):
                     return
 
     # If QuoteLineItem references an unlinked Customer (no order, no project), match by email (case-insensitive)
@@ -143,7 +180,7 @@ async def _assert_quote_owner(item, current_user):
         customer = await db.customer.find_unique(where={"id": item.customerId})
         caller_email = (current_user.get("email") or "").strip().lower() if current_user else ""
         if (customer and customer.email and caller_email and customer.email.strip().lower() == caller_email
-                and may_claim_by_email(current_user, item.createdAt)):
+                and await _email_claim_holds(item, current_user, jwt_sub)):
             return
 
     # No owner mapping → deny
@@ -1288,6 +1325,11 @@ async def create_quote_line_items(
         if not body:
             return {"items": []}
 
+        # Every part's material first, before anything is written (a Customer
+        # for an offline contact included): one unknown material refuses the
+        # whole quote, never a part of it.
+        material_ids = [await _material_id_for(item.materialId, snapshot_file_name(item)) for item in body]
+
         # Generate one quote group ID for the whole batch
         group_id = str(uuid.uuid4())
 
@@ -1402,8 +1444,8 @@ async def create_quote_line_items(
                     data["order"] = {"connect": {"id": item.orderId}}
                 if item.projectId and is_valid_uuid(item.projectId):
                     data["project"] = {"connect": {"id": item.projectId}}
-                if item.materialId and is_valid_uuid(item.materialId):
-                    data["material"] = {"connect": {"id": item.materialId}}
+                if material_ids[i]:
+                    data["material"] = {"connect": {"id": material_ids[i]}}
                 if item.processId and is_valid_uuid(item.processId):
                     data["process"] = {"connect": {"id": item.processId}}
                 if item.machineId and is_valid_uuid(item.machineId):
@@ -1502,6 +1544,10 @@ async def update_quote_line_item(item_id: str, body: QuoteLineItemUpdate):
 
         # Extract connections
         connections: typing.Dict[str, typing.Any] = {}
+        if update_data.get("materialId"):
+            # By id or by name, like a new line; an unknown one is a 422, not
+            # a silent disconnect.
+            update_data["materialId"] = await _material_id_for(update_data["materialId"], snapshot_file_name(current))
         for key in ["customerId", "orderId", "projectId", "materialId", "processId", "machineId"]:
             if key in update_data:
                 val = update_data.pop(key)
@@ -1670,7 +1716,7 @@ async def send_quote_line_item(
                         f"{'Quote for ' + recipient_company + '.' + chr(10) + chr(10) if recipient_company else ''}"
                         f"A new quote is ready for you"
                         f"{' (' + updated.material.name + ')' if updated.material else ''}: {price_text}.\n\n"
-                        f"View it here: {frontend_url}/quote/{updated.id}\n\n"
+                        f"View it here: {quote_link(frontend_url, updated.id, recipient_email, [updated])}\n\n"
                         "— Fracktal Works"
                     ),
                     from_address=_from_addr,
@@ -1877,7 +1923,7 @@ async def send_quote_group(
                         f"Hi {recipient_name},\n\n"
                         f"{'Quote for ' + recipient_company + '.' + chr(10) + chr(10) if recipient_company else ''}"
                         f"A new quote is ready for you: {price_text}.\n\n"
-                        f"View it here: {frontend_url}/quote/{group_id}\n\n"
+                        f"View it here: {quote_link(frontend_url, group_id, recipient_email, updated_items)}\n\n"
                         "— Fracktal Works"
                     ),
                     from_address=_from_addr,
@@ -1899,6 +1945,112 @@ async def send_quote_group(
         raise
     except Exception:
         raise server_error(500, "Failed to send quote")
+
+# ──────────────────────────────────────────────────────────────────────────────
+# POST /api/quotes/groups/{group_id}/claim
+# ──────────────────────────────────────────────────────────────────────────────
+
+class QuoteClaimRequest(BaseModel):
+    token: str = Field(..., min_length=1, max_length=4096)
+
+
+class QuoteClaimResponse(BaseModel):
+    quoteId: str
+    claimed: bool
+
+
+_CLAIM_LINK_BAD = (
+    "This quote link doesn't work any more. Open the newest quote email from us, "
+    "or ask us to send the quote again."
+)
+_CLAIM_WRONG_ADDRESS = (
+    "This quote was sent to a different email address. "
+    "Sign in with the address the quote email was sent to."
+)
+_CLAIM_TOO_MANY = "Too many tries. Wait a minute, then open the link from the quote email again."
+_CLAIM_INCLUDE = {"customer": True, "order": {"include": {"customer": True}}, "project": True}
+
+
+@router.post(
+    "/groups/{group_id}/claim",
+    response_model=QuoteClaimResponse,
+    dependencies=[Depends(require_role(["customer"]))],
+)
+async def claim_quote_group(
+    group_id: str,
+    body: QuoteClaimRequest,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+):
+    """Claim a quote from its email's link (Metorite 1567, quote_claims.py).
+
+    The link's code names the quote and the address it was sent to. The
+    signed-in account's address must be that address, and so must every line's
+    recipient. Then the account owns the quote as if it had been made after
+    the account. The code is never logged or stored."""
+    # Read the code, then drop it before anything can fail: an error report
+    # (sentry-sdk) captures this frame's local variables, and `body` would
+    # carry the raw code. Only what it names (the quote, the address) stays.
+    claim = quote_claim_tokens.read(body.token)
+    del body
+
+    user_id = str(current_user.get("id") or current_user.get("sub") or "")
+    if not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Not authenticated")
+    # Per (IP, account), counted across instances like login. Before any
+    # answer about the code, so the limit covers every try.
+    try:
+        await enforce_login_rate_limit(request, f"<quote-claim>:{user_id}")
+    except HTTPException as err:
+        if err.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=_CLAIM_TOO_MANY)
+        raise
+
+    if claim is None or claim.quote_id != group_id:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_CLAIM_LINK_BAD)
+    if normalize_customer_email(current_user.get("email")) != claim.email:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_CLAIM_WRONG_ADDRESS)
+
+    try:
+        # The lines GET /groups/{id} shows: the group's, or a line from
+        # before groups addressed by its own id.
+        lines = await db.quotelineitem.find_many(where={"quoteGroupId": group_id}, include=_CLAIM_INCLUDE)
+        if not lines:
+            single = await db.quotelineitem.find_unique(where={"id": group_id}, include=_CLAIM_INCLUDE)
+            lines = [single] if single else []
+        if not lines or not any(getattr(line, "sentAt", None) for line in lines):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Quote not found")
+        for line in lines:
+            recipient, _name, _company = _resolve_quote_recipient(
+                getattr(line, "customer", None), getattr(line, "order", None), getattr(line, "project", None)
+            )
+            if normalize_customer_email(recipient) != claim.email:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_CLAIM_WRONG_ADDRESS)
+
+        line_ids = [line.id for line in lines]
+        existing = await db.activitylog.find_many(
+            where={"action": QUOTE_CLAIMED_ACTION, "userId": user_id, "quoteLineId": {"in": line_ids}}
+        )
+        already = {row.quoteLineId for row in existing}
+        new_lines = [line for line in lines if line.id not in already]
+        if new_lines:
+            async with db.tx() as tx:
+                for line in new_lines:
+                    await tx.activitylog.create(data=typing.cast(typing.Any, {
+                        "quoteLineId": line.id,
+                        "userId": user_id,
+                        "action": QUOTE_CLAIMED_ACTION,
+                        "details": Json({
+                            "quoteGroupId": getattr(line, "quoteGroupId", None),
+                            "via": "quote_email_link",
+                        }),
+                    }))
+            logger.info(f"Quote {group_id}: {len(new_lines)} line(s) claimed by user {user_id} from the quote email link.")
+        return {"quoteId": group_id, "claimed": True}
+    except HTTPException:
+        raise
+    except Exception:
+        raise server_error(500, "Failed to claim quote")
 
 # ──────────────────────────────────────────────────────────────────────────────
 # PATCH /api/quotes/groups/{group_id}/status

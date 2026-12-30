@@ -7,7 +7,7 @@ from typing import Any, Optional, Tuple
 import httpx
 from fastapi import APIRouter, Request, HTTPException, status, UploadFile, File, Depends
 from app.api.core.rate_limit import ComputeRateLimit
-from app.api.core.upload_limits import read_upload_capped
+from app.api.core.upload_limits import read_upload_capped, MAX_UPLOAD_BYTES, FILE_TOO_LARGE_MESSAGE
 from app.services.circuit_breaker import SLICER_SERVICE_BREAKER, CircuitOpenError
 from app.api.core.request_context import outbound_request_id_header
 from app.api.core.gcp_auth import get_cloud_run_identity_token
@@ -22,7 +22,9 @@ from app.services import slice_cache
 from app.services.slice_cache import SLICER_CACHE_VERSION, build_slice_cache_key  # noqa: F401
 from app.services import slice_outcomes
 
-MAX_FILE_SIZE = 50 * 1000 * 1000  # 50MB
+# The shared upload limit (30 MB, under Cloud Run's 32 MiB request cap); see
+# app/api/core/upload_limits.py.
+MAX_FILE_SIZE = MAX_UPLOAD_BYTES
 
 _SLICE_FAILED_MESSAGE = "Could not slice this part. Please try again."
 # An absolute filesystem path (/a/b..., C:\...) in slicer-service's error text.
@@ -40,7 +42,7 @@ async def analyze_slicer(
     
 
 
-    file_bytes = await read_upload_capped(file, MAX_FILE_SIZE, "File is larger than 50MB. Please upload a smaller file.", request.headers.get("content-length"))
+    file_bytes = await read_upload_capped(file, MAX_FILE_SIZE, FILE_TOO_LARGE_MESSAGE, request.headers.get("content-length"))
     file_hash = hashlib.sha256(file_bytes).hexdigest()
     
     # Extract config params, ignoring the file itself
@@ -109,7 +111,7 @@ async def analyze_slicer(
                 except ValueError:
                     detail = f"Slicer service is temporarily unavailable (HTTP {resp.status_code}). Please try again in a moment."
                 if resp.status_code == 413:
-                    raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "File is larger than 50MB. Please upload a smaller file.")
+                    raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, FILE_TOO_LARGE_MESSAGE)
                 if resp.status_code == 415:
                     raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Unsupported 3D file format. Please upload a valid STL or OBJ file.")
                 clean_detail = str(detail)

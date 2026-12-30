@@ -144,10 +144,11 @@ class TestDfmTriangleCap(unittest.IsolatedAsyncioTestCase):
             mock_post.assert_called_once()
 
     def test_cap_can_trip_on_a_legal_upload(self):
-        """The 50 MB upload cap allows ~1M binary triangles; a cap at or above
+        """The 30 MB upload cap allows ~600k binary triangles; a cap at or above
         that (like the slicer's 3M) protects DFM from nothing."""
         from app.services.dfm_engine import DFM_MAX_TRIANGLES
-        self.assertLess(DFM_MAX_TRIANGLES, (50 * 1000 * 1000 - 84) // 50 // 2)
+        from app.api.core.upload_limits import MAX_UPLOAD_BYTES
+        self.assertLess(DFM_MAX_TRIANGLES, (MAX_UPLOAD_BYTES - 84) // 50 // 2)
 
 
 if __name__ == "__main__":

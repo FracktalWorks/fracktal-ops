@@ -68,8 +68,24 @@ export interface QuoteRow {
   mixedStatus: boolean;
 }
 
-/** Review stages (apps/backend/app/services/review_stage.py) */
-export const REVIEW_STAGES = ['needs_quote', 'quote_sent', 'quote_rejected'];
+/**
+ * A walk-in quote staff saved as a draft: no order, no project, never sent,
+ * and a quote group of its own. GET /api/quotes/ leaves these out unless
+ * includeSelfServeDrafts=true, which also returns customers' own price
+ * calculations. Those never get a quoteGroupId (quote_calculation.py), and
+ * lines from before groups existed were backfilled with quoteGroupId = id;
+ * only a staff save (POST /api/quotes/) gives a line a fresh group.
+ */
+export function isStaffWalkInDraft(line: QuoteLine): boolean {
+  return (
+    line.status === 'draft' &&
+    !line.order &&
+    !line.project &&
+    !line.sentAt &&
+    !!line.quoteGroupId &&
+    line.quoteGroupId !== line.id
+  );
+}
 
 export function quoteLineName(line: QuoteLine): string {
   return line.fileName || `Part ${line.id.slice(0, 8).toUpperCase()}`;
@@ -207,63 +223,6 @@ export function filterNeedsQuoteOrders<T extends NeedsQuoteOrderLike>(orders: re
     result.push(order);
   }
   return result;
-}
-
-/**
- * Build exactly one QuoteRow per unique submitted order that needs a staff quote.
- * Preserves grouped quote-line details when present and synthesizes a row when
- * the submitted order has no quote lines (or fell outside paginated quote lines).
- */
-export function buildNeedsQuoteRows(
-  orders: readonly NeedsQuoteOrderLike[] | undefined | null,
-  existingRows: readonly QuoteRow[] = []
-): QuoteRow[] {
-  const canonicalOrders = filterNeedsQuoteOrders(orders);
-  const byOrderId = new Map<string, QuoteRow>();
-  for (const row of existingRows) {
-    if (row.kind !== 'order') continue;
-    const orderId =
-      row.lines.find((l) => l.order?.id)?.order?.id ||
-      (row.key.startsWith('order:') ? row.key.slice('order:'.length) : undefined);
-    if (orderId && !byOrderId.has(orderId)) {
-      byOrderId.set(orderId, row);
-    }
-  }
-
-  return canonicalOrders.map((order) => {
-    const existing = byOrderId.get(order.id);
-    const canonicalStatus: QuoteRow['status'] =
-      order.reviewStage === 'quote_rejected' ? 'quote_rejected' : 'needs_quote';
-    if (existing) {
-      return {
-        ...existing,
-        status: canonicalStatus,
-        href: `/dashboard/orders/${order.id}`,
-      };
-    }
-
-    const customerName = order.customer?.name || order.billingName || '';
-    const customerCompany = order.customer?.company ?? order.billingCompany ?? null;
-    const customerEmail = order.customer?.email ?? null;
-    const total = Number(order.totalAmount ?? order.subtotal ?? 0);
-
-    return {
-      key: `order:${order.id}`,
-      kind: 'order',
-      title: order.projectName || (order.orderNumber ? `Order ${order.orderNumber}` : order.id),
-      href: `/dashboard/orders/${order.id}`,
-      orderNumber: order.orderNumber,
-      customer: customerName
-        ? { name: customerName, company: customerCompany, email: customerEmail }
-        : null,
-      lines: [],
-      superseded: 0,
-      total,
-      updatedAt: order.placedAt || order.createdAt || new Date(0).toISOString(),
-      status: canonicalStatus,
-      mixedStatus: false,
-    };
-  });
 }
 
 /** Submitted orders waiting on staff for a (revised) quote. */
