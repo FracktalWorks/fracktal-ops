@@ -443,6 +443,8 @@ class TestGuestOrderRouteAccess(unittest.IsolatedAsyncioTestCase):
             "email": "SHOPPER@EXAMPLE.COM",
             "createdAt": self.account_created,
         }
+        # The only account with this address (#683's email-claim rule).
+        db_mock.user.find_many = AsyncMock(return_value=[SimpleNamespace(id="cust-user-99", email="SHOPPER@EXAMPLE.COM")])
 
         with patch.object(customer, "db", db_mock), \
              patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False)), \
@@ -469,6 +471,8 @@ class TestGuestOrderRouteAccess(unittest.IsolatedAsyncioTestCase):
             "email": "shopper@example.com",
             "createdAt": self.account_created,
         }
+        # The only account with this address (#683's email-claim rule).
+        db_mock.user.find_many = AsyncMock(return_value=[SimpleNamespace(id="cust-user-99", email="shopper@example.com")])
 
         with patch.object(customer, "db", db_mock):
             res = await customer.list_orders(current_user=owner_by_email)
@@ -633,6 +637,101 @@ class TestGuestOrderRouteAccess(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(listed_order["contactEmail"], "shopper@example.com")
         self.assertEqual(listed_order["deliveryLine1"], "123 Guest Rd")
         self.assertEqual(listed_order["items"][0]["folderPath"], "/api/files/models/my_model.stl")
+
+
+# ── #683: accounts that differ only by letter case claim nothing by email ────
+
+class _Accounts:
+    """The users table behind real tokens: find_unique by id (the session
+    check) and the any-case email lookup."""
+
+    def __init__(self, *users):
+        self.rows = list(users)
+
+    async def find_unique(self, where, **_):
+        return next((u for u in self.rows if u.id == where.get("id")), None)
+
+    async def find_many(self, where, take=None, **_):
+        wanted = where["email"]["equals"].replace("\\%", "%").replace("\\_", "_").lower()
+        found = [u for u in self.rows if u.email.lower() == wanted]
+        return found[:take] if take else found
+
+
+class CaseDuplicateAccountsSeeGuestOrdersMasked(unittest.IsolatedAsyncioTestCase):
+    """A legacy pair `shopper@` / `SHOPPER@` (made before #683 normalised
+    emails), each with a valid token, both made before the guest order: by
+    email and window alone either would own it. Neither is the only account
+    with the address, so the order stays masked and out of their order list.
+    Through the real routes, with real tokens."""
+
+    def setUp(self):
+        TestGuestOrderRouteAccess.setUp(self)  # the guest order fixture
+        from app.api.routes.auth import get_password_hash
+        def account(uid, email):
+            return SimpleNamespace(id=uid, name="Shopper", email=email, phone=None, company=None, role="customer",
+                                   passwordHash=get_password_hash("a-long-password"),
+                                   createdAt=self.account_created, totpEnabledAt=None, totpSecret=None)
+        self.owner = account("77777777-7777-7777-7777-777777777777", "shopper@example.com")
+        self.twin = account("88888888-8888-8888-8888-888888888888", "SHOPPER@example.com")
+        self.accounts = _Accounts(self.owner, self.twin)
+
+    async def _get(self, user, url):
+        from httpx import ASGITransport, AsyncClient
+        from app.api.routes import customer
+        from app.api.routes.auth import issue_access_token
+        from main import app
+        captured = {}
+
+        async def find_many(where=None, **kw):
+            captured["where"] = where
+            return [self.guest_order]
+
+        db_mock = MagicMock()
+        db_mock.user = self.accounts
+        db_mock.order.find_unique = AsyncMock(return_value=self.guest_order)
+        db_mock.order.find_many = AsyncMock(side_effect=find_many)
+        db_mock.order.count = AsyncMock(return_value=1)
+        db_mock.activitylog.find_first = AsyncMock(return_value=None)
+        db_mock.activitylog.find_many = AsyncMock(return_value=[])
+        db_mock.quotelineitem.find_many = AsyncMock(return_value=[])
+        auth_db = MagicMock()
+        auth_db.user = self.accounts
+        token = issue_access_token(user.id, user.role, user.passwordHash)
+        with patch.object(customer, "db", db_mock), \
+             patch("app.api.routes.auth.db", auth_db), \
+             patch("app.api.routes.customer.has_succeeded_payment", AsyncMock(return_value=False)), \
+             patch("app.api.routes.customer._latest_payment_record", AsyncMock(return_value=None)):
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+                res = await c.get(url, headers={"Authorization": f"Bearer {token}"})
+        self.assertEqual(res.status_code, 200, res.text)
+        return res.json(), captured.get("where")
+
+    async def test_neither_twin_opens_the_guest_order(self):
+        for user in (self.owner, self.twin):
+            with self.subTest(email=user.email):
+                body, _ = await self._get(user, "/api/customers/orders/guest-order-1")
+                self.assertTrue(body.get("masked"), body)
+                self.assertNotIn("billingName", body)
+                self.assertNotIn("contactEmail", body)
+
+    async def test_neither_twin_lists_the_guest_order(self):
+        for user in (self.owner, self.twin):
+            with self.subTest(email=user.email):
+                body, where = await self._get(user, "/api/customers/orders/all")
+                # Matched by account id only: no email condition at all.
+                self.assertEqual(where["OR"], [{"userId": user.id}])
+                # And a row that comes back anyway is masked.
+                self.assertTrue(body["orders"][0].get("masked"), body)
+
+    async def test_the_only_account_with_the_address_still_opens_and_lists_it(self):
+        self.accounts.rows.remove(self.twin)
+        body, _ = await self._get(self.owner, "/api/customers/orders/guest-order-1")
+        self.assertNotIn("masked", body)
+        self.assertEqual(body["billingName"], "Guest Shopper")
+        body, where = await self._get(self.owner, "/api/customers/orders/all")
+        self.assertIn("shopper@example.com", str(where["OR"]))
+        self.assertNotIn("masked", body["orders"][0])
+        self.assertEqual(body["orders"][0]["contactEmail"], "shopper@example.com")
 
 
 if __name__ == "__main__":

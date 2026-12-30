@@ -208,6 +208,12 @@ class _FakeDb:
                 self._u = u
             async def find_unique(self, where=None):
                 return self._u.get((where or {}).get("id"))
+            async def find_many(self, where=None, take=None, **_):
+                # The any-case email lookup behind every email claim (#683).
+                wanted = (where or {}).get("email", {}).get("equals", "")
+                wanted = wanted.replace("\\%", "%").replace("\\_", "_").lower()
+                found = [u for u in self._u.values() if (u.email or "").lower() == wanted]
+                return found[:take] if take else found
 
         class _CustomerTable:
             def __init__(self, c):

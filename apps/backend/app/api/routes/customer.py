@@ -50,7 +50,7 @@ from app.services.production_gate import (
     is_paid,
     production_block_reason,
 )
-from app.services.email_claims import email_claim_window, is_guest_order_owner
+from app.services.email_claims import email_claim_window, is_guest_order_owner, sole_account_for_email
 from app.services.quote_claims import claimed_scope
 from app.services.guest_security import mask_order_response
 from app.services.workflow_service import validate_order_transition
@@ -84,9 +84,7 @@ async def _is_only_account_for_email(current_user: dict, email: typing.Optional[
     wanted = normalize_customer_email(email)
     if not wanted or normalize_customer_email(current_user.get("email")) != wanted:
         return False
-    rows = await db.user.find_many(where={"email": email_match_filter(wanted)}, take=10)
-    accounts = [u for u in rows if same_email(u.email, wanted)]
-    return len(accounts) == 1 and str(accounts[0].id) == str(current_user.get("id"))
+    return await sole_account_for_email(db, current_user)
 
 
 def order_display_name(order: typing.Any) -> str:
@@ -1181,11 +1179,14 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
                 "AND": [order_unlinked],
             },
         ]
+        # And only when no other account has the address in another letter
+        # case (#683): one query for the whole list, not one per quote.
+        by_email = bool(caller_email) and await sole_account_for_email(db, current_user)
         claim_window = email_claim_window(current_user)
-        if caller_email and claim_window:
+        if by_email and claim_window:
             for match in email_matches:
                 ownership_conditions.append({"createdAt": claim_window, **match})
-        claimed = await claimed_scope(db, caller_id) if caller_email else None
+        claimed = await claimed_scope(db, caller_id) if by_email else None
         if claimed:
             for match in email_matches:
                 ownership_conditions.append({**claimed, **match})
@@ -1378,6 +1379,8 @@ async def list_orders(
     """
     try:
         is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
+        # Once per request (#683), for the email filter and every row's mask.
+        sole_account = bool(current_user) and not is_staff and await sole_account_for_email(db, current_user)
 
         where: typing.Any = {}
         requested: typing.Set[str] = {status_filter} if status_filter else set()
@@ -1403,8 +1406,9 @@ async def list_orders(
             ownership_conditions: typing.List[typing.Any] = [{"userId": current_user["id"]}]
             # A guest order by email only if placed since the account existed:
             # a new account with someone else's address saw all their orders.
+            # And only for the one account with the address in any letter case.
             claim_window = email_claim_window(current_user)
-            if caller_email and claim_window:
+            if caller_email and claim_window and sole_account:
                 ownership_conditions.append({
                     "userId": None,
                     "createdAt": claim_window,
@@ -1486,6 +1490,7 @@ async def list_orders(
                 expiry_by_order=expiry_by_order,
                 is_staff=is_staff,
                 current_user=current_user,
+                sole_account=sole_account,
             )
             for o in orders
         ]
@@ -1505,6 +1510,7 @@ def _serialize_order_summary(
     expiry_by_order: Optional[dict] = None,
     is_staff: bool = False,
     current_user: Optional[dict] = None,
+    sole_account: bool = False,
 ) -> dict:
     o_dict = o.model_dump() if hasattr(o, "model_dump") else o.dict()
     identity = resolve_order_customer_identity(o)
@@ -1550,7 +1556,7 @@ def _serialize_order_summary(
     if status_filter == "model_confirmed" and expiry_by_order is not None:
         expired = prices_expired_at(expiry_by_order.get(o.id, []))
         o_dict["pricesExpiredAt"] = expired.isoformat() if expired else None
-    if o.userId is None and not is_staff and not is_guest_order_owner(o, current_user):
+    if o.userId is None and not is_staff and not is_guest_order_owner(o, current_user, sole_account=sole_account):
         o_dict = mask_order_response(o_dict)
     return o_dict
 
@@ -1817,7 +1823,9 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
                 o_dict["paymentReconciliation"] = []
         if not is_staff:
             _customer_safe_quote_lines(order, o_dict)
-        if order.userId is None and not is_staff and not is_guest_order_owner(order, current_user):
+        if order.userId is None and not is_staff and not is_guest_order_owner(
+            order, current_user, sole_account=bool(current_user) and await sole_account_for_email(db, current_user),
+        ):
             return mask_order_response(o_dict)
         return o_dict
     except HTTPException:

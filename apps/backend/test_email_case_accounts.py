@@ -104,6 +104,12 @@ def _db_with(users):
     return db
 
 
+def _only_account(caller):
+    """A users table holding the caller alone: the only account with its
+    address, which every email claim needs (#683)."""
+    return FakeUsers(SimpleNamespace(id=caller["id"], email=caller["email"]))
+
+
 REGISTER = {"name": "Mallory", "password": PASSWORD, "confirm_password": PASSWORD}
 
 
@@ -229,6 +235,7 @@ def _quote(*, customer_email=None, order=None, project=None):
 class MyQuotes(unittest.IsolatedAsyncioTestCase):
     async def _where(self, caller):
         db = MagicMock()
+        db.user = _only_account(caller)
         db.quotelineitem.find_many = AsyncMock(return_value=[])
         with patch.object(customer, "db", db):
             await customer.list_my_quotes(current_user=caller)
@@ -402,10 +409,12 @@ class Wildcards(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([d["email"] for d in users.created], ["%@corp.com"])
 
     async def test_a_percent_account_claims_no_one_elses_quotes(self):
+        caller = {"id": "u-pct", "email": "%@corp.com", "createdAt": ACCOUNT_CREATED}
         db = MagicMock()
+        db.user = _only_account(caller)
         db.quotelineitem.find_many = AsyncMock(return_value=[])
         with patch.object(customer, "db", db):
-            await customer.list_my_quotes(current_user={"id": "u-pct", "email": "%@corp.com", "createdAt": ACCOUNT_CREATED})
+            await customer.list_my_quotes(current_user=caller)
         where = db.quotelineitem.find_many.await_args.kwargs["where"]
         guest_order = {"userId": None, "customer": {"email": "victim@corp.com"}}
         for quote in (
@@ -417,22 +426,25 @@ class Wildcards(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(_matches(_quote(customer_email="%@corp.com"), where))
 
     async def test_my_quotes_filters_carry_the_escaped_address(self):
+        caller = {"id": "u1", "email": "vi_tim@corp.com", "createdAt": ACCOUNT_CREATED}
         db = MagicMock()
+        db.user = _only_account(caller)
         db.quotelineitem.find_many = AsyncMock(return_value=[])
         with patch.object(customer, "db", db):
-            await customer.list_my_quotes(current_user={"id": "u1", "email": "vi_tim@corp.com", "createdAt": ACCOUNT_CREATED})
+            await customer.list_my_quotes(current_user=caller)
         values = re.findall(r"'equals': '([^']*)'", str(db.quotelineitem.find_many.await_args.kwargs["where"]))
         self.assertEqual(len(values), 3)
         self.assertEqual(set(values), {"vi\\\\_tim@corp.com"})  # str() of a dict doubles the backslash
 
     async def test_order_history_filters_carry_the_escaped_address(self):
+        caller = {"id": "u1", "role": "customer", "email": "vi_tim@corp.com", "createdAt": ACCOUNT_CREATED}
         db = MagicMock()
+        db.user = _only_account(caller)
         db.order.find_many = AsyncMock(return_value=[])
         db.order.count = AsyncMock(return_value=0)
         db.activitylog.find_many = AsyncMock(return_value=[])
         with patch.object(customer, "db", db):
-            await customer.list_orders(status_filter=None, ids=None, limit=50, offset=0, current_user={
-                "id": "u1", "role": "customer", "email": "vi_tim@corp.com", "createdAt": ACCOUNT_CREATED})
+            await customer.list_orders(status_filter=None, ids=None, limit=50, offset=0, current_user=caller)
         where = db.order.find_many.await_args.kwargs["where"]
         values = re.findall(r"'equals': '([^']*)'", str(where))
         self.assertEqual(len(values), 2)

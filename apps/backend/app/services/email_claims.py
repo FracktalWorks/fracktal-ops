@@ -12,15 +12,30 @@ someone with an account who checks out without logging in still finds that
 order, but a new account made with another person's address sees nothing that
 was there before it. Older guest records need a verified claim (email), which
 is not built yet.
+
+An email match also needs the caller to be the only account with that address
+in any letter case (sole_account_for_email). Accounts that differ only by case
+could be made before emails were normalised (#683); neither of them owns the
+address, so neither claims anything by email. Records linked by account id
+are unaffected.
 """
 
+import logging
 import typing
 from datetime import datetime
 
 from app.services.customer_snapshot import (
+    email_match_filter,
     normalize_customer_email,
     resolve_order_customer_identity,
+    same_email,
 )
+
+logger = logging.getLogger(__name__)
+
+# Where sole_account_for_email keeps its answer on the request's current_user
+# dict, so it runs one query per request however many records are checked.
+_SOLE_ACCOUNT_KEY = "_soleAccountForEmail"
 
 
 def account_created_at(current_user: typing.Optional[dict]) -> typing.Optional[datetime]:
@@ -39,11 +54,46 @@ def may_claim_by_email(current_user: typing.Optional[dict], record_created_at: t
     return bool(since and record_created_at and record_created_at >= since)
 
 
-def is_guest_order_owner(order: typing.Any, current_user: typing.Optional[dict]) -> bool:
+async def sole_account_for_email(db: typing.Any, current_user: typing.Optional[dict]) -> bool:
+    """True when the caller's account is the only one with its email in any
+    letter case. Every email-based claim (guest orders, quotes, projects)
+    needs it. One query per request: the answer is kept on current_user.
+    Fails closed: if the users table can't be read, no email claim holds."""
+    if not current_user:
+        return False
+    cached = current_user.get(_SOLE_ACCOUNT_KEY)
+    if isinstance(cached, bool):
+        return cached
+    email = normalize_customer_email(current_user.get("email"))
+    caller_id = str(current_user.get("id") or current_user.get("sub") or "")
+    sole = False
+    if email and caller_id:
+        try:
+            rows = await db.user.find_many(where={"email": email_match_filter(email)}, take=10)
+            accounts = [u for u in rows if same_email(getattr(u, "email", None), email)]
+            sole = len(accounts) == 1 and str(accounts[0].id) == caller_id
+            if not sole and len(accounts) > 1:
+                logger.warning(
+                    "Email claims refused: %d accounts share one email in different letter cases (user ids %s)",
+                    len(accounts), ", ".join(str(u.id) for u in accounts),
+                )
+        except Exception:
+            logger.warning("Could not check for case-duplicate accounts; no email claim holds.", exc_info=True)
+            sole = False
+    try:
+        current_user[_SOLE_ACCOUNT_KEY] = sole
+    except TypeError:
+        pass
+    return sole
+
+
+def is_guest_order_owner(order: typing.Any, current_user: typing.Optional[dict], *, sole_account: bool) -> bool:
     """Return True when `current_user` is the real owner of an unlinked guest order
     (`order.userId is None`) via case-insensitive email match within the account's claim window.
+    `sole_account`: sole_account_for_email for this caller, worked out once per
+    request by the route (this check runs per order row and makes no query).
     """
-    if not current_user or not order:
+    if not current_user or not order or not sole_account:
         return False
     if getattr(order, "userId", None) is not None:
         return False
