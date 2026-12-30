@@ -45,3 +45,44 @@ def storage_read_failure(response: Any) -> Optional[str]:
             if isinstance(loc, (list, tuple)) and "file" in loc:
                 return STORAGE_KEY_UNSUPPORTED
     return None
+
+
+# Below this, most files the key path exists for (31-50 MB is roughly
+# 650k-1M binary triangles) never reach DFM: dfm_engine.py's pre-check stops
+# them and they are priced but sent to manual review as "too detailed".
+FULL_DFM_LOAD_TRIANGLES = 1_000_000
+
+
+def engine_storage_config_warning() -> Optional[str]:
+    """The warning for a half-on configuration, or None.
+
+    ENGINES_READ_FROM_STORAGE on with DFM_MAX_LOAD_TRIANGLES unset or under
+    1M: big files are sliced, but DFM is skipped for most of them. The
+    runbook order is dfm memory 8 GiB, then DFM_MAX_LOAD_TRIANGLES, then the
+    flag (docs/operations/DIRECT-UPLOADS.md section 6)."""
+    import os
+
+    from app.api.core.upload_limits import engines_read_from_storage
+
+    if not engines_read_from_storage():
+        return None
+    raw = (os.environ.get("DFM_MAX_LOAD_TRIANGLES") or "").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        value = None
+    if value is not None and value >= FULL_DFM_LOAD_TRIANGLES:
+        return None
+    return (
+        "ENGINES_READ_FROM_STORAGE is on but DFM_MAX_LOAD_TRIANGLES is "
+        f"{raw or 'unset'} (under {FULL_DFM_LOAD_TRIANGLES:,}): files over 31 MiB are sliced, "
+        "but most skip the DFM check and go to manual review. Raise the dfm "
+        "service to 8 GiB, then set DFM_MAX_LOAD_TRIANGLES=1500000 on the backend "
+        "(docs/operations/DIRECT-UPLOADS.md section 6)."
+    )
+
+
+def warn_on_half_on_config(log: Any) -> None:
+    message = engine_storage_config_warning()
+    if message:
+        log.warning(message)

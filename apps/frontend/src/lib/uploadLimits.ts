@@ -109,9 +109,11 @@ export const LARGE_FILE_MESSAGE = 'This file is large, so our team will price it
 
 // The part card's own printability report sends the file's bytes in one
 // request, which can't be done above SMALL_UPLOAD_MAX_BYTES. The price call
-// still runs the printability check, on the stored copy.
+// runs the printability check on the stored copy, unless the mesh is too
+// detailed for it (then the part goes to an engineer): say only what is
+// true either way.
 export const DFM_REPORT_TOO_LARGE_MESSAGE =
-  "The detailed printability report isn't shown for files this large. We still check printability when we calculate the price.";
+  "The detailed printability report isn't shown for files this large. Calculate the price to see whether this part needs an engineer's review.";
 
 export interface UploadConfig {
   directUploadEnabled: boolean;

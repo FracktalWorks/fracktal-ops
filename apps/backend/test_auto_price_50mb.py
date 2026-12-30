@@ -805,6 +805,48 @@ class UploadStoresGeometry(unittest.IsolatedAsyncioTestCase):
             self.assertRegex(model, rf"\n\s*{column}\s+(Float|Int)\?")
 
 
+class HalfOnConfigWarning(unittest.IsolatedAsyncioTestCase):
+    """Flag on but DFM_MAX_LOAD_TRIANGLES unset or under 1M: big files are
+    sliced but most skip DFM. Said at startup, as a WARNING."""
+
+    def _warning(self, env):
+        from app.services.engine_storage import engine_storage_config_warning
+        with patch.dict(os.environ, {}):
+            os.environ.pop("DFM_MAX_LOAD_TRIANGLES", None)
+            os.environ.update(env)
+            return engine_storage_config_warning()
+
+    def test_flag_off_says_nothing(self):
+        self.assertIsNone(self._warning(STORAGE_OFF))
+
+    def test_flag_on_with_the_cap_unset_or_low_warns(self):
+        for cap in (None, "250000", "999999", "abc"):
+            with self.subTest(cap=cap):
+                env = {**STORAGE_ON, **({} if cap is None else {"DFM_MAX_LOAD_TRIANGLES": cap})}
+                message = self._warning(env)
+                self.assertIsNotNone(message)
+                self.assertIn("DFM_MAX_LOAD_TRIANGLES", message)
+                self.assertIn("8 GiB", message)
+
+    def test_flag_on_with_the_cap_raised_says_nothing(self):
+        for cap in ("1000000", "1500000"):
+            with self.subTest(cap=cap):
+                self.assertIsNone(self._warning({**STORAGE_ON, "DFM_MAX_LOAD_TRIANGLES": cap}))
+
+    async def test_startup_logs_it_as_a_warning(self):
+        import main as backend_main
+        with patch.dict(os.environ, STORAGE_ON), \
+             patch.object(backend_main, "db") as db, \
+             patch.object(backend_main, "check_email_config"):
+            os.environ.pop("DFM_MAX_LOAD_TRIANGLES", None)
+            db.connect = AsyncMock()
+            db.is_connected = MagicMock(return_value=False)
+            with self.assertLogs("uvicorn", level="WARNING") as logs:
+                async with backend_main.lifespan(backend_main.app):
+                    pass
+        self.assertTrue(any("WARNING" in line and "DFM_MAX_LOAD_TRIANGLES" in line for line in logs.output))
+
+
 class DfmTriangleCapEnv(unittest.TestCase):
     """DFM_MAX_LOAD_TRIANGLES lets a person send DFM meshes up to its own
     load ceiling (DFM-Engine simplifies over 250k); unset, main's 250k."""

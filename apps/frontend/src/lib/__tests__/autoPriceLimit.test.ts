@@ -3,6 +3,7 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import backendLimits from '../../../../backend/app/api/core/upload_limits.py?raw';
 import {
+  DFM_REPORT_TOO_LARGE_MESSAGE,
   DIRECT_UPLOAD_DISABLED,
   FORWARD_MAX_BYTES,
   LARGE_FILE_MESSAGE,
@@ -33,6 +34,17 @@ describe('the large-file message', () => {
     const m = backendLimits.match(/^LARGE_FILE_MESSAGE = "([^"]*)"\s*$/m);
     expect(m, 'LARGE_FILE_MESSAGE not found in upload_limits.py').not.toBeNull();
     expect(m![1]).toBe(LARGE_FILE_MESSAGE);
+  });
+});
+
+describe("the card's note when its own DFM report can't run", () => {
+  // The price call may skip DFM too (a mesh over the triangle cap goes to an
+  // engineer), so the note must not promise a check.
+  it('promises no printability check, only what Calculate will say', () => {
+    expect(DFM_REPORT_TOO_LARGE_MESSAGE).toBe(
+      "The detailed printability report isn't shown for files this large. Calculate the price to see whether this part needs an engineer's review.",
+    );
+    expect(DFM_REPORT_TOO_LARGE_MESSAGE).not.toMatch(/still check/i);
   });
 });
 

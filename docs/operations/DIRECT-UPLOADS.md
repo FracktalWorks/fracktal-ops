@@ -372,6 +372,13 @@ gcloud run services update dfm-staging --project=calm-segment-184114 --region=as
   --update-env-vars=GCS_BUCKET=calm-segment-184114-uploads-staging
 ```
 
+Steps 3, 4 and 5 must be done in that order: dfm memory 8 GiB, then
+`DFM_MAX_LOAD_TRIANGLES`, then the flag. Raising the triangle cap before
+the memory can OOM the dfm service; turning the flag on before the cap
+slices files over 31 MiB but skips DFM for most of them (they go to manual
+review). While the flag is on and the cap is unset or under 1,000,000, the
+backend logs a WARNING at startup saying so.
+
 **3. Give DFM the memory.** A clean 50 MB, 1M-triangle mesh takes DFM about
 1.6 GiB; with `--concurrency=3` that is about 4.8 GiB, over today's 4 GiB:
 
