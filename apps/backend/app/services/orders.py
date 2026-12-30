@@ -23,6 +23,7 @@ from prisma.types import OrderWhereInput
 
 from app.api.core.db import db
 from app.services.money import to_paise, DEFAULT_GST_RATE
+from app.services.order_money import compute_order_money
 from app.services.provisional_quotes import provisional_review_reason, review_threshold
 from app.services.storage_service import storage_service, key_from_file_url, order_key_for
 from app.services.file_names import resolve_file_names
@@ -166,7 +167,33 @@ async def clean_promoted_quote_file(
         return False
 
 
-async def _promote_quote_files(validated: typing.Sequence[typing.Tuple[typing.Any, int, float]]) -> None:
+async def _promote_key(key: str, what: str, exclude_quote_ids: typing.Sequence[str]) -> None:
+    """promote_to_order one key, then drop its quote/ copy if nothing else
+    needs it. Never raises: the order is already committed."""
+    try:
+        await run_in_threadpool(storage_service.promote_to_order, key)
+
+        # Safe quote-object cleanup: remove the quote/ file only if:
+        # 1. order copy exists in storage.
+        # 2. no other live un-ordered quote references depend on it.
+        await clean_promoted_quote_file(
+            storage_service,
+            key,
+            db_client=db,
+            excluding_quote_line_ids=exclude_quote_ids,
+        )
+    except Exception as e:
+        logger.error(
+            f"Failed to promote file '{key}' for {what} to order storage "
+            f"(order NOT affected; promote manually before the quote-file lifecycle expiry): {e}",
+            exc_info=True,
+        )
+
+
+async def _promote_quote_files(
+    validated: typing.Sequence[typing.Tuple[typing.Any, int, float]],
+    review_file_urls: typing.Sequence[typing.Optional[str]] = (),
+) -> None:
     """
     Best-effort: copy each purchased item's stored file from quote/<x> to
     order/<x> (StorageService.promote_to_order) so it outlives the 30-day
@@ -185,6 +212,11 @@ async def _promote_quote_files(validated: typing.Sequence[typing.Tuple[typing.An
     promotion a silent no-op and let the lifecycle delete the file bought.
     No-op on the local provider; a legacy flat key on GCS is logged as a
     WARNING by StorageService.promote_to_order.
+
+    review_file_urls: the stored links of parts sent for review with no quote
+    line (could not be priced automatically -- e.g. a large file). They are
+    ordered parts too, so they are promoted the same way; otherwise the
+    quote/ lifecycle could delete them while the order is still open.
     """
     all_quote_ids = [quote.id for quote, _, _ in validated]
     for quote, _, _ in validated:
@@ -199,26 +231,24 @@ async def _promote_quote_files(validated: typing.Sequence[typing.Tuple[typing.An
                 if uploaded and uploaded.fileUrl:
                     file_url = uploaded.fileUrl
             key = key_from_file_url(file_url) if isinstance(file_url, str) and file_url else ""
-            if not key:
-                logger.warning(f"No stored file to promote for quote {quote.id} (no UploadedFile/folderPath).")
-                continue
-            await run_in_threadpool(storage_service.promote_to_order, key)
-
-            # Safe quote-object cleanup: remove the quote/ file only if:
-            # 1. order copy exists in storage.
-            # 2. no other live un-ordered quote references depend on it.
-            await clean_promoted_quote_file(
-                storage_service,
-                key,
-                db_client=db,
-                excluding_quote_line_ids=all_quote_ids,
-            )
         except Exception as e:
             logger.error(
-                f"Failed to promote file '{key}' for quote {quote.id} to order storage "
+                f"Failed to resolve the stored file of quote {quote.id} for promotion to order storage "
                 f"(order NOT affected; promote manually before the quote-file lifecycle expiry): {e}",
                 exc_info=True,
             )
+            continue
+        if not key:
+            logger.warning(f"No stored file to promote for quote {quote.id} (no UploadedFile/folderPath).")
+            continue
+        await _promote_key(key, f"quote {quote.id}", all_quote_ids)
+
+    for file_url in review_file_urls:
+        key = key_from_file_url(file_url) if isinstance(file_url, str) and file_url else ""
+        if not key:
+            logger.warning("No stored file to promote for a part sent for review (no fileUrl).")
+            continue
+        await _promote_key(key, "a part sent for review", all_quote_ids)
 
 
 class DfmState(str, Enum):
@@ -553,8 +583,8 @@ async def create_order_from_quote_lines(
     else:
         if price_as_quoted:
             subtotal = round(subtotal, 2)  # as _quote_totals rounds it
-        tax_amount = round(subtotal * DEFAULT_GST_RATE, 2)
-        total_amount = round(subtotal + tax_amount + delivery_cost, 2)
+        money = compute_order_money(subtotal, delivery_cost, gst_rate=DEFAULT_GST_RATE)
+        tax_amount, total_amount = money.tax, money.total
 
     # A single Project (all its files/parts, confirmed together in the UI
     # as one customer session) was silently fragmenting into multiple
@@ -613,15 +643,18 @@ async def create_order_from_quote_lines(
                     f"Order {existing_order.id} was not found during subtotal increment — "
                     "it may have been deleted concurrently."
                 )
-            new_subtotal = round(bumped.subtotal, 2)
-            new_tax = round(new_subtotal * DEFAULT_GST_RATE, 2)
-            new_total = round(new_subtotal + new_tax + (existing_order.deliveryCost or 0), 2)
+            merged = compute_order_money(
+                round(bumped.subtotal, 2),
+                existing_order.deliveryCost or 0,
+                gst_rate=DEFAULT_GST_RATE,
+            )
+            new_subtotal, new_tax, new_total = merged.subtotal, merged.tax, merged.total
             update_fields: typing.Dict[str, typing.Any] = {
-                "subtotalPaise": to_paise(new_subtotal),
+                "subtotalPaise": merged.subtotal_paise,
                 "taxAmount": new_tax,
-                "taxAmountPaise": to_paise(new_tax),
+                "taxAmountPaise": merged.tax_paise,
                 "totalAmount": new_total,
-                "totalAmountPaise": to_paise(new_total),
+                "totalAmountPaise": merged.total_paise,
                 **({"reviewBeforePayment": True} if for_review else {}),
             }
             if customer_snapshot:
@@ -817,7 +850,7 @@ async def create_order_from_quote_lines(
 
     # After the order + items are committed, so a storage problem can only ever
     # be logged, never roll back or fail a real order.
-    await _promote_quote_files(validated)
+    await _promote_quote_files(validated, [item.get("fileUrl") for item in review_items or []])
 
     return {
         "order": order_updated,

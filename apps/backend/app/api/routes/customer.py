@@ -24,16 +24,18 @@ import uuid
 import typing
 import inspect
 from fastapi.concurrency import run_in_threadpool
+from app.services.file_sizes import add_file_sizes
 from app.services.checkout_mode import review_before_payment, online_payments_enabled
 from app.services.status_labels import order_status_label, delivery_method_label, is_pickup
 from app.services.money import format_rupees
 from app.services.file_links import StoredFileUrl
+from app.services.local_time import format_ist_date
 from app.services.project_lifecycle import settle_project_after_order
 from app.services.project_names import project_display_name
 import re
 from typing import List, Optional
 from pydantic import BaseModel, EmailStr, Field
-from fastapi import APIRouter, HTTPException, Query, status, Depends, Response
+from fastapi import APIRouter, HTTPException, Query, status, Depends, Request, Response
 from app.api.core.db import db
 from app.api.routes.auth import get_current_user_optional, require_role, get_current_user
 from app.services.money import to_paise, rupees_of, DEFAULT_GST_RATE, compute_shipping_price, calculate_order_delivery_cost
@@ -49,6 +51,7 @@ from app.services.production_gate import (
     production_block_reason,
 )
 from app.services.email_claims import email_claim_window, is_guest_order_owner
+from app.services.quote_claims import claimed_scope
 from app.services.guest_security import mask_order_response
 from app.services.workflow_service import validate_order_transition
 from datetime import datetime, timezone
@@ -125,7 +128,10 @@ class CustomerInfo(BaseModel):
 
 
 class DeliveryInfo(BaseModel):
-    method: str = "pickup"          # "pickup" | "courier"
+    # Only what checkout offers. A free string let "express" through: it
+    # mapped to an Express order, but only "courier" is charged for, so the
+    # delivery cost was 0.
+    method: typing.Literal["pickup", "courier"] = "pickup"
     address: Optional[AddressInfo] = None
 
 
@@ -420,6 +426,7 @@ async def _submits_for_review(body: "CheckoutRequest", existing_order: typing.An
 @router.post("/checkout", status_code=status.HTTP_201_CREATED)
 async def place_order(
     body: CheckoutRequest,
+    request: Request,
     current_user: Optional[dict] = Depends(get_current_user_optional),
 ):
     """
@@ -427,6 +434,11 @@ async def place_order(
     Otherwise creates a new order (legacy flow).
     """
     try:
+        # A password bcrypt can't take is refused before anything is placed.
+        if body.password:
+            from app.api.routes.auth import check_password_fits
+            check_password_fits(body.password)
+
         # ── 1. Check existing order ownership (CRIT-8) ────────────────────────
         existing_order = None
         if body.orderId:
@@ -596,7 +608,7 @@ async def place_order(
             if expired:
                 raise HTTPException(
                     status.HTTP_409_CONFLICT,
-                    f"The prices in this order expired on {expired:%d %b %Y}. "
+                    f"The prices in this order expired on {format_ist_date(expired)}. "
                     "Open your project and press Calculate to get current prices, then confirm again.",
                 )
         initial_order_status = "pending_payment" if is_gateway_method(payment_method_enum) else "placed"
@@ -852,6 +864,9 @@ async def place_order(
                 order = linked_order
                 account_created = True
                 new_account_user = new_user
+                # The response carries a session for the new account: a sign-in.
+                from app.api.routes.auth import log_sign_in
+                await log_sign_in(request, new_user, method="checkout")
 
         # ── 5. Move the ordered parts out of the project ─────────────────────
         # They live on the order now. The project becomes 'ordered' only when
@@ -946,7 +961,10 @@ async def place_order(
             "message":     "Order placed successfully",
             "orderId":     order.id,
             "orderNumber": order.orderNumber,
-            "customerId":  customer.id,
+            # A guest gets back what they typed (the order's own snapshot),
+            # never the stored Customer row: that row may be someone else's,
+            # found by the email alone, and is deliberately not overwritten.
+            "customerId":  customer.id if current_user else None,
             "projectId":   resolved_project_id,
             "subtotal":    subtotal,
             "tax":         tax_amount,
@@ -958,6 +976,12 @@ async def place_order(
                 "email":   customer.email,
                 "phone":   customer.phone,
                 "company": customer.company,
+            } if current_user else {
+                "id":      None,
+                "name":    order_snapshot["billingName"],
+                "email":   order_snapshot["contactEmail"],
+                "phone":   order_snapshot["contactPhone"],
+                "company": order_snapshot["billingCompany"],
             },
             "accountCreated": account_created,
             "accountExists":  account_exists,
@@ -1140,26 +1164,31 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
             ownership_conditions.append({"project": {"is": {"userId": str(caller_id)}}})
             ownership_conditions.append({"order": {"is": {"userId": str(caller_id)}}})
         # By email only for quotes made since the account (email_claims.py),
-        # and, as in _assert_quote_owner, never through an order or project
-        # that belongs to an account: those are matched by userId above.
-        claim_window = email_claim_window(current_user)
-        if caller_email and claim_window:
-            order_unlinked = {"OR": [{"orderId": None}, {"order": {"is": {"userId": None}}}]}
-            project_unlinked = {"OR": [{"projectId": None}, {"project": {"is": {"userId": None}}}]}
-            ownership_conditions.append({
-                "createdAt": claim_window,
+        # or quotes the account claimed from their email's link
+        # (quote_claims.py). Either way the address must still match, and,
+        # as in _assert_quote_owner, never through an order or project that
+        # belongs to an account: those are matched by userId above.
+        order_unlinked = {"OR": [{"orderId": None}, {"order": {"is": {"userId": None}}}]}
+        project_unlinked = {"OR": [{"projectId": None}, {"project": {"is": {"userId": None}}}]}
+        email_matches: typing.List[typing.Dict[str, typing.Any]] = [
+            {
                 "customer": {"is": {"email": email_match_filter(caller_email)}},
                 "AND": [order_unlinked, project_unlinked],
-            })
-            ownership_conditions.append({
-                "createdAt": claim_window,
-                "order": {"is": {"userId": None, "customer": {"is": {"email": email_match_filter(caller_email)}}}},
-            })
-            ownership_conditions.append({
-                "createdAt": claim_window,
+            },
+            {"order": {"is": {"userId": None, "customer": {"is": {"email": email_match_filter(caller_email)}}}}},
+            {
                 "project": {"is": {"userId": None, "customerEmail": email_match_filter(caller_email)}},
                 "AND": [order_unlinked],
-            })
+            },
+        ]
+        claim_window = email_claim_window(current_user)
+        if caller_email and claim_window:
+            for match in email_matches:
+                ownership_conditions.append({"createdAt": claim_window, **match})
+        claimed = await claimed_scope(db, caller_id) if caller_email else None
+        if claimed:
+            for match in email_matches:
+                ownership_conditions.append({**claimed, **match})
         if not ownership_conditions:
             return {"quotes": []}
 
@@ -1580,6 +1609,45 @@ async def list_needs_quote_orders():
 # GET /api/customers/orders/{order_id}  — single order detail
 # ──────────────────────────────────────────────────────────────────────────────
 
+def _customer_safe_quote_lines(order: typing.Any, o_dict: typing.Dict[str, typing.Any]) -> None:
+    """Show a customer the order's quote lines the way GET /api/quotes/{id}
+    does: through quotes.py's customer serialiser (no cost breakdown, staff
+    notes or engine/slicer/config snapshots) and never a draft, which is
+    staff work in progress. Rebuilt from the Prisma rows, not o_dict, so the
+    serialiser sees the same objects it does in quotes.py."""
+    from app.api.routes.quotes import _serialize_line_item
+
+    def is_draft(line: typing.Any) -> bool:
+        return getattr(line, "status", None) == "draft"
+
+    def view(line: typing.Any) -> typing.Optional[typing.Dict[str, typing.Any]]:
+        if line is None or is_draft(line):
+            return None
+        d = _serialize_line_item(line, for_customer=True)
+        # The included UploadedFile row (storage URL, geometry hash,
+        # retention bookkeeping) is for the staff quote builder only.
+        d.pop("uploadedFile", None)
+        return d
+
+    o_dict["quoteLineItems"] = [
+        v for v in (view(q) for q in (getattr(order, "quoteLineItems", None) or [])) if v is not None
+    ]
+    lines_by_item = {getattr(it, "id", None): getattr(it, "quoteLine", None) for it in (getattr(order, "items", None) or [])}
+    for item_dict in o_dict.get("items") or []:
+        if not isinstance(item_dict, dict):
+            continue
+        line = lines_by_item.get(item_dict.get("id"))
+        if line is not None and is_draft(line):
+            # get_order derived rotation and DFM findings from the raw line;
+            # for a draft the item shows as if it had no line at all.
+            item_dict["quoteLine"] = None
+            item_dict["quoteLineId"] = None
+            item_dict["rotationXDeg"] = item_dict["rotationYDeg"] = item_dict["rotationZDeg"] = None
+            item_dict.pop("dfmFindings", None)
+        elif "quoteLine" in item_dict:
+            item_dict["quoteLine"] = view(line)
+
+
 @router.get("/orders/{order_id}")
 async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_current_user_optional)):
     """Fetch one order by UUID including customer info and line items.
@@ -1660,6 +1728,10 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
         # always re-slicing in the raw upload orientation. Flattened onto
         # the item rather than left nested in quoteLine.configJson so the
         # frontend doesn't need to know that internal shape.
+        # The stored size of each part's file (file_sizes.py): a large direct
+        # upload has no quote line to carry it, and the staff builder and the
+        # customer's pages must not preview or download it whole.
+        await add_file_sizes(db, o_dict.get("items") or [], "folderPath")
         for item_dict in (o_dict.get("items") or []):
             item_dict["cannotPrint"] = is_unprintable(item_dict)
             quote_line = item_dict.get("quoteLine")
@@ -1729,6 +1801,7 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
         o_dict["allowedNextStatuses"] = allowed_next_order_statuses(
             order.status, production_blocked=blocked_reason is not None,
             pickup=str(getattr(order, "deliveryMethod", "") or "") == "pickup",
+            sent=bool(getattr(order, "sentToProductionAt", None)),
         )
         o_dict["paymentRecord"] = await _latest_payment_record(order.id)
         if is_staff:
@@ -1742,6 +1815,8 @@ async def get_order(order_id: str, current_user: Optional[dict] = Depends(get_cu
             except Exception as e:
                 logger.warning(f"Could not load payment reconciliation for order {order.id}: {e}")
                 o_dict["paymentReconciliation"] = []
+        if not is_staff:
+            _customer_safe_quote_lines(order, o_dict)
         if order.userId is None and not is_staff and not is_guest_order_owner(order, current_user):
             return mask_order_response(o_dict)
         return o_dict
@@ -3063,6 +3138,7 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate, current_us
         allowed = allowed_next_order_statuses(
             existing.status, production_blocked=blocked_reason is not None,
             pickup=str(getattr(existing, "deliveryMethod", "") or "") == "pickup",
+            sent=bool(getattr(existing, "sentToProductionAt", None)),
         )
         if body.status not in allowed:
             allowed_msg = f"Allowed next: {', '.join(allowed)}." if allowed else "This order is closed."
@@ -3102,12 +3178,21 @@ async def update_order_status(order_id: str, body: OrderStatusUpdate, current_us
                 detail=str(e),
             )
 
-        order = await db.order.update(
+        # Conditional on the status we validated against: a concurrent payment or production send must not be overwritten.
+        changed = await db.order.update_many(
+            where={"id": order_id, "status": existing.status},
+            data=typing.cast(typing.Any, update_data),
+        )
+        if changed != 1:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This order changed while you were editing it. Refresh and try again.",
+            )
+        order = await db.order.find_unique(
             where={"id": order_id},
-            data=update_data,
             include={"customer": True, "items": True},
         )
-        # db.order.update() is typed Optional[Order]; guard here so every
+        # db.order.find_unique() is typed Optional[Order]; guard here so every
         # subsequent use of order.orderNumber / order.id / order.customer
         # is seen as non-None by the type checker (Pyrefly CRIT fix).
         if not order:
@@ -3534,7 +3619,9 @@ async def send_order_to_production(
     async with db.tx() as tx:
         # Only if nobody sent it meanwhile: two clicks at once send it once.
         sent = await tx.order.update_many(
-            where={"id": order_id, "sentToProductionAt": None}, data=typing.cast(typing.Any, update_data),
+            # Conditional on the status we validated against: a concurrent payment or production send must not be overwritten.
+            where={"id": order_id, "sentToProductionAt": None, "status": order.status},
+            data=typing.cast(typing.Any, update_data),
         )
         if sent:
             details: typing.Dict[str, typing.Any] = {"by": sender, "fromStatus": str(order.status)}
@@ -3547,7 +3634,11 @@ async def send_order_to_production(
                 "details": Json(details),
             }))
     if not sent:
-        raise HTTPException(status.HTTP_409_CONFLICT, f"Order {order.orderNumber} was already sent to production.")
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Order {order.orderNumber} changed while you were sending it: it was sent to production "
+            "or its status changed. Refresh and try again.",
+        )
     if override_reason:
         logger.warning(
             f"Order {order.orderNumber} sent to production UNPAID ({order.paymentMethod}) by "
@@ -3595,7 +3686,7 @@ async def _email_production_handoff(
     # when staff sent it anyway with a reason (#479), which the email repeats.
     # Paid or not comes from paidAt: the status has moved on by now (#449 H2).
     paid = is_paid(order)
-    paid_on = f" on {order.paidAt:%d %b %Y}" if getattr(order, "paidAt", None) else ""
+    paid_on = f" on {format_ist_date(order.paidAt)}" if getattr(order, "paidAt", None) else ""
     payment_status_line = f"Payment status: {'PAID' + paid_on if paid else 'NOT PAID'}"
     if not paid and override_reason:
         sender = current_user.get("name") or current_user.get("email") or "staff"

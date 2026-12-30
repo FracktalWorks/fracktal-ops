@@ -5,6 +5,9 @@ import CustomerHomePage from '../CustomerHomePage';
 import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useProjectStore } from '@/store/projectStore';
 import { useCustomerAuthStore } from '@/store/authStore';
+import { toast } from '@/hooks/use-toast';
+import { apiClient, resetUploadConfigCache, uploadFiles } from '@/lib/api';
+import { FILE_TOO_LARGE_MESSAGE, FILES_TOO_LARGE_MESSAGE, FORWARD_MAX_BYTES } from '@/lib/uploadLimits';
 
 const mockNavigate = vi.fn();
 vi.mock('react-router-dom', async () => {
@@ -235,5 +238,79 @@ describe('CustomerHomePage — Single-Item Confirm Order Flow (PR #152)', () => 
     render(<CustomerHomePage />);
 
     expect(document.getElementById('btn-project-continue')).toBeDisabled();
+  });
+});
+
+describe('CustomerHomePage — the upload limit (Metorite 1569)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('the drop zone says 30 MB', () => {
+    render(<CustomerHomePage />);
+    expect(screen.getByText('Maximum file size: 30 MB')).toBeInTheDocument();
+    expect(screen.queryByTestId('auto-price-note')).not.toBeInTheDocument();
+  });
+
+  // Metorite 1588: with direct uploads on, the box gives the upload limit
+  // and the backend's auto-price limit (GET /upload/config), never a number
+  // written into the page.
+  it('with direct uploads on: 300 MB, and files over the auto-price limit are priced by our team', async () => {
+    resetUploadConfigCache();
+    const original = apiClient.get.bind(apiClient);
+    const spy = vi.spyOn(apiClient, 'get').mockImplementation(((url: string, ...rest: any[]) =>
+      url === '/upload/config'
+        ? Promise.resolve({ data: {
+            directUploadEnabled: true, maxDirectUploadBytes: 300_000_000, forwardMaxBytes: FORWARD_MAX_BYTES,
+            autoPriceMaxBytes: 45_000_000, chunkSizeBytes: 8 * 1024 * 1024,
+          } })
+        : original(url, ...rest)) as any);
+    try {
+      render(<CustomerHomePage />);
+      expect(await screen.findByText('Maximum file size: 300 MB')).toBeInTheDocument();
+      expect(screen.getByTestId('auto-price-note')).toHaveTextContent('Files over 45 MB are priced by our team.');
+    } finally {
+      spy.mockRestore();
+      resetUploadConfigCache();
+    }
+  });
+
+  const sized = (name: string, size: number) => {
+    const f = new File(['x'], name);
+    Object.defineProperty(f, 'size', { value: size });
+    return f;
+  };
+
+  it('two oversized files get one toast in the plural', async () => {
+    const { container } = render(<CustomerHomePage />);
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [sized('a.stl', 31_000_000), sized('b.stl', 40_000_000)] } });
+
+    await waitFor(() => expect(toast).toHaveBeenCalledTimes(1));
+    expect(toast).toHaveBeenCalledWith(
+      expect.objectContaining({ title: "2 files can't be added", description: FILES_TOO_LARGE_MESSAGE, variant: 'destructive' }),
+    );
+    expect(FILES_TOO_LARGE_MESSAGE).toMatch(/^These files are larger than 30 MB/);
+    expect(uploadFiles).not.toHaveBeenCalled();
+    expect(screen.queryByText('Name Your Files')).toBeNull();
+  });
+
+  it('a 31 MB file is refused before upload, with the clear message', async () => {
+    const { container } = render(<CustomerHomePage />);
+    const big = new File(['x'], 'big.stl');
+    Object.defineProperty(big, 'size', { value: 31_000_000 });
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [big] } });
+
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "big.stl can't be added", description: FILE_TOO_LARGE_MESSAGE, variant: 'destructive' }),
+      ),
+    );
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(FILE_TOO_LARGE_MESSAGE).toMatch(/^This file is larger than 30 MB/);
+    expect(uploadFiles).not.toHaveBeenCalled();
+    // Not asked to name a file that can't be uploaded.
+    expect(screen.queryByText('Name Your Files')).toBeNull();
   });
 });

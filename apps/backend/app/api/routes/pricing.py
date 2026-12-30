@@ -25,6 +25,7 @@ from app.services import reference_cache
 from app.services.workflow_service import validate_upload_invariants
 from typing import Any, Literal, Optional
 from app.api.routes.auth import get_current_user_optional
+from app.services.access import is_staff
 from app.services.quote_calculation import PricingDeps, calculate_quote_price
 
 router = APIRouter()
@@ -236,8 +237,9 @@ def _is_staff_caller(current_user: Optional[dict]) -> bool:
     """True only for an authenticated internal/admin caller. Anonymous
     (no token) and an authenticated customer both return False — margin and
     resolvedMachine are staff-only regardless of whether the caller happens
-    to be logged in as an ordinary customer."""
-    return bool(current_user) and current_user.get("role") in ("internal", "admin")
+    to be logged in as an ordinary customer. The rule lives in
+    app.services.access."""
+    return is_staff(current_user)
 
 
 

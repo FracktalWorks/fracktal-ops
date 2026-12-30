@@ -1,14 +1,18 @@
 import { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useCustomerAuthStore } from '@/store/authStore';
 import { registerUser, extractErrorMessage } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import { User, Building2, Mail, Lock, ArrowRight, Loader2, Eye, EyeOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { BrandLogo } from '@/components/layout/BrandLogo';
+import { quoteReturnPath } from '@/lib/quoteClaim';
 export default function RegisterPage() {
   const navigate = useNavigate();
   const setCredentials = useCustomerAuthStore((state) => state.setCredentials);
+  // Back to the quote page the person came from (quoteClaim.ts).
+  const [params] = useSearchParams();
+  const next = quoteReturnPath(params.get('next'));
 
   const [formData, setFormData] = useState({
     name: '',
@@ -47,7 +51,7 @@ export default function RegisterPage() {
         description: `Welcome, ${data.user.name}! Your account has been created.`,
       });
       
-      navigate('/');
+      navigate(next ?? '/');
     } catch (err: any) {
       toast({
         title: 'Registration Failed',
@@ -70,7 +74,7 @@ export default function RegisterPage() {
         </h2>
         <p className="mt-2 text-center text-sm text-muted-foreground">
           Already have an account?{' '}
-          <Link to="/login" className="font-medium text-primary hover:text-primary/80 transition-colors">
+          <Link to={next ? `/login?next=${encodeURIComponent(next)}` : '/login'} className="font-medium text-primary hover:text-primary/80 transition-colors">
             Log in here
           </Link>
         </p>

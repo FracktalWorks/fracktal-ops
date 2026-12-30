@@ -5,6 +5,7 @@ import os
 import tempfile
 import time
 from contextlib import asynccontextmanager
+from typing import Optional
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -29,6 +30,13 @@ from geometry import (
 )
 from materials import load_material
 from profiles import resolve_printer_profile
+import storage_source
+from storage_source import (
+    StorageObjectMissing,
+    StorageObjectTooLarge,
+    StorageUnavailable,
+    is_valid_storage_key,
+)
 
 logger = logging.getLogger("uvicorn")
 
@@ -149,10 +157,37 @@ def health_check():
         raise HTTPException(status_code=503, detail={"status": "unhealthy", "cura_engine": "unavailable"})
     return {"status": "ok", "cura_engine": "available"}
 
+def _storage_error(status_code: int, error_code: str, message: str) -> JSONResponse:
+    """A storageKey read that failed for a storage reason, not the slicer's:
+    error_code tells the backend so (it routes the part to staff and does
+    not count it as a slicer outage). `detail` stays a string, as for every
+    other error here."""
+    return JSONResponse(status_code=status_code, content={
+        "error_code": error_code, "message": message, "detail": message,
+    })
+
+
+def _file_too_large(cfg, size_bytes: int) -> JSONResponse:
+    message = f"File exceeds the {cfg.max_file_size_bytes // (1000 * 1000)}MB limit."
+    return JSONResponse(status_code=413, content={
+        "error_code": "FILE_TOO_LARGE",
+        "message": message,
+        "detail": message,
+        "measured_values": {"file_size_bytes": size_bytes},
+        "configured_limits": {"max_file_size_bytes": cfg.max_file_size_bytes},
+        "complexity_classification": COMPLEXITY_REJECTED,
+        "remediation": "Please compress or export the STL with coarser tolerances to reduce file size below 50MB.",
+    })
+
+
 @app.post("/analyze", response_model=AnalyzeResponse)
 async def analyze_file(
     request: Request,
-    file: UploadFile = File(...),
+    # Exactly one of these two: the file's bytes, or (from the backend, for
+    # files too big for one Cloud Run request) its key in the uploads bucket,
+    # quote/<sha256>.stl or order/<sha256>.stl -- see storage_source.py.
+    file: Optional[UploadFile] = File(None),
+    storageKey: Optional[str] = Form(None),
     printerId: str = Form("Julia"),
     infillPercent: int = Form(20),
     layerHeight: float = Form(0.2),
@@ -165,7 +200,17 @@ async def analyze_file(
     rotationYDeg: float = Form(0.0),     # e.g. from DFM's auto-orient best_orientation
     rotationZDeg: float = Form(0.0),     # composition order MUST match apps/dfm's Rz*Ry*Rx convention — see slicer.py's _rotate_stl()
 ):
-    filename_lower = file.filename.lower()
+    if file is not None and storageKey is not None:
+        raise HTTPException(status_code=400, detail="Send either file or storageKey, not both.")
+    if file is None and storageKey is None:
+        raise HTTPException(status_code=422, detail="file or storageKey is required.")
+    if storageKey is not None and not is_valid_storage_key(storageKey):
+        # Only the backend's own model keys; never an arbitrary object.
+        return _storage_error(400, "STORAGE_KEY_INVALID", "Invalid storageKey.")
+    # What the logs call this file: the upload's name, or its storage key.
+    source_name = storageKey if storageKey is not None else (file.filename or "")
+
+    filename_lower = source_name.lower()
     if filename_lower.endswith(".3mf"):
         # Both file pickers (customer + internal) list .3mf as an accepted
         # upload type, and apps/backend's upload endpoint stores it
@@ -188,16 +233,7 @@ async def analyze_file(
 
     content_length = request.headers.get("content-length")
     if content_length and content_length.isdigit() and int(content_length) > cfg.max_file_size_bytes:
-        payload = {
-            "error_code": "FILE_TOO_LARGE",
-            "message": f"File exceeds the {cfg.max_file_size_bytes // (1000 * 1000)}MB limit.",
-            "detail": f"File exceeds the {cfg.max_file_size_bytes // (1000 * 1000)}MB limit.",
-            "measured_values": {"file_size_bytes": int(content_length)},
-            "configured_limits": {"max_file_size_bytes": cfg.max_file_size_bytes},
-            "complexity_classification": COMPLEXITY_REJECTED,
-            "remediation": "Please compress or export the STL with coarser tolerances to reduce file size below 50MB.",
-        }
-        return JSONResponse(status_code=413, content=payload)
+        return _file_too_large(cfg, int(content_length))
 
     # Validate and resolve printer profile according to Task 1 whitelist and defaults.
     # Both resolvers raise ValueError/FileNotFoundError on a bad/unknown id — caught
@@ -223,21 +259,29 @@ async def analyze_file(
     fd, temp_path = tempfile.mkstemp(suffix=".stl", prefix="slicer_upload_")
     try:
         size = 0
-        with os.fdopen(fd, 'wb') as f:
-            while chunk := await file.read(1024 * 1024):
-                size += len(chunk)
-                if size > cfg.max_file_size_bytes:
-                    payload = {
-                        "error_code": "FILE_TOO_LARGE",
-                        "message": f"File exceeds the {cfg.max_file_size_bytes // (1000 * 1000)}MB limit.",
-                        "detail": f"File exceeds the {cfg.max_file_size_bytes // (1000 * 1000)}MB limit.",
-                        "measured_values": {"file_size_bytes": size},
-                        "configured_limits": {"max_file_size_bytes": cfg.max_file_size_bytes},
-                        "complexity_classification": COMPLEXITY_REJECTED,
-                        "remediation": "Please compress or export the STL with coarser tolerances to reduce file size below 50MB.",
-                    }
-                    return JSONResponse(status_code=413, content=payload)
-                f.write(chunk)
+        if storageKey is not None:
+            # Streamed from the bucket to the temp file; the object's size is
+            # checked against the same cap before a byte is read.
+            try:
+                with os.fdopen(fd, 'wb') as f:
+                    size, _ = await asyncio.to_thread(
+                        storage_source.fetch_to_file, storageKey, f, cfg.max_file_size_bytes
+                    )
+            except StorageObjectTooLarge as e:
+                return _file_too_large(cfg, e.size_bytes)
+            except StorageObjectMissing:
+                return _storage_error(404, "STORAGE_OBJECT_MISSING", "No stored file under that storageKey.")
+            except StorageUnavailable as e:
+                # The cause (bucket, permission, outage) goes to the log only.
+                logger.error("Could not read %s from storage: %s", storageKey, e)
+                return _storage_error(503, "STORAGE_UNAVAILABLE", "Could not read the file from storage. Try again shortly.")
+        else:
+            with os.fdopen(fd, 'wb') as f:
+                while chunk := await file.read(1024 * 1024):
+                    size += len(chunk)
+                    if size > cfg.max_file_size_bytes:
+                        return _file_too_large(cfg, size)
+                    f.write(chunk)
 
         # Pre-gate (FC-2 / issues #219, #203, #232):
         # 1. Load the STL safely with pre-load triangle cap protection
@@ -277,7 +321,7 @@ async def analyze_file(
                 "fc2_gate_evaluation request_id=%s file_name=%s triangles=%d vertices=%s "
                 "file_size=%d is_watertight=%s classification=%s decision=allow reason=\"Pre-gate passed\"",
                 request_id or "-",
-                file.filename or "-",
+                source_name or "-",
                 geometry_data.get("triangleCount", 0),
                 geometry_data.get("vertexCount", 0),
                 size,
@@ -303,7 +347,7 @@ async def analyze_file(
                 "fc2_gate_evaluation request_id=%s file_name=%s triangles=%d file_size=%d "
                 "classification=rejected decision=%s reason=\"%s\" cura_invoked=False",
                 request_id or "-",
-                file.filename or "-",
+                source_name or "-",
                 analysis.get("triangle_count", geometry_data.get("triangleCount", 0)),
                 size,
                 decision,
@@ -340,7 +384,7 @@ async def analyze_file(
                 "fc2_gate_evaluation request_id=%s file_name=%s triangles=%d file_size=%d "
                 "classification=rejected decision=reject reason=\"%s\" cura_invoked=False",
                 request_id or "-",
-                file.filename or "-",
+                source_name or "-",
                 triangles,
                 size,
                 str(e),
@@ -541,7 +585,7 @@ async def analyze_file(
         # Bad input geometry (e.g. empty/corrupted mesh) — not a service bug.
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
-        logger.exception(f"Slicer analysis failed unexpectedly for {file.filename}")
+        logger.exception(f"Slicer analysis failed unexpectedly for {source_name}")
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         if os.path.exists(temp_path):

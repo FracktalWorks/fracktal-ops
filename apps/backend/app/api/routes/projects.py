@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request, status, Depends
 from app.api.core.rate_limit import ComputeRateLimit
 from pydantic import BaseModel, EmailStr
 from app.services.project_names import with_display_name
+from app.services.file_sizes import add_file_sizes
 from app.services.file_links import StoredFileUrl
 from app.services.money import with_paise
 from app.api.core.db import db      # shared connected Prisma instance
@@ -155,7 +156,9 @@ async def create_project(
 ):
     """Save a new project snapshot (called when user clicks Calculate)."""
     try:
-        project_status = body.status
+        # Status is the server's, as in update_project: only staff choose it.
+        is_staff = bool(current_user and current_user.get("role") in ("internal", "admin"))
+        project_status = body.status if is_staff else "configuring"
         # Never linked to the logged-in customer's account at all -- this
         # route took no current_user dependency, only trusted the
         # client-supplied customerEmail string. Confirmed live 2026-09-02:
@@ -555,7 +558,11 @@ async def get_project(
         if not project:
             raise _project_not_found(project_id)
         _assert_project_access(project, request, current_user)
-        return {"project": with_display_name(project)}
+        data = with_display_name(project)
+        # The stored size of each part's file, so a reloaded 300 MB direct
+        # upload isn't previewed or downloaded in the browser (file_sizes.py).
+        await add_file_sizes(db, data.get("items") or [], "fileUrl")
+        return {"project": data}
     except HTTPException:
         raise
     except Exception:

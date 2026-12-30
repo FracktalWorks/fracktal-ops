@@ -140,9 +140,11 @@ class SharedLimit(unittest.IsolatedAsyncioTestCase):
         db = _db(attempts)
         for _ in range(5):
             await _login(db)
+        written = len(attempts.rows)
         for _ in range(10):  # someone keeps clicking Log in
             self.assertEqual((await _login(db)).status_code, 429)
-        self.assertEqual(len(attempts.rows), 5)
+        self.assertEqual(len(attempts.rows), written)
+        self.assertEqual(sum(r["key"] == auth._attempt_key("203.0.113.7", "target@example.com") for r in attempts.rows), 5)
         for row in attempts.rows:
             row["createdAt"] -= timedelta(seconds=auth._LOGIN_WINDOW_SECONDS + 1)
         self.assertEqual((await _login(db)).status_code, 401)

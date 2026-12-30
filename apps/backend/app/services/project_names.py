@@ -15,12 +15,13 @@ Rule (mirrored in apps/frontend/src/lib/projectName.ts -- keep both in step):
 """
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from typing import Any, Iterable, Optional
+
+from app.services.local_time import as_ist
 
 _AUTO_NAME = re.compile(r"^\s*project\s*\d*\s*$", re.IGNORECASE)
 _STORAGE_HASH = re.compile(r"^[0-9a-f]{64}$", re.IGNORECASE)
-_IST = timezone(timedelta(hours=5, minutes=30))
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 
 
@@ -43,9 +44,7 @@ def _day(created_at: Any) -> Optional[str]:
             return None
     if not isinstance(created_at, datetime):
         return None
-    if created_at.tzinfo is None:
-        created_at = created_at.replace(tzinfo=timezone.utc)
-    d = created_at.astimezone(_IST)
+    d = as_ist(created_at)
     return f"{d.day} {_MONTHS[d.month - 1]}"
 
 

@@ -293,7 +293,10 @@ on a 4 GiB instance (measured), while the default concurrency of 4 plus
 the old, never-tripping 3M cap let a single legal 49 MB upload OOM-kill it.
 Raising either number means re-measuring (DFM-Engine's
 `checks/mesh_limits.py` has the method and figures); `DFM_MAX_TRIANGLES`
-on both `dfm` and `backend` overrides the cap.
+on both `dfm` and `backend` overrides the cap. Automatic prices up to 50 MB
+(backend `ENGINES_READ_FROM_STORAGE`, Metorite 1588) need `dfm` at
+`--memory=8Gi`, `GCS_BUCKET` on `dfm` and `slicer-service`, and the backend's
+`DFM_MAX_LOAD_TRIANGLES`: `docs/operations/DIRECT-UPLOADS.md` section 6.
 
 `--max-instances` bounds the worst-case concurrent compute (and
 therefore worst-case burn rate) independent of the billing kill-switch
@@ -570,22 +573,40 @@ value, including a stale `supabase`, fails loudly.
   `customTime = now` on every re-reference (pricing a quote, staff-creating a
   quote, a dedupe hit; falls back to `order/<x>` if only that copy remains);
   `promote_to_order` server-side copies `quote/<x>` → `order/<x>` when an
-  order is created (`services/orders.py`, keyed by the quote's `folderPath`,
+  order is created (`services/orders.py`, keyed by the quote's `folderPath`;
+  parts sent for review with no quote line are promoted by their `fileUrl`;
   best-effort — a failure is logged, never fails the order). Reads of
   `quote/<x>` fall back to `order/<x>`.
-- **Lifecycle** (`scripts/gcs/lifecycle.json`, applied by
-  `scripts/gcs/apply-lifecycle.sh`): delete `quote/` when `daysSinceCustomTime`
-  is **at least 35** (GCS: "at least N days after customTime"; quotes are
-  valid 30 days). The `order/` prefix retention (previously 365 days) is now handled
-  by the DB cleanup job (`apps/backend/scripts/run_retention_cleanup.py`).
-- **Database Cleanup** (`apps/backend/scripts/run_retention_cleanup.py`):
-  Runs periodically to delete orphaned DB rows (and local disk storage) for 
-  files deleted by the GCS lifecycle or past the delivered-order retention policy
-  (default 21 days after delivery). This job remains dormant (run manually or via
-  a separate external scheduler like Cloud Scheduler) and is not automatically
-  deployed by the main Cloud Run pipeline. **Do not apply the GCS lifecycle
-  until promotion is deployed and verified** — the script's header has the
-  checklist and refuses to run without `PROMOTION_VERIFIED=yes`.
+- **Retention policy = the cleanup job** (`app/services/retention_service.py`,
+  run by the `retention-cleanup` Cloud Run Job below; not created yet, so
+  today nothing is deleted). AppSettings, admin-editable:
+  - `quote_retention_days` (35): an upload, quote line or saved project keeps
+    its file 35 days after its last activity; a **cancelled or refunded**
+    order keeps its files 35 days counted from the cancellation/refund
+    (latest of the order's `updatedAt` and its status-change activity log).
+  - `delivered_order_retention_days` (21, owner decision 2026-09-28): a
+    delivered order keeps its files 21 days after `deliveredAt`.
+  - Any other order (draft, awaiting payment, in production, shipped) keeps
+    its files whatever their age.
+
+  References are matched on the storage key, not the URL string (the
+  backend has two Cloud Run hostnames), and `quote/<x>` / `order/<x>` count
+  as one file. Every file the job keeps is touched (`customTime = now`).
+- **Lifecycle = fail-safe behind the job** (`scripts/gcs/lifecycle.json`,
+  applied by `scripts/gcs/apply-lifecycle.sh`; GCS deletes "at least N days
+  after customTime"). Only for objects the job never reached:
+  - `quote/` deleted 90 days after `customTime`;
+  - `order/` deleted 365 days after `customTime`;
+  - `quote/direct/` (unclaimed direct uploads, the 300 MB upload feature)
+    deleted at **age** 2 days. **Not in `lifecycle.json` yet** (2026-12-29):
+    a person adds it with the direct-upload rollout
+    (`docs/operations/DIRECT-UPLOADS.md` on that branch). Until then an
+    unclaimed direct upload falls under the `quote/` 90-day rule.
+
+  Because the job touches what it keeps, these rules only fire on a file the
+  job has not looked at for 90 (or 365) days -- e.g. if the job stops
+  running. **Don't apply the lifecycle before promotion is deployed and
+  verified.**
 
 Setting it up on Cloud Run (already done for production):
 
@@ -604,8 +625,9 @@ backend would crash at its JWT startup guard. In PowerShell, quote any
 comma-separated value (`"--update-env-vars=A=1,B=2"`): unquoted, PowerShell
 splits it into separate arguments and gcloud applies only the first.
 
-Still open: apply the lifecycle once promotion is verified in production
-(above).
+Still open: create and enable the retention job ("Retention Cleanup Job
+Deployment" at the end of this file), and apply the lifecycle once promotion
+is verified in production (above).
 
 ## 11. Database cutover — Supabase to Cloud SQL
 
@@ -894,7 +916,19 @@ Before deploying the destructive job to run automatically, you should deploy it 
 
 ### 1. Create the Cloud Run Job (Dry Run)
 
-This creates the job configured to run with the `--dry-run` flag. It shares the `backend` environment variables and secrets (like `DATABASE_URL` and `GCS_BUCKET`).
+This creates the job configured to run with the `--dry-run` flag. It does **not** inherit the `backend` service's settings: a Cloud Run Job has its own env, secrets and Cloud SQL attachment, so each is set here.
+
+What the job needs (and only this):
+
+| Setting | Value | Why |
+|---|---|---|
+| `DATABASE_URL`, `DIRECT_URL` | secret `fracktal-ops-db-url:latest` | schema.prisma reads both (`url`, `directUrl`); same secret as the backend service |
+| `--set-cloudsql-instances` | `calm-segment-184114:asia-south1:fracktal-ops-db` | that secret uses the unix-socket form (`?host=/cloudsql/<connection>`); without the attachment the socket does not exist and the job can't connect. Only drop it if the URL is changed to a TCP host |
+| `STORAGE_BACKEND`, `GCS_BUCKET` | `gcs`, `calm-segment-184114-uploads` | unset `STORAGE_BACKEND` means local disk: the job would "delete" files on its own ephemeral disk and remove their DB rows while the bucket keeps them |
+| service account | the backend's runtime SA | needs `roles/storage.objectAdmin` on the bucket and `secretAccessor` on the secret (it has both) |
+| `JWT_SECRET_KEY` | **not needed** | `retention_service` imports without it since 2026-12-29 (test: `test_retention_service_imports_without_jwt_secret_key`). If the dry run fails at import naming `JWT_SECRET_KEY`, the cleanup script itself imports the web app: fix the script, don't hand the job the JWT secret |
+
+Always run `--dry-run` first, against production data, and read its counts before the job ever deletes anything.
 
 ```bash
 # Ensure you are targeting the right project and region
@@ -911,7 +945,8 @@ gcloud run jobs create retention-cleanup \
   --command "uv" \
   --args "run,python,scripts/run_retention_cleanup.py,--dry-run" \
   --service-account $BACKEND_SA \
-  --set-secrets "DATABASE_URL=fracktal-ops-db-url:latest" \
+  --set-cloudsql-instances "calm-segment-184114:asia-south1:fracktal-ops-db" \
+  --set-secrets "DATABASE_URL=fracktal-ops-db-url:latest,DIRECT_URL=fracktal-ops-db-url:latest" \
   --set-env-vars "STORAGE_BACKEND=gcs,GCS_BUCKET=calm-segment-184114-uploads" \
   --max-retries 0 \
   --task-timeout 3600s

@@ -371,7 +371,10 @@ class Wildcards(unittest.IsolatedAsyncioTestCase):
              patch("app.api.routes.auth.verify_password", checked):
             res = await self.client.post("/api/auth/login", json={"email": "v%@corp.com", "password": PASSWORD})
         self.assertEqual(res.status_code, 401, res.text)
-        checked.assert_not_called()
+        # One check, as for any unknown email (#700), and never on the
+        # victim's hash: only the dummy one.
+        checked.assert_called_once()
+        self.assertEqual(checked.call_args.args[1], auth._DUMMY_PASSWORD_HASH)
 
     async def test_an_underscore_address_still_signs_in_next_to_its_look_alike(self):
         owner, other = _user("john_doe@x.com"), _user("johnxdoe@x.com")
@@ -455,3 +458,125 @@ class Wildcards(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ── Login after #700: one dummy-hash check unless exactly one account ───────
+
+class LoginTakesTheSamePathUnlessExactlyOneAccount(unittest.IsolatedAsyncioTestCase):
+    """#700 runs exactly one bcrypt check (in a thread) whatever is found, so
+    an unknown email answers like a wrong password. An address that two
+    case-duplicate accounts share is not one account: it must take the same
+    dummy-hash path, answer and audit reason as an unknown email, not an
+    early 401 that skips bcrypt (a timing tell that the address exists)."""
+
+    async def asyncSetUp(self):
+        from app.api.routes import auth
+        self.auth = auth
+        for store in (auth._login_attempts, auth._capped_attempts, auth._sign_in_limits):
+            store.clear()
+        self.client = AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver")
+        self.patches = [
+            patch("app.api.routes.auth.enforce_login_rate_limit", AsyncMock()),
+            patch("app.api.routes.auth._ip_login_cap_reached", AsyncMock(return_value=False)),
+        ]
+        for p in self.patches:
+            p.start()
+
+    async def asyncTearDown(self):
+        for p in self.patches:
+            p.stop()
+        await self.client.aclose()
+
+    async def _login(self, users, email):
+        import threading
+        loop_thread = threading.get_ident()
+        real = self.auth.verify_password
+        checks = []
+
+        def recording(password, hashed):
+            checks.append((hashed, threading.get_ident() != loop_thread))
+            return real(password, hashed)
+
+        failed = AsyncMock()
+        with patch("app.api.routes.auth.db", _db_with(users)), \
+             patch("app.api.routes.auth.verify_password", recording), \
+             patch("app.api.routes.auth._log_login_failed", failed):
+            res = await self.client.post("/api/auth/login", json={"email": email, "password": PASSWORD})
+        reasons = [c.args[1] for c in failed.await_args_list]
+        return res, checks, reasons
+
+    async def test_an_unknown_email_and_a_case_duplicate_pair_both_take_the_dummy_check(self):
+        # Both duplicates have the right password: a lookup that picked
+        # either one would sign in, and an early 401 would check nothing.
+        cases = {
+            "unknown email": (FakeUsers(_user("someone@corp.com")), "nobody@corp.com"),
+            "case-duplicate pair": (FakeUsers(_user("victim@corp.com"), _user("VICTIM@corp.com")), "victim@corp.com"),
+        }
+        answers = {}
+        for name, (users, email) in cases.items():
+            with self.subTest(case=name):
+                res, checks, reasons = await self._login(users, email)
+                self.assertEqual(res.status_code, 401, res.text)
+                self.assertEqual(len(checks), 1, "exactly one bcrypt check")
+                self.assertEqual(checks[0], (self.auth._DUMMY_PASSWORD_HASH, True),
+                                 "on the dummy hash, off the event loop")
+                self.assertEqual(reasons, ["no_account"])
+                answers[name] = (res.status_code, res.content, res.headers.get("www-authenticate"))
+        self.assertEqual(answers["unknown email"], answers["case-duplicate pair"])
+
+    async def test_a_differently_cased_email_signs_in_to_its_one_account(self):
+        account = _user("victim@corp.com")
+        res, checks, reasons = await self._login(FakeUsers(account), "VICTIM@Corp.com")
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(res.json()["user"]["id"], account.id)
+        self.assertEqual(checks, [(PASSWORD_HASH, True)])
+        self.assertEqual(reasons, [])
+
+
+# ── Forgot password finds what login finds ──────────────────────────────────
+
+class ForgotPasswordFindsWhatLoginFinds(unittest.IsolatedAsyncioTestCase):
+    """main's /forgot-password used login's old exact find_unique. With login
+    on accounts_with_email, a reset must find the same accounts: any letter
+    case, and only when exactly one account has the address."""
+
+    async def asyncSetUp(self):
+        self.client = AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver")
+        self.patches = [
+            patch("app.api.routes.auth.FORGOT_MIN_RESPONSE_SECONDS", 0.01),
+            patch("app.api.routes.auth.enforce_login_rate_limit", AsyncMock()),
+            patch("app.api.routes.auth.cap_reached", AsyncMock(return_value=False)),
+            patch.dict(os.environ, {"SMTP_HOST": ""}),
+        ]
+        for p in self.patches:
+            p.start()
+
+    async def asyncTearDown(self):
+        for p in self.patches:
+            p.stop()
+        await self.client.aclose()
+
+    async def _forgot(self, users, email):
+        reset, ask_admin = AsyncMock(return_value=True), AsyncMock(return_value=True)
+        with patch("app.api.routes.auth.db", _db_with(users)), \
+             patch("app.services.account_mail.send_password_reset_email", reset), \
+             patch("app.services.account_mail.send_ask_an_admin_email", ask_admin):
+            res = await self.client.post("/api/auth/forgot-password", json={"email": email})
+        return res, reset, ask_admin
+
+    async def test_a_differently_cased_address_sends_one_email_to_the_account(self):
+        account = _user("victim@corp.com")
+        res, reset, ask_admin = await self._forgot(FakeUsers(account), "Victim@CORP.com")
+        self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(reset.await_count, 1)
+        self.assertIs(reset.await_args.args[0], account, "the link goes to the stored account")
+        self.assertEqual(ask_admin.await_count, 0)
+
+    async def test_two_case_duplicate_accounts_get_nothing_and_the_same_answer(self):
+        a, b = _user("victim@corp.com"), _user("VICTIM@corp.com")
+        res, reset, ask_admin = await self._forgot(FakeUsers(a, b), "victim@corp.com")
+        unknown, _, _ = await self._forgot(FakeUsers(), "victim@corp.com")
+        self.assertEqual(reset.await_count, 0)
+        self.assertEqual(ask_admin.await_count, 0)
+        self.assertEqual((res.status_code, res.json()), (unknown.status_code, unknown.json()))
+        self.assertEqual(res.status_code, 200)

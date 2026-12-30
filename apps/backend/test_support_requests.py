@@ -157,6 +157,16 @@ class SupportRequestsTests(unittest.IsolatedAsyncioTestCase):
         r = await self._request(mock_db_for_support(other_proj), "GET", f"/api/support-requests/{PID}")
         self.assertEqual(r.status_code, 404)
 
+    async def test_non_customer_role_with_owner_id_gets_404(self):
+        """A token whose role is neither customer nor staff (the legacy "user"
+        role) gets the same 404 as on /api/projects, even with the owner's id.
+        Support requests follow the project access rule (#596)."""
+        self._as(make_user(CUSTOMER_ID, "user"))
+        proj = make_project(PID, CUSTOMER_ID)
+        r = await self._request(mock_db_for_support(proj), "GET", f"/api/support-requests/{PID}")
+        self.assertEqual(r.status_code, 404)
+        self.assertEqual(r.json()["detail"], "Support request not found")
+
     async def test_staff_reads_full_request_including_internal_notes(self):
         """Staff caller gets internalNotes and full activity logs, but passwordHash is still stripped."""
         self._as(make_user(STAFF_ID, "internal"))

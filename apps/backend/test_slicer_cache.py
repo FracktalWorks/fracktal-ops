@@ -271,5 +271,58 @@ class TestCacheKeyCarriesTheSlicerVersion(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(written, expected)
 
 
+class TestSlicerErrorsDoNotLeakInternals(unittest.IsolatedAsyncioTestCase):
+    """slicer-service answers an unexpected failure with its own exception
+    text (detail=str(e)): addresses, paths, library messages. The route logs
+    it and sends the caller a fixed message."""
+
+    async def _call(self, status_code: int, detail: str, breaker=None):
+        mock_resp = MagicMock()
+        mock_resp.status_code = status_code
+        mock_resp.text = detail
+        mock_resp.json = MagicMock(return_value={"detail": detail})
+        mock_client = AsyncMock()
+        mock_client.post = AsyncMock(return_value=mock_resp)
+        mock_client_cm = AsyncMock()
+        mock_client_cm.__aenter__ = AsyncMock(return_value=mock_client)
+        mock_client_cm.__aexit__ = AsyncMock(return_value=False)
+        with patch("app.services.slice_cache.db") as mock_db, \
+             patch("app.api.routes.slicer.SLICER_SERVICE_BREAKER", breaker or MagicMock()), \
+             patch("app.api.routes.slicer.httpx.AsyncClient", return_value=mock_client_cm):
+            mock_db.slicecache.find_unique = AsyncMock(return_value=None)
+            with self.assertRaises(HTTPException) as ctx:
+                await analyze_slicer(request=make_mock_request({}), file=make_mock_file())
+        return ctx.exception
+
+    async def test_a_5xx_detail_is_not_relayed(self):
+        err = await self._call(500, "ConnectError: http://internal-host:8006 refused")
+        self.assertEqual(err.status_code, 500)
+        self.assertNotIn("internal-host", str(err.detail))
+        self.assertEqual(err.detail, "Could not slice this part. Please try again.")
+
+    async def test_a_4xx_detail_naming_a_server_path_is_not_relayed(self):
+        err = await self._call(
+            400, "Variants directory for model 'x' not found at: /app/profiles/julia/Variants/x"
+        )
+        self.assertEqual(err.status_code, 400)
+        self.assertNotIn("/app/", str(err.detail))
+
+    async def test_a_plain_4xx_message_still_reaches_the_customer(self):
+        msg = "The STL file has no valid geometry (empty or corrupted mesh) — re-export the STL and try again."
+        err = await self._call(400, msg)
+        self.assertEqual((err.status_code, err.detail), (400, msg))
+
+    async def test_an_open_circuit_sends_a_fixed_message(self):
+        from app.services.circuit_breaker import CircuitOpenError
+        breaker = MagicMock()
+        breaker.before_call.side_effect = CircuitOpenError(
+            "slicer-service at http://internal-host:8002 is temporarily unavailable (3 consecutive failures)"
+        )
+        err = await self._call(200, "", breaker=breaker)
+        self.assertEqual(err.status_code, 503)
+        self.assertNotIn("internal-host", str(err.detail))
+        self.assertNotIn("consecutive", str(err.detail))
+
+
 if __name__ == "__main__":
     unittest.main()

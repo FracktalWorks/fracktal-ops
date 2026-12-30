@@ -1,7 +1,6 @@
 import {
   LayoutDashboard,
   Plus,
-  ClipboardList,
   Package,
   Database,
   Gauge,
@@ -45,8 +44,8 @@ export const navSections: NavSection[] = [
     items: [
       { icon: LayoutDashboard, label: 'Today', path: '/dashboard', allowedRoles: ['internal', 'admin'], end: true },
       { icon: Plus, label: 'New quote', path: '/dashboard/quote/new', allowedRoles: ['internal', 'admin'] },
-      { icon: ClipboardList, label: 'All quotes', path: '/dashboard/quotes', allowedRoles: ['internal', 'admin'] },
-      { icon: Package, label: 'Orders', path: '/dashboard/orders', allowedRoles: ['internal', 'admin'] },
+      // One list for every request, from submission to delivery (task 1537).
+      { icon: Package, label: 'Orders & quotes', path: '/dashboard/orders', allowedRoles: ['internal', 'admin'] },
     ],
   },
   {
@@ -73,8 +72,7 @@ export const navSections: NavSection[] = [
 export const dashboardRouteLabels: Record<string, string> = {
   '/dashboard': 'Today',
   '/dashboard/quote/new': 'New quote',
-  '/dashboard/quotes': 'All quotes',
-  '/dashboard/orders': 'Orders',
+  '/dashboard/orders': 'Orders & quotes',
   '/dashboard/materials': 'Materials',
   '/dashboard/infill': 'Infill & Precision',
   '/dashboard/machines': 'Machines',

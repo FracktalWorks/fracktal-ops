@@ -1,14 +1,19 @@
 import { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { useCustomerAuthStore, useStaffAuthStore } from '@/store/authStore';
 import { loginUser, extractErrorMessage, secondFactorStep } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import { Mail, Lock, ArrowRight, Loader2, Eye, EyeOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { BrandLogo } from '@/components/layout/BrandLogo';
+import { quoteReturnPath } from '@/lib/quoteClaim';
 export default function LoginPage() {
   const navigate = useNavigate();
   const setCredentials = useCustomerAuthStore((state) => state.setCredentials);
+  // Back to the quote page the person came from (its claim code is kept
+  // there, never in this URL: quoteClaim.ts).
+  const [params] = useSearchParams();
+  const next = quoteReturnPath(params.get('next'));
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -40,7 +45,7 @@ export default function LoginPage() {
         navigate('/dashboard');
       } else {
         setCredentials(data.access_token, data.user);
-        navigate('/');
+        navigate(next ?? '/');
       }
     } catch (err: any) {
       // A staff account with two-factor login (#527) finishes on Team Login,
@@ -71,7 +76,7 @@ export default function LoginPage() {
         </h2>
         <p className="mt-2 text-center text-sm text-muted-foreground">
           Or{' '}
-          <Link to="/register" className="font-medium text-primary hover:text-primary/80 transition-colors">
+          <Link to={next ? `/register?next=${encodeURIComponent(next)}` : '/register'} className="font-medium text-primary hover:text-primary/80 transition-colors">
             create a new account
           </Link>
         </p>
@@ -119,6 +124,11 @@ export default function LoginPage() {
                 >
                   {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
                 </button>
+              </div>
+              <div className="mt-2 text-right">
+                <Link to="/forgot-password" className="text-sm text-primary hover:text-primary/80 transition-colors">
+                  Forgot your password?
+                </Link>
               </div>
             </div>
 

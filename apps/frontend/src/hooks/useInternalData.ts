@@ -61,6 +61,18 @@ export function useQuoteDetailQuery(id: string | undefined): UseQueryResult<any>
   });
 }
 
+// Every part of one staff quote (all lines saved by one POST /api/quotes/)
+// with the quote's totals as the server computes them. Keyed under `quotes`
+// so invalidateQuotes() refreshes it with the list.
+export function useQuoteGroupQuery(groupId: string | null | undefined): UseQueryResult<any> {
+  return useQuery({
+    queryKey: [...INTERNAL_QUERY_KEYS.quotes, 'group', groupId || ''],
+    queryFn: () => fetchJson(`/api/quotes/groups/${groupId}`),
+    staleTime: STALE_TIME,
+    enabled: !!groupId,
+  });
+}
+
 // ── Orders ───────────────────────────────────────────────────────────────
 // The default list excludes 'model_confirmed' (pre-checkout) server-side;
 // useAwaitingCheckoutOrdersQuery fetches exactly those.

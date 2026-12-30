@@ -2,12 +2,13 @@ import { useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 import { useStaffAuthStore } from '@/store/authStore';
+import { notifyServerLogout } from '@/lib/api';
 import { usePermissions } from '@/hooks/usePermissions';
 import { navSections } from '@/config/navigation';
 import { BrandLogo } from '@/components/layout/BrandLogo';
 import { TopNavbar } from '@/components/layout/TopNavbar';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
-import { User, LogOut, KeyRound } from 'lucide-react';
+import { User, LogOut } from 'lucide-react';
 
 /**
  * Unified shell for the merged Internal+Admin portal, replacing the two
@@ -28,6 +29,8 @@ export function DashboardLayout() {
   const sections = visibleNavSections(navSections);
 
   const handleLogout = () => {
+    // Recorded on the server, not waited for: sign-out is instant, even offline.
+    notifyServerLogout(useStaffAuthStore.getState().token);
     logout();
     navigate('/staff/login');
   };
@@ -118,23 +121,13 @@ export function DashboardLayout() {
                     <span className="text-[10px] text-muted-foreground truncate">{user.email}</span>
                   </div>
                 </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    onClick={() => navigate('/dashboard/account/password')}
-                    className="p-1.5 text-muted-foreground hover:text-foreground hover:bg-muted rounded-md transition-colors"
-                    title="Change password"
-                    aria-label="Change password"
-                  >
-                    <KeyRound className="h-4 w-4" />
-                  </button>
-                  <button
-                    onClick={handleLogout}
-                    className="p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-md transition-colors"
-                    title="Sign out"
-                  >
-                    <LogOut className="h-4 w-4" />
-                  </button>
-                </div>
+                <button
+                  onClick={handleLogout}
+                  className="p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded-md transition-colors shrink-0"
+                  title="Sign out"
+                >
+                  <LogOut className="h-4 w-4" />
+                </button>
               </div>
             ) : null}
 

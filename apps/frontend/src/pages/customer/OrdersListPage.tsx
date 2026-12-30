@@ -11,57 +11,50 @@ import { toast } from '@/hooks/use-toast';
 import axios from 'axios';
 import { DiscardDraftButton } from '@/components/customer/DiscardDraftButton';
 import { useOnlinePayments } from '@/lib/checkoutMode';
+import { orderStatusLabel } from '@/components/shared/statusLabels';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
-const statusConfig: Record<string, { label: string; icon: any; color: string }> = {
+// Badge colour and icon per status. The wording comes from orderStatusLabel
+// (customer audience), shared with the staff pages.
+const statusStyle: Record<string, { icon: any; color: string }> = {
   pending_payment: {
-    label: 'Awaiting payment',
     icon: AlertCircle,
     color: 'bg-warning/20 text-warning-foreground border-warning/50',
   },
   model_confirmed: {
-    label: 'Parts confirmed',
     icon: FileText,
     color: 'bg-muted text-muted-foreground',
   },
   quote_approved: {
-    label: 'Quote accepted',
     icon: CheckCircle,
     color: 'bg-teal-100 text-teal-800',
   },
   placed: {
-    label: 'Placed',
     icon: CheckCircle,
     color: 'bg-green-100 text-green-800',
   },
   confirmed: {
-    label: 'Confirmed',
     icon: FileText,
     color: 'bg-blue-100 text-blue-800',
   },
   in_production: {
-    label: 'In production',
     icon: Package,
     color: 'bg-purple-100 text-purple-800',
   },
   quality_check: {
-    label: 'Quality check',
     icon: CheckCircle,
     color: 'bg-yellow-100 text-yellow-800',
   },
   ready: {
-    label: 'Ready',
     icon: Package,
     color: 'bg-blue-100 text-blue-800',
   },
   shipped: {
-    label: 'Shipped',
     icon: Truck,
     color: 'bg-indigo-100 text-indigo-800',
   },
   delivered: {
-    label: 'Delivered',
     icon: CheckCircle,
     color: 'bg-green-100 text-green-800',
   },
@@ -367,11 +360,10 @@ export default function OrdersListPage() {
             ? { label: 'Quote ready', icon: CheckCircle, color: 'bg-sky-100 text-sky-800' }
             : underReview
             ? { label: 'Under review', icon: FileText, color: 'bg-amber-100 text-amber-800' }
-            : statusConfig[order.status] ?? {
-            label: order.status.replace('_', ' ').replace(/\b\w/g, l => l.toUpperCase()),
-            icon: Clock,
-            color: 'bg-secondary text-foreground',
-          };
+            : {
+                label: orderStatusLabel(order.status, { audience: 'customer' }),
+                ...(statusStyle[order.status] ?? { icon: Clock, color: 'bg-secondary text-foreground' }),
+              };
           const StatusIcon = status.icon;
           const itemCount = order.items?.length || 0;
 

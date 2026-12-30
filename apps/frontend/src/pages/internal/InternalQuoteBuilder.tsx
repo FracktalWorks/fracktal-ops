@@ -33,15 +33,18 @@ import { cn } from '@/lib/utils';
 import { uploadFiles, analyzeFile, calculatePrice, getAuthHeaders, extractErrorMessage } from '@/lib/api';
 import { useInvalidateInternalData } from '@/hooks/useInternalData';
 import { useSearchParams} from 'react-router-dom';
-import { defaultMaterial } from '@/lib/defaultMaterial';
+import { defaultQuoteMaterial } from '@/lib/defaultMaterial';
 import { formatINR } from '@/lib/money';
 import { toast } from '@/hooks/use-toast';
 import { priceSourceFor } from '@/lib/priceSource';
+import { useUploadConfig } from '@/hooks/useUploadConfig';
+import { isUploadCancelled } from '@/lib/directUpload';
+import { isTooLargeForEngines, isTooLargeForOneRequest, maxUploadBytes } from '@/lib/uploadLimits';
+import { UploadProgressBar } from '@/components/upload/UploadProgressBar';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 
 const ACCEPTED_TYPES = ['.stl', '.step', '.stp', '.3mf', '.obj', '.iges', '.igs'];
-const MAX_FILE_SIZE = 50 * 1000 * 1000; // 50MB (decimal) — matches CustomerHomePage.tsx/upload.py/dfm.py/apps/dfm/slicer-service, all tied to Supabase's real bucket cap
 
 export default function InternalQuoteBuilder() {
   const navigate = useNavigate();
@@ -157,7 +160,9 @@ export default function InternalQuoteBuilder() {
               return {
                 id: item.id, // we can use the order item ID
                 name: fileName,
-                size: 0,
+                // The stored size (GET /customers/orders/{id}, file_sizes.py),
+                // so a 300 MB part isn't previewed or downloaded here.
+                size: item.fileSizeBytes || upload?.fileSizeBytes || 0,
                 type: '.' + fileName.split('.').pop()?.toLowerCase(),
                 url,
                 uploadedAt: new Date(),
@@ -214,7 +219,7 @@ export default function InternalQuoteBuilder() {
                 const matchedMaterial = quoteLine.materialId
                   ? materials.find((m) => m.id === quoteLine.materialId)
                   : (item.materialName ? materials.find((m) => m.name.toLowerCase() === item.materialName.toLowerCase()) : undefined);
-                const defaultMaterialId = materials.length > 0 ? defaultMaterial(materials).id : undefined;
+                const defaultMaterialId = defaultQuoteMaterial(materials)?.id;
                 const matchedPrecision = cfg.precisionId
                   ? precisionOptions.find(
                       (p) => p.id === cfg.precisionId || p.name.toLowerCase() === String(cfg.precisionId).toLowerCase()
@@ -267,7 +272,7 @@ export default function InternalQuoteBuilder() {
               const matchedMaterial = item.materialName
                 ? materials.find((m) => m.name.toLowerCase() === item.materialName.toLowerCase())
                 : undefined;
-              const defaultMaterialId = materials.length > 0 ? defaultMaterial(materials).id : undefined;
+              const defaultMaterialId = defaultQuoteMaterial(materials)?.id;
 
               const infillMatch = typeof item.infillLabel === 'string' ? item.infillLabel.match(/(\d+(?:\.\d+)?)/) : null;
               const infillPercent = infillMatch ? parseFloat(infillMatch[1]) : 20;
@@ -307,11 +312,16 @@ export default function InternalQuoteBuilder() {
   // Restored 2026-08-19 — the removal ("as requested", per this line's
   // previous comment) left "New quote" completely unable to start from a
   // fresh STL; the only path was an existing order/project. uploadFiles/
-  // ACCEPTED_TYPES/MAX_FILE_SIZE were already imported/defined and unused.
+  // ACCEPTED_TYPES and the size limit were already imported/defined and unused.
   // Reuses handleAnalyzeItem below for the actual slice/DFM call — same
   // real analysis path an order/project-loaded item goes through, not a
   // separate one.
   const [isUploading, setIsUploading] = useState(false);
+  // Direct uploads (backend DIRECT_UPLOAD_ENABLED): up to 300 MB, with progress.
+  const uploadConfig = useUploadConfig();
+  const maxFileBytes = maxUploadBytes(uploadConfig);
+  const [uploadProgress, setUploadProgress] = useState<{ percent: number; loaded: number; total: number } | null>(null);
+  const uploadAbortRef = useRef<AbortController | null>(null);
   // Built from a customer's portal order or request: their details and part
   // list are theirs (#371, #373). Offline quotes are built by staff.
   const isPortalQuote = Boolean(orderId);
@@ -329,8 +339,9 @@ export default function InternalQuoteBuilder() {
         rejected.push(`${f.name}: unsupported type (use ${ACCEPTED_TYPES.join(', ')})`);
         return false;
       }
-      if (f.size > MAX_FILE_SIZE) {
-        rejected.push(`${f.name}: over 50 MB`);
+      // 300 MB with direct uploads on, MAX_UPLOAD_BYTES (30 MB) otherwise.
+      if (f.size > maxFileBytes) {
+        rejected.push(`${f.name}: over the ${maxFileBytes / 1_000_000} MB upload limit`);
         return false;
       }
       return true;
@@ -346,8 +357,13 @@ export default function InternalQuoteBuilder() {
     if (validFiles.length === 0) return;
 
     setIsUploading(true);
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
     try {
-      const uploadRes = await uploadFiles(validFiles);
+      const uploadRes = await uploadFiles(validFiles, undefined, {
+        signal: controller.signal,
+        onProgress: (p) => setUploadProgress(p),
+      });
       const newFiles: AnalyzedFile[] = uploadRes.files.map((f) => ({
         id: crypto.randomUUID(),
         name: f.original_name,
@@ -363,16 +379,34 @@ export default function InternalQuoteBuilder() {
         isManifold: true,
         analysisStatus: 'ready' as const,
       }));
-      addItemsToQuote(newFiles);
+      // Not priced here: Analyse prices each part once, with its slice.
+      // Pricing here too cost a second /pricing/calculate per part, and the
+      // two results raced (Metorite 1559, #372).
+      addItemsToQuote(newFiles, { price: false });
       // Immediately run a real slice for each new part — matching how an
       // order/project-loaded item is always handled, not left on
       // addItemsToQuote's instant mock estimate.
       for (const f of newFiles) {
-        handleAnalyzeItem(f.id, f.url, f.name);
+        if (isTooLargeForEngines(f.size, uploadConfig) || isTooLargeForOneRequest(f.size)) {
+          // Analyse would download it and send it to the slicer as bytes
+          // in one request (413 over 30 MB). The price call needs neither:
+          // the server slices its stored copy, or (at the auto-price limit
+          // and over) answers that our team prices it by hand.
+          calculateItemPricing(f.id);
+          continue;
+        }
+        // If Analyse fails, price the part once on its own instead.
+        handleAnalyzeItem(f.id, f.url, f.name).then((analysed) => { if (!analysed) calculateItemPricing(f.id); });
       }
     } catch (err: any) {
-      toast({ title: 'Upload failed', description: extractErrorMessage(err, 'Please try again.'), variant: 'destructive' });
+      if (isUploadCancelled(err)) {
+        toast({ title: 'Upload cancelled' });
+      } else {
+        toast({ title: 'Upload failed', description: extractErrorMessage(err, 'Please try again.'), variant: 'destructive' });
+      }
     } finally {
+      uploadAbortRef.current = null;
+      setUploadProgress(null);
       setIsUploading(false);
     }
   };
@@ -391,7 +425,8 @@ export default function InternalQuoteBuilder() {
 
   const handleAnalyzeItem = async (itemId: string, url: string, filename: string) => {
     try {
-      const item = currentInternalQuote?.items.find((i) => i.id === itemId);
+      const latestQuote = useInternalQuoteStore.getState().currentInternalQuote;
+      const item = latestQuote?.items.find((i) => i.id === itemId);
       if (!item) throw new Error('Item not found in the current quote.');
 
       // Strip query params and extract the stored filename from the Supabase URL
@@ -478,9 +513,11 @@ export default function InternalQuoteBuilder() {
 
       // Update item with actual slicer output to fix UI display
       updateItemSlicerOutput(itemId, result.slicer);
+      return true;
     } catch (err: any) {
       console.error('Analyze failed:', err);
       toast({ title: "Couldn't analyze this file", description: extractErrorMessage(err, 'Try again, or price it by hand.'), variant: 'destructive' });
+      return false;
     }
   };
 
@@ -851,7 +888,9 @@ export default function InternalQuoteBuilder() {
             supportTimeSeconds: priceData.supportTimeSeconds,
             engineSnapshotJson: priceData.engineSnapshotJson,
             engineVersion: priceData.engineVersion,
-          }, configKey);
+            // With the slice this price came from, so the part saves its
+            // layers and print time, not the earlier slice's (Metorite 1559).
+          }, configKey, priceData.slicer);
         } catch (err) {
           console.warn(`Could not re-price "${item.file.name}":`, err);
           failed.push(item.file.name);
@@ -1110,6 +1149,15 @@ export default function InternalQuoteBuilder() {
               )}
             </div>
 
+            {uploadProgress && (
+              <UploadProgressBar
+                percent={uploadProgress.percent}
+                loaded={uploadProgress.loaded}
+                total={uploadProgress.total}
+                onCancel={() => uploadAbortRef.current?.abort()}
+              />
+            )}
+
             {/* Job Items */}
             {currentInternalQuote.items.length > 0 && (
               <div className="space-y-4">
@@ -1128,7 +1176,7 @@ export default function InternalQuoteBuilder() {
                       updateItemConfig(item.id, config);
                       calculateItemPricing(item.id);
                     }}
-                    onAnalyze={() => handleAnalyzeItem(item.id, item.file.url || '', item.file.name)}
+                    onAnalyze={async () => { await handleAnalyzeItem(item.id, item.file.url || '', item.file.name); }}
                     onOverridePrice={(unitPrice) => overrideItemPrice(item.id, unitPrice)}
                     onToggleCannotPrint={(cannotPrint) =>
                       useInternalQuoteStore.getState().setCannotPrint(item.id, cannotPrint)

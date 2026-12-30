@@ -11,6 +11,7 @@ from app.api.core.db import db          # single shared Prisma instance
 from app.api.core.request_context import RequestIDMiddleware, install_request_id_logging
 from app.api.core.signed_file_urls import SignedFileUrlMiddleware
 from app.services.email_config_check import check_email_config
+from app.services.engine_storage import warn_on_half_on_config
 
 # ── Sentry (error tracking) ─────────────────────────────────────────────
 # Safe no-op when SENTRY_DSN is unset (the common case: local dev, tests,
@@ -24,6 +25,7 @@ _sentry_dsn = os.getenv("SENTRY_DSN")
 if _sentry_dsn:
     import sentry_sdk
     from sentry_sdk.integrations.logging import LoggingIntegration
+    from app.services.sentry_scrub import scrub_event
 
     sentry_sdk.init(
         dsn=_sentry_dsn,
@@ -42,9 +44,13 @@ if _sentry_dsn:
         # ERROR log line, and every other logger.error() call already in
         # this codebase, actually page/alert once a DSN is configured.
         integrations=[LoggingIntegration(level=logging.INFO, event_level=logging.ERROR)],
+        # No login, reset or quote-link token in a report: frame variables,
+        # messages and breadcrumbs carry them otherwise (sentry_scrub.py).
+        before_send=scrub_event,
     )
     sentry_sdk.set_tag("service", os.getenv("K_SERVICE", "backend"))
 from app.api.routes import upload
+from app.api.routes import direct_upload
 from app.api.routes import rotate
 from app.api.routes import materials
 from app.api.routes import processes
@@ -97,6 +103,12 @@ async def lifespan(app: FastAPI):
         check_email_config()
     except Exception as e:  # a check must never stop the app from serving
         logger.warning(f"Email config check failed: {type(e).__name__}")
+    # WARNING when automatic pricing over 31 MiB is on but DFM would skip
+    # most of those files (Metorite 1588). Never blocks startup.
+    try:
+        warn_on_half_on_config(logger)
+    except Exception as e:
+        logger.warning(f"Engine storage config check failed: {type(e).__name__}")
     yield
     if db.is_connected():
         await db.disconnect()
@@ -121,7 +133,10 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
     # X-Project-Token: a guest's proof of ownership of one project
     # (routes/projects.py, _assert_project_access).
-    allow_headers=["Authorization", "Content-Type", "X-Request-ID", "X-Project-Token"],
+    # Content-Range / Range: the chunked PUT to the local direct-upload
+    # stand-in (routes/direct_upload.py); production PUTs go to the bucket.
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID", "X-Project-Token", "Content-Range"],
+    expose_headers=["Range"],
 )
 # Added after CORS so it's the outermost layer (Starlette builds the
 # middleware stack in reverse add-order) — every request gets a
@@ -139,6 +154,8 @@ app.add_middleware(RequestIDMiddleware)
 # admin-only, not the URL.
 app.include_router(upload.router,     prefix="/api/files",             tags=["files"])
 app.include_router(rotate.router,     prefix="/api/files",             tags=["files"])
+# Direct-to-bucket uploads up to 300 MB; 404 unless DIRECT_UPLOAD_ENABLED=true.
+app.include_router(direct_upload.router, prefix="/api/upload",          tags=["files"])
 app.include_router(materials.router,  prefix="/api/internal/materials",   tags=["materials"])
 app.include_router(processes.router,  prefix="/api/internal/processes",   tags=["processes"])
 app.include_router(machines.router,   prefix="/api/internal/machines",    tags=["machines"])

@@ -1,5 +1,6 @@
-from fastapi import APIRouter, HTTPException, status, Depends, Request
+from fastapi import APIRouter, HTTPException, status, Depends, Request, Response
 from pydantic import BaseModel, EmailStr
+import asyncio
 import bcrypt
 import hashlib
 import hmac
@@ -103,12 +104,19 @@ _last_attempt_cleanup: float | None = None
 _last_fallback_alert: float | None = None
 
 _TOO_MANY_LOGINS = "Too many login attempts for this account. Try again in a minute."
+# The address cap's answer: about this network, not one account, and never
+# how many attempts are allowed.
+_TOO_MANY_FROM_ADDRESS = "Too many sign-in attempts from your network. Try again in a minute."
+
+
+def _hashed_key(raw: str) -> str:
+    """HMAC of a limit key: the table never holds a raw email or IP."""
+    return hmac.new(SECRET_KEY.encode("utf-8"), raw.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def _attempt_key(client_ip: str, email: str) -> str:
     """HMAC of IP + email: the table never holds a raw email or IP."""
-    raw = f"{client_ip}:{(email or '').strip().lower()}"
-    return hmac.new(SECRET_KEY.encode("utf-8"), raw.encode("utf-8"), hashlib.sha256).hexdigest()
+    return _hashed_key(f"{client_ip}:{(email or '').strip().lower()}")
 
 
 async def _delete_old_login_attempts(now: datetime) -> None:
@@ -145,19 +153,31 @@ def _log_shared_limit_unavailable() -> None:
         logger.debug("Shared login rate limit still unavailable.", exc_info=True)
 
 
-async def enforce_login_rate_limit(request: Request, email: str) -> None:
-    """429 once (client IP, email) has made _LOGIN_MAX_ATTEMPTS attempts in
-    _LOGIN_WINDOW_SECONDS, counted across every instance."""
+async def _shared_limit_reached(key: str, now: datetime, window_seconds: int, max_attempts: int) -> bool:
+    """Count `key`'s attempts in the window, recording this one if it is
+    allowed. Raises if the login_attempts table can't be used."""
+    window = {"key": key, "createdAt": {"gte": now - timedelta(seconds=window_seconds)}}
+    if await db.loginattempt.count(where=window) >= max_attempts:
+        return True
+    await db.loginattempt.create(data={"key": key, "createdAt": now})
+    return await db.loginattempt.count(where=window) > max_attempts
+
+
+async def enforce_login_rate_limit(
+    request: Request,
+    email: str,
+    *,
+    window_seconds: int = _LOGIN_WINDOW_SECONDS,
+    max_attempts: int = _LOGIN_MAX_ATTEMPTS,
+) -> None:
+    """429 once (client IP, email) has made `max_attempts` attempts in
+    `window_seconds` (login's 5 a minute by default), counted across every
+    instance. The in-memory fallback always counts login's 5 a minute."""
     client_ip = request.client.host if request.client else "unknown"
     key = _attempt_key(client_ip, email)
     now = datetime.now(timezone.utc)
-    window = {"key": key, "createdAt": {"gte": now - timedelta(seconds=_LOGIN_WINDOW_SECONDS)}}
     try:
-        if await db.loginattempt.count(where=window) >= _LOGIN_MAX_ATTEMPTS:
-            over_limit = True
-        else:
-            await db.loginattempt.create(data={"key": key, "createdAt": now})
-            over_limit = await db.loginattempt.count(where=window) > _LOGIN_MAX_ATTEMPTS
+        over_limit = await _shared_limit_reached(key, now, window_seconds, max_attempts)
     except Exception:
         _log_shared_limit_unavailable()
         _check_login_rate_limit(request, email)
@@ -165,6 +185,73 @@ async def enforce_login_rate_limit(request: Request, email: str) -> None:
     await _delete_old_login_attempts(now)
     if over_limit:
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _TOO_MANY_LOGINS)
+
+
+# A cap on one key whatever the IP (e.g. reset emails to one address), in
+# the same table. Its window must stay within _LOGIN_ATTEMPT_RETENTION, or old
+# rows are deleted before they stop counting. If the table can't be used, an
+# in-memory count per instance applies, as for the login limit.
+_capped_attempts: dict = defaultdict(deque)
+_CAPPED_SWEEP_SIZE = 1000
+
+
+def _memory_cap_reached(key: str, window_seconds: int, max_attempts: int, *, store: Optional[dict] = None,
+                        record: bool = True) -> bool:
+    """In-memory count of `key` (one instance only). `store`: whose dict holds
+    it, _capped_attempts by default; keep one window per store, as the sweep
+    uses the window of the call that triggers it. record=False only looks."""
+    store = _capped_attempts if store is None else store
+    now = time.monotonic()
+    with _login_attempts_lock:
+        if len(store) > _CAPPED_SWEEP_SIZE:
+            for stale in [k for k, dq in store.items() if not dq or now - dq[-1] > window_seconds]:
+                del store[stale]
+        hits = store[key]
+        while hits and now - hits[0] > window_seconds:
+            hits.popleft()
+        if len(hits) >= max_attempts:
+            return True
+        if record:
+            hits.append(now)
+        return False
+
+
+async def cap_reached(name: str, *, window_seconds: int, max_attempts: int,
+                      memory_store: Optional[dict] = None, record: bool = True) -> bool:
+    """True once `name` has been used `max_attempts` times in `window_seconds`,
+    from any IP, counted across every instance. Only allowed uses count.
+    `memory_store`: the in-memory fallback's dict (see _memory_cap_reached).
+    record=False only counts: it writes nothing, and this use doesn't count."""
+    if timedelta(seconds=window_seconds) > _LOGIN_ATTEMPT_RETENTION:
+        raise ValueError("A cap's window can't outlast login_attempts retention.")
+    key = _hashed_key(f"<cap>:{(name or '').strip().lower()}")
+    now = datetime.now(timezone.utc)
+    try:
+        if record:
+            reached = await _shared_limit_reached(key, now, window_seconds, max_attempts)
+        else:
+            window = {"key": key, "createdAt": {"gte": now - timedelta(seconds=window_seconds)}}
+            return await db.loginattempt.count(where=window) >= max_attempts
+    except Exception:
+        _log_shared_limit_unavailable()
+        return _memory_cap_reached(key, window_seconds, max_attempts, store=memory_store, record=record)
+    await _delete_old_login_attempts(now)
+    return reached
+
+
+# Every login from one address, whatever the email, before any password is
+# checked: a spray across many emails (each with its own per-email budget)
+# would otherwise make the server run bcrypt for every guess. Counted across
+# every instance; the in-memory fallback shares _login_attempts' 60 s window.
+LOGINS_PER_IP_PER_MINUTE = 30
+
+
+async def _ip_login_cap_reached(request: Request, *, record: bool = True) -> bool:
+    client_ip = request.client.host if request.client else "unknown"
+    return await cap_reached(
+        f"<login-ip>:{client_ip}", window_seconds=_LOGIN_WINDOW_SECONDS,
+        max_attempts=LOGINS_PER_IP_PER_MINUTE, memory_store=_login_attempts, record=record,
+    )
 
 # ──────────────────────────────────────────────
 # JWT Config
@@ -236,23 +323,57 @@ def token_issued_at(payload: dict) -> Optional[datetime]:
 # Password helpers
 # ──────────────────────────────────────────────
 
+# bcrypt reads at most 72 bytes of a password and (bcrypt 5) raises ValueError
+# for more: an unhandled 500, with the password in the error report's frame.
+MAX_PASSWORD_BYTES = 72
+
+
+def password_too_long(password: Optional[str]) -> bool:
+    return len((password or "").encode("utf-8")) > MAX_PASSWORD_BYTES
+
+
 def verify_password(plain_password: str, hashed_password: str) -> bool:
+    """False for a password bcrypt can't check (over MAX_PASSWORD_BYTES): no
+    account can have one, as check_password_fits refuses them when set."""
+    if password_too_long(plain_password):
+        return False
     return bcrypt.checkpw(plain_password.encode('utf-8'), hashed_password.encode('utf-8'))
 
 # One rule for every password a person chooses: registration, Add staff and
-# change password (launch, 2026-12-23; registration used to accept any length).
+# password reset (launch, 2026-12-23; registration used to accept any length).
 MIN_PASSWORD_LENGTH = 8
+
+
+_PASSWORD_TOO_LONG = (
+    f"Use at most {MAX_PASSWORD_BYTES} characters for the password (fewer if it has accents or emoji)."
+)
+
+
+def check_password_fits(password: Optional[str]) -> None:
+    """400 for a password longer than bcrypt can take. Every path that sets a
+    password checks this (checkout, which has no minimum, calls it alone)."""
+    if password_too_long(password):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, _PASSWORD_TOO_LONG)
 
 
 def check_new_password(password: str) -> None:
     if len(password or "") < MIN_PASSWORD_LENGTH:
         raise HTTPException(status.HTTP_400_BAD_REQUEST,
                             f"Use at least {MIN_PASSWORD_LENGTH} characters for the password.")
+    check_password_fits(password)
 
 
 def get_password_hash(password: str) -> str:
     salt = bcrypt.gensalt()
     return bcrypt.hashpw(password.encode('utf-8'), salt).decode('utf-8')
+
+
+# Checked instead of a real hash when /login finds no account (or one with no
+# password), so every login does one bcrypt check at the same cost and an
+# unknown email doesn't answer faster than a wrong password. Made once at
+# import, from a random password nobody knows, by get_password_hash itself
+# (so its cost factor is always the real one).
+_DUMMY_PASSWORD_HASH = get_password_hash(uuid.uuid4().hex)
 
 def password_fingerprint(password_hash: Optional[str]) -> str:
     """A short keyed fingerprint of the account's current password hash (#527).
@@ -322,7 +443,10 @@ async def create_user_account(
     otherwise be two accounts, while every email-ownership check ignores case.
     """
     email = normalize_customer_email(email)
-    hashed_password = get_password_hash(password)
+    check_password_fits(password)
+    # bcrypt takes a fraction of a second: off the event loop, so one request
+    # doesn't hold up every other on this instance.
+    hashed_password = await asyncio.to_thread(get_password_hash, password)
     new_user = await db.user.create(
         data={
             "name": name,
@@ -652,6 +776,8 @@ async def register(body: RegisterRequest, request: Request):
         role="customer",
         company=body.company,
     )
+    # Registering signs the customer in (the response carries a session).
+    await log_sign_in(request, new_user, method="register")
 
     return {
         "message": "Registration successful",
@@ -673,10 +799,30 @@ async def register(body: RegisterRequest, request: Request):
 
 @router.post("/login", status_code=status.HTTP_200_OK, response_model=LoginResponse)
 async def login(body: LoginRequest, request: Request):
-    await enforce_login_rate_limit(request, str(body.email))
+    # Customers and staff alike, including the second step that adds the
+    # authenticator code. Each outcome leaves one audit row (see the sign-in
+    # audit trail section below).
+    # The address across all emails, first only counted: once it is over, a
+    # request writes nothing (no login_attempts row, one log row a minute).
+    if await _ip_login_cap_reached(request, record=False):
+        await _log_rate_limited(request, email=str(body.email), per_address=True)
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _TOO_MANY_FROM_ADDRESS)
+    try:
+        await enforce_login_rate_limit(request, str(body.email))
+    except HTTPException as err:
+        if err.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+            await _log_rate_limited(request, email=str(body.email))
+        raise
+    # Then this attempt counts against the address: only what would reach
+    # bcrypt does (not attempts the per-email limit refused).
+    if await _ip_login_cap_reached(request):
+        await _log_rate_limited(request, email=str(body.email), per_address=True)
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _TOO_MANY_FROM_ADDRESS)
     # Any letter case, so accounts stored before emails were normalised still
     # sign in. Two accounts that differ only by case (made before the fix)
-    # can't be told apart, so neither signs in until staff merge them.
+    # can't be told apart, so neither signs in until staff merge them. That
+    # case is handled exactly like an unknown email: the same one dummy-hash
+    # check, the same 401 and the same audit reason (no_account).
     matches = await accounts_with_email(str(body.email))
     user = matches[0] if len(matches) == 1 else None
     if len(matches) > 1:
@@ -685,22 +831,53 @@ async def login(body: LoginRequest, request: Request):
             len(matches), ", ".join(str(u.id) for u in matches),
         )
 
-    if not user or not user.passwordHash:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-        
-    if not verify_password(body.password, user.passwordHash):
+    # Exactly one bcrypt check whatever is found: against the dummy hash when
+    # there is no account or no password, so the answer takes as long either way.
+    stored_hash = user.passwordHash if user and user.passwordHash else None
+    # A password bcrypt can't take (over 72 bytes) matches no account: it is
+    # refused like a wrong one, after the same one check (on the dummy hash).
+    too_long = password_too_long(body.password)
+    # In a thread: bcrypt would otherwise stall the event loop for every login.
+    # The password goes straight in, never into a local of this frame: an
+    # error report carries this function's locals (only body's repr is blanked).
+    password_ok = await asyncio.to_thread(
+        verify_password,
+        "" if too_long else body.password,
+        _DUMMY_PASSWORD_HASH if too_long or not stored_hash else stored_hash,
+    ) and not too_long
+    if not user:
+        reason = "no_account"
+    elif not stored_hash:
+        # A staff account without one was locked out (#497); a customer's
+        # simply has none to sign in with.
+        reason = "disabled" if user.role in STAFF_ROLES else "no_password"
+    elif not password_ok:
+        reason = "wrong_password"
+    else:
+        reason = None
+    if reason:
+        # One call for every refusal, account or not; the answer is the same.
+        await _log_login_failed(request, reason, user=user, email=str(body.email))
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    await _check_second_factor(user, body.totpCode)
-    return _login_response(user)
+    try:
+        await _check_second_factor(user, body.totpCode)
+    except HTTPException as err:
+        factor_reason = _second_factor_reason(err)
+        if factor_reason == "totp_required":
+            await _log_sign_in_event(SECOND_FACTOR_REQUESTED, request, user=user)
+        elif factor_reason:
+            await _log_login_failed(request, factor_reason, user=user)
+        raise
+    response = _login_response(user)
+    # After the check: an unreadable secret was cleared, and then no code was asked for.
+    used_code = user.role in STAFF_ROLES and bool(getattr(user, "totpEnabledAt", None))
+    await log_sign_in(request, user, method="password", two_factor=used_code)
+    return response
 
 
 def _login_response(user: Any) -> dict:
@@ -935,12 +1112,160 @@ def _already_on() -> HTTPException:
 
 
 async def _log_security_event(action: str, actor_id: Optional[str], details: dict) -> None:
-    """Best effort: an audit row for a two-factor change. Logged, not raised,
-    if it fails, since the change itself already happened."""
+    """Best effort: an audit row for a sign-in or account-security change.
+    Logged, not raised, if it fails, since the change itself already happened.
+    The warning names the action and error type only: the details (emails,
+    addresses) and the error text (which can echo them) stay out of logs."""
     try:
         await db.activitylog.create(data={"userId": actor_id, "action": action, "details": Json(details)})
     except Exception as e:
-        logger.error(f"Could not record {action} for {details}: {e}")
+        logger.warning(f"Could not record {action} ({type(e).__name__})")
+
+
+# ──────────────────────────────────────────────
+# Sign-in audit trail (Metorite 1574)
+# ──────────────────────────────────────────────
+# Every sign-in, refused sign-in and sign-out leaves one activity_logs row:
+# login_succeeded, login_failed (details.reason, one of
+# LOGIN_FAILURE_REASONS), login_second_factor_requested and logout. A row never holds a password, token or
+# code. A known account is the row's userId; an email with no account is kept
+# only as a keyed hash (details.emailHash), so repeated tries at one address
+# can be grouped without keeping a list of what people typed.
+#
+# The address is request.client.host, the one the login rate limit uses:
+# uvicorn's proxy-headers middleware sets it from X-Forwarded-For only when
+# the peer is Cloud Run's proxy (--forwarded-allow-ips=169.254.0.0/16 in the
+# Dockerfile, #426), so a caller can't choose what is recorded.
+#
+# A refused login writes its row in the same call whether or not the account
+# exists, and the answer is unchanged, so the log tells a caller nothing.
+
+LOGIN_FAILURE_REASONS = (
+    "no_account", "wrong_password", "rate_limited",
+    "totp_invalid", "totp_locked", "disabled", "no_password",
+)
+# Not a failure: the password was right and the code is asked for next (every
+# staff sign-in with two-factor login on starts this way).
+SECOND_FACTOR_REQUESTED = "login_second_factor_requested"
+USER_AGENT_MAX_CHARS = 200
+# Sign-out is cheap to call; this keeps one address from turning it into a
+# stream of session lookups and writes.
+LOGOUT_PER_IP_PER_MINUTE = 30
+# In-memory counts for the two limits below, all on a 60 s window: kept out of
+# _capped_attempts so they never sweep its longer-window caps (reset emails).
+_sign_in_limits: dict = defaultdict(deque)
+
+# Its own key, derived from JWT_SECRET_KEY under a label (like file_links.py),
+# so an email hash here can't be compared with any other keyed value.
+_SIGN_IN_EMAIL_KEY = hmac.new(SECRET_KEY.encode("utf-8"), b"fracktal-sign-in-audit-email-v1", hashlib.sha256).digest()
+
+
+def sign_in_email_hash(email: Optional[str]) -> str:
+    """Keyed hash of a typed email (trimmed, lower-cased) for login_failed rows."""
+    return hmac.new(_SIGN_IN_EMAIL_KEY, (email or "").strip().lower().encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _client_details(request: Request) -> dict:
+    return {
+        "ip": request.client.host if request.client else "unknown",
+        "userAgent": (request.headers.get("user-agent") or "")[:USER_AGENT_MAX_CHARS],
+    }
+
+
+async def _log_sign_in_event(action: str, request: Request, *, user: Any = None,
+                             email: Optional[str] = None, **extra: Any) -> None:
+    """One audit row for a sign-in event. Never raises."""
+    try:
+        details = {**_client_details(request), **extra}
+        if user is not None:
+            actor_id = user.id
+            details["role"] = user.role
+            details["accountKind"] = "staff" if user.role in STAFF_ROLES else "customer"
+        else:
+            actor_id = None
+            details["emailHash"] = sign_in_email_hash(email)
+    except Exception as e:
+        logger.warning(f"Could not record {action} ({type(e).__name__})")
+        return
+    await _log_security_event(action, actor_id, details)
+
+
+async def log_sign_in(request: Request, user: Any, *, method: str, two_factor: bool = False) -> None:
+    """login_succeeded, once a session token has been issued for `user`.
+    `method`: password, totp_setup, register or checkout."""
+    await _log_sign_in_event("login_succeeded", request, user=user, method=method, twoFactor=two_factor)
+
+
+async def _log_login_failed(request: Request, reason: str, *, user: Any = None, email: Optional[str] = None) -> None:
+    await _log_sign_in_event("login_failed", request, user=user, email=email, reason=reason)
+
+
+async def _log_rate_limited(request: Request, *, user: Any = None, email: Optional[str] = None,
+                            per_address: bool = False) -> None:
+    """login_failed / rate_limited, at most once a minute per instance and
+    (address, account), or per address alone when the address cap refused
+    (per_address): a flood of refused tries, or a spray of new emails, must
+    not become a flood of permanent rows. details.limit says which refused."""
+    try:
+        who = "<ip-cap>" if per_address else (user.id if user is not None else sign_in_email_hash(email))
+        ip = request.client.host if request.client else "unknown"
+        if _memory_cap_reached(_hashed_key(f"<rate-limited-log>:{ip}:{who}"), _LOGIN_WINDOW_SECONDS, 1,
+                               store=_sign_in_limits):
+            return
+    except Exception as e:
+        logger.warning(f"Could not record login_failed ({type(e).__name__})")
+        return
+    await _log_sign_in_event("login_failed", request, user=user, email=email, reason="rate_limited",
+                             limit="address" if per_address else "account")
+
+
+def _second_factor_reason(err: HTTPException) -> Optional[str]:
+    """What a refusal from _check_second_factor records: totp_required (the
+    code is asked for: SECOND_FACTOR_REQUESTED), totp_invalid or totp_locked
+    (login_failed), or None (totp_setup_required, a step of signing in)."""
+    code = err.detail.get("code") if isinstance(err.detail, dict) else None
+    return code if code in ("totp_required", "totp_invalid", "totp_locked") else None
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
+async def logout(request: Request) -> Response:
+    """Records a sign-out (`logout`). The browser forgets its token whatever
+    this answers. No token, or one that isn't a valid session: 204 and
+    nothing is recorded. This does not revoke the token; it still expires on
+    its own (staff 12 h, customers 7 days)."""
+    client_ip = request.client.host if request.client else "unknown"
+    if _memory_cap_reached(_hashed_key(f"<logout>:{client_ip}"), 60, LOGOUT_PER_IP_PER_MINUTE,
+                           store=_sign_in_limits):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many requests. Try again in a minute.")
+    try:
+        user = await _authenticated_user(request)
+    except HTTPException:
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    except Exception as e:
+        logger.warning(f"Sign-out not recorded: session check failed ({type(e).__name__})")
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    await _log_sign_in_event("logout", request, user=user)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# The "your password was changed" email waits at most this long, inside the
+# request. It never fails the change itself.
+PASSWORD_CHANGED_EMAIL_TIMEOUT_SECONDS = 5.0
+
+
+async def _tell_password_changed(user: Any) -> None:
+    """Email the account's stored address that its password just changed
+    (after a reset by email), so a takeover doesn't go unseen.
+    Never raises."""
+    from app.services.account_mail import send_password_changed_email
+
+    try:
+        await asyncio.wait_for(
+            send_password_changed_email(user, datetime.now(timezone.utc)),
+            timeout=PASSWORD_CHANGED_EMAIL_TIMEOUT_SECONDS,
+        )
+    except Exception as err:
+        logger.error(f"Password-changed email for user {user.id} did not go out ({type(err).__name__})")
 
 
 @router.post("/totp/setup", response_model=TotpSetupResponse)
@@ -948,7 +1273,9 @@ async def totp_setup(request: Request, body: Optional[TotpSetupRequest] = None, 
     if not _came_with_setup_token(request):
         _check_login_rate_limit(request, user.email)
         password = body.password if body else None
-        if not password or not user.passwordHash or not verify_password(password, user.passwordHash):
+        if not password or not user.passwordHash or not await asyncio.to_thread(
+            verify_password, password, user.passwordHash
+        ):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Enter your current password to set up two-factor login.")
     if getattr(user, "totpEnabledAt", None):
         raise _already_on()
@@ -963,7 +1290,11 @@ async def totp_setup(request: Request, body: Optional[TotpSetupRequest] = None, 
 @router.post("/totp/enable", response_model=LoginResponse)
 async def totp_enable(body: TotpEnableRequest, request: Request, user: Any = Depends(get_totp_enrolling_user)):
     # Code guesses count against the same limit as login attempts.
-    _check_login_rate_limit(request, user.email)
+    try:
+        _check_login_rate_limit(request, user.email)
+    except HTTPException:
+        await _log_rate_limited(request, user=user)
+        raise
     if getattr(user, "totpEnabledAt", None):
         raise _already_on()
     secret = totp.decrypt_secret(getattr(user, "totpSecret", None))
@@ -971,6 +1302,7 @@ async def totp_enable(body: TotpEnableRequest, request: Request, user: Any = Dep
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Start two-factor setup again.")
     step = totp.matching_step(secret, body.code)
     if step is None:
+        await _log_login_failed(request, "totp_invalid", user=user)
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             {"code": "totp_invalid", "message": "That code didn't work. Enter the newest code from your app."},
@@ -982,7 +1314,10 @@ async def totp_enable(body: TotpEnableRequest, request: Request, user: Any = Dep
     if not enabled:
         raise _already_on()
     await _log_security_event("totp_enabled", user.id, {"userId": user.id, "email": user.email})
-    return _login_response(user)
+    # Turning it on signs the user in, with the code just checked.
+    response = _login_response(user)
+    await log_sign_in(request, user, method="totp_setup", two_factor=True)
+    return response
 
 
 @router.post("/staff/{user_id}/totp/reset", response_model=TotpResetResponse)
@@ -1009,31 +1344,166 @@ async def totp_reset(user_id: str, current_user: dict = Depends(require_role(["a
 
 
 # ──────────────────────────────────────────────
-# POST /password — change your own password (launch, 2026-12-23)
+# Forgot / reset password (Metorite 1557)
 # ──────────────────────────────────────────────
-# Nobody could change their own password: staff kept whatever an admin set,
-# and customers had no way at all. Changing it ends every other session at
-# once (the token fingerprint, #527), so the response is a fresh login for
-# the person who made the change.
+# A forgotten password is recovered by email: /forgot-password sends a link
+# (account_tokens.py, account_mail.py), /reset-password sets the new password.
+# A reset never signs anyone in. The person signs in afterwards on their usual
+# page, so two-factor login and its required setup still apply to staff.
 
-class ChangePasswordRequest(BaseModel):
-    currentPassword: str
-    newPassword: str
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
 
 
-@router.post("/password", response_model=LoginResponse)
-async def change_password(
-    body: ChangePasswordRequest, request: Request, current_user: dict = Depends(get_current_user),
-):
-    # Guessing the current password counts against the login limit.
-    _check_login_rate_limit(request, current_user.get("email") or "")
-    user = await db.user.find_unique(where={"id": current_user["id"]})
-    if not user or not user.passwordHash or not verify_password(body.currentPassword, user.passwordHash):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Your current password is not right.")
-    new = body.newPassword
-    check_new_password(new)
-    if new == body.currentPassword:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "The new password is the same as the current one.")
-    updated = await db.user.update(where={"id": user.id}, data={"passwordHash": get_password_hash(new)})
-    await _log_security_event("password_changed", user.id, {"userId": user.id, "email": user.email})
-    return _login_response(updated)
+class ResetPasswordRequest(BaseModel):
+    token: str
+    password: str
+
+
+class ForgotPasswordResponse(BaseModel):
+    message: str
+
+
+class ResetPasswordResponse(BaseModel):
+    message: str
+    # Which sign-in page to go to next: staff (/staff/login) or customer (/login).
+    signIn: Literal["staff", "customer"]
+
+
+_RESET_LINK_SENT = "If an account uses that email, we've sent a link to reset its password."
+_RESET_LINK_BAD = "This reset link has expired or was already used. Ask for a new one."
+_TOO_MANY_RESETS = "Too many requests. Wait a minute, then try again."
+
+
+# At most this many reset emails to one address in the window, whatever the
+# IP: over it the answer is the same and nothing is sent, so the cap tells
+# nobody anything and can't be used to fill someone's inbox.
+RESET_EMAILS_PER_ADDRESS = 3
+RESET_EMAIL_WINDOW_SECONDS = 15 * 60
+
+# Every /forgot-password answer takes at least this long from the start of
+# the request, so a sent email (or a lookup that finds nothing) doesn't show
+# in the timing. The email is sent inside the request (Cloud Run may stop
+# the CPU once the response is out), within FORGOT_SEND_TIMEOUT_SECONDS.
+FORGOT_MIN_RESPONSE_SECONDS = 3.0
+FORGOT_SEND_TIMEOUT_SECONDS = 10.0
+
+
+def _friendly_429(err: HTTPException) -> HTTPException:
+    if err.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
+        return HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _TOO_MANY_RESETS)
+    return err
+
+
+def _check_reset_rate_limit(request: Request, key: str) -> None:
+    """The in-memory (client IP, key) window, with words that fit here."""
+    try:
+        _check_login_rate_limit(request, key)
+    except HTTPException as err:
+        raise _friendly_429(err)
+
+
+def may_self_reset(user: Any) -> bool:
+    """Whether this account may set a new password from an emailed link: the
+    one rule, used by /forgot-password and /reset-password alike. Customers
+    may. Staff may only with two-factor login on (owner decision,
+    2026-12-28): an email inbox alone must not be enough to take over a
+    staff account. Staff without it ask an admin instead.
+
+    "On" means usable: switched on AND a secret that still decrypts. With an
+    unreadable secret, the next login clears it (_check_second_factor), so
+    internal staff would sign in with the password alone and an admin would
+    get a setup token: no second factor would stand behind the reset."""
+    if user.role in STAFF_ROLES:
+        return bool(getattr(user, "totpEnabledAt", None)) and (
+            totp.decrypt_secret(getattr(user, "totpSecret", None)) is not None
+        )
+    return True
+
+
+async def _send_forgot_email(send: Any, user: Any, what: str) -> None:
+    """Never raises: the answer is the same whether or not the email went out."""
+    try:
+        await asyncio.wait_for(send(user), timeout=FORGOT_SEND_TIMEOUT_SECONDS)
+    except Exception as err:
+        logger.error(f"{what} email for user {user.id} did not go out ({type(err).__name__})")
+
+
+@router.post("/forgot-password", response_model=ForgotPasswordResponse)
+async def forgot_password(body: ForgotPasswordRequest, request: Request):
+    # The same answer, in the same time, whether or not the account exists,
+    # so this can't tell anyone who has an account.
+    started = time.monotonic()
+    try:
+        return await _forgot_password(body, request)
+    finally:
+        await asyncio.sleep(max(0.0, FORGOT_MIN_RESPONSE_SECONDS - (time.monotonic() - started)))
+
+
+async def _forgot_password(body: ForgotPasswordRequest, request: Request) -> dict:
+    # Limited per (IP, email) across every instance, apart
+    # from login's count, like /register.
+    try:
+        await enforce_login_rate_limit(request, f"<forgot>:{body.email}")
+    except HTTPException as err:
+        raise _friendly_429(err)
+    if await cap_reached(
+        f"<reset-email>:{body.email}",
+        window_seconds=RESET_EMAIL_WINDOW_SECONDS, max_attempts=RESET_EMAILS_PER_ADDRESS,
+    ):
+        logger.warning("Password reset email not sent: this address reached its limit for now.")
+        return {"message": _RESET_LINK_SENT}
+    # The lookup login uses, so a reset finds exactly the accounts login finds
+    # (test_forgot_finds_exactly_the_accounts_login_finds): any letter case,
+    # and only when exactly one account matches, as login signs in only then.
+    # Two accounts that differ only by case get nothing, like an unknown email.
+    # The link goes to the stored address (user.email), never the typed one.
+    matches = await accounts_with_email(str(body.email))
+    user = matches[0] if len(matches) == 1 else None
+    if len(matches) > 1:
+        logger.warning(
+            "Password reset email not sent: %d accounts share one email in different letter cases (user ids %s)",
+            len(matches), ", ".join(str(u.id) for u in matches),
+        )
+    from app.services import account_mail
+
+    # Unknown, or no password (a disabled staff account): nothing is sent.
+    if user and user.passwordHash:
+        if may_self_reset(user):
+            await _send_forgot_email(account_mail.send_password_reset_email, user, "Password reset")
+        else:
+            await _send_forgot_email(account_mail.send_ask_an_admin_email, user, "Ask-an-admin")
+    return {"message": _RESET_LINK_SENT}
+
+
+@router.post("/reset-password", response_model=ResetPasswordResponse)
+async def reset_password(body: ResetPasswordRequest, request: Request):
+    from app.services.account_tokens import password_reset_tokens
+
+    # Per IP: the request names no account until the token is read.
+    _check_reset_rate_limit(request, "<reset>")
+    check_new_password(body.password)
+    user_id = password_reset_tokens.user_id(body.token)
+    user = await db.user.find_unique(where={"id": user_id}) if user_id else None
+    if not user or not password_reset_tokens.verify(body.token, user):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, _RESET_LINK_BAD)
+    # Checked again here: two-factor login may have been turned off since
+    # the link was sent. Same answer as any link that no longer works.
+    if not may_self_reset(user):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, _RESET_LINK_BAD)
+    # Only if the password is still the one the link was issued for, in one
+    # write, so two requests with the same link can't both set a password.
+    new_hash = await asyncio.to_thread(get_password_hash, body.password)
+    changed = await db.user.update_many(
+        where={"id": user.id, "passwordHash": user.passwordHash},
+        data={"passwordHash": new_hash},
+    )
+    if not changed:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, _RESET_LINK_BAD)
+    # The new hash ends every older session (get_current_user's `pwv` check).
+    await _log_security_event("password_reset", user.id, {"userId": user.id, "email": user.email})
+    await _tell_password_changed(user)
+    return {
+        "message": "Your password is changed. Sign in with the new one.",
+        "signIn": "staff" if user.role in STAFF_ROLES else "customer",
+    }
