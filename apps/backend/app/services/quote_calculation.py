@@ -39,7 +39,8 @@ from app.services.order_drafts import QUOTE_VALIDITY_DAYS
 from app.services.precision import normalize_precision_ref
 from app.services.pricing_engine import PRICING_ENGINE_VERSION
 from app.services.engine_storage import storage_read_failure
-from app.services.storage_service import is_engine_readable_key, key_from_file_url
+from app.services.stl_bbox import NotAnStl, StlStreamInspector
+from app.services.storage_service import content_sha256_of_key, is_engine_readable_key, key_from_file_url
 
 logger = logging.getLogger("uvicorn")
 
@@ -128,10 +129,74 @@ async def _engine_storage_key(
     return key, stored_size
 
 
+# A large stored file is read 8 MiB at a time, never whole (the same chunk
+# as direct uploads' own check, services/direct_upload.py).
+_STREAM_CHUNK_BYTES = 8 * 1024 * 1024
+
+
+def _int_or_none(value: Any) -> Optional[int]:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _stored_geometry_known(uploaded_file: Any) -> bool:
+    return (
+        all(isinstance(getattr(uploaded_file, f, None), (int, float)) for f in ("boundingBoxX", "boundingBoxY", "boundingBoxZ"))
+        and _int_or_none(getattr(uploaded_file, "triangleCount", None)) is not None
+    )
+
+
+async def _ensure_stored_geometry(uploaded_file: Any, key: str, size_bytes: int, deps: PricingDeps) -> None:
+    """Bounding box (machine choice) and triangle count (DFM's pre-check) for
+    a file the engines read by key, without downloading it here.
+
+    Direct uploads store both when they finish (routes/direct_upload.py).
+    An older row without them is read once, 8 MiB at a time, with the same
+    streaming STL check, and the result is saved on the row so the next
+    Calculate doesn't read it again. A file that isn't a readable STL is
+    left to the engines, which say so.
+    """
+    if _stored_geometry_known(uploaded_file):
+        return
+
+    def _inspect():
+        inspector = StlStreamInspector(size_bytes)
+        for chunk in deps.storage_service.iter_chunks(key, _STREAM_CHUNK_BYTES):
+            inspector.feed(chunk)
+        return inspector.finish()
+
+    try:
+        inspection = await deps.run_in_threadpool(_inspect)
+    except NotAnStl as e:
+        logger.warning(f"{uploaded_file.originalName} ({key}) is not a readable STL: {e}")
+        return
+    except Exception as e:
+        logger.error(f"Could not read {key} to measure it: {e}", exc_info=True)
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "We couldn't read this file just now. Please try again in a moment.",
+        )
+    data: dict[str, Any] = {"triangleCount": inspection.triangle_count}
+    if inspection.bbox is not None:
+        data.update(boundingBoxX=inspection.bbox[0], boundingBoxY=inspection.bbox[1], boundingBoxZ=inspection.bbox[2])
+    for field, value in data.items():
+        try:
+            setattr(uploaded_file, field, value)
+        except Exception:
+            pass
+    try:
+        await deps.db.uploadedfile.update(where={"id": uploaded_file.id}, data=data)
+    except Exception as e:
+        logger.warning(f"Could not save the measured geometry of {uploaded_file.id}: {e}")
+
+
 async def _load_uploaded_file_and_content(
     file_id: str, deps: PricingDeps
-) -> tuple[Any, str, bytes, Optional[str]]:
-    """(uploaded_file, storage filename, bytes, engine storage key or None)."""
+) -> tuple[Any, str, Optional[bytes], Optional[str]]:
+    """(uploaded_file, storage filename, bytes, engine storage key).
+
+    Exactly one of bytes and key is set: a file the engines read by key is
+    never downloaded here (a 50 MB file plus its bounding-box parse took up
+    to ~375 MB of this instance per request)."""
     if file_id.startswith("http"):
         uploaded_file = await deps.db.uploadedfile.find_first(where={"fileUrl": file_id})
     else:
@@ -169,16 +234,18 @@ async def _load_uploaded_file_and_content(
     if too_large_to_auto_price(size_bytes, limit_bytes):
         _refuse_large_file(uploaded_file, size_bytes, limit_bytes)
 
-    # StorageService is synchronous (network transfer of up to a 50 MB file) --
+    if engine_key is not None:
+        await _ensure_stored_geometry(uploaded_file, engine_key, stored_size, deps)
+        return uploaded_file, filename, None, engine_key
+
+    # StorageService is synchronous (network transfer of up to a 31 MiB file) --
     # calling it directly with no await/threadpool offload blocks the whole
     # single-process event loop on the single most latency-sensitive
     # customer-facing endpoint. Offload to Starlette's threadpool instead.
     # All providers (GCS / local) go through this one path, so a
     # provider swap needs no change here. quote/<x> falls back to order/<x>
     # inside get_file_content, so a promoted file still prices after the
-    # quote copy has expired. The bytes are still needed here when the
-    # engines read the bucket: bounding box (machine choice), content hash
-    # (slice cache) and DFM's triangle pre-check.
+    # quote copy has expired.
     content, dl_err, dl_status = await deps.run_in_threadpool(
         deps.storage_service.get_file_content, filename
     )
@@ -289,7 +356,7 @@ async def _resolve_machine(
     machine_id: Optional[str],
     file_id: str,
     uploaded_file: Any,
-    content: bytes,
+    content: Optional[bytes],
     effective_family: ProcessFamily,
     match: Any,
     config: Any,
@@ -347,8 +414,12 @@ async def _resolve_machine(
                 float(uploaded_file.boundingBoxY),
                 float(uploaded_file.boundingBoxZ),
             ]
-        else:
+        elif content is not None:
             upload_bbox = await asyncio.to_thread(deps.stl_bounding_box, content)
+        else:
+            # Read by key and not a readable STL (_ensure_stored_geometry):
+            # no box to choose a machine with, as for an unreadable file.
+            upload_bbox = None
         if upload_bbox is not None:
             auto_selected = await deps.machine_selection.select_machine(
                 deps.db,
@@ -584,7 +655,7 @@ async def _reuse_or_slice(
     slicer_data: dict[str, str],
     too_complex_key: str,
     uploaded_file: Any,
-    content: bytes,
+    content: Optional[bytes],
     legacy_slicer_url: str,
     analyze_url: str,
     deps: PricingDeps,
@@ -685,7 +756,7 @@ async def _reuse_or_slice(
 
 async def _run_dfm_check(
     *,
-    content: bytes,
+    content: Optional[bytes],
     original_name: str,
     overhang_threshold: Optional[float],
     thin_wall_limit: Optional[float],
@@ -695,6 +766,9 @@ async def _run_dfm_check(
     dfm_material_key: Optional[str],
     config: Any,
     storage_key: Optional[str] = None,
+    content_sha256: Optional[str] = None,
+    triangle_count: Optional[int] = None,
+    size_bytes: Optional[int] = None,
 ) -> tuple[Optional[dict], Optional[str], Optional[str]]:
     """(result, error, error code). Never raises for a DFM failure: the
     slice runs alongside, and a part without a DFM score goes to manual
@@ -724,12 +798,14 @@ async def _run_dfm_check(
                 rotation_y_deg=config.rotationYDeg,
                 rotation_z_deg=config.rotationZDeg,
                 storage_key=storage_key,
+                content_sha256=content_sha256,
+                triangle_count=triangle_count,
             )
         except DfmStorageReadFailed as e:
             logger.warning(f"DFM can't read {original_name} from storage ({e.reason}): routed to engineers")
             raise HTTPException(
                 status.HTTP_422_UNPROCESSABLE_ENTITY,
-                large_file_detail(len(content) if content is not None else None, FORWARD_MAX_BYTES + 1),
+                large_file_detail(size_bytes, FORWARD_MAX_BYTES + 1),
             )
         return result, None, None
     except HTTPException:
@@ -1040,7 +1116,12 @@ async def calculate_quote_price(
     resolved_material_key = deps.slicer_material_key(resolved_material)
     # The same file with the same slicer settings reuses its slice
     # (services/slice_cache.py): still a real slice, without the wait.
-    content_hash = await asyncio.to_thread(deps.slice_cache.file_hash, content)
+    # Read by key, the file isn't here: its key is named after that hash.
+    content_hash = (
+        content_sha256_of_key(engine_key)
+        if engine_key
+        else await asyncio.to_thread(deps.slice_cache.file_hash, content)
+    )
 
     async def _run_legacy_slicer() -> dict:
         slicer_data = {
@@ -1109,6 +1190,9 @@ async def calculate_quote_price(
             dfm_material_key=dfm_material_key,
             config=request.config,
             storage_key=engine_key,
+            content_sha256=content_hash,
+            triangle_count=_int_or_none(getattr(uploaded_file, "triangleCount", None)) if engine_key else None,
+            size_bytes=_int_or_none(getattr(uploaded_file, "fileSizeBytes", None)),
         ),
         _refresh_retention(filename, deps),
     )

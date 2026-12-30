@@ -95,7 +95,7 @@ def clear_dfm_cache() -> None:
 
 
 def _dfm_cache_key(
-    content: bytes,
+    content_sha256: str,
     material_key: Optional[str],
     process_family: Optional[str],
     overhang_threshold: Optional[float],
@@ -108,7 +108,7 @@ def _dfm_cache_key(
         return "-" if v is None else f"{float(v):.3f}"
 
     return "|".join([
-        hashlib.sha256(content).hexdigest(),
+        content_sha256,
         (material_key or "").strip().lower(),
         (process_family or "fdm").strip().lower(),
         num(overhang_threshold), num(thin_wall_limit),
@@ -205,9 +205,13 @@ async def analyze_raw_with_dfm_engine(
     rotation_z_deg: float = 0.0,
     # The file's key in the uploads bucket (quote/<sha256>.stl): sent
     # instead of the bytes when the engine reads storage itself
-    # (ENGINES_READ_FROM_STORAGE). `content` is still the file's bytes, for
-    # the triangle pre-check and the cache key.
+    # (ENGINES_READ_FROM_STORAGE, files over 31 MiB). Then `content` is None
+    # -- the backend never downloads such a file -- and the cache key and
+    # triangle pre-check use these two instead: the content hash (the key's
+    # own, checked when the file was stored) and the stored triangle count.
     storage_key: Optional[str] = None,
+    content_sha256: Optional[str] = None,
+    triangle_count: Optional[int] = None,
 ) -> dict:
     """Calls apps/dfm's /analyze with the internal-key exemption and
     returns apps/dfm's own report (the part card's shape; see
@@ -243,6 +247,8 @@ async def analyze_raw_with_dfm_engine(
     anyway, wasn't worth preserving.
     """
     dfm_url = os.environ.get("DFM_SERVICE_URL", "http://localhost:8006")
+    if content is None and not (storage_key and content_sha256):
+        raise ValueError("DFM needs the file's bytes, or its storage key and content hash.")
     files = None if storage_key else {"file": (filename, content, content_type)}
     data = {
         # Only include overhangThreshold/thinWallLimit when explicitly set by
@@ -275,7 +281,15 @@ async def analyze_raw_with_dfm_engine(
 
     from app.core.mesh_limits import check_mesh_complexity_preload, MeshTooComplexError
     try:
-        check_mesh_complexity_preload(content, max_triangles=DFM_MAX_TRIANGLES)
+        if content is not None:
+            check_mesh_complexity_preload(content, max_triangles=DFM_MAX_TRIANGLES)
+        elif isinstance(triangle_count, int) and triangle_count > DFM_MAX_TRIANGLES:
+            raise MeshTooComplexError(
+                f"This mesh has {triangle_count:,} triangles, above the "
+                f"{DFM_MAX_TRIANGLES:,}-triangle limit of the printability check.",
+                triangle_count=triangle_count,
+                limit=DFM_MAX_TRIANGLES,
+            )
     except MeshTooComplexError as e:
         logger.warning(f"DFM pre-check rejected mesh {filename}: {e}")
         raise DfmComplexityNotice(
@@ -285,7 +299,7 @@ async def analyze_raw_with_dfm_engine(
         ) from e
 
     cache_key = _dfm_cache_key(
-        content, material_key, process_family, overhang_threshold, thin_wall_limit,
+        content_sha256 or hashlib.sha256(content).hexdigest(), material_key, process_family, overhang_threshold, thin_wall_limit,
         trapped_volume_limit, powder_escape_limit, (rotation_x_deg, rotation_y_deg, rotation_z_deg),
     )
     cached = _cache_get(cache_key, need_auto_orient=auto_orient)

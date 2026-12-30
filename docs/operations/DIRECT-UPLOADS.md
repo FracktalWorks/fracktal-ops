@@ -279,6 +279,13 @@ file. Only files over 31 MiB go by key: at or under it the bytes go in one
 request as they always have, flag or not. Bytes are also sent when storage
 is local (dev) or for an old flat key.
 
+A file that goes by key is never downloaded into the backend (a 50 MB file
+plus its bounding-box parse took up to ~375 MB per request). The backend
+uses what the direct upload stored on its `UploadedFile` row (bounding box
+and triangle count, from the streaming check), the hash in its key (slice
+and DFM caches) and the stored object's size. A row from before that is
+read once in 8 MiB pieces to measure it, and the result is saved.
+
 If an engine can't read the key (`GCS_BUCKET` or bucket access missing on
 that service, the object gone, the internal key refused, or an engine from
 before storageKey), it answers with an `error_code` (`STORAGE_UNAVAILABLE`,

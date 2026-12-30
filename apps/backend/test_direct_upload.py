@@ -362,6 +362,11 @@ class TestComplete(_RouteBase):
         self.assertEqual(data["geometryHash"], sha)
         self.assertEqual(data["fileSizeBytes"], len(CUBE_ISH))
         self.assertEqual(data["analysisStatus"], "pending")
+        # Metorite 1588: the streaming check's box and triangle count are
+        # kept, so pricing never downloads a large file to get them.
+        box = stl_bounding_box(CUBE_ISH)
+        self.assertEqual([data["boundingBoxX"], data["boundingBoxY"], data["boundingBoxZ"]], box)
+        self.assertEqual(data["triangleCount"], 3)
 
     async def test_dedupe_hit_keeps_one_copy(self):
         first = (await self.complete(await self.upload())).json()["files"][0]

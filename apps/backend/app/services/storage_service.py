@@ -81,6 +81,15 @@ def is_engine_readable_key(key: Optional[str]) -> bool:
     return isinstance(key, str) and bool(_ENGINE_READABLE_KEY.match(key))
 
 
+def content_sha256_of_key(key: str) -> str:
+    """The SHA-256 a content-addressed key is named after (``quote/<sha>.stl``):
+    the content hash, checked when the file was stored (store_deduped hashes
+    the bytes; adopt_direct_upload takes the streamed hash)."""
+    if not is_engine_readable_key(key):
+        raise ValueError(f"Not a content-addressed model key: {key!r}")
+    return key.split("/", 1)[1][:64]
+
+
 def key_from_file_url(file_url: str) -> str:
     """Storage key for a stored ``UploadedFile.fileUrl`` / ``folderPath``.
 

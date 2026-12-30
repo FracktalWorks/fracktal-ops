@@ -108,6 +108,12 @@ class PricingHarness(unittest.IsolatedAsyncioTestCase):
         self.slicer_posts: list[dict] = []
         self.dfm_calls: list[dict] = []
         self.breaker = CircuitBreaker(name="test-slicer", failure_threshold=3, cooldown_seconds=30.0)
+        # Geometry stored on the row (a direct upload stores both).
+        self.bbox = (10.0, 10.0, 10.0)
+        self.triangles = 12
+        self.stored_bytes = STL  # what iter_chunks streams
+        self.chunk_reads: list[tuple[str, int, int]] = []  # (key, chunk_size asked, bytes yielded)
+        self.stream_error = None
 
     def _storage(self):
         storage = MagicMock(name="storage_service")
@@ -118,6 +124,18 @@ class PricingHarness(unittest.IsolatedAsyncioTestCase):
             return_value=None if key is None else (key, self.size if size is None else size)
         )
         storage.touch = MagicMock(return_value=True)
+        test = self
+
+        def iter_chunks(key, chunk_size):
+            if test.stream_error:
+                raise test.stream_error
+            data = test.stored_bytes
+            for i in range(0, len(data), chunk_size):
+                piece = data[i:i + chunk_size]
+                test.chunk_reads.append((key, chunk_size, len(piece)))
+                yield piece
+
+        storage.iter_chunks = MagicMock(side_effect=iter_chunks)
         return storage
 
     @contextlib.asynccontextmanager
@@ -150,7 +168,7 @@ class PricingHarness(unittest.IsolatedAsyncioTestCase):
 
         async def fake_dfm(*args, **kwargs):
             test.events.append("dfm-start")
-            test.dfm_calls.append(kwargs)
+            test.dfm_calls.append({**kwargs, "content": args[0] if args else None})
             await asyncio.sleep(0.05)
             outcome = script.pop(0) if script is not None else test.dfm
             test.events.append("dfm-end")
@@ -162,7 +180,11 @@ class PricingHarness(unittest.IsolatedAsyncioTestCase):
         config = {"settings": {"DFM_MIN_SCORE": 30.0}, "dfmRules": {}, "processParams": {}, "charges": []}
         uploaded = MagicMock(
             id=str(uuid.uuid4()), fileUrl=self.file_url, originalName="part.stl", fileType=".stl",
-            fileSizeBytes=self.size, boundingBoxX=10.0, boundingBoxY=10.0, boundingBoxZ=10.0,
+            fileSizeBytes=self.size,
+            boundingBoxX=self.bbox[0] if self.bbox else None,
+            boundingBoxY=self.bbox[1] if self.bbox else None,
+            boundingBoxZ=self.bbox[2] if self.bbox else None,
+            triangleCount=self.triangles,
             geometryHash=SHA,
         )
         with patch.dict(os.environ, self.env), \
@@ -350,6 +372,78 @@ class ThresholdThroughTheRoute(PricingHarness):
         data = dict(self.slicer_posts[0]["data"])
         data.pop("storageKey")
         self.assertEqual(slice_cache.key_for(SHA, data), slice_cache.key_for(hashlib.sha256(STL).hexdigest(), data))
+
+
+class NoDownloadOnTheKeyPath(PricingHarness):
+    """Read by key, a file never enters the backend's memory: no
+    get_file_content, only the row's geometry or an 8 MiB streaming read."""
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.env = STORAGE_ON
+        self.provider = "gcs"
+        self.size = 45_000_000
+
+    async def test_with_stored_geometry_nothing_is_read_here(self):
+        self.triangles = 900_000
+        res = await self._calculate()
+        self.assertEqual(res.status_code, 200, res.text)
+        self.storage.get_file_content.assert_not_called()
+        self.storage.iter_chunks.assert_not_called()
+        self._slicer_got_key(QUOTE_KEY)
+        call = self.dfm_calls[0]
+        self.assertIsNone(call["content"])
+        self.assertEqual(call["storage_key"], QUOTE_KEY)
+        self.assertEqual(call["content_sha256"], SHA)  # the key's own hash
+        self.assertEqual(call["triangle_count"], 900_000)
+
+    async def test_an_older_row_is_measured_by_streaming_and_saved(self):
+        self.bbox = None
+        self.triangles = None
+        self.stored_bytes = STL * 1  # a real binary STL, 12 triangles
+        res = await self._calculate()
+        self.assertEqual(res.status_code, 200, res.text)
+        self.storage.get_file_content.assert_not_called()
+        # Read in 8 MiB pieces, never whole.
+        self.assertTrue(self.chunk_reads)
+        for key, asked, got in self.chunk_reads:
+            self.assertEqual(key, QUOTE_KEY)
+            self.assertEqual(asked, 8 * 1024 * 1024)
+            self.assertLessEqual(got, 8 * 1024 * 1024)
+        saved = [c.kwargs["data"] for c in self.db.uploadedfile.update.call_args_list
+                 if "triangleCount" in c.kwargs["data"] and "analysisStatus" not in c.kwargs["data"]]
+        self.assertEqual(saved[0]["triangleCount"], 12)
+        self.assertEqual([saved[0][f] for f in ("boundingBoxX", "boundingBoxY", "boundingBoxZ")], [10.0, 10.0, 10.0])
+        self.assertEqual(self.dfm_calls[0]["triangle_count"], 12)
+
+    async def test_a_big_stored_file_is_streamed_in_bounded_chunks(self):
+        self.bbox = None
+        self.triangles = None
+        # About 20 MB of binary STL: three 8 MiB reads at most.
+        n = 400_000
+        self.stored_bytes = b"\0" * 80 + n.to_bytes(4, "little") + b"\0" * (50 * n)
+        res = await self._calculate()
+        self.assertEqual(res.status_code, 200, res.text)
+        self.storage.get_file_content.assert_not_called()
+        self.assertEqual(len(self.chunk_reads), 3)
+        self.assertLessEqual(max(got for _, _, got in self.chunk_reads), 8 * 1024 * 1024)
+        self.assertEqual(self.dfm_calls[0]["triangle_count"], n)
+
+    async def test_a_storage_error_while_measuring_is_retryable(self):
+        self.bbox = None
+        self.triangles = None
+        self.stream_error = ConnectionError("reset by peer")
+        res = await self._calculate()
+        self.assertEqual(res.status_code, 503, res.text)
+        self.assertIn("try again", res.json()["detail"].lower())
+        self.assertEqual(self.slicer_posts, [])
+
+    async def test_the_bytes_path_still_downloads(self):
+        self.size = 1_000
+        res = await self._calculate()
+        self.assertEqual(res.status_code, 200, res.text)
+        self.storage.get_file_content.assert_called_once()
+        self.assertEqual(self.dfm_calls[0]["content"], STL)
 
 
 class FlagOffIsMain(PricingHarness):
@@ -618,6 +712,97 @@ class DfmClientStorageKey(unittest.IsolatedAsyncioTestCase):
                 await analyze_raw_with_dfm_engine(STL, "part.stl", storage_key=QUOTE_KEY)
         self.assertNotIsInstance(ctx.exception, DfmStorageReadFailed)
         failure.assert_called_once()
+
+
+class DfmClientWithoutBytes(unittest.IsolatedAsyncioTestCase):
+    """Read by key, DFM's pre-check and cache use the stored triangle count
+    and the key's hash: the bytes are never here."""
+
+    def setUp(self):
+        from app.services.dfm_engine import clear_dfm_cache
+        clear_dfm_cache()
+
+    async def test_stored_triangle_count_over_the_cap_is_not_sent(self):
+        from app.services.dfm_engine import DFM_MAX_TRIANGLES, analyze_raw_with_dfm_engine
+        with patch("httpx.AsyncClient.post", new=AsyncMock()) as post:
+            with self.assertRaises(DfmComplexityNotice) as ctx:
+                await analyze_raw_with_dfm_engine(
+                    None, "big.stl", storage_key=QUOTE_KEY, content_sha256=SHA,
+                    triangle_count=DFM_MAX_TRIANGLES + 1,
+                )
+            post.assert_not_called()
+        self.assertEqual(ctx.exception.code, "DFM_TRIANGLE_LIMIT")
+        self.assertEqual(ctx.exception.triangle_count, DFM_MAX_TRIANGLES + 1)
+
+    async def test_the_keys_hash_is_the_cache_key(self):
+        from app.services.dfm_engine import analyze_raw_with_dfm_engine
+        ok = MagicMock(status_code=200)
+        ok.json.return_value = {"score": 90}
+        with patch("httpx.AsyncClient.post", new=AsyncMock(return_value=ok)) as post, \
+             patch("app.services.dfm_engine.get_cloud_run_identity_token", return_value=None):
+            for _ in range(2):
+                await analyze_raw_with_dfm_engine(None, "part.stl", storage_key=QUOTE_KEY, content_sha256=SHA, triangle_count=12)
+            # The same file uploaded as bytes shares that cache entry.
+            await analyze_raw_with_dfm_engine(STL, "part.stl")
+        self.assertEqual(post.call_count, 1)
+
+    async def test_no_bytes_and_no_key_is_refused(self):
+        from app.services.dfm_engine import analyze_raw_with_dfm_engine
+        with self.assertRaises(ValueError):
+            await analyze_raw_with_dfm_engine(None, "part.stl")
+
+
+class UploadStoresGeometry(unittest.IsolatedAsyncioTestCase):
+    """A direct upload's streaming check keeps its box and triangle count on
+    the UploadedFile row (no migration: the columns exist)."""
+
+    async def test_new_row_gets_the_geometry(self):
+        from app.api.routes.upload import persist_uploaded_file_metadata
+        db = MagicMock()
+        db.uploadedfile.find_first = AsyncMock(return_value=None)
+        db.uploadedfile.create = AsyncMock(return_value=MagicMock(id="uf-1"))
+        await persist_uploaded_file_metadata(
+            db, original_name="a.stl", file_url="http://t/api/files/" + QUOTE_KEY, file_size_bytes=40_000_000,
+            file_type=".stl", geometry_hash=SHA, stored_key=QUOTE_KEY,
+            bounding_box=[12.5, 7.0, 9.0], triangle_count=800_000,
+        )
+        data = db.uploadedfile.create.call_args.kwargs["data"]
+        self.assertEqual((data["boundingBoxX"], data["boundingBoxY"], data["boundingBoxZ"]), (12.5, 7.0, 9.0))
+        self.assertEqual(data["triangleCount"], 800_000)
+        self.assertEqual(data["analysisStatus"], "pending")
+
+    async def test_a_reused_row_gets_it_too(self):
+        from app.api.routes.upload import persist_uploaded_file_metadata
+        db = MagicMock()
+        db.uploadedfile.find_first = AsyncMock(return_value=MagicMock(id="uf-old", fileUrl="u"))
+        db.uploadedfile.update = AsyncMock()
+        await persist_uploaded_file_metadata(
+            db, original_name="a.stl", file_url="u", file_size_bytes=40_000_000, file_type=".stl",
+            geometry_hash=SHA, bounding_box=[1.0, 2.0, 3.0], triangle_count=5,
+        )
+        data = db.uploadedfile.update.call_args.kwargs["data"]
+        self.assertEqual(data["triangleCount"], 5)
+        self.assertEqual(data["boundingBoxZ"], 3.0)
+
+    async def test_without_geometry_the_row_is_as_before(self):
+        from app.api.routes.upload import persist_uploaded_file_metadata
+        db = MagicMock()
+        db.uploadedfile.find_first = AsyncMock(return_value=None)
+        db.uploadedfile.create = AsyncMock(return_value=MagicMock(id="uf-1"))
+        await persist_uploaded_file_metadata(
+            db, original_name="a.stl", file_url="u", file_size_bytes=1, file_type=".stl", geometry_hash=SHA,
+        )
+        data = db.uploadedfile.create.call_args.kwargs["data"]
+        self.assertIsNone(data["boundingBoxX"])
+        self.assertIsNone(data["triangleCount"])
+
+    def test_the_columns_exist_in_the_schema(self):
+        import pathlib
+        import re
+        schema = (pathlib.Path(__file__).resolve().parent / "prisma" / "schema.prisma").read_text(encoding="utf-8")
+        model = re.search(r"model UploadedFile \{(.*?)\n\}", schema, re.S).group(1)
+        for column in ("boundingBoxX", "boundingBoxY", "boundingBoxZ", "triangleCount"):
+            self.assertRegex(model, rf"\n\s*{column}\s+(Float|Int)\?")
 
 
 class DfmTriangleCapEnv(unittest.TestCase):

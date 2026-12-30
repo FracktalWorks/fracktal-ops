@@ -244,6 +244,9 @@ async def complete_direct_upload(request: Request, body: DirectUploadCompleteReq
         file_type=du.STL_EXT,
         geometry_hash=inspection.sha256,
         stored_key=stored_key,
+        # Pricing reads these instead of downloading the file (Metorite 1588).
+        bounding_box=inspection.bbox,
+        triangle_count=inspection.triangle_count,
     )
     return {
         "message": "Files uploaded successfully",
