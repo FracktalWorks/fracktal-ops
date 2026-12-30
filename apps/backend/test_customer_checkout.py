@@ -1144,7 +1144,9 @@ class TestCheckoutProjectIdGuard(unittest.IsolatedAsyncioTestCase):
             mock_db.project.find_unique = AsyncMock(return_value=MagicMock(id="real-proj-id"))
             self.assertEqual(await _resolve_existing_project_id("real-proj-id"), "real-proj-id")
 
-    async def test_confirm_order_drops_unknown_project_id_before_order_create(self):
+    async def test_confirm_order_leaves_the_project_check_to_order_creation(self):
+        # create_order_from_quote_lines checks the project before it writes
+        # projectId, so the route passes the id through without its own lookup.
         ql_id = str(uuid.uuid4())
         body = {"items": [{"quoteLineId": ql_id, "quantity": 1}], "projectId": "stale-local-project"}
         fake_order = MagicMock(
@@ -1172,4 +1174,30 @@ class TestCheckoutProjectIdGuard(unittest.IsolatedAsyncioTestCase):
                 res = await client.post("/api/customers/confirm-order", json=body)
 
         self.assertEqual(res.status_code, 201, res.text)
-        self.assertIsNone(create.call_args.kwargs["project_id"])
+        self.assertEqual(create.call_args.kwargs["project_id"], "stale-local-project")
+        mock_db.project.find_unique.assert_not_awaited()
+
+    async def test_checkout_of_an_existing_draft_drops_an_unknown_project_id(self):
+        # The draft update writes the order row directly, so it is the one
+        # path that must check the project itself (orders_projectId_fkey 500).
+        from types import SimpleNamespace
+        existing = SimpleNamespace(id="order-1", userId=None, subtotal=100.0,
+                                   items=[SimpleNamespace(quantity=1, quoteLine=None)],
+                                   reviewBeforePayment=False, projectId=None,
+                                   status="model_confirmed", orderNumber="FW-TEST")
+        with patch("app.api.routes.customer.db") as mock_db:
+            mock_db.order.find_unique = AsyncMock(return_value=existing)
+            mock_db.tx = _tx_to(mock_db)
+            mock_db.project.find_unique = AsyncMock(return_value=None)
+            mock_db.customer.find_unique = AsyncMock(return_value=None)
+            mock_db.customer.create = AsyncMock(return_value=_customer_mock())
+            mock_db.order.update = AsyncMock(return_value=MagicMock(id="order-1", orderNumber="FW-TEST", projectId=None))
+            body = _checkout_body()
+            body.update({"orderId": "order-1", "cart": [], "projectId": "stale-local-project"})
+            async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+                res = await client.post("/api/customers/checkout", json=body)
+
+        self.assertEqual(res.status_code, 201, res.text)
+        data = mock_db.order.update.await_args_list[0].kwargs["data"]
+        self.assertNotIn("projectId", data)
+        mock_db.project.find_unique.assert_awaited_once_with(where={"id": "stale-local-project"})

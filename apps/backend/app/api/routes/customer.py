@@ -310,7 +310,9 @@ async def _resolve_existing_project_id(project_id: Optional[str]) -> Optional[st
 
     Prevents stale or local-only client project IDs (e.g. after a failed
     POST /api/projects/) from triggering a 500 ForeignKeyViolationError on
-    orders_projectId_fkey during checkout or order confirmation.
+    orders_projectId_fkey when checkout updates an existing draft order.
+    New orders need no call: create_order_from_quote_lines makes the same
+    check before it writes projectId.
     """
     if not project_id:
         return None
@@ -376,10 +378,11 @@ async def confirm_order(
     try:
         from app.services.orders import create_order_from_quote_lines
 
-        valid_project_id = await _resolve_existing_project_id(body.projectId)
+        # create_order_from_quote_lines checks that the project exists before
+        # it writes projectId, so a stale id needs no lookup here.
         result = await create_order_from_quote_lines(
             [item.quoteLineId for item in body.items],
-            project_id=valid_project_id,
+            project_id=body.projectId,
             user_id=body.userId,
             project_name=body.projectName,
             allow_dfm_override=any_override_requested,
@@ -761,10 +764,9 @@ async def place_order(
 
             from app.services.orders import create_order_from_quote_lines
 
-            valid_project_id = await _resolve_existing_project_id(body.projectId)
             result = await create_order_from_quote_lines(
                 [item.quoteLineId for item in body.cart],
-                project_id=valid_project_id,
+                project_id=body.projectId,
                 # Links the order to the logged-in customer's own userId so
                 # it shows up in their order history (/orders/all scopes
                 # by userId for a logged-in JWT). Previously left unset
