@@ -712,3 +712,60 @@ describe('re-opening a configured part (#343)', () => {
     expect(screen.queryByText(/calculated price/i)).not.toBeInTheDocument();
   });
 });
+
+// Owns infillOptionId/infillPercent the way CustomerHomePage does, so a
+// choice in the select flows back down as props.
+function StatefulInfillHarness(props: InlinePartCardProps) {
+  const [infill, setInfill] = useState({ infillOptionId: props.infillOptionId ?? null, infillPercent: props.infillPercent });
+  return (
+    <InlinePartCard
+      {...props}
+      infillOptionId={infill.infillOptionId}
+      infillPercent={infill.infillPercent}
+      onConfigChange={(config, options) => {
+        setInfill((prev) => ({
+          infillOptionId: config.infillOptionId !== undefined ? config.infillOptionId : prev.infillOptionId,
+          infillPercent: config.infillPercent ?? prev.infillPercent,
+        }));
+        props.onConfigChange(config, options);
+      }}
+    />
+  );
+}
+
+describe('InlinePartCard — infill preset display (#692)', () => {
+  const infillOptions = [
+    { id: 'inf-light', name: 'Light', percent: 15 },
+    { id: 'inf-standard', name: 'Standard', percent: 20 },
+  ];
+
+  function openDensityStep() {
+    fireEvent.click(screen.getByText('FDM'));
+    for (let i = 0; i < 4; i++) fireEvent.click(screen.getByText('Next')); // process -> ... -> density
+  }
+  const infillSelect = () => screen.getByDisplayValue(/Standard|Light|Custom Infill/) as HTMLSelectElement;
+  const slider = () => screen.queryByRole('slider');
+
+  it('shows the preset matching the default 20% when no preset id is set', () => {
+    render(<StatefulInfillHarness {...baseProps({ infillOptions, infillOptionId: null, infillPercent: 20 })} />);
+    openDensityStep();
+    expect(infillSelect().value).toBe('inf-standard');
+    expect(slider()).not.toBeInTheDocument();
+  });
+
+  it('Custom shows the slider, even at a percent a preset matches; a preset then clears custom', () => {
+    const onConfigChange = vi.fn();
+    render(<StatefulInfillHarness {...baseProps({ infillOptions, infillOptionId: null, infillPercent: 20, onConfigChange })} />);
+    openDensityStep();
+
+    fireEvent.change(infillSelect(), { target: { value: 'custom' } });
+    expect(onConfigChange).toHaveBeenLastCalledWith({ infillOptionId: null }, { skipRecalc: true });
+    expect(infillSelect().value).toBe('custom');
+    expect(slider()).toBeInTheDocument();
+
+    fireEvent.change(infillSelect(), { target: { value: 'inf-light' } });
+    expect(onConfigChange).toHaveBeenLastCalledWith({ infillOptionId: 'inf-light', infillPercent: 15 }, { skipRecalc: true });
+    expect(infillSelect().value).toBe('inf-light');
+    expect(slider()).not.toBeInTheDocument();
+  });
+});
