@@ -40,6 +40,7 @@ def _user(role, password_hash=None, email="someone@example.com"):
 def _db_returning(user):
     db = MagicMock()
     db.user.find_unique = AsyncMock(return_value=user)
+    db.user.find_many = AsyncMock(return_value=[user] if user else [])
     return db
 
 

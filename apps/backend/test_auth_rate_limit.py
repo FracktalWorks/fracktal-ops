@@ -34,6 +34,8 @@ class TestLoginRateLimit(unittest.IsolatedAsyncioTestCase):
     async def test_login_returns_429_after_max_attempts(self):
         with patch("app.api.routes.auth.db") as mock_db:
             mock_db.user.find_unique = AsyncMock(return_value=None)  # always "invalid credentials"
+            mock_db.user.find_first = AsyncMock(return_value=None)
+            mock_db.user.find_many = AsyncMock(return_value=[])
 
             statuses = []
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
@@ -58,6 +60,8 @@ class TestLoginRateLimit(unittest.IsolatedAsyncioTestCase):
         other_email = f"ratelimit_other_{uuid.uuid4()}@example.com"
         with patch("app.api.routes.auth.db") as mock_db:
             mock_db.user.find_unique = AsyncMock(return_value=None)
+            mock_db.user.find_first = AsyncMock(return_value=None)
+            mock_db.user.find_many = AsyncMock(return_value=[])
 
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
                 for _ in range(5):
@@ -92,6 +96,8 @@ class TestRegisterStillWorksAfterHelperExtraction(unittest.IsolatedAsyncioTestCa
 
         with patch("app.api.routes.auth.db") as mock_db:
             mock_db.user.find_unique = AsyncMock(return_value=None)
+            mock_db.user.find_first = AsyncMock(return_value=None)
+            mock_db.user.find_many = AsyncMock(return_value=[])
             mock_db.user.create = AsyncMock(return_value=new_user)
 
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:

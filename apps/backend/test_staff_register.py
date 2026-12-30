@@ -31,6 +31,8 @@ BODY = {
 def _mock_db():
     db = MagicMock()
     db.user.find_unique = AsyncMock(return_value=None)
+    db.user.find_first = AsyncMock(return_value=None)
+    db.user.find_many = AsyncMock(return_value=[])
     db.user.create = AsyncMock(side_effect=lambda data: SimpleNamespace(
         id="new-1", name=data["name"], email=data["email"], phone=data["phone"], role=data["role"]))
     return db

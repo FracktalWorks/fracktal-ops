@@ -21,6 +21,31 @@ def normalize_customer_email(value: Optional[str]) -> str:
     return value.strip().lower()
 
 
+def _escape_like(value: str) -> str:
+    """Escape ILIKE's wildcards with its default escape character, backslash."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def email_match_filter(value: Optional[str]) -> Any:
+    """A Prisma string filter for `value` in any letter case. The unique
+    indexes on users.email and customers.email are case-sensitive, so an
+    exact lookup misses `Jane@x.com` when `jane@x.com` is stored.
+
+    On Postgres, Prisma renders an insensitive `equals` as ILIKE and escapes
+    nothing, and an email may contain `%` and `_` before the @. Unescaped,
+    `v%@corp.com` would match `victim@corp.com`, so the value is escaped
+    here. Code that picks one row by email must still confirm it with
+    `same_email`, which decides. (Typed Any: Prisma's StringFilter is a
+    TypedDict a plain dict return can't satisfy.)"""
+    return {"equals": _escape_like(normalize_customer_email(value)), "mode": "insensitive"}
+
+
+def same_email(a: Optional[str], b: Optional[str]) -> bool:
+    """True when two email addresses are the same after normalisation."""
+    na = normalize_customer_email(a)
+    return bool(na) and na == normalize_customer_email(b)
+
+
 def _get_val(obj: Any, key: str, default: Any = None) -> Any:
     """Safely get attribute or dictionary value."""
     if obj is None:

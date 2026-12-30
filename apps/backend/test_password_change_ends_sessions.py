@@ -42,6 +42,7 @@ def _user(role="admin", password_hash=OLD_HASH):
 def _db(user):
     db = MagicMock()
     db.user.find_unique = AsyncMock(return_value=user)
+    db.user.find_many = AsyncMock(return_value=[user] if user else [])
     return db
 
 

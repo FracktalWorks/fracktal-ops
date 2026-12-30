@@ -270,6 +270,7 @@ class LoginFrameAfterThePasswordCheck(unittest.TestCase):
                                 passwordHash=auth.get_password_hash(password), totpEnabledAt=None)
         db = MagicMock()
         db.user.find_unique = AsyncMock(return_value=staff)
+        db.user.find_many = AsyncMock(return_value=[staff])  # login looks up any letter case (#683)
         db.activitylog.create = AsyncMock()
         async def run():
             with patch("app.api.routes.auth.db", db), \

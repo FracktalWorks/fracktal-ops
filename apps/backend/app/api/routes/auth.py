@@ -18,6 +18,7 @@ from prisma import Json
 
 from app.api.core.db import db
 from app.services import totp
+from app.services.customer_snapshot import email_match_filter, normalize_customer_email, same_email
 
 logger = logging.getLogger(__name__)
 
@@ -436,7 +437,12 @@ async def create_user_account(
     because it's always creating a genuinely new user.
 
     Returns (new_user, access_token).
+
+    The email is stored normalised (stripped, lower-case): users.email's
+    unique index is case-sensitive, so `Jane@x.com` and `jane@x.com` could
+    otherwise be two accounts, while every email-ownership check ignores case.
     """
+    email = normalize_customer_email(email)
     check_password_fits(password)
     # bcrypt takes a fraction of a second: off the event loop, so one request
     # doesn't hold up every other on this instance.
@@ -453,6 +459,18 @@ async def create_user_account(
     )
     access_token = issue_access_token(new_user.id, role, hashed_password)
     return new_user, access_token
+
+
+async def accounts_with_email(email: str) -> list:
+    """Accounts whose email is this one in any letter case. The database
+    filter only narrows the search; the exact normalised comparison decides."""
+    rows = await db.user.find_many(where={"email": email_match_filter(email)}, take=10)
+    return [u for u in rows if same_email(u.email, email)]
+
+
+async def email_is_registered(email: str) -> bool:
+    """True when any account has this email in any letter case."""
+    return bool(await accounts_with_email(email))
 
 
 # ──────────────────────────────────────────────
@@ -745,8 +763,7 @@ async def register(body: RegisterRequest, request: Request):
         )
     check_new_password(body.password)
 
-    existing_user = await db.user.find_unique(where={"email": str(body.email)})
-    if existing_user:
+    if await email_is_registered(str(body.email)):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Email is already registered."
@@ -801,7 +818,18 @@ async def login(body: LoginRequest, request: Request):
     if await _ip_login_cap_reached(request):
         await _log_rate_limited(request, email=str(body.email), per_address=True)
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, _TOO_MANY_FROM_ADDRESS)
-    user = await db.user.find_unique(where={"email": str(body.email)})
+    # Any letter case, so accounts stored before emails were normalised still
+    # sign in. Two accounts that differ only by case (made before the fix)
+    # can't be told apart, so neither signs in until staff merge them. That
+    # case is handled exactly like an unknown email: the same one dummy-hash
+    # check, the same 401 and the same audit reason (no_account).
+    matches = await accounts_with_email(str(body.email))
+    user = matches[0] if len(matches) == 1 else None
+    if len(matches) > 1:
+        logger.warning(
+            "Login refused: %d accounts share one email in different letter cases (user ids %s)",
+            len(matches), ", ".join(str(u.id) for u in matches),
+        )
 
     # Exactly one bcrypt check whatever is found: against the dummy hash when
     # there is no account or no password, so the answer takes as long either way.
@@ -982,8 +1010,7 @@ async def staff_register(body: StaffRegisterRequest):
         )
     check_new_password(body.password)
 
-    existing_user = await db.user.find_unique(where={"email": str(body.email)})
-    if existing_user:
+    if await email_is_registered(str(body.email)):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Email is already registered."
@@ -1427,10 +1454,17 @@ async def _forgot_password(body: ForgotPasswordRequest, request: Request) -> dic
         logger.warning("Password reset email not sent: this address reached its limit for now.")
         return {"message": _RESET_LINK_SENT}
     # The lookup login uses, so a reset finds exactly the accounts login finds
-    # (test_forgot_finds_exactly_the_accounts_login_finds). If #683 lands and
-    # login moves to accounts_with_email, switch this too, and send only when
-    # there is exactly one match, as login signs in only then.
-    user = await db.user.find_unique(where={"email": str(body.email)})
+    # (test_forgot_finds_exactly_the_accounts_login_finds): any letter case,
+    # and only when exactly one account matches, as login signs in only then.
+    # Two accounts that differ only by case get nothing, like an unknown email.
+    # The link goes to the stored address (user.email), never the typed one.
+    matches = await accounts_with_email(str(body.email))
+    user = matches[0] if len(matches) == 1 else None
+    if len(matches) > 1:
+        logger.warning(
+            "Password reset email not sent: %d accounts share one email in different letter cases (user ids %s)",
+            len(matches), ", ".join(str(u.id) for u in matches),
+        )
     from app.services import account_mail
 
     # Unknown, or no password (a disabled staff account): nothing is sent.

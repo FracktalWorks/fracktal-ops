@@ -93,6 +93,8 @@ class TestListOrdersGuestLinkage(unittest.IsolatedAsyncioTestCase):
             mock_customer_db.order.find_many = AsyncMock(side_effect=fake_find_many)
             mock_customer_db.order.count = AsyncMock(return_value=0)
             mock_customer_db.activitylog.find_many = AsyncMock(return_value=[])  # closed drafts (#574)
+            # The only account with this address (#683's email-claim rule).
+            mock_customer_db.user.find_many = AsyncMock(return_value=[mock_user])
 
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
                 res = await client.get(
@@ -377,7 +379,7 @@ class TestCheckoutCreatePassword(unittest.IsolatedAsyncioTestCase):
              patch("app.services.orders.create_order_from_quote_lines", new_callable=AsyncMock) as mock_create, \
              patch("app.api.routes.auth.create_user_account", new_callable=AsyncMock) as mock_create_account:
             mock_customer, fake_order = self._mock_common(mock_db, mock_create)
-            mock_db.user.find_unique = AsyncMock(return_value=None)  # no existing account
+            mock_db.user.find_many = AsyncMock(return_value=[])  # no existing account
             mock_db.order.update = AsyncMock(return_value=MagicMock(id=fake_order.id, orderNumber="FW-TEST"))
             mock_create_account.return_value = (new_user, "fresh.jwt.token")
 
@@ -418,7 +420,7 @@ class TestCheckoutCreatePassword(unittest.IsolatedAsyncioTestCase):
              patch("app.services.orders.create_order_from_quote_lines", new_callable=AsyncMock) as mock_create, \
              patch("app.api.routes.auth.create_user_account", new_callable=AsyncMock) as mock_create_account:
             _, fake_order = self._mock_common(mock_db, mock_create)
-            mock_db.user.find_unique = AsyncMock(return_value=None)
+            mock_db.user.find_many = AsyncMock(return_value=[])  # no existing account
             mock_db.order.update = AsyncMock(return_value=MagicMock(id=fake_order.id, orderNumber="FW-TEST"))
             mock_create_account.return_value = (new_user, "fresh.jwt.token")
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
@@ -451,7 +453,7 @@ class TestCheckoutCreatePassword(unittest.IsolatedAsyncioTestCase):
              patch("app.services.orders.create_order_from_quote_lines", new_callable=AsyncMock) as mock_create, \
              patch("app.api.routes.auth.create_user_account", new_callable=AsyncMock) as mock_create_account:
             self._mock_common(mock_db, mock_create)
-            mock_db.user.find_unique = AsyncMock(return_value=MagicMock(id="existing-user-id"))
+            mock_db.user.find_many = AsyncMock(return_value=[MagicMock(id="existing-user-id", email="jane@example.com")])
             mock_db.order.update = AsyncMock()
 
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
@@ -474,7 +476,7 @@ class TestCheckoutCreatePassword(unittest.IsolatedAsyncioTestCase):
              patch("app.services.orders.create_order_from_quote_lines", new_callable=AsyncMock) as mock_create, \
              patch("app.api.routes.auth.create_user_account", new_callable=AsyncMock) as mock_create_account:
             self._mock_common(mock_db, mock_create)
-            mock_db.user.find_unique = AsyncMock()
+            mock_db.user.find_many = AsyncMock()
             mock_db.order.update = AsyncMock()
 
             async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
@@ -486,7 +488,7 @@ class TestCheckoutCreatePassword(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(data["accountExists"])
         self.assertIsNone(data["access_token"])
         self.assertIsNone(data["user"])
-        mock_db.user.find_unique.assert_not_awaited()
+        mock_db.user.find_many.assert_not_awaited()
         mock_create_account.assert_not_awaited()
         mock_db.order.update.assert_not_awaited()
 

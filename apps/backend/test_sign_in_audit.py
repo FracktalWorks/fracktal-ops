@@ -64,6 +64,13 @@ class FakeUsers:
     async def find_unique(self, where):
         return self._get(where)
 
+    async def find_many(self, where, take=None):
+        # Login's any-letter-case lookup (#683): Prisma's insensitive filter,
+        # with the LIKE escapes email_match_filter adds taken off again.
+        wanted = where["email"]["equals"].replace("\\%", "%").replace("\\_", "_").lower()
+        found = [u for u in self.rows.values() if (u.email or "").lower() == wanted]
+        return found[:take] if take else found
+
     async def update(self, where, data):
         user = self._get(where)
         for k, v in data.items():

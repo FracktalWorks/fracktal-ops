@@ -190,6 +190,12 @@ class _Base(unittest.IsolatedAsyncioTestCase):
         self.fake = FakeDB([make_line(1, customer=self.customer), make_line(2, customer=self.customer)], self.customer)
         self.user = dict(ACCOUNT)
         app.dependency_overrides[get_current_user] = lambda: self.user
+        # The users table holds the caller alone: the only account with its
+        # address, which every email claim needs (#683).
+        self.fake.user = MagicMock()
+        self.fake.user.find_many = AsyncMock(
+            side_effect=lambda where, take=None: [Row(id=self.user["id"], email=self.user["email"])]
+        )
         # The shared login_attempts table is unavailable here, so the
         # per-instance limit applies (enforce_login_rate_limit's fallback).
         auth._login_attempts.clear()
@@ -614,6 +620,203 @@ class QuoteEmails(unittest.IsolatedAsyncioTestCase):
         quote_id, token = _claim_from(body)
         claim = _tokens().read(token)
         self.assertEqual((quote_id, claim.quote_id, claim.email), (sent.id, sent.id, EMAIL))
+
+
+# ── #683: accounts that differ only by letter case claim nothing by email ────
+
+class _Accounts:
+    """The users table behind real tokens: find_unique by id (the session
+    check) and the any-case email lookup."""
+
+    def __init__(self, *users):
+        self.rows = list(users)
+
+    async def find_unique(self, where, **_):
+        return next((u for u in self.rows if u.id == where.get("id")), None)
+
+    async def find_many(self, where, take=None, **_):
+        wanted = where["email"]["equals"].replace("\\%", "%").replace("\\_", "_").lower()
+        found = [u for u in self.rows if u.email.lower() == wanted]
+        return found[:take] if take else found
+
+
+def _account(uid, email):
+    from app.api.routes.auth import get_password_hash
+    return Row(id=uid, name="Asha", email=email, phone=None, company=None, role="customer",
+               passwordHash=get_password_hash("a-long-password"), createdAt=QUOTE_MADE - timedelta(days=1),
+               totpEnabledAt=None, totpSecret=None)
+
+
+class CaseDuplicateAccountsClaimNothingByEmail(_Base):
+    """A legacy pair `asha@` / `ASHA@` (made before #683 normalised emails),
+    each still holding a valid session token. Both accounts predate the
+    quote, so either would own it by email within the claim window. Neither
+    is the only account with the address, so neither may list, open, accept
+    or decline it, or claim it through the link. Records linked by account
+    id are not affected (TheBug and friends cover those)."""
+
+    def setUp(self):
+        super().setUp()
+        app.dependency_overrides.pop(get_current_user, None)  # real tokens below
+        self.owner = _account("55555555-5555-5555-5555-555555555555", EMAIL)
+        self.twin = _account("66666666-6666-6666-6666-666666666666", EMAIL.upper())
+        self.accounts = _Accounts(self.owner, self.twin)
+        self.fake.user = self.accounts
+        auth_db = MagicMock()
+        auth_db.user = self.accounts
+        auth_db.loginattempt.count = AsyncMock(side_effect=RuntimeError("no table in tests"))
+        self._auth_patch = patch("app.api.routes.auth.db", auth_db)
+        self._auth_patch.start()
+        self.as_user(self.owner)
+
+    def tearDown(self):
+        self._auth_patch.stop()
+        super().tearDown()
+
+    def as_user(self, user):
+        self.headers = {"Authorization": f"Bearer {auth.issue_access_token(user.id, user.role, user.passwordHash)}"}
+
+    async def call(self, method, url, **kw):
+        kw.setdefault("headers", self.headers)
+        return await super().call(method, url, **kw)
+
+    async def test_neither_twin_lists_opens_accepts_or_declines_the_guest_quote(self):
+        for user in (self.owner, self.twin):
+            with self.subTest(email=user.email):
+                self.as_user(user)
+                listed = await self.call("GET", "/api/customers/quotes")
+                self.assertEqual(listed.status_code, 200, listed.text)
+                self.assertEqual(listed.json()["quotes"], [])
+                self.assertEqual((await self.view()).status_code, 403)
+                self.assertEqual((await self.decline()).status_code, 403)
+                r, create = await self.accept()
+                self.assertEqual(r.status_code, 403, r.text)
+                create.assert_not_awaited()
+        self.assertTrue(all(line.status == "sent" for line in self.fake.lines.values()))
+
+    async def test_neither_twin_can_claim_it_through_the_link(self):
+        for user in (self.owner, self.twin):
+            with self.subTest(email=user.email):
+                self.as_user(user)
+                self.assertEqual((await self.claim(claim_token())).status_code, 403)
+        self.assertEqual(self.fake.claim_rows(), [])
+
+    async def test_the_only_account_with_the_address_still_lists_opens_and_accepts(self):
+        self.accounts.rows.remove(self.twin)
+        listed = await self.call("GET", "/api/customers/quotes")
+        self.assertEqual([q["id"] for q in listed.json()["quotes"]], [GID])
+        self.assertEqual((await self.view()).status_code, 200)
+        r, create = await self.accept()
+        self.assertEqual(r.status_code, 200, r.text)
+        create.assert_awaited_once()
+
+    async def test_the_only_account_with_the_address_still_declines(self):
+        self.accounts.rows.remove(self.twin)
+        r = await self.decline()
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertTrue(all(line.status == "rejected" for line in self.fake.lines.values()))
+
+    async def test_one_users_query_per_request_however_many_lines(self):
+        # Two lines in the group, each owner-checked: still one lookup.
+        self.accounts.rows.remove(self.twin)
+        seen = []
+        real = self.accounts.find_many
+
+        async def counting(where, take=None, **kw):
+            seen.append(where)
+            return await real(where, take=take, **kw)
+
+        self.accounts.find_many = counting
+        self.assertEqual((await self.view()).status_code, 200)
+        self.assertEqual(len(seen), 1, seen)
+
+
+class AnUnreadableUsersTableFailsClosed(_Base):
+    """If the users table can't be read, nobody is known to be the only
+    account with the address, so no email claim holds: the guest quote is
+    refused (never a 500), and My quotes asks by account id only. The
+    account predates the quote, so with a working table it would own it."""
+
+    def setUp(self):
+        super().setUp()
+        self.user = {**ACCOUNT, "createdAt": QUOTE_MADE - timedelta(days=1)}
+        self.fake.user.find_many = AsyncMock(side_effect=RuntimeError("users table unavailable"))
+
+    async def test_my_quotes_asks_by_account_id_only(self):
+        captured = {}
+        real = self.fake.quotelineitem.find_many.side_effect
+
+        async def capture(where=None, **kw):
+            captured["where"] = where
+            return await real(where=where, **kw)
+
+        self.fake.quotelineitem.find_many = AsyncMock(side_effect=capture)
+        r = await self.call("GET", "/api/customers/quotes")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json()["quotes"], [])
+        self.assertEqual(captured["where"]["OR"], [
+            {"project": {"is": {"userId": ACCOUNT["id"]}}},
+            {"order": {"is": {"userId": ACCOUNT["id"]}}},
+        ])
+
+    async def test_an_email_matched_guest_quote_is_refused(self):
+        line_id = next(iter(self.fake.lines))
+        self.assertEqual((await self.call("GET", f"/api/quotes/{line_id}")).status_code, 403)
+        self.assertEqual((await self.view()).status_code, 403)
+
+    async def test_the_claim_link_is_refused(self):
+        r = await self.claim(claim_token())
+        self.assertEqual(r.status_code, 403, r.text)
+        self.assertEqual(self.fake.claim_rows(), [])
+
+
+class TheSoleAccountAnswerIsNotReusedAcrossRequests(_Base):
+    """sole_account_for_email keeps its answer on current_user. Here the
+    overridden current_user is one dict for the whole test, as a dict that
+    outlives a request would be: a twin account added between two requests
+    must be seen by the second."""
+
+    def setUp(self):
+        super().setUp()
+        self.user = {**ACCOUNT, "createdAt": QUOTE_MADE - timedelta(days=1)}  # owns the quote by email
+        self.accounts = _Accounts(Row(id=ACCOUNT["id"], email=EMAIL))
+        self.fake.user = self.accounts
+
+    async def test_a_twin_added_between_requests_is_seen(self):
+        same_dict = self.user
+        self.assertEqual((await self.view()).status_code, 200)
+        self.accounts.rows.append(Row(id="66666666-6666-6666-6666-666666666666", email=EMAIL.upper()))
+        self.assertIs(self.user, same_dict)
+        self.assertEqual((await self.view()).status_code, 403)
+
+    async def test_within_one_request_the_answer_is_reused_only_for_the_same_id_and_email(self):
+        from app.api.core.request_context import request_id_ctx
+        from app.services.email_claims import sole_account_for_email
+        seen = []
+        real = self.accounts.find_many
+
+        async def counting(where, take=None, **kw):
+            seen.append(where["email"]["equals"])
+            return await real(where, take=take, **kw)
+
+        self.accounts.find_many = counting
+        self.accounts.rows.append(Row(id="77777777-7777-7777-7777-777777777777", email="other@example.com"))
+        caller = dict(self.user)
+        token = request_id_ctx.set("req-under-test")
+        try:
+            self.assertTrue(await sole_account_for_email(self.fake, caller))
+            self.assertTrue(await sole_account_for_email(self.fake, caller))
+            self.assertEqual(len(seen), 1, "the same request, id and email: one lookup")
+            # The same dict now names another account id: looked up again,
+            # and that account doesn't hold asha@'s address.
+            caller["id"] = "77777777-7777-7777-7777-777777777777"
+            self.assertFalse(await sole_account_for_email(self.fake, caller))
+            # And with that account's own email: looked up again, and it does.
+            caller["email"] = "other@example.com"
+            self.assertTrue(await sole_account_for_email(self.fake, caller))
+            self.assertEqual(seen, [EMAIL, EMAIL, "other@example.com"])
+        finally:
+            request_id_ctx.reset(token)
 
 
 if __name__ == "__main__":

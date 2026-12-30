@@ -10,7 +10,7 @@ from datetime import datetime
 import uuid
 from fastapi import APIRouter, HTTPException, status, Depends, Query, Request
 from pydantic import BaseModel, BeforeValidator, Field
-from app.services.email_claims import may_claim_by_email
+from app.services.email_claims import may_claim_by_email, sole_account_for_email
 from app.services.quote_claims import QUOTE_CLAIMED_ACTION, claimed_through_link, quote_link
 from app.services.account_tokens import quote_claim_tokens
 from app.services.status_labels import order_status_label
@@ -115,7 +115,11 @@ async def _material_id_for(ref: Optional[str], file_name: Optional[str]) -> Opti
 # the residual risk this creates if email-change support is ever added.
 async def _email_claim_holds(item, current_user, user_id: str) -> bool:
     """An email match counts for a quote made since the account, or for one
-    the account claimed through the quote email's link (quote_claims.py)."""
+    the account claimed through the quote email's link (quote_claims.py).
+    Either way only for the one account with that email in any letter case
+    (#683); worked out once per request, however many lines are checked."""
+    if not await sole_account_for_email(db, current_user):
+        return False
     if may_claim_by_email(current_user, item.createdAt):
         return True
     return await claimed_through_link(db, item, user_id)
@@ -2009,6 +2013,10 @@ async def claim_quote_group(
     if claim is None or claim.quote_id != group_id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=_CLAIM_LINK_BAD)
     if normalize_customer_email(current_user.get("email")) != claim.email:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_CLAIM_WRONG_ADDRESS)
+    # Accounts that differ only by letter case (#683) can't tell which one
+    # reads the inbox, so neither claims by email, as for every email match.
+    if not await sole_account_for_email(db, current_user):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=_CLAIM_WRONG_ADDRESS)
 
     try:
