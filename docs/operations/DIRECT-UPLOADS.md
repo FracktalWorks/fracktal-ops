@@ -290,9 +290,15 @@ If an engine can't read the key (`GCS_BUCKET` or bucket access missing on
 that service, the object gone, the internal key refused, or an engine from
 before storageKey), it answers with an `error_code` (`STORAGE_UNAVAILABLE`,
 `STORAGE_OBJECT_MISSING`, `STORAGE_KEY_INVALID`, `STORAGE_KEY_FORBIDDEN`)
-or FastAPI's "Field required" for `file`. The part then goes to our team
-(422 `LARGE_FILE`); it is too big to resend as bytes. Neither circuit
-breaker counts these: the engine is up, it just can't read the bucket.
+or FastAPI's "Field required" for `file`. Neither circuit breaker counts
+these: the engine is up, it just can't read the bucket. What happens next
+depends on the engine:
+
+- slicer-service: no slice means no price, so the part goes to our team
+  (422 `LARGE_FILE`); it is too big to resend as bytes.
+- DFM: a DFM error like any other. The part keeps its real slice and
+  price, with verdict `consult` (code `DFM_STORAGE_UNAVAILABLE`), and goes
+  to review as today.
 
 | File size | Flag off (default) | Flag on |
 |---|---|---|
@@ -338,8 +344,8 @@ git commit -m "dfm: bump pin for storageKey reads (DFM-Engine feat/storage-key)"
 
 Open a PR; it touches `apps/dfm`, so a person merges it. Until the pin is
 bumped and deployed, DFM answers a key with 422 ("Field required"): files
-over 31 MiB then go to our team; smaller ones are unaffected (they go as
-bytes). The backend never sends more than 31 MiB of bytes.
+over 31 MiB are still sliced and priced, but go to review as `consult`
+without a DFM score; smaller ones are unaffected (they go as bytes). The backend never sends more than 31 MiB of bytes.
 
 **2. Let the engines read the bucket.** Find each service's account (an
 empty answer means the default compute account,

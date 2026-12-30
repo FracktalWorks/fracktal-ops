@@ -584,7 +584,8 @@ class BlockedPartIsStillPriced(PricingHarness):
 
 class DfmCannotReadStorage(PricingHarness):
     """Flag on, a file over 31 MiB, but DFM can't read the key (pin not
-    bumped, bucket or internal key missing): the part goes to staff."""
+    bumped, bucket or internal key missing): a DFM error like any other.
+    The slice still prices the part; the verdict is consult (manual review)."""
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
@@ -592,18 +593,24 @@ class DfmCannotReadStorage(PricingHarness):
         self.provider = "gcs"
         self.size = 40_000_000
 
-    async def test_each_storage_failure_goes_to_our_team(self):
+    async def test_each_storage_failure_is_consult_with_the_real_price(self):
         for reason in ("STORAGE_KEY_UNSUPPORTED", "STORAGE_KEY_FORBIDDEN", "STORAGE_UNAVAILABLE", "STORAGE_OBJECT_MISSING"):
             with self.subTest(reason=reason):
                 self.dfm_calls.clear()
+                self.slicer_posts.clear()
                 self.dfm = DfmStorageReadFailed("DFM could not read it", reason)
                 res = await self._calculate()
-                self.assertEqual(res.status_code, 422, res.text)
-                detail = res.json()["detail"]
-                self.assertEqual(detail["code"], "LARGE_FILE")
-                self.assertEqual(detail["message"], LARGE_FILE_MESSAGE)
+                self.assertEqual(res.status_code, 200, res.text)
+                body = res.json()
+                self.assertEqual(body["dfmVerdict"], "consult")
+                self.assertIsNone(body["dfmScore"])
+                self.assertGreater(body["unit_price"], 0)  # from the real slice
+                self.assertTrue(any(v.get("code") == "DFM_STORAGE_UNAVAILABLE" for v in body["fitReport"]))
+                self._slicer_got_key(QUOTE_KEY)
                 self.assertEqual(len(self.dfm_calls), 1)  # never resent as bytes
-                self.db.quotelineitem.create.assert_not_called()
+                created = self.db.quotelineitem.create.call_args.kwargs["data"]
+                self.assertEqual(created["dfmVerdict"], "consult")
+                self.assertEqual(created["dfmAnalysisJson"].data["code"], "DFM_STORAGE_UNAVAILABLE")
 
     async def test_an_ordinary_dfm_failure_still_prices(self):
         self.dfm = RuntimeError("DFM service returned 500")
@@ -651,6 +658,12 @@ class SlicerStorageErrors(PricingHarness):
     async def test_missing_object_goes_to_our_team(self):
         await self._assert_staff_not_outage(
             404, {"error_code": "STORAGE_OBJECT_MISSING", "detail": "No stored file under that storageKey."})
+
+    async def test_slicer_storage_failure_with_dfm_ok_is_large_file(self):
+        self.dfm = CLEAN
+        await self._assert_staff_not_outage(
+            503, {"error_code": "STORAGE_UNAVAILABLE", "detail": "Could not read the file from storage. Try again shortly."})
+        self.assertEqual(len(self.dfm_calls), 1)  # DFM ran and passed; no slice, no price
 
     async def test_a_plain_slicer_5xx_is_still_an_outage(self):
         self.slicer_status = 503

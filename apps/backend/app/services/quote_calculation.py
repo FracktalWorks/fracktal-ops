@@ -780,13 +780,13 @@ async def _run_dfm_check(
     storage_key: Optional[str] = None,
     content_sha256: Optional[str] = None,
     triangle_count: Optional[int] = None,
-    size_bytes: Optional[int] = None,
 ) -> tuple[Optional[dict], Optional[str], Optional[str]]:
     """(result, error, error code). Never raises for a DFM failure: the
     slice runs alongside, and a part without a DFM score goes to manual
-    review (verdict "consult"). The one exception: the engine can't read the
-    storage key it was sent (only files over 31 MiB go by key, too big to
-    resend as bytes) -- that part goes to our engineers (422 LARGE_FILE)."""
+    review (verdict "consult") with its real price. That includes the
+    engine failing to read the storage key it was sent (DFM_STORAGE_UNAVAILABLE):
+    the slice still prices the part, so it is a DFM failure like any other,
+    not a whole-part LARGE_FILE."""
     from app.services.dfm_engine import (
         DfmComplexityNotice,
         DfmStorageReadFailed,
@@ -814,11 +814,8 @@ async def _run_dfm_check(
                 triangle_count=triangle_count,
             )
         except DfmStorageReadFailed as e:
-            logger.warning(f"DFM can't read {original_name} from storage ({e.reason}): routed to engineers")
-            raise HTTPException(
-                status.HTTP_422_UNPROCESSABLE_ENTITY,
-                large_file_detail(size_bytes, FORWARD_MAX_BYTES + 1),
-            )
+            logger.warning(f"DFM can't read {original_name} from storage ({e.reason}): manual review")
+            return None, str(e), "DFM_STORAGE_UNAVAILABLE"
         return result, None, None
     except HTTPException:
         raise
@@ -1204,7 +1201,6 @@ async def calculate_quote_price(
             storage_key=engine_key,
             content_sha256=content_hash,
             triangle_count=_int_or_none(getattr(uploaded_file, "triangleCount", None)) if engine_key else None,
-            size_bytes=_int_or_none(getattr(uploaded_file, "fileSizeBytes", None)),
         ),
         _refresh_retention(filename, deps),
     )
