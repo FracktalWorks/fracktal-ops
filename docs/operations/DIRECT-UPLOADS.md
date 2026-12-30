@@ -291,12 +291,8 @@ not downloaded, sliced or DFM-checked, and the part goes to review before
 payment. `GET /api/upload/config` reports the limit that applies now as
 `autoPriceMaxBytes`; the upload box and the part card read it from there.
 
-DFM now runs before the slice. A part DFM blocks is not sliced: the customer
-gets a 422 `DFM_BLOCKED` ("This part needs an engineer's review before we can
-price it.", with the verdict, score and reasons) and the part goes to
-engineers. Staff still get the slice and price for a blocked part (a block
-can be overridden at checkout with a reason). A DFM error or outage still
-slices (the part then goes to manual review as before).
+DFM and the slice still run at the same time, as on main: a part DFM blocks
+keeps its price, score and block, and goes to engineers as before.
 
 Settings (backend unless noted):
 
@@ -406,9 +402,8 @@ gcloud run services update backend-staging --project=calm-segment-184114 --regio
 4. A 50 MB or bigger STL: "This file is large, so our team will price it and
    get back to you shortly."; no slicer or dfm log line for it.
 5. A small STL prices as before.
-6. A part that fails DFM (very thin walls): the customer card says "This
-   part needs an engineer's review before we can price it." and the slicer
-   log shows no slice for it.
+6. A part that fails DFM (very thin walls) still shows its price with the
+   block, and goes to engineers.
 
 Then repeat steps 2-6 for `slicer-service`, `dfm`, `backend` and
 `gs://calm-segment-184114-uploads`.
@@ -416,8 +411,3 @@ Then repeat steps 2-6 for `slicer-service`, `dfm`, `backend` and
 Rollback: `ENGINES_READ_FROM_STORAGE=false` on the backend. Everything over
 31 MiB goes back to our team; nothing else changes. The engine settings can
 stay.
-
-Timing to watch: DFM and the slice now run one after the other. A clean
-50 MB part takes about 34 s + 43 s; the browser waits up to 200 s for a
-price, and a slice with supports may use up to 180 s on its own, so a slow
-DFM plus a support-heavy slice can run out the browser's wait.

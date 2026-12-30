@@ -155,12 +155,8 @@ export function classifyJobItem(item: any): ItemGroup {
 // has 309,223 triangles, above the 20,000-triangle limit ..." ->
 // "Couldn't be priced automatically: the mesh has gaps and is very detailed
 // (309,223 triangles)".
-// The server's words for a part DFM blocks (quote_calculation.py
-// DFM_BLOCKED_MESSAGE): it is not sliced and goes to an engineer.
-export const DFM_BLOCKED_MESSAGE = "This part needs an engineer's review before we can price it.";
-
 export function friendlyReviewReason(reason: string): string {
-  if (reason === LARGE_FILE_MESSAGE || reason === DFM_BLOCKED_MESSAGE) return reason;
+  if (reason === LARGE_FILE_MESSAGE) return reason;
   const triangles = reason.match(/([\d,]+) triangles/)?.[1];
   const count = triangles ? ` (${triangles} triangles)` : '';
   if (/not watertight/i.test(reason)) return `Couldn't be priced automatically: the mesh has gaps and is very detailed${count}`;
@@ -186,7 +182,7 @@ export function extractDfmReasons(item: any): string[] {
   const dfm = item.file?.dfm;
 
   if (verdict === 'block') {
-    reasons.push(DFM_BLOCKED_MESSAGE);
+    reasons.push("This part needs an engineer's review before we can price it.");
   }
   if (dfm?.thin_wall && dfm.thin_wall.thin_wall_percentage > 0) {
     reasons.push(`Thin walls detected (${dfm.thin_wall.thin_wall_percentage.toFixed(1)}% of surface)`);

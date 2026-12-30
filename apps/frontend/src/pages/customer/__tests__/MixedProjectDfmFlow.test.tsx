@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import CustomerHomePage, {
-  DFM_BLOCKED_MESSAGE,
   classifyJobItem,
   extractDfmReasons,
   friendlyReviewReason,
@@ -188,18 +187,13 @@ describe('Mixed Project DFM Grading & Helpers', () => {
       .toBe("Couldn't be priced automatically: slicing it takes too long with these settings");
   });
 
-  // Metorite 1588: parts the server routes to engineers without a slice keep
-  // the server's own words.
-  it('a part too large to price automatically, or blocked by DFM, keeps the server message', () => {
-    for (const reason of [
-      'This file is large, so our team will price it and get back to you shortly.',
-      "This part needs an engineer's review before we can price it.",
-    ]) {
-      const item = { ...makeMockItem({ id: '11', name: 'big.stl' }), config: { reviewReason: reason } };
-      expect(classifyJobItem(item)).toBe('review');
-      expect(extractDfmReasons(item)).toEqual([reason]);
-    }
-    expect(DFM_BLOCKED_MESSAGE).toBe("This part needs an engineer's review before we can price it.");
+  // Metorite 1588: a part too large to price automatically keeps the
+  // server's own words on its review line.
+  it('a part too large to price automatically keeps the server message', () => {
+    const reason = 'This file is large, so our team will price it and get back to you shortly.';
+    const item = { ...makeMockItem({ id: '11', name: 'big.stl' }), config: { reviewReason: reason } };
+    expect(classifyJobItem(item)).toBe('review');
+    expect(extractDfmReasons(item)).toEqual([reason]);
   });
 
   it('review lines show the server reasons from Calculate', () => {

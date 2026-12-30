@@ -49,12 +49,6 @@ DFM_ENGINE_PROCESS_FAMILIES = frozenset({"fdm", "sla", "sls", "mjf"})
 # Below this, a slice's support volume is extrusion noise, not a support.
 SUPPORTS_REQUIRED_MIN_MM3 = 1.0
 
-# A part DFM blocks is not sliced (Metorite 1588): it goes to an engineer,
-# the same manual-review outcome as a too-large or too-complex part. Same
-# words as the part card's own block line (CustomerHomePage.tsx).
-DFM_BLOCKED_CODE = "DFM_BLOCKED"
-DFM_BLOCKED_MESSAGE = "This part needs an engineer's review before we can price it."
-
 
 @dataclass(frozen=True)
 class PricingDeps:
@@ -984,16 +978,16 @@ async def calculate_quote_price(
     # "clearance" removed 2026-08-20 — see dfm_policy.py's
     # _BELOW_THRESHOLD_CHECKS comment; it was a dead field with no real
     # measurement ever backing it.
-    # 3. DFM first, then the slice -- the ONE real slice for this quote
-    # (single-slice architecture: this response's geometry/slicer stats are
-    # also returned to the caller below so the frontend never needs its own
-    # separate pre-price slicerAnalyze() call, which used to slice the same
-    # part twice with two chances for the preview and the priced result to
-    # diverge). The two used to run concurrently; since Metorite 1588 a part
-    # DFM blocks is not sent to the slicer at all (a 50 MB slice is ~45 s of
-    # a 2-CPU instance), so DFM runs first. A DFM error or outage still
-    # slices: DFM is never a single point of failure (the part then goes to
-    # manual review as "consult", as before).
+    # 3. Run the estimate + DFM concurrently — the ONE real estimate for this
+    # quote (single-slice architecture: this response's geometry/slicer
+    # stats are also returned to the caller below so the frontend never
+    # needs its own separate pre-price slicerAnalyze() call, which used to
+    # slice the same part twice with two chances for the preview and the
+    # priced result to diverge) alongside the real server-side DFM
+    # measurement. The two calls are independent — DFM analyzes the same
+    # raw file bytes and doesn't depend on the estimate — so they're
+    # gathered concurrently instead of run as two sequential `await`s,
+    # mirroring upload.py's process_single_file.
     #
     # The price comes from a real CuraEngine slice (slicer-service /analyze).
     # The Tier 1 estimator that sat in front of it was retired 2026-10-16
@@ -1034,40 +1028,38 @@ async def calculate_quote_price(
     # (services/slice_cache.py): still a real slice, without the wait.
     content_hash = await asyncio.to_thread(deps.slice_cache.file_hash, content)
 
-    slicer_data = {
-        "printerId": resolved_printer_id,
-        "materialKey": resolved_material_key,
-        "infillPercent": str(request.config.infillPercent),
-        "layerHeight": str(resolved_layer_height),
-        "qualityType": resolved_quality_type,
-        # MUST be rotationXDeg/YDeg/ZDeg — apps/slicer-service's
-        # main.py declares its Form params with that exact name
-        # (see AnalyzeParams in api.ts, which sends both names
-        # defensively). The old "rotationX"/"rotationY"/"rotationZ"
-        # keys here never matched anything on the receiving end —
-        # FastAPI just silently defaulted them to 0.0, meaning this
-        # backend's own re-slice call NEVER actually rotated the
-        # mesh, regardless of what the frontend sent. Found live
-        # 2026-08-08 by slicing the same rotation twice and getting
-        # byte-identical print time/layers both times.
-        "rotationXDeg": str(request.config.rotationXDeg),
-        "rotationYDeg": str(request.config.rotationYDeg),
-        "rotationZDeg": str(request.config.rotationZDeg),
-        "supportEnabled": "true" if request.config.supportEnabled else "false",
-    }
-    # This part timed out with these exact settings recently: don't burn
-    # another full slice budget on it (#232), nor a DFM run whose only use
-    # would be next to that slice.
-    too_complex_key = deps.slice_outcomes.part_key(
-        str(getattr(uploaded_file, "geometryHash", None) or uploaded_file.id), slicer_data
-    )
-    if deps.slice_outcomes.TOO_COMPLEX.seen(too_complex_key):
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY, deps.slice_outcomes.TOO_COMPLEX_MESSAGE
-        )
-    cache_key = deps.slice_cache.key_for(content_hash, slicer_data)
-
     async def _run_legacy_slicer() -> dict:
+        slicer_data = {
+            "printerId": resolved_printer_id,
+            "materialKey": resolved_material_key,
+            "infillPercent": str(request.config.infillPercent),
+            "layerHeight": str(resolved_layer_height),
+            "qualityType": resolved_quality_type,
+            # MUST be rotationXDeg/YDeg/ZDeg — apps/slicer-service's
+            # main.py declares its Form params with that exact name
+            # (see AnalyzeParams in api.ts, which sends both names
+            # defensively). The old "rotationX"/"rotationY"/"rotationZ"
+            # keys here never matched anything on the receiving end —
+            # FastAPI just silently defaulted them to 0.0, meaning this
+            # backend's own re-slice call NEVER actually rotated the
+            # mesh, regardless of what the frontend sent. Found live
+            # 2026-08-08 by slicing the same rotation twice and getting
+            # byte-identical print time/layers both times.
+            "rotationXDeg": str(request.config.rotationXDeg),
+            "rotationYDeg": str(request.config.rotationYDeg),
+            "rotationZDeg": str(request.config.rotationZDeg),
+            "supportEnabled": "true" if request.config.supportEnabled else "false",
+        }
+        # This part timed out with these exact settings recently:
+        # don't burn another full slice budget on it (#232).
+        too_complex_key = deps.slice_outcomes.part_key(
+            str(getattr(uploaded_file, "geometryHash", None) or uploaded_file.id), slicer_data
+        )
+        if deps.slice_outcomes.TOO_COMPLEX.seen(too_complex_key):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, deps.slice_outcomes.TOO_COMPLEX_MESSAGE
+            )
+        cache_key = deps.slice_cache.key_for(content_hash, slicer_data)
         # Identical requests arriving together (a double-click, a second
         # tab, a retry while the first is still slicing) share one slice.
         return await deps.slice_cache.single_flight(
@@ -1090,7 +1082,8 @@ async def calculate_quote_price(
     # provenance, so the two can never disagree.
     dfm_material_key = (match.slicerMaterialKey or match.name) if match else None
 
-    (dfm_result, dfm_error, dfm_error_code), _ = await asyncio.gather(
+    legacy_result, (dfm_result, dfm_error, dfm_error_code), _ = await asyncio.gather(
+        _run_legacy_slicer(),
         _run_dfm_check(
             content=content,
             original_name=uploaded_file.originalName,
@@ -1105,6 +1098,7 @@ async def calculate_quote_price(
         ),
         _refresh_retention(filename, deps),
     )
+    slicer_result = legacy_result or {}
 
     # #187: the score comes from this endpoint's own DFM call only. A
     # client-supplied dfmMeasurements.score is never used -- it was the
@@ -1133,42 +1127,6 @@ async def calculate_quote_price(
     # enforces.
     dfm_threshold = float(db_config.get("settings", {}).get("DFM_MIN_SCORE", 30.0))
 
-    dfm_score, dfm_verdict, dfm_violations, dfm_charges = await _evaluate_dfm_and_charges(
-        dfm_result=dfm_result,
-        dfm_error_code=dfm_error_code,
-        dfm_score=dfm_score,
-        dfm_threshold=dfm_threshold,
-        effective_family=effective_family,
-        match=match,
-        uploaded_file=uploaded_file,
-        deps=deps,
-    )
-
-    # A part DFM blocks is not sliced (Metorite 1588): an engineer reviews it,
-    # so a slice would only spend a slicer slot on a price nobody pays. The
-    # 422 is the same manual-review outcome as a too-large or too-complex
-    # part (the part card routes it to engineers); its detail carries the
-    # same verdict, score and reasons the 200 did. Staff still get the slice
-    # and price: a block can be overridden at checkout with a reason
-    # (orders.py), which needs a real price to override with.
-    if dfm_verdict == "block" and not deps.is_staff_caller(current_user):
-        logger.info(
-            f"DFM blocked {uploaded_file.originalName} (score {dfm_score}): not sliced, routed to engineers"
-        )
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
-            {
-                "code": DFM_BLOCKED_CODE,
-                "message": DFM_BLOCKED_MESSAGE,
-                "requiresManualReview": True,
-                "dfmVerdict": dfm_verdict,
-                "dfmScore": dfm_score,
-                "fitReport": dfm_violations,
-            },
-        )
-
-    slicer_result = await _run_legacy_slicer() or {}
-
     # Store the calculated geometry values back to the UploadedFile table.
     # We update unconditionally to capture the latest rotation/configuration changes.
     geometry_data = slicer_result.get("geometry", {})
@@ -1195,6 +1153,17 @@ async def calculate_quote_price(
     # Phase B (surface_area_cost + dfm_surcharge_total) is computed inside
     # calculate_price() after geometry is available from the slicer output.
     payload["phaseA"] = startup_phase_a
+
+    dfm_score, dfm_verdict, dfm_violations, dfm_charges = await _evaluate_dfm_and_charges(
+        dfm_result=dfm_result,
+        dfm_error_code=dfm_error_code,
+        dfm_score=dfm_score,
+        dfm_threshold=dfm_threshold,
+        effective_family=effective_family,
+        match=match,
+        uploaded_file=uploaded_file,
+        deps=deps,
+    )
 
     payload["dfmCharges"] = dfm_charges
     payload["dfmVerdict"] = dfm_verdict
