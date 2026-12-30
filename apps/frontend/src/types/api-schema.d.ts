@@ -1520,6 +1520,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Logout
+         * @description Records a sign-out (`logout`). The browser forgets its token whatever
+         *     this answers. No token, or one that isn't a valid session: 204 and
+         *     nothing is recorded. This does not revoke the token; it still expires on
+         *     its own (staff 12 h, customers 7 days).
+         */
+        post: operations["logout_api_auth_logout_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/totp/setup": {
         parameters: {
             query?: never;
@@ -6303,6 +6326,24 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["CurrentUserOut"];
                 };
+            };
+        };
+    };
+    logout_api_auth_logout_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

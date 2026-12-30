@@ -82,6 +82,46 @@ class ScrubEvent(unittest.TestCase):
             self.assertEqual(scrub_event({"message": text}), {"message": text})
 
 
+class SensitiveKeysAndPasswordText(unittest.TestCase):
+    """Review of Metorite 1574: a >72-byte password once raised inside bcrypt,
+    and the report carried it in frame variables and the request body."""
+
+    def test_sensitive_keys_are_blanked_anywhere(self):
+        from app.services.sentry_scrub import REDACTED, scrub_event
+        secrets = {"password": "hunter2-pass", "newPassword": "n3w-pass", "currentPassword": "cur-pass",
+                   "plain_password": "'plain-pass'", "totpCode": "'123456'", "code": "'654321'",
+                   "token": "opaque-reset-token", "confirm_password": "conf-pass"}
+        event = {
+            "exception": {"values": [{"stacktrace": {"frames": [{"vars": dict(secrets, email="'a@example.com'")}]}}]},
+            "request": {"data": dict(secrets, name="Asha")},
+            "extra": {"nested": [{"Password": "x"}], "ok": None},
+        }
+        out = scrub_event(event)
+        frame = out["exception"]["values"][0]["stacktrace"]["frames"][0]["vars"]
+        for key in secrets:
+            self.assertEqual(frame[key], REDACTED, key)
+            self.assertEqual(out["request"]["data"][key], REDACTED, key)
+        self.assertEqual(frame["email"], "'a@example.com'")
+        self.assertEqual(out["request"]["data"]["name"], "Asha")
+        self.assertEqual(out["extra"]["nested"][0]["Password"], REDACTED)
+        self.assertIsNone(out["extra"]["ok"])
+        dumped = json.dumps(out)
+        for value in secrets.values():
+            self.assertNotIn(value.strip("'"), dumped)
+
+    def test_text_holding_a_password_field_is_blanked(self):
+        from app.services.sentry_scrub import REDACTED, scrub_event
+        event = {"vars": {
+            "body": "LoginRequest(email='a@example.com', password='hunter2-pass', totpCode=None)",
+            "raw": '{"email": "a@example.com", "newPassword": "n3w-pass"}',
+            "note": "password_reset sent to the stored address",
+        }}
+        out = scrub_event(event)["vars"]
+        self.assertEqual(out["body"], REDACTED)
+        self.assertEqual(out["raw"], REDACTED)
+        self.assertEqual(out["note"], "password_reset sent to the stored address")
+
+
 class ThroughTheSentryClient(unittest.TestCase):
     """The reviewer's case: an exception with a request body model holding
     the code in a local variable, captured by the real sentry-sdk client."""
@@ -133,6 +173,130 @@ class ThroughTheSentryClient(unittest.TestCase):
         self.assertNotIn(code, sent)
         self.assertNotIn(code.split(".")[2], sent)
         self.assertIn("[redacted]", sent)
+
+
+class CodesThatAreNotSecrets(unittest.TestCase):
+    """Re-review of Metorite 1574: a bare `code` key blanked error codes too."""
+
+    def test_error_codes_and_details_stay_readable(self):
+        from app.services.sentry_scrub import scrub_event
+        event = {"extra": {"prisma": {"code": "P2002", "meta": {"target": ["email"]}},
+                           "detail": {"code": "totp_invalid", "message": "That code didn't work."},
+                           "http": {"code": 429}}}
+        self.assertEqual(scrub_event(event), event)
+
+    def test_one_time_codes_and_totp_models_are_blanked(self):
+        from app.services.sentry_scrub import REDACTED, scrub_event
+        out = scrub_event({"vars": {
+            "code": "'654321'", "body": "TotpEnableRequest(code='654321')",
+            "secret": "'JBSWY3DPEHPK3PXP'", "loginTotpCode": "'123456'",
+        }, "request": {"data": {"code": "654321"}}})
+        self.assertEqual(out["vars"], {k: REDACTED for k in ("code", "body", "secret", "loginTotpCode")})
+        self.assertEqual(out["request"]["data"]["code"], REDACTED)
+
+
+class HashesAndSecretsInText(unittest.TestCase):
+    """Final review of Metorite 1574: after the user lookup, a report carried
+    the bcrypt hash (stored_hash) and the user row's repr with passwordHash=
+    and totpSecret= (the field pattern wanted `password` right before =)."""
+
+    HASH = "$2b$12$" + "R9h/cIPz0gi.URNNX3kh2O" + "PST9/PgBkqquzi.Ss7KIUgO2t0jWMUW"  # 60 chars, bcrypt-shaped
+
+    def test_a_user_like_repr_is_blanked(self):
+        from app.services.sentry_scrub import REDACTED, scrub_event
+        for text in (
+            f"namespace(id='u1', role='admin', passwordHash='{self.HASH}', totpSecret=None)",
+            "User(id='u1', email='a@example.com', totpSecret='gAAAAABn-fernet-token', totpEnabledAt=None)",
+        ):
+            with self.subTest(text=text[:20]):
+                self.assertEqual(scrub_event({"vars": {"user": text}})["vars"]["user"], REDACTED)
+
+    def test_a_bare_bcrypt_hash_is_blanked(self):
+        from app.services.sentry_scrub import scrub_event
+        out = scrub_event({"vars": {"stored_hash": f"'{self.HASH}'"}, "message": f"hash was {self.HASH} here"})
+        self.assertNotIn(self.HASH, json.dumps(out))
+        self.assertEqual(out["message"], "hash was [redacted] here")
+
+
+class CodesTypedWithASeparator(unittest.TestCase):
+    """Final review: totp.matching_step accepts '192 018' and '192-018', but
+    the scrubber only blanked bare digits."""
+
+    def test_spaced_and_dashed_codes_are_blanked(self):
+        from app.services.sentry_scrub import REDACTED, scrub_event
+        for code in ("192 018", "192-018", "'192 018'", "1920 1834", "192018"):
+            with self.subTest(code=code):
+                self.assertEqual(scrub_event({"vars": {"code": code}})["vars"]["code"], REDACTED)
+                self.assertEqual(scrub_event({"request": {"data": {"code": code}}})["request"]["data"]["code"], REDACTED)
+
+    def test_error_codes_still_survive(self):
+        from app.services.sentry_scrub import scrub_event
+        for code in ("P2002", "totp_invalid", 429, "429", "12-34", "E-1001-2"):
+            with self.subTest(code=code):
+                self.assertEqual(scrub_event({"detail": {"code": code}}), {"detail": {"code": code}})
+
+
+class LoginFrameAfterThePasswordCheck(unittest.TestCase):
+    """Re-review of Metorite 1574: /login held the plaintext password in a
+    local (`checked`), so any error after a right password (a database error
+    in the two-factor step, say) sent it with the frame's variables. Through
+    the real route and the real sentry-sdk client."""
+
+    # A made-up fixture, built at run time so secret scanners don't read it as a key.
+    PASSWORD = "-".join(["Hunter2", "fixture", "0xBEEF"])
+
+    SCRIPT = """
+        import asyncio, json, os
+        import sentry_sdk
+        from sentry_sdk.transport import Transport
+        sent = []
+        class Keep(Transport):
+            def capture_envelope(self, envelope):
+                for item in envelope.items:
+                    if item.type == "event":
+                        sent.append(item.payload.json)
+        from app.services.sentry_scrub import scrub_event
+        sentry_sdk.init(dsn="https://key@example.invalid/1", transport=Keep,
+                        default_integrations=False, before_send=scrub_event)
+        from datetime import datetime
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock, patch
+        from httpx import ASGITransport, AsyncClient
+        from app.api.routes import auth
+        from main import app
+        password = os.environ["PASSWORD"]
+        staff = SimpleNamespace(id="22222222-2222-2222-2222-222222222222", name="S", email="s@example.com",
+                                phone=None, company=None, role="internal", createdAt=datetime(2026, 1, 1),
+                                passwordHash=auth.get_password_hash(password), totpEnabledAt=None)
+        db = MagicMock()
+        db.user.find_unique = AsyncMock(return_value=staff)
+        db.activitylog.create = AsyncMock()
+        async def run():
+            with patch("app.api.routes.auth.db", db), \
+                 patch.object(auth, "_check_second_factor", AsyncMock(side_effect=RuntimeError("pool timeout"))):
+                async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+                    await c.post("/api/auth/login", json={"email": "s@example.com", "password": password})
+        try:
+            asyncio.run(run())
+        except BaseException:
+            sentry_sdk.capture_exception()
+        sentry_sdk.flush()
+        print(json.dumps(sent))
+    """
+
+    def test_the_password_is_not_in_the_report(self):
+        out = _child(self.SCRIPT, {"PASSWORD": self.PASSWORD, "JWT_SECRET_KEY": "local-test"})
+        events = json.loads(out.strip().splitlines()[-1])
+        self.assertEqual(len(events), 1)
+        frames = [f for v in events[0]["exception"]["values"] for f in (v.get("stacktrace") or {}).get("frames", [])]
+        login = [f for f in frames if f.get("function") == "login"]
+        self.assertTrue(login, "the login frame is in the report (so its vars were checked)")
+        self.assertIn("too_long", login[0].get("vars", {}))
+        dumped = json.dumps(events)
+        self.assertNotIn(self.PASSWORD, dumped)
+        # Final review: the stored bcrypt hash (stored_hash, and the user row's
+        # repr) went out too.
+        self.assertNotIn("$2b$", dumped)
 
 
 class MainWiresIt(unittest.TestCase):

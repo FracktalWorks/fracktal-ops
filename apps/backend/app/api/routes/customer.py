@@ -35,7 +35,7 @@ from app.services.project_names import project_display_name
 import re
 from typing import List, Optional
 from pydantic import BaseModel, EmailStr, Field
-from fastapi import APIRouter, HTTPException, Query, status, Depends, Response
+from fastapi import APIRouter, HTTPException, Query, status, Depends, Request, Response
 from app.api.core.db import db
 from app.api.routes.auth import get_current_user_optional, require_role, get_current_user
 from app.services.money import to_paise, rupees_of, DEFAULT_GST_RATE, compute_shipping_price, calculate_order_delivery_cost
@@ -412,6 +412,7 @@ async def _submits_for_review(body: "CheckoutRequest", existing_order: typing.An
 @router.post("/checkout", status_code=status.HTTP_201_CREATED)
 async def place_order(
     body: CheckoutRequest,
+    request: Request,
     current_user: Optional[dict] = Depends(get_current_user_optional),
 ):
     """
@@ -419,6 +420,11 @@ async def place_order(
     Otherwise creates a new order (legacy flow).
     """
     try:
+        # A password bcrypt can't take is refused before anything is placed.
+        if body.password:
+            from app.api.routes.auth import check_password_fits
+            check_password_fits(body.password)
+
         # ── 1. Check existing order ownership (CRIT-8) ────────────────────────
         existing_order = None
         if body.orderId:
@@ -837,6 +843,9 @@ async def place_order(
                 order = linked_order
                 account_created = True
                 new_account_user = new_user
+                # The response carries a session for the new account: a sign-in.
+                from app.api.routes.auth import log_sign_in
+                await log_sign_in(request, new_user, method="checkout")
 
         # ── 5. Move the ordered parts out of the project ─────────────────────
         # They live on the order now. The project becomes 'ordered' only when

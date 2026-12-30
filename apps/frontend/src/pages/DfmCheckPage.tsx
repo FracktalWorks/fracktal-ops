@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, lazy, Suspense } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense } from 'react';
 import {
   UploadCloud, Loader2, CheckCircle2, AlertTriangle, XCircle,
   RotateCcw, Sparkles,
@@ -319,8 +319,31 @@ export default function DfmCheckPage() {
     if (inputRef.current) inputRef.current.value = '';
   };
 
-  const markers = report && selectedCheck ? getMarkersForCheck(report, selectedCheck) ?? undefined : undefined;
-  const highlights = report && selectedCheck ? getFaceHighlightsForCheck(report, selectedCheck) ?? undefined : undefined;
+  // Memoised: ModelViewer rebuilds its full-mesh colour buffer whenever the
+  // highlights array changes, so a fresh array each render meant a rebuild
+  // each render.
+  const markers = useMemo(
+    () => (report && selectedCheck ? getMarkersForCheck(report, selectedCheck) ?? undefined : undefined),
+    [report, selectedCheck],
+  );
+  // Over the engine's triangle limit, every check but Mesh Integrity ran on a
+  // decimated copy, so their face indices don't match the uploaded STL's
+  // triangles: painting them would colour the wrong faces. Mesh Integrity is
+  // measured on the original mesh, so its faces are still right. Markers are
+  // mm positions in the model's own frame, so they still land correctly.
+  const indicesFromDecimatedCopy =
+    !!report?.mesh_integrity?.simplified_for_analysis && selectedCheck !== 'Mesh Integrity';
+  const checkHighlights = useMemo(
+    () => (report && selectedCheck ? getFaceHighlightsForCheck(report, selectedCheck) : null),
+    [report, selectedCheck],
+  );
+  const highlights = !indicesFromDecimatedCopy && checkHighlights ? checkHighlights : undefined;
+  const highlightsHidden =
+    indicesFromDecimatedCopy && !!checkHighlights?.some((g) => g.faceIndices?.length);
+  const checksWithMarkers = useMemo(
+    () => new Set(report ? report.checks.filter((c) => getMarkersForCheck(report, c.name) !== null).map((c) => c.name) : []),
+    [report],
+  );
 
   // Derived from originalReport specifically, not the currently-displayed
   // `report` (which may already BE the rotated one) — the recommendation
@@ -584,7 +607,7 @@ export default function DfmCheckPage() {
                     {report.checks.map((check) => {
                       const style = VERDICT_STYLES[check.verdict];
                       const Icon = style.icon;
-                      const hasMarkers = getMarkersForCheck(report, check.name) !== null;
+                      const hasMarkers = checksWithMarkers.has(check.name);
                       const isSelected = selectedCheck === check.name;
                       const rowContent = (
                         <>
@@ -638,6 +661,11 @@ export default function DfmCheckPage() {
                           </div>
                         ))}
                       </div>
+                      {highlightsHidden && (
+                        <p className="w-full text-xs text-muted-foreground">
+                          Highlights hidden: this model was simplified for analysis.
+                        </p>
+                      )}
                     </div>
                   )}
 
