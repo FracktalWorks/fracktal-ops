@@ -40,6 +40,12 @@ export interface MeshIntegrityResult {
   /** Original mesh face indices, for solid-highlight rendering (not just the capped location points above). */
   degenerate_face_indices: number[];
   non_manifold_face_indices: number[];
+  /** True when the mesh was over the engine's triangle limit and every check
+   * but mesh integrity ran on a decimated copy: their face indices refer to
+   * that copy, not the uploaded STL. Absent from older engine versions. */
+  simplified_for_analysis?: boolean;
+  /** Faces in that decimated copy (null when the original was used). */
+  analysis_triangle_count?: number | null;
 }
 
 export interface ThinWallResult {
