@@ -6,7 +6,7 @@ import { useProjectStore } from '@/store/projectStore';
 import { buildProjectDropdownOptions } from '@/lib/projectDropdownUtils';
 import { useCustomerAuthStore } from '@/store/authStore';
 import { toast } from '@/hooks/use-toast';
-import { getAuthHeaders } from '@/lib/api';
+import { getAuthHeaders, notifyServerLogout } from '@/lib/api';
 import { guestOrderIdsQueryParam } from '@/lib/guestOrders';
 import { BrandLogo } from '@/components/layout/BrandLogo';
 import { TopNavbar } from '@/components/layout/TopNavbar';
@@ -76,6 +76,8 @@ export function CustomerLayout() {
   const [quotes, setQuotes] = useState<any[]>([]);
 
   const handleLogout = () => {
+    // Recorded on the server, not waited for: sign-out is instant, even offline.
+    notifyServerLogout(useCustomerAuthStore.getState().token);
     logout();
     useCustomerJobStore.getState().clearJob();
     useProjectStore.getState().clearProjects();

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { cn } from '@/lib/utils';
 import { useStaffAuthStore } from '@/store/authStore';
+import { notifyServerLogout } from '@/lib/api';
 import { usePermissions } from '@/hooks/usePermissions';
 import { navSections } from '@/config/navigation';
 import { BrandLogo } from '@/components/layout/BrandLogo';
@@ -28,6 +29,8 @@ export function DashboardLayout() {
   const sections = visibleNavSections(navSections);
 
   const handleLogout = () => {
+    // Recorded on the server, not waited for: sign-out is instant, even offline.
+    notifyServerLogout(useStaffAuthStore.getState().token);
     logout();
     navigate('/staff/login');
   };
