@@ -642,6 +642,9 @@ async def place_order(
                 )
 
         # ── 4. Update existing confirmed order or create new ──────────────────
+        # body.projectId once checked; a new order's own projectId is checked
+        # by create_order_from_quote_lines.
+        valid_project_id: Optional[str] = None
         if body.orderId and existing_order:
             # Update confirmed order → order_placed
             # Recompute subtotal from the persisted OrderItems when loaded so
@@ -873,7 +876,9 @@ async def place_order(
         # nothing is left in it; parts still with our engineers keep it open
         # (this used to set the WHOLE project 'ordered', hiding those parts
         # from the engineers' queue -- see services/project_lifecycle.py).
-        resolved_project_id = body.projectId or getattr(order, 'projectId', None)
+        # Never the raw body.projectId: a stale one would reach
+        # settle_project_after_order and the response.
+        resolved_project_id = valid_project_id or getattr(order, 'projectId', None)
         if resolved_project_id:
             try:
                 await settle_project_after_order(resolved_project_id, order)
