@@ -1,13 +1,14 @@
 // Large files on the customer part card (direct uploads, Metorite 1569):
-// no 3D preview over 30 MB, no DFM or slice for a part over the forward
-// limit (priced by our team), and the upload's progress bar + Cancel.
+// no 3D preview over 50 MB, no DFM or slice for a part at the auto-price
+// limit or over (priced by our team, Metorite 1588), a 30-50 MB part priced
+// from its stored copy, and the upload's progress bar + Cancel.
 import { useState } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { InlinePartCard } from '../InlinePartCard';
 import type { InlinePartCardProps } from '../InlinePartCard';
 import { UploadCancelledError } from '@/lib/directUpload';
-import { DIRECT_UPLOAD_DISABLED } from '@/lib/uploadLimits';
+import { DFM_REPORT_TOO_LARGE_MESSAGE, DIRECT_UPLOAD_DISABLED, LARGE_FILE_MESSAGE } from '@/lib/uploadLimits';
 
 vi.mock('@/components/quote/ModelViewer', () => ({ ModelViewer: () => null }));
 vi.mock('../ModelThumbnail', () => ({ ModelThumbnail: () => <div data-testid="thumbnail" /> }));
@@ -29,7 +30,7 @@ vi.mock('@/lib/dfmCheckerApi', () => ({ analyzeDfm: (...args: any[]) => mockAnal
 
 import { useCustomerAuthStore } from '@/store/authStore';
 
-const FLAG_ON = { directUploadEnabled: true, maxDirectUploadBytes: 300e6, forwardMaxBytes: 30e6, chunkSizeBytes: 8 * 1024 * 1024 };
+const FLAG_ON = { directUploadEnabled: true, maxDirectUploadBytes: 300e6, forwardMaxBytes: 30e6, autoPriceMaxBytes: 50e6, chunkSizeBytes: 8 * 1024 * 1024 };
 
 function sizedFile(size: number, name = 'housing.stl'): File {
   const f = new File(['stl'], name, { type: 'model/stl' });
@@ -144,15 +145,15 @@ describe('a part too large for the automatic checks (flag on)', () => {
   it('skips the DFM upload and routes the part to engineers when pricing says LARGE_FILE', async () => {
     mockGetUploadConfig.mockResolvedValue(FLAG_ON);
     mockCalculatePrice.mockRejectedValue({
-      response: { status: 422, data: { detail: { code: 'LARGE_FILE', message: 'Large file: priced by our team', requiresManualReview: true } } },
+      response: { status: 422, data: { detail: { code: 'LARGE_FILE', message: LARGE_FILE_MESSAGE, requiresManualReview: true } } },
     });
     const onPriceFailed = vi.fn();
-    render(<Harness {...baseProps({ rawFile: sizedFile(40_000_000), onPriceFailed })} />);
+    render(<Harness {...baseProps({ rawFile: sizedFile(60_000_000), onPriceFailed })} />);
     await waitFor(() => expect(mockGetUploadConfig).toHaveBeenCalled());
     await new Promise((r) => setTimeout(r, 0));
 
     driveToCalculate();
-    await waitFor(() => expect(onPriceFailed).toHaveBeenCalledWith('Large file: priced by our team', true));
+    await waitFor(() => expect(onPriceFailed).toHaveBeenCalledWith(LARGE_FILE_MESSAGE, true));
     // Leaving the material step would normally run DFM with the file's bytes.
     expect(mockAnalyzeDfm).not.toHaveBeenCalled();
     // The upload got a signal and a progress callback (the direct path).
@@ -161,12 +162,67 @@ describe('a part too large for the automatic checks (flag on)', () => {
     expect(typeof options.onProgress).toBe('function');
   });
 
+  it('at exactly the auto-price limit, the card shows the large-file message, not a DFM report', async () => {
+    mockGetUploadConfig.mockResolvedValue(FLAG_ON);
+    render(<Harness {...baseProps({ rawFile: sizedFile(50_000_000) })} />);
+    await waitFor(() => expect(mockGetUploadConfig).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    fireEvent.click(screen.getByText('FDM'));
+    fireEvent.click(screen.getByText('Next'));
+    fireEvent.click(screen.getByText('Next'));
+    expect(await screen.findByText(LARGE_FILE_MESSAGE)).toBeInTheDocument();
+    expect(mockAnalyzeDfm).not.toHaveBeenCalled();
+  });
+
   it('with the flag off, a 20 MB part still gets its DFM check', async () => {
     render(<Harness {...baseProps({ rawFile: sizedFile(20_000_000) })} />);
     fireEvent.click(screen.getByText('FDM'));
     fireEvent.click(screen.getByText('Next'));
     fireEvent.click(screen.getByText('Next'));
     await waitFor(() => expect(mockAnalyzeDfm).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe('a 30-50 MB part (flag on): priced automatically from its stored copy', () => {
+  const SLICED = {
+    quoteLineId: 'q1', unit_price: 120, total_price: 120, charges: [], fitReport: [], dfmVerdict: 'pass',
+    slicer: { printTimeSeconds: 3600, filamentGrams: 40, filamentMeters: 13, layers: 200, massGrams: 40 },
+    geometry: { volumeMm3: 30000, boundingBox: [50, 50, 50], triangleCount: 900000, isManifold: true },
+  };
+  beforeEach(() => mockCalculatePrice.mockResolvedValue(SLICED));
+
+  it('just under the limit: priced, and the card skips its own DFM report (one request cannot carry it)', async () => {
+    mockGetUploadConfig.mockResolvedValue(FLAG_ON);
+    const onPriceCalculated = vi.fn();
+    const onPriceFailed = vi.fn();
+    render(<Harness {...baseProps({ rawFile: sizedFile(49_999_999), onPriceCalculated, onPriceFailed })} />);
+    await waitFor(() => expect(mockGetUploadConfig).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+
+    driveToCalculate();
+    await waitFor(() => expect(onPriceCalculated).toHaveBeenCalled());
+    expect(onPriceFailed).not.toHaveBeenCalled();
+    expect(mockCalculatePrice.mock.calls[0][0].uploadedFileId).toBe('https://files.example.com/api/files/quote/x.stl');
+    expect(mockAnalyzeDfm).not.toHaveBeenCalled();
+    expect(screen.getByText(DFM_REPORT_TOO_LARGE_MESSAGE)).toBeInTheDocument();
+    expect(screen.queryByText(LARGE_FILE_MESSAGE)).not.toBeInTheDocument();
+  });
+
+  it('a reloaded 40 MB part is priced without downloading it into the browser', async () => {
+    mockGetUploadConfig.mockResolvedValue(FLAG_ON);
+    const stored = 'https://x/api/files/quote/' + 'ef'.repeat(32) + '.stl';
+    const fetchSpy = vi.fn(async () => new Response('solid x'));
+    window.fetch = fetchSpy as any;
+    const onPriceCalculated = vi.fn();
+    render(<Harness {...baseProps({ rawFile: undefined, fileSizeBytes: 40_000_000, thumbnailUrl: stored, fileUrl: stored, onPriceCalculated })} />);
+    await waitFor(() => expect(mockGetUploadConfig).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 0));
+    driveToCalculate();
+    await waitFor(() => expect(onPriceCalculated).toHaveBeenCalled());
+    expect(mockCalculatePrice.mock.calls[0][0].uploadedFileId).toBe(stored);
+    // Only the 3D thumbnail may fetch it (40 MB is under the preview limit).
+    expect(fetchSpy.mock.calls.filter((c: any[]) => String(c[0]).includes('/api/files/'))).toHaveLength(0);
+    expect(mockUploadFiles).not.toHaveBeenCalled();
   });
 });
 
@@ -204,7 +260,7 @@ describe('a reloaded part (no file in memory)', () => {
   async function calculateWithoutDownload(props: Partial<InlinePartCardProps>) {
     mockGetUploadConfig.mockResolvedValue(FLAG_ON);
     mockCalculatePrice.mockRejectedValue({
-      response: { status: 422, data: { detail: { code: 'LARGE_FILE', message: 'Large file: priced by our team' } } },
+      response: { status: 422, data: { detail: { code: 'LARGE_FILE', message: LARGE_FILE_MESSAGE } } },
     });
     const fetchSpy = vi.fn(async () => new Response('solid x'));
     window.fetch = fetchSpy as any;
@@ -214,7 +270,7 @@ describe('a reloaded part (no file in memory)', () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(screen.queryByTestId('thumbnail')).not.toBeInTheDocument();
     driveToCalculate();
-    await waitFor(() => expect(onPriceFailed).toHaveBeenCalledWith('Large file: priced by our team', true));
+    await waitFor(() => expect(onPriceFailed).toHaveBeenCalledWith(LARGE_FILE_MESSAGE, true));
     expect(mockCalculatePrice.mock.calls[0][0].uploadedFileId).toBe(stored);
     expect(fetchSpy).not.toHaveBeenCalled(); // the 300 MB file was never fetched
     expect(mockUploadFiles).not.toHaveBeenCalled();

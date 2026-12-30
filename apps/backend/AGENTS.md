@@ -30,5 +30,11 @@ Talks to slicer-service and the DFM engine over HTTP only (`SLICER_SERVICE_URL`,
 - Convert, round and format money only through `app/services/money.py`
   (rupees ↔ integer paise, GST and shipping constants); don't add new literals.
 - Every price comes from a real slice; don't reintroduce estimated pricing.
+- Never send slicer-service or DFM more than `FORWARD_MAX_BYTES` (31 MiB) of
+  file bytes: Cloud Run refuses the request. Bigger files go by storage key
+  (`ENGINES_READ_FROM_STORAGE`) or to staff (`AUTO_PRICE_MAX_BYTES`, 422
+  `LARGE_FILE`); see `app/api/core/upload_limits.py`. An engine's storage
+  failure (`app/services/engine_storage.py`) is not an outage: keep it out
+  of the circuit breakers.
 - Don't run: `seed_*.py`, `backfill_process_family.py`, `scripts/*.py` other than
   `verify_db_restore.py`. They write to whatever `DATABASE_URL` points at.

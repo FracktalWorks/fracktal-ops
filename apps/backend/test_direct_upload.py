@@ -362,6 +362,11 @@ class TestComplete(_RouteBase):
         self.assertEqual(data["geometryHash"], sha)
         self.assertEqual(data["fileSizeBytes"], len(CUBE_ISH))
         self.assertEqual(data["analysisStatus"], "pending")
+        # Metorite 1588: the streaming check's box and triangle count are
+        # kept, so pricing never downloads a large file to get them.
+        box = stl_bounding_box(CUBE_ISH)
+        self.assertEqual([data["boundingBoxX"], data["boundingBoxY"], data["boundingBoxZ"]], box)
+        self.assertEqual(data["triangleCount"], 3)
 
     async def test_dedupe_hit_keeps_one_copy(self):
         first = (await self.complete(await self.upload())).json()["files"][0]
@@ -684,7 +689,10 @@ class TestLargeFileManualReview(unittest.IsolatedAsyncioTestCase):
                 await calculate_quote_price(self._request(), None, deps=deps)
         self.assertEqual(ctx.exception.status_code, 422)
         self.assertEqual(ctx.exception.detail["code"], "LARGE_FILE")
-        self.assertEqual(ctx.exception.detail["message"], "Large file: priced by our team")
+        self.assertEqual(
+            ctx.exception.detail["message"],
+            "This file is large, so our team will price it and get back to you shortly.",
+        )
         self.assertTrue(ctx.exception.detail["requiresManualReview"])
         deps.run_in_threadpool.assert_not_called()  # never downloaded
         deps.httpx_async_client.assert_not_called()  # never sent to the slicer
@@ -735,7 +743,8 @@ class TestLargeFileManualReview(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ctx.exception.status_code, 422)
         self.assertEqual(ctx.exception.detail["code"], "LARGE_FILE")
         self.assertIn("31 MiB", ctx.exception.detail["reason"])
-        self.assertEqual(ctx.exception.detail["limitBytes"], 32_505_856)
+        # The smallest size not priced automatically: one byte over 31 MiB.
+        self.assertEqual(ctx.exception.detail["limitBytes"], 32_505_857)
         deps.run_in_threadpool.assert_not_called()
 
     async def test_small_file_with_flag_on_is_downloaded(self):

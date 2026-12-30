@@ -53,7 +53,13 @@ import {
 import { getCleanModelUrl } from '@/lib/blobRegistry';
 import { isUploadCancelled } from '@/lib/directUpload';
 import { previewBlocked, useUploadConfigState } from '@/hooks/useUploadConfig';
-import { LARGE_FILE_MESSAGE, LARGE_FILE_PREVIEW_BYTES, isTooLargeForEngines } from '@/lib/uploadLimits';
+import {
+  DFM_REPORT_TOO_LARGE_MESSAGE,
+  LARGE_FILE_MESSAGE,
+  LARGE_FILE_PREVIEW_BYTES,
+  isTooLargeForEngines,
+  isTooLargeForOneRequest,
+} from '@/lib/uploadLimits';
 import { UploadProgressBar } from '@/components/upload/UploadProgressBar';
 import { LargeFilePreview } from '@/components/upload/LargeFilePreview';
 import { defaultMaterial } from '@/lib/defaultMaterial';
@@ -299,8 +305,12 @@ export function InlinePartCard({
   const hasStoredUrl = Boolean(storedUrlOf(fileUrl, thumbnailUrl));
   // Stored, size unknown, direct uploads on: it could be a 300 MB file.
   const sizeUnknownStored = !partSizeBytes && hasStoredUrl && uploadConfig.directUploadEnabled;
-  // Never sent to the slicer or DFM as bytes: priced by our team.
+  // At or over the backend's auto-price limit (50 MB): not sliced or
+  // DFM-checked, priced by our team.
   const tooLargeForEngines = isTooLargeForEngines(partSizeBytes, uploadConfig);
+  // Over the single-request cap: priced from the stored copy only (the
+  // server's slicer and DFM read it there), never sent from this browser.
+  const tooLargeForOneRequest = isTooLargeForOneRequest(partSizeBytes);
   // Not loaded into the browser's 3D viewer or thumbnail.
   const tooLargeForPreview = previewBlocked({
     sizeBytes: partSizeBytes,
@@ -587,9 +597,16 @@ export function InlinePartCard({
   const runFullDfmReport = async () => {
     if (!rawFile) return;
     if (tooLargeForEngines) {
-      // Sending it would 413 at Cloud Run; the part goes to manual review.
+      // Not checked automatically: the part goes to manual review.
       setDfmV2Requested(true);
       setDfmV2Error(LARGE_FILE_MESSAGE);
+      return;
+    }
+    if (tooLargeForOneRequest) {
+      // This report sends the bytes in one request, which Cloud Run would
+      // refuse (413). Calculate still runs the check on the stored copy.
+      setDfmV2Requested(true);
+      setDfmV2Error(DFM_REPORT_TOO_LARGE_MESSAGE);
       return;
     }
     setDfmV2Requested(true);
@@ -985,10 +1002,11 @@ export function InlinePartCard({
 
     // ── Step 1: Resolve a File object to send to the slicer ───────
     // A large part already in storage isn't downloaded again: the server
-    // prices it by hand and needs only its link. Nor is one whose size is
-    // unknown with direct uploads on: the server answers from the link alone
-    // (a price, or "priced by our team"), so the bytes are never needed here.
-    const skipDownload = hasStoredUrl && (tooLargeForEngines || sizeUnknownStored);
+    // prices it from its stored copy (or by hand) and needs only its link.
+    // Nor is one whose size is unknown with direct uploads on: the server
+    // answers from the link alone (a price, or "priced by our team"), so the
+    // bytes are never needed here.
+    const skipDownload = hasStoredUrl && (tooLargeForEngines || tooLargeForOneRequest || sizeUnknownStored);
     if (!fileToAnalyze && !skipDownload) {
       // No raw file in memory — try to fetch from the stored URL
       const sourceUrl = thumbnailUrl;

@@ -3869,6 +3869,8 @@ export interface components {
             maxDirectUploadBytes: number;
             /** Forwardmaxbytes */
             forwardMaxBytes: number;
+            /** Autopricemaxbytes */
+            autoPriceMaxBytes: number;
             /** Chunksizebytes */
             chunkSizeBytes: number;
         };

@@ -293,7 +293,10 @@ on a 4 GiB instance (measured), while the default concurrency of 4 plus
 the old, never-tripping 3M cap let a single legal 49 MB upload OOM-kill it.
 Raising either number means re-measuring (DFM-Engine's
 `checks/mesh_limits.py` has the method and figures); `DFM_MAX_TRIANGLES`
-on both `dfm` and `backend` overrides the cap.
+on both `dfm` and `backend` overrides the cap. Automatic prices up to 50 MB
+(backend `ENGINES_READ_FROM_STORAGE`, Metorite 1588) need `dfm` at
+`--memory=8Gi`, `GCS_BUCKET` on `dfm` and `slicer-service`, and the backend's
+`DFM_MAX_LOAD_TRIANGLES`: `docs/operations/DIRECT-UPLOADS.md` section 6.
 
 `--max-instances` bounds the worst-case concurrent compute (and
 therefore worst-case burn rate) independent of the billing kill-switch

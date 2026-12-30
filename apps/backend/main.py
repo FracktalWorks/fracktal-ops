@@ -11,6 +11,7 @@ from app.api.core.db import db          # single shared Prisma instance
 from app.api.core.request_context import RequestIDMiddleware, install_request_id_logging
 from app.api.core.signed_file_urls import SignedFileUrlMiddleware
 from app.services.email_config_check import check_email_config
+from app.services.engine_storage import warn_on_half_on_config
 
 # ── Sentry (error tracking) ─────────────────────────────────────────────
 # Safe no-op when SENTRY_DSN is unset (the common case: local dev, tests,
@@ -102,6 +103,12 @@ async def lifespan(app: FastAPI):
         check_email_config()
     except Exception as e:  # a check must never stop the app from serving
         logger.warning(f"Email config check failed: {type(e).__name__}")
+    # WARNING when automatic pricing over 31 MiB is on but DFM would skip
+    # most of those files (Metorite 1588). Never blocks startup.
+    try:
+        warn_on_half_on_config(logger)
+    except Exception as e:
+        logger.warning(f"Engine storage config check failed: {type(e).__name__}")
     yield
     if db.is_connected():
         await db.disconnect()

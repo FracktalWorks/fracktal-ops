@@ -131,6 +131,8 @@ COPY def_json_resolver.py ./
 # fine but every /analyze died with ModuleNotFoundError at import time.
 # test_dockerfile_modules.py guards against this drifting again.
 COPY machine_classes.py ./
+# Reads a model from the uploads bucket by its storage key (storageKey on /analyze).
+COPY storage_source.py ./
 
 # ── Runtime configuration ────────────────────────────────────────────────────
 # Tell cura_command.py where the CuraEngine binary lives

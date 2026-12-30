@@ -29,8 +29,10 @@ from app.api.core.rate_limit import ComputeRateLimit
 from app.api.core.upload_limits import (
     FORWARD_MAX_BYTES,
     MAX_DIRECT_UPLOAD_BYTES,
+    auto_price_limit,
     direct_upload_enabled,
-    too_large_to_forward,
+    engines_read_from_storage,
+    too_large_to_auto_price,
 )
 from app.api.routes.auth import get_current_user_optional
 from app.api.routes.upload import persist_uploaded_file_metadata
@@ -50,6 +52,22 @@ def _require_enabled() -> None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not Found")
 
 
+def _engines_read_by_key() -> bool:
+    """Whether the slicer and DFM read stored files themselves: the flag, and
+    a bucket they can read (services/quote_calculation.py decides per file
+    the same way)."""
+    if not engines_read_from_storage():
+        return False
+    try:
+        return storage_service.provider_name == "gcs"
+    except Exception:
+        return False
+
+
+def _auto_price_limit() -> int:
+    return auto_price_limit(engines_read_by_key=_engines_read_by_key())
+
+
 def _origin_allowed(origin: str) -> bool:
     """The same origins main.py's CORS middleware lets call this API."""
     exact = [o.strip() for o in os.getenv("CORS_ALLOWED_ORIGINS", "").split(",") if o.strip()] or [
@@ -67,8 +85,12 @@ def _origin_allowed(origin: str) -> bool:
 class UploadConfigResponse(BaseModel):
     directUploadEnabled: bool
     maxDirectUploadBytes: int
-    # Above this a part isn't sent to the slicer or DFM: priced by our team.
+    # The most the backend sends the slicer or DFM as bytes in one request.
     forwardMaxBytes: int
+    # A file this size or bigger isn't sliced or DFM-checked: our team prices
+    # it. AUTO_PRICE_MAX_BYTES (50 MB) when the engines read stored files
+    # themselves, else no more than forwardMaxBytes + 1 (Metorite 1588).
+    autoPriceMaxBytes: int
     chunkSizeBytes: int
 
 
@@ -125,6 +147,7 @@ async def upload_config() -> dict:
         "directUploadEnabled": direct_upload_enabled(),
         "maxDirectUploadBytes": MAX_DIRECT_UPLOAD_BYTES,
         "forwardMaxBytes": FORWARD_MAX_BYTES,
+        "autoPriceMaxBytes": _auto_price_limit(),
         "chunkSizeBytes": du.READ_CHUNK_BYTES,
     }
 
@@ -221,6 +244,9 @@ async def complete_direct_upload(request: Request, body: DirectUploadCompleteReq
         file_type=du.STL_EXT,
         geometry_hash=inspection.sha256,
         stored_key=stored_key,
+        # Pricing reads these instead of downloading the file (Metorite 1588).
+        bounding_box=inspection.bbox,
+        triangle_count=inspection.triangle_count,
     )
     return {
         "message": "Files uploaded successfully",
@@ -236,7 +262,7 @@ async def complete_direct_upload(request: Request, body: DirectUploadCompleteReq
                 "dfmError": None,
                 "boundingBoxMm": inspection.bbox,
                 "triangleCount": inspection.triangle_count,
-                "largeFile": too_large_to_forward(inspection.size_bytes),
+                "largeFile": too_large_to_auto_price(inspection.size_bytes, _auto_price_limit()),
             }
         ],
     }
