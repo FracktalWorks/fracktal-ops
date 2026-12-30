@@ -139,6 +139,18 @@ describe('large-file preview', () => {
     expect(screen.queryByText('Large file: preview not shown')).not.toBeInTheDocument();
     expect(screen.getByTestId('thumbnail')).toBeInTheDocument();
   });
+
+  // The placeholder names the file, so the line under the thumbnail doesn't
+  // (#692); a normal file is named once, under its thumbnail.
+  it('names the file exactly once, with or without the large-file placeholder', () => {
+    const { unmount } = render(<InlinePartCard {...baseProps({ rawFile: sizedFile(60_000_000) })} />);
+    expect(screen.getByTestId('large-file-preview')).toBeInTheDocument();
+    expect(screen.getAllByText('housing.stl')).toHaveLength(1);
+    unmount();
+    render(<InlinePartCard {...baseProps()} />);
+    expect(screen.queryByTestId('large-file-preview')).not.toBeInTheDocument();
+    expect(screen.getAllByText('housing.stl')).toHaveLength(1);
+  });
 });
 
 describe('a part too large for the automatic checks (flag on)', () => {
