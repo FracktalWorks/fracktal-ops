@@ -92,8 +92,8 @@ export const DIRECT_UPLOAD_THRESHOLD_BYTES = MAX_UPLOAD_BYTES;
 
 // The most the backend sends to the slicer and DFM as bytes (backend
 // FORWARD_MAX_BYTES: 31 MiB, Cloud Run's 32 MiB request cap less 1 MiB of
-// multipart framing). Above it a part is priced by our team. The backend's
-// GET /upload/config says the real number; this is the default until then.
+// multipart framing). The backend's GET /upload/config says the real number;
+// this is the default until then.
 export const FORWARD_MAX_BYTES = 31 * 1024 * 1024;
 
 // A browser-rendering limit, unrelated to any upload limit: over this the 3D
@@ -102,13 +102,25 @@ export const FORWARD_MAX_BYTES = 31 * 1024 * 1024;
 // the server's stored fileSizeBytes for a reloaded part.
 export const LARGE_FILE_PREVIEW_BYTES = 50 * 1000 * 1000;
 
-// The backend's own words for a part routed to manual review for its size.
-export const LARGE_FILE_MESSAGE = 'Large file: priced by our team';
+// The backend's own words for a part routed to manual review for its size
+// (apps/backend/app/api/core/upload_limits.py LARGE_FILE_MESSAGE;
+// test_upload_limits.py fails if the two differ).
+export const LARGE_FILE_MESSAGE = 'This file is large, so our team will price it and get back to you shortly.';
+
+// The part card's own printability report sends the file's bytes in one
+// request, which can't be done above SMALL_UPLOAD_MAX_BYTES. The price call
+// still runs the printability check, on the stored copy.
+export const DFM_REPORT_TOO_LARGE_MESSAGE =
+  "The detailed printability report isn't shown for files this large. We still check printability when we calculate the price.";
 
 export interface UploadConfig {
   directUploadEnabled: boolean;
   maxDirectUploadBytes: number;
   forwardMaxBytes: number;
+  /** A file this size or bigger is priced by our team, not sliced (backend
+   *  AUTO_PRICE_MAX_BYTES, or forwardMaxBytes + 1 while the slicer and DFM
+   *  can't read stored files themselves). */
+  autoPriceMaxBytes: number;
   chunkSizeBytes: number;
 }
 
@@ -116,6 +128,8 @@ export const DIRECT_UPLOAD_DISABLED: UploadConfig = {
   directUploadEnabled: false,
   maxDirectUploadBytes: DIRECT_UPLOAD_MAX_BYTES,
   forwardMaxBytes: FORWARD_MAX_BYTES,
+  // Until the backend says otherwise: what one request can carry, as on main.
+  autoPriceMaxBytes: FORWARD_MAX_BYTES + 1,
   chunkSizeBytes: 8 * 1024 * 1024,
 };
 
@@ -140,9 +154,22 @@ export function filesTooLargeMessage(config: UploadConfig): string {
     : FILES_TOO_LARGE_MESSAGE;
 }
 
-/** True when the part is too big for the automatic slice and DFM check. */
+/** True when the part is too big for the automatic slice and DFM check:
+ *  config.autoPriceMaxBytes or more. Our team prices it. */
 export function isTooLargeForEngines(sizeBytes: number | undefined, config: UploadConfig): boolean {
-  return Boolean(config.directUploadEnabled && sizeBytes && sizeBytes > config.forwardMaxBytes);
+  return Boolean(config.directUploadEnabled && sizeBytes && sizeBytes >= config.autoPriceMaxBytes);
+}
+
+/** True when the browser can't send this file's bytes in one request (the
+ *  part card's printability report, staff Analyse): over the single-request
+ *  upload cap. Such a part is priced from its stored copy only. */
+export function isTooLargeForOneRequest(sizeBytes: number | undefined): boolean {
+  return Boolean(sizeBytes && sizeBytes > SMALL_UPLOAD_MAX_BYTES);
+}
+
+/** "Files over 50 MB are priced by our team." -- the number is the backend's. */
+export function autoPriceNote(config: UploadConfig): string {
+  return `Files over ${formatMegabytes(config.autoPriceMaxBytes)} are priced by our team.`;
 }
 
 /** "30 MB", "31.3 MB", "312 MB" -- decimal, like every limit shown in the app. */

@@ -6,6 +6,17 @@ vi.mock('@/components/admin/EmailIdentitySettings', () => ({
   EmailIdentitySettings: () => <div data-testid="email-identity">Email identity</div>,
 }));
 
+// The upload limits row reads the backend's GET /upload/config.
+const { uploadConfig } = vi.hoisted(() => ({
+  uploadConfig: {
+    current: {
+      directUploadEnabled: false, maxDirectUploadBytes: 300_000_000, forwardMaxBytes: 32_505_856,
+      autoPriceMaxBytes: 32_505_857, chunkSizeBytes: 8 * 1024 * 1024,
+    },
+  },
+}));
+vi.mock('@/hooks/useUploadConfig', () => ({ useUploadConfig: () => uploadConfig.current }));
+
 import AdminSettings from '../AdminSettings';
 
 describe('Settings page shows where settings live, edits nothing fake (#585)', () => {
@@ -22,6 +33,22 @@ describe('Settings page shows where settings live, edits nothing fake (#585)', (
     expect(where).toHaveTextContent('Default margin');
     expect(where).toHaveTextContent('18% on every quote and order');
     expect(screen.getByRole('link', { name: /open pricing engine/i })).toHaveAttribute('href', '/dashboard/engine');
+  });
+
+  it("states the upload and automatic-pricing limits the backend reports", () => {
+    const off = uploadConfig.current;
+    try {
+      const { unmount } = render(<MemoryRouter><AdminSettings /></MemoryRouter>);
+      expect(screen.getByTestId('settings-where')).toHaveTextContent('Maximum file size 30 MB');
+      unmount();
+      uploadConfig.current = { ...off, directUploadEnabled: true, autoPriceMaxBytes: 50_000_000 };
+      render(<MemoryRouter><AdminSettings /></MemoryRouter>);
+      const where = screen.getByTestId('settings-where');
+      expect(where).toHaveTextContent('Maximum file size 300 MB');
+      expect(where).toHaveTextContent('Files of 50 MB and over are not sliced or checked automatically: our team prices them by hand.');
+    } finally {
+      uploadConfig.current = off;
+    }
   });
 
   it('keeps the real, server-backed email identity section', () => {

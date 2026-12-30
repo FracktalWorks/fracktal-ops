@@ -39,7 +39,7 @@ import { toast } from '@/hooks/use-toast';
 import { priceSourceFor } from '@/lib/priceSource';
 import { useUploadConfig } from '@/hooks/useUploadConfig';
 import { isUploadCancelled } from '@/lib/directUpload';
-import { isTooLargeForEngines, maxUploadBytes } from '@/lib/uploadLimits';
+import { isTooLargeForEngines, isTooLargeForOneRequest, maxUploadBytes } from '@/lib/uploadLimits';
 import { UploadProgressBar } from '@/components/upload/UploadProgressBar';
 
 const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
@@ -387,10 +387,11 @@ export default function InternalQuoteBuilder() {
       // order/project-loaded item is always handled, not left on
       // addItemsToQuote's instant mock estimate.
       for (const f of newFiles) {
-        if (isTooLargeForEngines(f.size, uploadConfig)) {
+        if (isTooLargeForEngines(f.size, uploadConfig) || isTooLargeForOneRequest(f.size)) {
           // Analyse would download it and send it to the slicer as bytes
-          // (413). The price call answers "Large file: priced by our team"
-          // without either, and the part waits for a price by hand.
+          // in one request (413 over 30 MB). The price call needs neither:
+          // the server slices its stored copy, or (at the auto-price limit
+          // and over) answers that our team prices it by hand.
           calculateItemPricing(f.id);
           continue;
         }

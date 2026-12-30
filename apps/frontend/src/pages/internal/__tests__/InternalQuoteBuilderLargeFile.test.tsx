@@ -4,8 +4,10 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 // Direct uploads (Metorite 1569) in the staff quote builder: a part over the
-// forward limit isn't downloaded and sliced by Analyse (that would 413);
-// it's priced once, and the server says "Large file: priced by our team".
+// single-request size isn't downloaded and sliced by Analyse (that would
+// 413); it's priced once by the server from its stored copy, or, at the
+// auto-price limit and over (Metorite 1588), the server says our team
+// prices it (LARGE_FILE_MESSAGE).
 
 const { mockGetUploadConfig } = vi.hoisted(() => ({ mockGetUploadConfig: vi.fn() }));
 vi.mock('@/lib/api', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/api')>()),
@@ -37,11 +39,11 @@ vi.mock('@/components/quote/ModelViewer', () => ({ ModelViewer: () => null }));
 vi.mock('@/components/parts/ModelThumbnail', () => ({ ModelThumbnail: () => <div data-testid="thumbnail" /> }));
 
 import { calculatePrice, uploadFiles, analyzeFile } from '@/lib/api';
-import { DIRECT_UPLOAD_DISABLED } from '@/lib/uploadLimits';
+import { DIRECT_UPLOAD_DISABLED, LARGE_FILE_MESSAGE } from '@/lib/uploadLimits';
 import { useInternalQuoteStore } from '@/store/internalQuoteStore';
 import InternalQuoteBuilder from '../InternalQuoteBuilder';
 
-const FLAG_ON = { directUploadEnabled: true, maxDirectUploadBytes: 300e6, forwardMaxBytes: 30e6, chunkSizeBytes: 8 * 1024 * 1024 };
+const FLAG_ON = { directUploadEnabled: true, maxDirectUploadBytes: 300e6, forwardMaxBytes: 30e6, autoPriceMaxBytes: 50e6, chunkSizeBytes: 8 * 1024 * 1024 };
 
 function sizedFile(name: string, size: number): File {
   const f = new File(['solid x'], name);
@@ -71,7 +73,7 @@ beforeEach(() => {
   toastMock.mockReset();
   mockGetUploadConfig.mockReset().mockResolvedValue(DIRECT_UPLOAD_DISABLED);
   vi.mocked(calculatePrice).mockReset().mockRejectedValue({
-    response: { status: 422, data: { detail: { code: 'LARGE_FILE', message: 'Large file: priced by our team' } } },
+    response: { status: 422, data: { detail: { code: 'LARGE_FILE', message: LARGE_FILE_MESSAGE } } },
   });
   vi.mocked(uploadFiles).mockReset().mockImplementation(async (files: File[]) => ({
     message: 'ok',
@@ -99,8 +101,26 @@ describe('quote builder: large files', () => {
     const options = vi.mocked(uploadFiles).mock.calls[0][2]!;
     expect(options.signal).toBeInstanceOf(AbortSignal);
     await waitFor(() =>
-      expect(useInternalQuoteStore.getState().currentInternalQuote!.items[0].pricingError).toBe('Large file: priced by our team'),
+      expect(useInternalQuoteStore.getState().currentInternalQuote!.items[0].pricingError).toBe(LARGE_FILE_MESSAGE),
     );
+  });
+
+  it('flag on: a 40 MB part is priced from its stored copy, never downloaded for Analyse', async () => {
+    mockGetUploadConfig.mockResolvedValue(FLAG_ON);
+    vi.mocked(calculatePrice).mockReset().mockResolvedValue({
+      quoteLineId: 'q1', unit_price: 120, total_price: 120, charges: [], fitReport: [], dfmVerdict: 'pass',
+      slicer: { printTimeSeconds: 3600, filamentGrams: 40, filamentMeters: 13, layers: 200, massGrams: 40 },
+      geometry: { volumeMm3: 30000, boundingBox: [50, 50, 50], triangleCount: 900000, isManifold: true },
+    } as any);
+    useInternalQuoteStore.getState().createQuote();
+    const { container } = renderBuilder();
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+
+    await drop(container, sizedFile('bracket.stl', 40_000_000));
+
+    await waitFor(() => expect(calculatePrice).toHaveBeenCalledTimes(1));
+    expect(analyzeFile).not.toHaveBeenCalled();
+    expect(window.fetch).not.toHaveBeenCalled();
   });
 
   it('flag on: 300,000,001 bytes is refused before any upload', async () => {
