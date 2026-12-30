@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils';
 import { getAuthHeaders, downloadOrderInvoice, extractErrorMessage } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import { StatusBadge } from '@/components/shared/StatusBadge';
+import { orderStatusLabel } from '@/components/shared/statusLabels';
 import { ReviewStageBadge } from '@/components/internal/ReviewStageBadge';
 import { RecordPaymentDialog } from '@/components/internal/RecordPaymentDialog';
 import { SendUnpaidDialog } from '@/components/internal/SendUnpaidDialog';
@@ -647,14 +648,15 @@ export default function InternalOrderDetail() {
   // a stage-matched confirmation label instead of staying stuck on "Sent to Production ✓".
   const pastHandoff = !order.sentToProductionAt
     && ['in_production', 'quality_check', 'ready', 'shipped', 'delivered', 'cancelled', 'refunded'].includes(order.status);
+  // Status wording from orderStatusLabel, so the pill reads like the badge.
   const sentStageLabel = (() => {
     switch (order.status) {
-      case 'quality_check': return 'Quality Check ✓';
-      case 'ready': return order.deliveryMethod === 'pickup' ? 'Ready for Pickup ✓' : 'Ready to Ship ✓';
-      case 'shipped': return 'Shipped ✓';
-      case 'delivered': return 'Delivered ✓';
-      case 'cancelled': return 'Cancelled';
-      case 'refunded': return 'Refunded';
+      case 'ready': return order.deliveryMethod === 'pickup' ? 'Ready for pickup ✓' : 'Ready to ship ✓';
+      case 'quality_check':
+      case 'shipped':
+      case 'delivered': return `${orderStatusLabel(order.status)} ✓`;
+      case 'cancelled':
+      case 'refunded': return orderStatusLabel(order.status);
       default: return 'Sent to Production ✓';
     }
   })();

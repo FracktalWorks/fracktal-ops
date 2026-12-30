@@ -410,9 +410,9 @@ describe('InternalOrderDetail — Issue #338', () => {
   });
 
   it.each([
-    ['quality_check', 'standard', 'Quality Check ✓'],
-    ['ready', 'standard', 'Ready to Ship ✓'],
-    ['ready', 'pickup', 'Ready for Pickup ✓'],
+    ['quality_check', 'standard', 'Quality check ✓'],
+    ['ready', 'standard', 'Ready to ship ✓'],
+    ['ready', 'pickup', 'Ready for pickup ✓'],
     ['shipped', 'standard', 'Shipped ✓'],
     ['delivered', 'standard', 'Delivered ✓'],
     ['cancelled', 'standard', 'Cancelled'],
@@ -458,7 +458,7 @@ describe('InternalOrderDetail — Issue #338', () => {
       } as any);
       renderPage();
       for (const label of [
-        'Sent to Production ✓', 'Quality Check ✓', 'Ready to Ship ✓', 'Ready for Pickup ✓',
+        'Sent to Production ✓', 'Quality check ✓', 'Ready to ship ✓', 'Ready for pickup ✓',
         'Shipped ✓', 'Delivered ✓', 'Cancelled', 'Refunded', 'Send to Production',
       ]) {
         expect(screen.queryByRole('button', { name: label })).not.toBeInTheDocument();
