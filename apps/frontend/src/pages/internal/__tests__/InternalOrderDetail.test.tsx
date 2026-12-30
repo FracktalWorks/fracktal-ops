@@ -416,6 +416,11 @@ describe('InternalOrderDetail — Issue #338', () => {
     ['shipped', 'standard', 'Shipped ✓'],
     ['delivered', 'standard', 'Delivered ✓'],
     ['cancelled', 'standard', 'Cancelled'],
+    ['refunded', 'standard', 'Refunded'],
+    // Stages with no label of their own keep the plain sent label.
+    ['in_production', 'standard', 'Sent to Production ✓'],
+    ['paid', 'standard', 'Sent to Production ✓'],
+    ['confirmed', 'pickup', 'Sent to Production ✓'],
   ])(
     'updates the sent button label to match the current stage (%s / %s -> %s)',
     (status, deliveryMethod, expectedLabel) => {
@@ -427,6 +432,37 @@ describe('InternalOrderDetail — Issue #338', () => {
       renderPage();
       const pill = screen.getByRole('button', { name: expectedLabel });
       expect(pill).toBeDisabled();
+      cleanup();
+    }
+  );
+
+  it('colours a sent-then-refunded order as an exception, not a success', () => {
+    vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+      data: { ...mockOrder, status: 'refunded', sentToProductionAt: '2026-10-24T10:08:00Z' },
+      isLoading: false,
+      error: null,
+    } as any);
+    renderPage();
+    const pill = screen.getByRole('button', { name: 'Refunded' });
+    expect(pill.className).toContain('!bg-destructive/80');
+    expect(pill.className).not.toContain('!bg-emerald-600');
+  });
+
+  it.each(['shipped', 'delivered', 'cancelled', 'refunded'])(
+    'shows no stage pill for a %s order that was never sent to production',
+    (status) => {
+      vi.mocked(useInternalDataModule.useOrderDetailQuery).mockReturnValue({
+        data: { ...mockOrder, status, sentToProductionAt: null },
+        isLoading: false,
+        error: null,
+      } as any);
+      renderPage();
+      for (const label of [
+        'Sent to Production ✓', 'Quality Check ✓', 'Ready to Ship ✓', 'Ready for Pickup ✓',
+        'Shipped ✓', 'Delivered ✓', 'Cancelled', 'Refunded', 'Send to Production',
+      ]) {
+        expect(screen.queryByRole('button', { name: label })).not.toBeInTheDocument();
+      }
       cleanup();
     }
   );
