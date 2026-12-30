@@ -6,8 +6,8 @@ import { useCustomerJobStore } from '@/store/customerJobStore';
 import { useProjectStore } from '@/store/projectStore';
 import { useCustomerAuthStore } from '@/store/authStore';
 import { toast } from '@/hooks/use-toast';
-import { uploadFiles } from '@/lib/api';
-import { FILE_TOO_LARGE_MESSAGE, FILES_TOO_LARGE_MESSAGE } from '@/lib/uploadLimits';
+import { apiClient, resetUploadConfigCache, uploadFiles } from '@/lib/api';
+import { FILE_TOO_LARGE_MESSAGE, FILES_TOO_LARGE_MESSAGE, FORWARD_MAX_BYTES } from '@/lib/uploadLimits';
 
 const mockNavigate = vi.fn();
 vi.mock('react-router-dom', async () => {
@@ -249,6 +249,30 @@ describe('CustomerHomePage — the upload limit (Metorite 1569)', () => {
   it('the drop zone says 30 MB', () => {
     render(<CustomerHomePage />);
     expect(screen.getByText('Maximum file size: 30 MB')).toBeInTheDocument();
+    expect(screen.queryByTestId('auto-price-note')).not.toBeInTheDocument();
+  });
+
+  // Metorite 1588: with direct uploads on, the box gives the upload limit
+  // and the backend's auto-price limit (GET /upload/config), never a number
+  // written into the page.
+  it('with direct uploads on: 300 MB, and files over the auto-price limit are priced by our team', async () => {
+    resetUploadConfigCache();
+    const original = apiClient.get.bind(apiClient);
+    const spy = vi.spyOn(apiClient, 'get').mockImplementation(((url: string, ...rest: any[]) =>
+      url === '/upload/config'
+        ? Promise.resolve({ data: {
+            directUploadEnabled: true, maxDirectUploadBytes: 300_000_000, forwardMaxBytes: FORWARD_MAX_BYTES,
+            autoPriceMaxBytes: 45_000_000, chunkSizeBytes: 8 * 1024 * 1024,
+          } })
+        : original(url, ...rest)) as any);
+    try {
+      render(<CustomerHomePage />);
+      expect(await screen.findByText('Maximum file size: 300 MB')).toBeInTheDocument();
+      expect(screen.getByTestId('auto-price-note')).toHaveTextContent('Files over 45 MB are priced by our team.');
+    } finally {
+      spy.mockRestore();
+      resetUploadConfigCache();
+    }
   });
 
   const sized = (name: string, size: number) => {

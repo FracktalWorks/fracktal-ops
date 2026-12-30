@@ -107,6 +107,25 @@ class TheLimit(unittest.TestCase):
         self.assertNotIn("${", frontend)
         self.assertEqual(frontend, FILE_TOO_LARGE_MESSAGE)
 
+    def test_the_frontend_shows_the_same_large_file_message(self):
+        """A part at the auto-price limit (Metorite 1588): the part card
+        matches the server's words to route it to our team."""
+        from app.api.core.upload_limits import LARGE_FILE_MESSAGE
+        self.assertEqual(
+            LARGE_FILE_MESSAGE,
+            "This file is large, so our team will price it and get back to you shortly.",
+        )
+        src = FRONTEND_LIMITS.read_text(encoding="utf-8")
+        m = re.search(r"export const LARGE_FILE_MESSAGE = '([^']*)';", src)
+        self.assertIsNotNone(m, f"LARGE_FILE_MESSAGE not found in {FRONTEND_LIMITS}")
+        self.assertEqual(m.group(1), LARGE_FILE_MESSAGE)
+
+    def test_the_frontend_never_hardcodes_the_auto_price_limit(self):
+        """The backend's GET /upload/config says it (autoPriceMaxBytes)."""
+        src = FRONTEND_LIMITS.read_text(encoding="utf-8")
+        self.assertNotRegex(src, r"autoPriceMaxBytes:\s*50")
+        self.assertRegex(src, r"autoPriceMaxBytes: FORWARD_MAX_BYTES \+ 1,")
+
 
 class _Stream:
     def __init__(self, data: bytes):

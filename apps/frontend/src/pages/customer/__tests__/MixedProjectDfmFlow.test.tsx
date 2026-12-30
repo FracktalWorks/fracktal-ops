@@ -187,6 +187,15 @@ describe('Mixed Project DFM Grading & Helpers', () => {
       .toBe("Couldn't be priced automatically: slicing it takes too long with these settings");
   });
 
+  // Metorite 1588: a part too large to price automatically keeps the
+  // server's own words on its review line.
+  it('a part too large to price automatically keeps the server message', () => {
+    const reason = 'This file is large, so our team will price it and get back to you shortly.';
+    const item = { ...makeMockItem({ id: '11', name: 'big.stl' }), config: { reviewReason: reason } };
+    expect(classifyJobItem(item)).toBe('review');
+    expect(extractDfmReasons(item)).toEqual([reason]);
+  });
+
   it('review lines show the server reasons from Calculate', () => {
     const item: any = makeMockItem({ id: '10', name: 'thin.stl', dfmVerdict: 'consult', totalPrice: 90, dfm: {} });
     item.pricing.dfmReasons = ['Wall thickness 0.6 mm is below 0.8 mm for PLA'];

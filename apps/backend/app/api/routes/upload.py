@@ -55,6 +55,8 @@ async def persist_uploaded_file_metadata(
     file_type: str,
     geometry_hash: str,
     stored_key: typing.Optional[str] = None,
+    bounding_box: typing.Optional[typing.Sequence[float]] = None,
+    triangle_count: typing.Optional[int] = None,
 ) -> typing.Optional[str]:
     """
     Safely get or create an UploadedFile database record for an uploaded file.
@@ -76,7 +78,20 @@ async def persist_uploaded_file_metadata(
     4. Fail-safe / best-effort:
        Database lookup/insert failures are logged and caught, returning None without
        failing the upload HTTP request.
+
+    bounding_box / triangle_count: what a streaming read of the stored file
+    found (direct uploads, Metorite 1588). Kept on the row so pricing never
+    has to download a large file to choose a machine or pre-check DFM.
     """
+    geometry: dict = {}
+    if bounding_box is not None and len(bounding_box) == 3:
+        geometry.update(
+            boundingBoxX=float(bounding_box[0]),
+            boundingBoxY=float(bounding_box[1]),
+            boundingBoxZ=float(bounding_box[2]),
+        )
+    if isinstance(triangle_count, int) and triangle_count > 0:
+        geometry["triangleCount"] = triangle_count
     try:
         # Step 1: Check for existing metadata row matching physical URL and originalName
         existing = await db_client.uploadedfile.find_first(
@@ -103,7 +118,8 @@ async def persist_uploaded_file_metadata(
             # deleted while the customer is still configuring it.
             await db_client.uploadedfile.update(
                 where={"id": existing.id},
-                data={"uploadedAt": datetime.now(timezone.utc), "retentionCheckedAt": None},
+                # Same stored bytes (same fileUrl), so the same geometry.
+                data={"uploadedAt": datetime.now(timezone.utc), "retentionCheckedAt": None, **geometry},
             )
             logger.info(
                 f"Reusing existing UploadedFile {existing.id} for '{original_name}' (fileUrl: {existing.fileUrl})"
@@ -118,7 +134,9 @@ async def persist_uploaded_file_metadata(
                 "fileSizeBytes": file_size_bytes,
                 "fileType": file_type,
                 "geometryHash": geometry_hash,
-                # Geometry fields left null — populated at /pricing/calculate time.
+                # The rest of the geometry is filled in at /pricing/calculate
+                # time; a direct upload's box and triangle count come from
+                # its streaming check.
                 "volumeMm3": None,
                 "surfaceAreaMm2": None,
                 "boundingBoxX": None,
@@ -127,6 +145,7 @@ async def persist_uploaded_file_metadata(
                 "triangleCount": None,
                 "isManifold": None,
                 "analysisStatus": "pending",
+                **geometry,
             })
         )
         return record.id

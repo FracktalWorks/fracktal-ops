@@ -89,48 +89,104 @@ MAX_DIRECT_UPLOAD_BYTES = 300 * 1000 * 1000
 # or DFM-Engine. Both are Cloud Run over HTTP/1, which refuses a request body
 # over 32 MiB (33,554,432 bytes), so one multipart request can carry at most
 # that, less its framing (boundaries, part headers, the small form fields):
-# 31 MiB, leaving 1 MiB for it. Above it a part is priced by our team.
+# 31 MiB, leaving 1 MiB for it.
 #
 # Not MAX_UPLOAD_BYTES: that is what the backend accepts in one upload
 # request today (30 MB, #696). Files between 30 MB and about 32 MiB were
 # stored before #696, when the only cap was Cloud Run's, and main still
-# slices them; this limit keeps doing so, flag or not.
+# slices them; this limit keeps doing so.
 FORWARD_MAX_BYTES = 31 * 1024 * 1024  # 32,505,856
 
+# ── Automatic pricing up to 50 MB (Metorite 1588) ──────────────────────────
+# A part whose file is AUTO_PRICE_MAX_BYTES or more is not sliced and not
+# DFM-checked: it goes to staff, who price it by hand. Below it, every price
+# is a real slice plus a DFM check. Decimal, env-configurable, default 50 MB
+# (measured on 2 CPU / 4 GiB: a clean 50 MB, 1M-triangle mesh slices in 43 s
+# and DFM takes 34 s).
+AUTO_PRICE_MAX_BYTES_DEFAULT = 50_000_000
+
 LARGE_FILE_CODE = "LARGE_FILE"
-LARGE_FILE_MESSAGE = "Large file: priced by our team"
+# Keep in step with LARGE_FILE_MESSAGE in apps/frontend/src/lib/uploadLimits.ts
+# (test_upload_limits.py compares them).
+LARGE_FILE_MESSAGE = "This file is large, so our team will price it and get back to you shortly."
+
+
+def _env_flag(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def direct_upload_enabled() -> bool:
     """Read at call time so a test (or an env change on a new revision) applies."""
-    return os.getenv("DIRECT_UPLOAD_ENABLED", "").strip().lower() in ("1", "true", "yes", "on")
+    return _env_flag("DIRECT_UPLOAD_ENABLED")
+
+
+def engines_read_from_storage() -> bool:
+    """ENGINES_READ_FROM_STORAGE: send the slicer and DFM the file's storage
+    key instead of its bytes, so files over FORWARD_MAX_BYTES can be priced
+    automatically. Takes effect only with STORAGE_BACKEND=gcs (the engines
+    read the bucket; they can't read the backend's local disk). Off: exactly
+    main's behaviour, bytes and the 31 MiB cut-off."""
+    return _env_flag("ENGINES_READ_FROM_STORAGE")
+
+
+def auto_price_max_bytes() -> int:
+    """AUTO_PRICE_MAX_BYTES, or the 50 MB default when unset or not a
+    positive whole number. Read at call time."""
+    raw = os.getenv("AUTO_PRICE_MAX_BYTES", "").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return AUTO_PRICE_MAX_BYTES_DEFAULT
+    return value if value > 0 else AUTO_PRICE_MAX_BYTES_DEFAULT
+
+
+def auto_price_limit(engines_read_by_key: bool) -> int:
+    """The smallest file size that is NOT priced automatically.
+
+    With the engines reading the file by its storage key, that is
+    AUTO_PRICE_MAX_BYTES. Sending bytes, it is also capped by what one
+    request to slicer-service/DFM can carry: anything over FORWARD_MAX_BYTES
+    would be refused by Cloud Run before either saw it.
+    """
+    limit = auto_price_max_bytes()
+    if engines_read_by_key:
+        return limit
+    return min(limit, FORWARD_MAX_BYTES + 1)
+
+
+def too_large_to_auto_price(size_bytes: int | None, limit: int) -> bool:
+    """True when a stored file of size_bytes goes to staff instead of the
+    slicer and DFM. An unknown size is never "too large" (main did the same)."""
+    if not isinstance(size_bytes, int) or isinstance(size_bytes, bool) or size_bytes <= 0:
+        return False
+    return size_bytes >= limit
 
 
 def too_large_to_forward(size_bytes: int | None) -> bool:
-    """True when a stored file must not be sent as bytes to slicer/DFM.
-
-    Anything over FORWARD_MAX_BYTES (31 MiB), whatever the flag says: such a
-    request would be refused by Cloud Run before slicer-service or the DFM
-    engine saw it. Every file a single-request upload could ever store (up
-    to Cloud Run's 32 MiB, before #696's 30 MB) that fits is still sent as
-    on main; only bigger ones -- in practice direct uploads -- go to manual
-    review, also after a rollback.
-    """
-    if not isinstance(size_bytes, int) or size_bytes <= 0:
-        return False
-    return size_bytes > FORWARD_MAX_BYTES
+    """True when a stored file must not be sent as bytes to slicer/DFM:
+    over FORWARD_MAX_BYTES (31 MiB), whatever any flag says. Such a request
+    would be refused by Cloud Run before the engine saw it."""
+    return too_large_to_auto_price(size_bytes, FORWARD_MAX_BYTES + 1)
 
 
-def large_file_detail(size_bytes: int | None) -> dict:
-    """The 422 detail for a part that goes to manual review for its size."""
+def large_file_detail(size_bytes: int | None, limit_bytes: int = FORWARD_MAX_BYTES + 1) -> dict:
+    """The 422 detail for a part that goes to manual review for its size.
+    limit_bytes: the smallest size not priced automatically."""
+    if limit_bytes == FORWARD_MAX_BYTES + 1:
+        reason = (
+            "The file is larger than 31 MiB, the most the slicer and the "
+            "printability check can take in one request, so our team prices it."
+        )
+    else:
+        reason = (
+            f"Files of {_format_mb(limit_bytes / 1_000_000)} MB and over are priced by our team, "
+            "not by the automatic slice and printability check."
+        )
     return {
         "code": LARGE_FILE_CODE,
         "message": LARGE_FILE_MESSAGE,
         "sizeBytes": size_bytes,
-        "limitBytes": FORWARD_MAX_BYTES,
-        "reason": (
-            "The file is larger than 31 MiB, the most the slicer and the "
-            "printability check can take in one request, so our team prices it."
-        ),
+        "limitBytes": limit_bytes,
+        "reason": reason,
         "requiresManualReview": True,
     }

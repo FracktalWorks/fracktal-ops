@@ -44,7 +44,7 @@ import { cn } from '@/lib/utils';
 import { analyzeSTLFile } from '@/lib/stlAnalyzer';
 import { analyzeLargeStlFile } from '@/lib/stlHeader';
 import { useUploadConfig } from '@/hooks/useUploadConfig';
-import { LARGE_FILE_MESSAGE, LARGE_FILE_PREVIEW_BYTES, fileTooLargeMessage, filesTooLargeMessage, maxUploadBytes } from '@/lib/uploadLimits';
+import { LARGE_FILE_MESSAGE, LARGE_FILE_PREVIEW_BYTES, autoPriceNote, fileTooLargeMessage, filesTooLargeMessage, maxUploadBytes } from '@/lib/uploadLimits';
 import { uploadFiles, getAuthHeaders, extractErrorMessage } from '@/lib/api';
 import { LocalFileCache } from '@/lib/blobRegistry';
 import { PROCESS_LABELS, type ProcessKey } from '@/lib/applicationMapping';
@@ -1784,6 +1784,11 @@ export default function CustomerHomePage() {
                     [Coming Soon : .step, .stp, .3mf, .obj, .iges, .igs]
                   </p>
                   <p className="text-[10px] sm:text-[11px] text-muted-foreground font-mono tracking-wider uppercase font-semibold">Maximum file size: {maxFileBytes / 1_000_000} MB</p>
+                  {uploadConfig.directUploadEnabled && (
+                    <p className="text-[11px] sm:text-xs text-muted-foreground font-sans mt-0.5" data-testid="auto-price-note">
+                      {autoPriceNote(uploadConfig)}
+                    </p>
+                  )}
                 </div>
 
                 <button
