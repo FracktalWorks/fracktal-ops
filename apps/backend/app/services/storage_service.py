@@ -70,6 +70,17 @@ def is_safe_key(key: str) -> bool:
     return all(seg not in ("", ".", "..") for seg in key.split("/"))
 
 
+# The keys slicer-service and the DFM engine will read from the bucket
+# themselves (storageKey on their /analyze, ENGINES_READ_FROM_STORAGE): a
+# content-addressed STL, quote/ or order/, and nothing else. Both services
+# validate the same pattern (their storage_source.py); keep the three in step.
+_ENGINE_READABLE_KEY = re.compile(r"\A(?:quote|order)/[0-9a-f]{64}\.stl\Z")
+
+
+def is_engine_readable_key(key: Optional[str]) -> bool:
+    return isinstance(key, str) and bool(_ENGINE_READABLE_KEY.match(key))
+
+
 def key_from_file_url(file_url: str) -> str:
     """Storage key for a stored ``UploadedFile.fileUrl`` / ``folderPath``.
 

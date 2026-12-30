@@ -55,12 +55,23 @@ from app.api.core.upload_limits import MAX_UPLOAD_BYTES, FILE_TOO_LARGE_MESSAGE
 # DFM's own triangle cap, not the slicer's 3M (app/core/mesh_limits.py): DFM
 # needs ~4.6 KB of RAM per triangle, and one legal 996k-triangle upload
 # OOM-killed the 4 GiB service (#203, measured 2026-09-30 -- see DFM-Engine's
-# checks/mesh_limits.py). DFM enforces the same number itself; checking here
-# too means the backend never ships it a file it will refuse. Keep in step
-# with DFM's DFM_MAX_TRIANGLES. A part over the cap is still priced (the
-# slicer takes it); only its DFM check is skipped, which routes the order to
-# staff review exactly like any other DFM failure.
-DFM_MAX_TRIANGLES = int(os.environ.get("DFM_MAX_TRIANGLES", "250000"))
+# checks/mesh_limits.py). A part over the cap is still priced (the slicer
+# takes it); only its DFM check is skipped, which routes the order to staff
+# review exactly like any other DFM failure.
+#
+# Since DFM-Engine #11 the engine no longer refuses a mesh over its own
+# 250k analysis budget: it checks a simplified copy, and refuses only above
+# its DFM_MAX_LOAD_TRIANGLES (1.5M). This backend still stops at 250k by
+# default, so most files over ~12 MB never reach DFM. To DFM-check files up
+# to 50 MB (about 1M triangles), a person sets DFM_MAX_LOAD_TRIANGLES on the
+# backend to DFM's own load ceiling once the dfm service has the memory for
+# it (docs/operations/DIRECT-UPLOADS.md, "Automatic prices up to 50 MB").
+# Unset, DFM_MAX_TRIANGLES (the old name) is read as before.
+def _dfm_max_triangles_from_env() -> int:
+    return int(os.environ.get("DFM_MAX_LOAD_TRIANGLES") or os.environ.get("DFM_MAX_TRIANGLES", "250000"))
+
+
+DFM_MAX_TRIANGLES = _dfm_max_triangles_from_env()
 
 logger = logging.getLogger("uvicorn")
 
@@ -147,6 +158,12 @@ class DfmComplexityNotice(RuntimeError):
             self.code = code
 
 
+class DfmStorageKeyUnsupported(RuntimeError):
+    """The engine did not take a storageKey (an engine from before that
+    support, which wants `file`, or one that refused the internal key). The
+    caller may send the bytes instead if they fit in one request."""
+
+
 class DfmFileRejected(RuntimeError):
     """The DFM engine answered 400: it could not read this file. Subclasses
     RuntimeError so callers that treat any DFM failure alike are unchanged."""
@@ -180,6 +197,11 @@ async def analyze_raw_with_dfm_engine(
     rotation_x_deg: float = 0.0,
     rotation_y_deg: float = 0.0,
     rotation_z_deg: float = 0.0,
+    # The file's key in the uploads bucket (quote/<sha256>.stl): sent
+    # instead of the bytes when the engine reads storage itself
+    # (ENGINES_READ_FROM_STORAGE). `content` is still the file's bytes, for
+    # the triangle pre-check and the cache key.
+    storage_key: Optional[str] = None,
 ) -> dict:
     """Calls apps/dfm's /analyze with the internal-key exemption and
     returns apps/dfm's own report (the part card's shape; see
@@ -215,7 +237,7 @@ async def analyze_raw_with_dfm_engine(
     anyway, wasn't worth preserving.
     """
     dfm_url = os.environ.get("DFM_SERVICE_URL", "http://localhost:8006")
-    files = {"file": (filename, content, content_type)}
+    files = None if storage_key else {"file": (filename, content, content_type)}
     data = {
         # Only include overhangThreshold/thinWallLimit when explicitly set by
         # an admin DfmRule. When None, the field is omitted from the form body
@@ -230,6 +252,7 @@ async def analyze_raw_with_dfm_engine(
         "rotationXDeg": str(rotation_x_deg) if rotation_x_deg else None,
         "rotationYDeg": str(rotation_y_deg) if rotation_y_deg else None,
         "rotationZDeg": str(rotation_z_deg) if rotation_z_deg else None,
+        "storageKey": storage_key or None,
     }
     # Filter out None values
     data = {k: v for k, v in data.items() if v is not None}
@@ -301,6 +324,13 @@ async def analyze_raw_with_dfm_engine(
             detail = response.json().get("detail") or response.text
         except ValueError:
             detail = f"DFM service is temporarily unavailable (HTTP {response.status_code}). Please try again in a moment."
+        if storage_key and response.status_code in (403, 422):
+            # 422: an engine without storageKey support asks for `file`;
+            # 403: it refused our internal key for a storage read.
+            logger.warning(
+                f"DFM did not take storageKey for {filename} (HTTP {response.status_code}): {detail}"
+            )
+            raise DfmStorageKeyUnsupported(f"DFM service did not take storageKey (HTTP {response.status_code})")
         if response.status_code == 413:
             raise DfmComplexityNotice(
                 FILE_TOO_LARGE_MESSAGE,
