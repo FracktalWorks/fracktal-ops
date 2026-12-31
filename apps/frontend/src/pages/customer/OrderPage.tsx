@@ -886,6 +886,18 @@ export default function OrderPage() {
                     </p>
                   </div>
                 </div>
+                {order.trackingNumber &&
+                  !String(order.trackingNumber).includes('[CART_SNAPSHOT]') && (
+                  <div className="flex items-start gap-3" data-testid="order-tracking-number">
+                    <Package className="h-4 w-4 text-muted-foreground shrink-0 mt-0.5" />
+                    <div className="text-sm min-w-0">
+                      <p className="font-medium font-mono text-foreground break-all">
+                        {order.trackingNumber}
+                      </p>
+                      <p className="text-xs text-muted-foreground">Tracking number</p>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>

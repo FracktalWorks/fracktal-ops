@@ -190,6 +190,8 @@ def _parse_vendored_materials() -> list[dict]:
         metadata = root.find(f"{ns}metadata")
         name_el = metadata.find(f"{ns}name") if metadata is not None else None
         material_name = name_el.find(f"{ns}material").text if name_el is not None and name_el.find(f"{ns}material") is not None else None
+        label_el = name_el.find(f"{ns}label") if name_el is not None else None
+        material_label = label_el.text.strip() if label_el is not None and label_el.text else None
         props = root.find(f"{ns}properties")
         density = props.find(f"{ns}density").text if props is not None and props.find(f"{ns}density") is not None else None
         weight_el = props.find(f"{ns}weight") if props is not None else None
@@ -208,6 +210,7 @@ def _parse_vendored_materials() -> list[dict]:
         key = re.sub(r"^fracktal_|_175$", "", os.path.basename(path).replace(".xml.fdm_material", ""))
         materials.append({
             "name": material_name or key,
+            "label": material_label,
             "slicerMaterialKey": key,
             "density": float(density) if density else None,
             "printTemperatureC": float(print_temp) if print_temp else None,
@@ -218,16 +221,24 @@ def _parse_vendored_materials() -> list[dict]:
     # onto the same generic name — TPU 85A/95A both say "TPU", and all 4
     # carbon-fiber composites (cf-abs/cf-nylon/cf-pc/cf-petg) say "Carbon
     # Fiber". Material.name is @unique, so any duplicate here would silently
-    # drop 3 of these 4 materials from the seed (found 2026-08-10 — this was
-    # a latent bug even before the directory-path fix above, just never
-    # triggered because the CF variants weren't being read at all). Fix:
-    # any name shared by more than one row gets its slicerMaterialKey's own
-    # distinguishing detail appended.
+    # drop variants from the seed (found 2026-08-10). Prefer the XML's own
+    # human-friendly <label> when present (e.g. "PLA+", "ULTEM 9085" instead
+    # of "PLA (PLAPLUSS)" / "ULTEM (ULTEM9085)"); keep bare base names when
+    # no <label> is set and only one row lacks a label.
     from collections import Counter
     name_counts = Counter(m["name"] for m in materials)
     for m in materials:
         if name_counts[m["name"]] > 1:
+            if m["label"] and m["label"].lower() != m["name"].lower():
+                m["name"] = m["label"]
+            elif m["slicerMaterialKey"].lower() != m["name"].lower():
+                m["name"] = f"{m['name']} ({m['slicerMaterialKey'].upper()})"
+    # Final uniqueness safety guard in case two rows still collide.
+    resolved_counts = Counter(m["name"] for m in materials)
+    for m in materials:
+        if resolved_counts[m["name"]] > 1:
             m["name"] = f"{m['name']} ({m['slicerMaterialKey'].upper()})"
+        m.pop("label", None)
     return materials
 
 

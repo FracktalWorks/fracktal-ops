@@ -46,13 +46,28 @@ export default function CustomerQuotesPage() {
   const [quotes, setQuotes]   = useState<QuoteLineItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError]     = useState<string | null>(null);
+  const [needsAuth, setNeedsAuth] = useState(false);
   const navigate = useNavigate();
 
   const fetchQuotes = async () => {
+    const headers = getAuthHeaders();
+    if (!headers.Authorization) {
+      setQuotes([]);
+      setError(null);
+      setNeedsAuth(true);
+      setLoading(false);
+      return;
+    }
     try {
       setLoading(true);
       setError(null);
-      const res = await fetch(`${BACKEND}/api/customers/quotes`, { headers: getAuthHeaders() });
+      setNeedsAuth(false);
+      const res = await fetch(`${BACKEND}/api/customers/quotes`, { headers });
+      if (res.status === 401) {
+        setQuotes([]);
+        setNeedsAuth(true);
+        return;
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       setQuotes(data.quotes || []);
@@ -163,8 +178,38 @@ export default function CustomerQuotesPage() {
         </div>
       )}
 
+      {/* Signed out / session expired */}
+      {!loading && needsAuth && (
+        <div
+          data-testid="quotes-sign-in-prompt"
+          className="rounded-2xl bg-gradient-to-b from-card/95 via-card/80 to-card/95 backdrop-blur-xl border border-slate-300 dark:border-border/80 p-10 text-center shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_20px_60px_rgba(0,0,0,0.35)] animate-fade-in"
+        >
+          <div className="flex flex-col items-center gap-3">
+            <div className="flex h-14 w-14 items-center justify-center rounded-xl bg-primary/10 border border-primary/20">
+              <FileText className="h-7 w-7 text-primary" />
+            </div>
+            <h3 className="text-lg font-bold text-foreground">Log in to view your quotes</h3>
+            <p className="text-sm text-muted-foreground max-w-sm">
+              Sign in to review quotes our team has priced and sent you.
+            </p>
+            <div className="mt-2 flex flex-wrap items-center justify-center gap-3">
+              <Link
+                to="/login"
+                className="btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-sm"
+              >
+                Sign in
+                <ArrowRight className="h-4 w-4" />
+              </Link>
+              <Link to="/" className="btn-secondary inline-flex items-center gap-2 px-5 py-2.5 text-sm">
+                Upload &amp; Quote Parts
+              </Link>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Error */}
-      {!loading && error && (
+      {!loading && !needsAuth && error && (
         <div className="group relative rounded-2xl bg-gradient-to-b from-card/95 via-card/80 to-card/95 backdrop-blur-xl border border-destructive/30 p-8 text-center shadow-[0_10px_35px_rgba(15,23,42,0.10)] dark:shadow-[0_20px_60px_rgba(0,0,0,0.35)] overflow-hidden animate-fade-in">
           <div className="pointer-events-none absolute -top-16 left-1/2 -translate-x-1/2 h-32 w-32 rounded-full bg-destructive/15 blur-[60px]" />
 
@@ -191,7 +236,7 @@ export default function CustomerQuotesPage() {
       )}
 
       {/* Quotes List */}
-      {!loading && !error && (
+      {!loading && !needsAuth && !error && (
         <>
           {quotes.length === 0 ? (
             <div className="py-6 w-full">

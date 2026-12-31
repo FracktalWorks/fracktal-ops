@@ -84,6 +84,19 @@ class TestBackendRoutesIntegration(unittest.IsolatedAsyncioTestCase):
                 data = res.json()
                 self.assertEqual(data["status"], "ok")
 
+    async def test_deep_health_check_tolerates_brief_db_slowness(self):
+        """A 2.5s DB response (e.g. busy pool) must not trigger a false 503."""
+        async def brief_slow(*args, **kwargs):
+            await asyncio.sleep(2.5)
+            return None
+
+        with patch("main.db") as mock_db:
+            mock_db.execute_raw = AsyncMock(side_effect=brief_slow)
+            async with AsyncClient(transport=self.transport, base_url=self.base_url, follow_redirects=True) as client:
+                res = await client.get("/health")
+                self.assertEqual(res.status_code, 200)
+                self.assertEqual(res.json()["status"], "ok")
+
     async def test_public_materials_endpoint(self):
         mock_materials = [
             MagicMock(

@@ -186,13 +186,18 @@ app.include_router(support.router,          prefix="/api/support-requests", tags
 def main():
     print("Hello from Backend")
 
+HEALTH_DB_TIMEOUT_S = 4.0
+
+
 @app.get("/health")
 async def health():
     try:
-        await asyncio.wait_for(db.execute_raw("SELECT 1"), timeout=2.0)
+        if hasattr(db, "is_connected") and not db.is_connected():
+            await asyncio.wait_for(db.connect(), timeout=HEALTH_DB_TIMEOUT_S)
+        await asyncio.wait_for(db.execute_raw("SELECT 1"), timeout=HEALTH_DB_TIMEOUT_S)
         return {"status": "ok", "database": "connected"}
     except Exception as e:
-        logger.error(f"Health check failed: {e}")
+        logger.error(f"Health check failed: {type(e).__name__}: {e}")
         raise HTTPException(status_code=503, detail={"status": "unhealthy", "database": "disconnected"})
 
 @app.get("/")

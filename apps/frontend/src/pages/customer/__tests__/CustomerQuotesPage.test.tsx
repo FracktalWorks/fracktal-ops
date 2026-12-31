@@ -3,8 +3,12 @@ import { render, screen, waitFor, cleanup } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import CustomerQuotesPage from '../CustomerQuotesPage';
 
+const { getAuthHeadersMock } = vi.hoisted(() => ({
+  getAuthHeadersMock: vi.fn<() => Record<string, string>>(() => ({ Authorization: 'Bearer mock-token' })),
+}));
+
 vi.mock('@/lib/api', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/api')>()),
-  getAuthHeaders: () => ({ Authorization: 'Bearer mock-token' }),
+  getAuthHeaders: () => getAuthHeadersMock(),
 }));
 
 const HASH = 'f096a4e9e1556936a2932628c3c250041f8a739901b854cf642d78019d5e2a4f';
@@ -21,6 +25,7 @@ const baseQuote = {
 
 describe('CustomerQuotesPage — card title', () => {
   beforeEach(() => {
+    getAuthHeadersMock.mockReturnValue({ Authorization: 'Bearer mock-token' });
     window.fetch = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({
@@ -74,5 +79,41 @@ describe('CustomerQuotesPage — card title', () => {
     expect(screen.getByText('Superseded')).toBeInTheDocument();
     expect(screen.getByText('future.stl')).toBeInTheDocument();
     expect(screen.getByText('Some future status')).toBeInTheDocument();
+  });
+
+  it('shows a login prompt without calling /api/customers/quotes when logged out', async () => {
+    getAuthHeadersMock.mockReturnValue({ 'Content-Type': 'application/json' });
+    const fetchSpy = vi.fn();
+    window.fetch = fetchSpy as any;
+
+    render(
+      <MemoryRouter>
+        <CustomerQuotesPage />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByTestId('quotes-sign-in-prompt')).toBeInTheDocument();
+    expect(screen.getByText('Log in to view your quotes')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /sign in/i })).toHaveAttribute('href', '/login');
+    expect(screen.queryByText('Failed to Load Quotes')).not.toBeInTheDocument();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('shows the login prompt instead of Failed to Load Quotes when the server returns 401', async () => {
+    window.fetch = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 401,
+      json: async () => ({ detail: 'Not authenticated' }),
+    }) as any;
+
+    render(
+      <MemoryRouter>
+        <CustomerQuotesPage />
+      </MemoryRouter>
+    );
+
+    expect(await screen.findByTestId('quotes-sign-in-prompt')).toBeInTheDocument();
+    expect(screen.queryByText('Failed to Load Quotes')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /try again/i })).not.toBeInTheDocument();
   });
 });
