@@ -105,8 +105,12 @@ function latestSentAt(lines: QuoteLine[]): string | null {
 function orderRow(o: ListOrder, quote: QuoteRow | undefined): RequestRow {
   const stage = orderStage(o as TodayOrder);
   const items = o.items ?? [];
-  // Once staff have sent a quote it is the price, not the customer's own (#433).
-  const sentQuote = quote && quote.lines.some((l) => l.sentAt) ? quote : undefined;
+  // Once staff have sent an active quote it is the price, not the customer's own (#433).
+  // Cancelled/superseded quote lines do not override the order's actual parts or total.
+  const sentQuote =
+    quote && quote.lines.some((l) => l.sentAt && l.status !== 'cancelled' && l.status !== 'superseded')
+      ? quote
+      : undefined;
   const unpricedParts = sentQuote
     ? sentQuote.lines.filter((l) => !priced(l.calculatedPrice)).length
     : partsNeedingPrice(o as TodayOrder);

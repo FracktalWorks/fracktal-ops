@@ -26,6 +26,7 @@ export interface QuoteLine {
     reviewBeforePayment?: boolean;
     /** needs_quote / quote_sent / quote_rejected while a submitted order is in the quote loop */
     reviewStage?: string | null;
+    totalAmount?: number | null;
   } | null;
   project: { id: string; name: string; displayName?: string; status?: string } | null;
   calculatedPrice: number;
@@ -152,10 +153,16 @@ export function groupQuoteLines(lines: QuoteLine[]): QuoteRow[] {
     const ls = kind === 'order' ? currentQuote(all) : all;
     const first = ls[0];
     const snapshot = ls.find((l) => l.quoteGroupSnapshot)?.quoteGroupSnapshot;
+    const orderTotal = first.order?.totalAmount;
+    const lineSubtotal = ls.reduce((s, l) => s + (l.calculatedPrice || 0) * (l.quantity || 1), 0);
+    const lineTax = ls.reduce((s, l) => s + (l.taxAmount || 0), 0);
+    const lineShipping = ls.reduce((s, l) => s + (l.shippingPrice || 0), 0);
     const total =
       snapshot && typeof snapshot.totalAmount === 'number'
         ? snapshot.totalAmount
-        : Math.round(ls.reduce((s, l) => s + (l.calculatedPrice || 0) * (l.quantity || 1), 0) * 100) / 100;
+        : typeof orderTotal === 'number' && orderTotal > 0
+          ? Math.round(orderTotal * 100) / 100
+          : Math.round((lineSubtotal + lineTax + lineShipping) * 100) / 100;
     const updatedAt = all.reduce((m, l) => (l.createdAt > m ? l.createdAt : m), first.createdAt);
     const stage = all.find((l) => l.order?.reviewStage)?.order?.reviewStage;
     const { status, mixed } = stage ? { status: stage, mixed: false } : summariseStatus(ls);
@@ -173,7 +180,14 @@ export function groupQuoteLines(lines: QuoteLine[]): QuoteRow[] {
  *  or a staff quote sent on its own. The dashboard's Pending Quotes. */
 export function awaitingCustomer(rows: QuoteRow[]): QuoteRow[] {
   // 'viewed': the customer opened it but hasn't answered (review_stage.py counts it as sent).
-  return rows.filter((r) => ['quote_sent', 'sent', 'viewed'].includes(r.status));
+  return rows.filter((r) => {
+    if (!['quote_sent', 'sent', 'viewed'].includes(r.status)) return false;
+    if (r.kind === 'order') {
+      const orderStatus = r.lines.find((l) => l.order)?.order?.status;
+      if (orderStatus && orderStatus !== 'placed') return false;
+    }
+    return true;
+  });
 }
 
 export interface NeedsQuoteOrderLike {

@@ -14,6 +14,7 @@ import {
   isLate,
   isReadyForProduction,
   oldestFirst,
+  orderStage,
   partsNeedingPrice,
   waitedFor,
   type TodayOrder,
@@ -149,6 +150,10 @@ export default function InternalDashboard() {
 
   // ── Record a payment, ready for production, on the floor (open orders).
   const awaitingPayment = useMemo(() => oldestFirst(orders.filter(isAwaitingRecordedPayment)), [orders]);
+  const awaitingPaymentCount = useMemo(
+    () => orders.filter((o) => orderStage(o) === 'awaiting_payment').length,
+    [orders],
+  );
   const ready = useMemo(() => oldestFirst(orders.filter(isReadyForProduction)), [orders]);
   const floor = useMemo(() => floorColumns(orders), [orders]);
   const onFloor = floor.reduce((n, c) => n + c.orders.length, 0);
@@ -316,9 +321,9 @@ export default function InternalDashboard() {
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Kpi value={quotesUnknown ?? pendingQuotes.length} label="Quotes with customers" rule="Sent, waiting for the customer's answer" />
-        <Kpi value={quotesUnknown ?? formatINR(pipelineValue, false)} label="Value with customers" rule="Total of those quotes" testId="dashboard-pipeline-value" />
+        <Kpi value={quotesUnknown ?? formatINR(pipelineValue, false)} label="Value with customers" rule="Total of those quotes (incl. GST & delivery)" testId="dashboard-pipeline-value" />
         <Kpi value={quotesUnknown ?? quotesThisWeek} label="Quotes sent, last 7 days" rule="Requests with a part sent in the last 7 days" />
-        <Kpi value={ordersUnknown ?? awaitingPayment.length + ready.length + onFloor} label="Orders in work" rule="Awaiting payment + ready for production + on the floor" />
+        <Kpi value={ordersUnknown ?? awaitingPaymentCount + ready.length + onFloor} label="Orders in work" rule="Awaiting payment + ready for production + on the floor" />
       </div>
     </div>
   );

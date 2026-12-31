@@ -349,3 +349,33 @@ describe('Orders & quotes: unsent staff quotes failing to load', () => {
     expect(count('shipped')).toBe('1');
   });
 });
+
+describe('Orders & quotes: cancelled quotes do not hide order parts or total', () => {
+  it('falls back to order.items count and order.totalAmount when the only sent quote is cancelled', () => {
+    const cancelledOrder = order('o-can', {
+      status: 'placed',
+      reviewBeforePayment: true,
+      reviewStage: 'needs_quote',
+      totalAmount: 5125.72,
+      items: [
+        { id: 'i1', fileName: 'PH011.stl', totalPrice: 500 },
+        { id: 'i2', fileName: 'Bottom.stl', totalPrice: 1188.02 },
+        { id: 'i3', fileName: 'Top.stl', totalPrice: 2621.91 },
+      ],
+    });
+    q.workQueue = ok({ orders: [cancelledOrder], total: 1 });
+    q.orders = ok([]);
+    q.needsQuote = ok([cancelledOrder]);
+    q.awaiting = ok([]);
+    q.quotes = ok([
+      line('c1', { order: { id: 'o-can', orderNumber: 'FW-o-can', status: 'placed', reviewStage: 'needs_quote' }, quoteGroupId: 'g-can', status: 'cancelled', sentAt: daysAgo(10), calculatedPrice: 1188.02 }),
+      line('c2', { order: { id: 'o-can', orderNumber: 'FW-o-can', status: 'placed', reviewStage: 'needs_quote' }, quoteGroupId: 'g-can', status: 'cancelled', sentAt: daysAgo(10), calculatedPrice: 2621.91 }),
+    ]);
+    q.drafts = ok([]);
+
+    renderList();
+    const row = screen.getByText('FW-o-can').closest('tr')!;
+    expect(within(row).getByText('3')).toBeInTheDocument();
+    expect(within(row).getByText('₹5,125.72')).toBeInTheDocument();
+  });
+});

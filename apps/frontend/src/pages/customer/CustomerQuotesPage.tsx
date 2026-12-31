@@ -16,7 +16,7 @@ const BACKEND = import.meta.env.VITE_BACKEND_URL || 'http://localhost:8001';
 // see GET /api/customers/quotes.
 interface QuoteLineItem {
   id: string;
-  status: 'sent' | 'accepted' | 'rejected';
+  status: string;
   quantity: number;
   color?: string;
   calculatedPrice: number;
@@ -31,9 +31,26 @@ interface QuoteLineItem {
   order?: { id: string; orderNumber: string; status: string };
 }
 
+const PAYABLE_ORDER_STATUSES = new Set(['quote_approved', 'pending_payment']);
+const PAID_ORDER_STATUSES = new Set(['paid', 'confirmed', 'in_production', 'quality_check', 'ready', 'shipped', 'delivered']);
+const CANCELLED_ORDER_STATUSES = new Set(['cancelled', 'refunded']);
+
+function resolveQuoteDisplayStatus(quote: QuoteLineItem, now: Date): string {
+  const isSent = quote.status === 'sent' || quote.status === 'quoted';
+  if (isSent && quote.order?.status) {
+    if (PAYABLE_ORDER_STATUSES.has(quote.order.status)) return 'awaiting_payment';
+    if (PAID_ORDER_STATUSES.has(quote.order.status)) return 'accepted';
+    if (CANCELLED_ORDER_STATUSES.has(quote.order.status)) return 'cancelled';
+  }
+  const isExpired = quote.expiresAt ? new Date(quote.expiresAt) < now : false;
+  if (isSent && isExpired) return 'expired';
+  return quote.status;
+}
+
 const STATUS_CONFIG: Record<string, { label: string; color: string; icon: typeof Clock }> = {
   sent: { label: 'Awaiting your reply', color: 'bg-amber-500/10 text-amber-700 dark:text-amber-500', icon: Clock },
   quoted: { label: 'Awaiting your reply', color: 'bg-amber-500/10 text-amber-700 dark:text-amber-500', icon: Clock },
+  awaiting_payment: { label: 'Awaiting payment', color: 'bg-blue-500/15 text-blue-700 dark:text-blue-400', icon: Clock },
   accepted: { label: 'Accepted', color: 'bg-success/10 text-success', icon: CheckCircle },
   rejected: { label: 'Declined', color: 'bg-destructive/10 text-destructive', icon: XCircle },
   superseded: { label: 'Superseded', color: 'bg-muted text-muted-foreground', icon: RefreshCw },
@@ -65,12 +82,16 @@ export default function CustomerQuotesPage() {
 
   useEffect(() => { fetchQuotes(); }, []);
 
-  const pendingCount = quotes.filter((q) => q.status === 'sent').length;
-  const totalValue = quotes.reduce((sum, q) => {
-    const isExpired = q.expiresAt ? new Date(q.expiresAt) < new Date() : false;
-    if (q.status === 'rejected' || (q.status === 'sent' && isExpired)) return sum;
-    return sum + q.calculatedPrice * q.quantity + q.taxAmount + q.shippingPrice;
-  }, 0);
+  const now = new Date();
+  const activeQuotes = quotes.filter((q) => {
+    const effective = resolveQuoteDisplayStatus(q, now);
+    return effective === 'sent' || effective === 'quoted';
+  });
+  const pendingCount = activeQuotes.length;
+  const totalValue = activeQuotes.reduce(
+    (sum, q) => sum + q.calculatedPrice * q.quantity + q.taxAmount + q.shippingPrice,
+    0,
+  );
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
@@ -147,7 +168,7 @@ export default function CustomerQuotesPage() {
             </div>
             <div>
               <p className="text-2xl font-bold text-foreground tracking-tight">
-                ₹{totalValue.toLocaleString('en-IN', { maximumFractionDigits: 0 })}
+                {formatINR(totalValue, false)}
               </p>
               <p className="text-sm font-medium text-muted-foreground">Active Quote Value</p>
             </div>
@@ -231,8 +252,7 @@ export default function CustomerQuotesPage() {
           ) : (
             <div className="space-y-3">
               {quotes.map((quote, index) => {
-                const isExpired = quote.expiresAt ? new Date(quote.expiresAt) < new Date() : false;
-                const status = isExpired && quote.status === 'sent' ? 'expired' : quote.status;
+                const status = resolveQuoteDisplayStatus(quote, now);
                 const statusInfo = STATUS_CONFIG[status] ?? {
                   label: status ? status.charAt(0).toUpperCase() + status.slice(1).replace(/_/g, ' ') : 'Pending',
                   color: 'bg-muted text-muted-foreground',
@@ -290,7 +310,7 @@ export default function CustomerQuotesPage() {
                             onClick={() => navigate(`/quote/${quote.id}`)}
                             className="btn-primary mt-3 text-sm inline-flex"
                           >
-                            {status === 'sent' ? 'Review Quote' : status === 'accepted' && onlinePayments ? 'View / Pay' : 'View Quote'}
+                            {status === 'sent' || status === 'quoted' ? 'Review Quote' : (status === 'accepted' || status === 'awaiting_payment') && onlinePayments ? 'View / Pay' : 'View Quote'}
                             <ArrowRight className="h-3.5 w-3.5" />
                           </button>
                         </div>
