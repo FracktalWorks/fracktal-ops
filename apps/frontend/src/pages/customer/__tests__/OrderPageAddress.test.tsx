@@ -49,4 +49,22 @@ describe('OrderPage delivery address', () => {
     await waitFor(() => expect(screen.getByText('FW-ADDR-1')).toBeInTheDocument());
     expect(screen.queryByText(/12 MG Road/)).not.toBeInTheDocument();
   });
+
+  it('shows the tracking number in Delivery Details when set and ignores legacy CART_SNAPSHOT notes', async () => {
+    vi.mocked(axios.get).mockResolvedValueOnce({
+      data: { ...order('standard'), status: 'delivered', trackingNumber: 'dtdc 5689558265' },
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByTestId('order-tracking-number')).toBeInTheDocument());
+    expect(screen.getByTestId('order-tracking-number')).toHaveTextContent('dtdc 5689558265');
+    expect(screen.getByTestId('order-tracking-number')).toHaveTextContent('Tracking number');
+    cleanup();
+
+    vi.mocked(axios.get).mockResolvedValueOnce({
+      data: { ...order('standard'), status: 'delivered', trackingNumber: '[CART_SNAPSHOT] old' },
+    });
+    renderPage();
+    await waitFor(() => expect(screen.getByText('FW-ADDR-1')).toBeInTheDocument());
+    expect(screen.queryByTestId('order-tracking-number')).not.toBeInTheDocument();
+  });
 });
