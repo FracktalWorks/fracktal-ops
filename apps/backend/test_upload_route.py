@@ -468,6 +468,36 @@ class TestUploadRoute(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.status_code, 413)
         self.assertEqual(res.json()["detail"], FILE_TOO_LARGE_MESSAGE)
 
+    async def test_multi_file_upload_enforces_limit_per_file_not_combined_content_length(self):
+        """A combined Content-Length header > 50MB must not reject files that are each <= 50MB."""
+        with patch("app.api.routes.upload.storage_service.store_deduped", return_value=(True, "quote/abc.stl", None)):
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.put(
+                    "/api/files/upload",
+                    headers={"content-length": "60000000"},
+                    files=[
+                        ("files", ("part1.stl", b"solid p1\nendsolid p1\n", "application/octet-stream")),
+                        ("files", ("part2.stl", b"solid p2\nendsolid p2\n", "application/octet-stream")),
+                    ],
+                )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(len(res.json()["files"]), 2)
+
+    async def test_upload_exceeding_total_content_length_cap_returns_413(self):
+        """A combined Content-Length header over MAX_FILE_SIZE * 10 must be rejected with HTTP 413."""
+        from app.api.routes.upload import MAX_FILE_SIZE
+        over_cap = str(MAX_FILE_SIZE * 10 + 1)
+        with patch("app.api.routes.upload.storage_service.store_deduped") as mock_store:
+            async with AsyncClient(transport=self.transport, base_url=self.base_url) as client:
+                res = await client.put(
+                    "/api/files/upload",
+                    headers={"content-length": over_cap},
+                    files={"files": ("part1.stl", b"solid p1\nendsolid p1\n", "application/octet-stream")},
+                )
+        self.assertEqual(res.status_code, 413)
+        self.assertIn("Total upload request exceeds the maximum allowed size", res.json()["detail"])
+        mock_store.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

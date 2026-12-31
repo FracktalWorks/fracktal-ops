@@ -757,6 +757,12 @@ export default function OrderPage() {
                 <div className="text-right shrink-0">
                   {item.cannotPrint === true ? (
                     <span className="text-xs font-semibold text-destructive">Cannot be printed</span>
+                  ) : Boolean(order.reviewBeforePayment) &&
+                    order.status === 'placed' &&
+                    order.reviewStage !== 'quote_sent' &&
+                    Boolean(item.reviewReason) &&
+                    !/^Customer asked:/i.test(item.reviewReason || '') ? (
+                    <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">Needs a quote</p>
                   ) : item.totalPrice > 0 ? (
                     <p className="font-mono font-semibold">
                       {formatINR(item.totalPrice, false)}
@@ -809,8 +815,14 @@ export default function OrderPage() {
             </div>
             <div className="flex justify-between">
               <span className="text-muted-foreground">Delivery</span>
-              <span className="font-mono">
-                {formatINR((order.deliveryCost || 0), false)}
+              <span className="font-mono" data-testid="order-shipping-cost">
+                {Boolean(order.reviewBeforePayment) &&
+                order.status === 'placed' &&
+                order.reviewStage !== 'quote_sent' &&
+                order.deliveryMethod !== 'pickup' &&
+                !(order.deliveryCost > 0)
+                  ? 'To be quoted'
+                  : formatINR((order.deliveryCost || 0), false)}
               </span>
             </div>
             <div className="flex justify-between">
@@ -819,7 +831,7 @@ export default function OrderPage() {
             </div>
             <div className="flex justify-between pt-2 border-t border-border">
               <span className="font-semibold">Total</span>
-              <span className="font-mono font-bold text-lg">
+              <span className="font-mono font-bold text-lg" data-testid="order-total-amount">
                 {formatINR((order.totalAmount || 0), false)}
               </span>
             </div>

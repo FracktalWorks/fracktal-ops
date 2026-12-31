@@ -475,21 +475,23 @@ async def place_order(
         # /checkout/shipping-estimate showed. Checked before anything is
         # written (#571): a stale estimate returns 409 with no side effects
         # (it used to create or update the Customer row first).
+        is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
+        # Read once: the shipping rule, Pay Later check below, and payment
+        # mapping in step 3 must agree even if an admin flips the setting mid-request.
+        submit_for_review = await _submits_for_review(body, existing_order)
+
+        # In review-before-payment mode, still resolve the server-calculated
+        # delivery cost (same rule as #559) so no courier order ships for ₹0.
         delivery_cost = await _resolve_checkout_shipping(
             body.delivery.method,
             existing_order=existing_order,
             cart_items=body.cart,
         )
-        if body.expectedDeliveryCostPaise is not None and to_paise(delivery_cost) != body.expectedDeliveryCostPaise:
+        if not submit_for_review and body.expectedDeliveryCostPaise is not None and to_paise(delivery_cost) != body.expectedDeliveryCostPaise:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Shipping charge changed to ₹{delivery_cost:.2f}. Please review the updated total and try again.",
             )
-
-        is_staff = bool(current_user and current_user.get("role") in ("admin", "internal"))
-        # Read once: the Pay Later check below and the payment mapping in
-        # step 3 must agree even if an admin flips the setting mid-request.
-        submit_for_review = await _submits_for_review(body, existing_order)
 
         # Pay Later is credit, and credit is a staff decision per order (#479,
         # owner decision 2026-12-14): staff send such an order to production
@@ -1281,6 +1283,12 @@ async def list_my_quotes(current_user: dict = Depends(get_current_user)):
                 d["taxAmount"] = group_totals["taxAmount"]
                 d["shippingPrice"] = group_totals["shippingPrice"]
                 d["fileName"] = f"Project ({len(group)} files)"
+
+            # Linked orders carry the authoritative delivery charge on Order.deliveryCost
+            # (QuoteLineItem.shippingPrice is 0), matching /quote/:id (_quote_charges).
+            order_delivery = getattr(getattr(first_item, "order", None), "deliveryCost", None)
+            if isinstance(order_delivery, (int, float)) and order_delivery > 0:
+                d["shippingPrice"] = round(float(order_delivery), 2)
                 
             quotes_out.append(d)
 

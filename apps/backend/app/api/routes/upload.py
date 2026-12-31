@@ -177,7 +177,23 @@ async def process_single_file(file: UploadFile, request: Request) -> dict:
 
 
 
-    content = await read_upload_capped(file, MAX_FILE_SIZE, FILE_TOO_LARGE_MESSAGE, request.headers.get("content-length"))
+    # Check the per-file cap per file, not against the combined multipart
+    # Content-Length header (multiple valid files or a single file near the
+    # limit with multipart headers can push total Content-Length past
+    # MAX_FILE_SIZE). Bound the total multipart payload separately so an
+    # oversized request is still rejected before buffering.
+    content_length = request.headers.get("content-length")
+    max_total_bytes = MAX_FILE_SIZE * 10
+    if content_length:
+        try:
+            if int(content_length) > max_total_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Total upload request exceeds the maximum allowed size ({max_total_bytes // 1_000_000} MB).",
+                )
+        except ValueError:
+            pass
+    content = await read_upload_capped(file, MAX_FILE_SIZE, FILE_TOO_LARGE_MESSAGE)
 
     content_type = file.content_type or "application/octet-stream"
 

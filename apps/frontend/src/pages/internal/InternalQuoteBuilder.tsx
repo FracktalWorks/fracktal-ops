@@ -10,6 +10,7 @@ import {
   useMachinesQuery,
   useProcessesQuery,
   useMaterialsQuery,
+  useInfillOptionsQuery,
   usePrecisionOptionsQuery,
   QUERY_KEYS,
 } from '@/hooks/useReferenceData';
@@ -85,8 +86,9 @@ export default function InternalQuoteBuilder() {
   // page is the first one visited in a session. Mirrors the "always live"
   // semantics useAdminStore.getState() gave these call sites before this
   // migration.
-  useMaterialsQuery();
-  usePrecisionOptionsQuery();
+  const { data: materials = [] } = useMaterialsQuery();
+  const { data: infillOptions = [] } = useInfillOptionsQuery();
+  const { data: precisionOptions = [] } = usePrecisionOptionsQuery();
   const queryClient = useQueryClient();
   const { invalidateQuotes, invalidateOrders, invalidateOrder } = useInvalidateInternalData();
 
@@ -1167,6 +1169,9 @@ export default function InternalQuoteBuilder() {
                     item={item}
                     machines={machines}
                     processes={processes}
+                    materials={materials}
+                    infillOptions={infillOptions}
+                    precisionOptions={precisionOptions}
                     onRemove={() =>
                       isPortalQuote
                         ? setLeavingOut({ id: item.id, fileName: item.file.name, folderPath: item.file.url || '' })
@@ -1174,7 +1179,6 @@ export default function InternalQuoteBuilder() {
                     }
                     onUpdateConfig={(config) => {
                       updateItemConfig(item.id, config);
-                      calculateItemPricing(item.id);
                     }}
                     onAnalyze={async () => { await handleAnalyzeItem(item.id, item.file.url || '', item.file.name); }}
                     onOverridePrice={(unitPrice) => overrideItemPrice(item.id, unitPrice)}

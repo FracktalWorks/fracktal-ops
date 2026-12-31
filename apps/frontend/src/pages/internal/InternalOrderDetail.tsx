@@ -219,7 +219,7 @@ export default function InternalOrderDetail() {
   const order = (data || null) as Order | null;
   const error = queryError ? (queryError as Error).message || 'Failed to load order' : null;
   const [updating, setUpdating] = useState(false);
-  const [sending, setSending]   = useState(false);
+  const [sending, setSending] = useState(false);
   const [isApproveOpen, setIsApproveOpen] = useState(false);
   const [isShipOpen, setIsShipOpen] = useState(false);
   const [trackingDraft, setTrackingDraft] = useState('');
@@ -307,7 +307,7 @@ export default function InternalOrderDetail() {
     // A delivery order is shipped with its courier tracking number (the
     // server refuses "shipped" without one): ask for it first.
     if (newStatus === 'shipped' && trackingNumber === undefined
-        && order?.deliveryMethod !== 'pickup' && !order?.trackingNumber?.trim()) {
+      && order?.deliveryMethod !== 'pickup' && !order?.trackingNumber?.trim()) {
       setTrackingDraft('');
       setIsShipOpen(true);
       return;
@@ -633,7 +633,7 @@ export default function InternalOrderDetail() {
   // read as cleared for production. Paid is.
   const trackerStatus = order.status === 'paid' ? 'confirmed'
     : order.status === 'quote_approved' || order.status === 'pending_payment' ? 'placed'
-    : order.status;
+      : order.status;
   // Money that arrived outside the gateway is recorded, not ticked as "Paid".
   // Confirmed too: an unpaid order that reached it can only be unblocked
   // this way (#545); the server keeps it at Confirmed. Placed: a bank
@@ -972,7 +972,7 @@ export default function InternalOrderDetail() {
             style={{ width: `${(currentStatusIndex / (ORDER_STATUSES.length - 1)) * 100}%` }}
           />
           {ORDER_STATUSES.map((s, i) => {
-            const isDone    = i <= currentStatusIndex;
+            const isDone = i <= currentStatusIndex;
             const isCurrent = i === currentStatusIndex;
             return (
               <div key={s} className="flex flex-col items-center gap-2 z-10">
@@ -1102,9 +1102,9 @@ export default function InternalOrderDetail() {
                   const isUnprintable = isItemUnprintable(item);
                   const needsQuote = unpricedItems.includes(item) && !isUnprintable;
                   const material = item.materialName || item.jobItem?.material?.name;
-                  const color    = item.color || item.jobItem?.color;
-                  const process   = item.processName || item.jobItem?.processName || 'FDM';
-                  const infill    = item.infillLabel || (item.jobItem?.infillOption?.percent != null ? `${item.jobItem.infillOption.percent}%` : undefined);
+                  const color = item.color || item.jobItem?.color;
+                  const process = item.processName || item.jobItem?.processName || 'FDM';
+                  const infill = item.infillLabel || (item.jobItem?.infillOption?.percent != null ? `${item.jobItem.infillOption.percent}%` : undefined);
                   const precision = item.precisionLabel;
                   // Show the part the way the customer oriented and priced it (#369).
                   const rotationDeg = itemRotationDeg(item);
@@ -1347,7 +1347,7 @@ export default function InternalOrderDetail() {
                 Every part is marked Cannot Print, so there is nothing to quote. Cancel the order from the status menu: the customer is emailed why each part can't be printed.
               </div>
             ) : order.reviewBeforePayment && !order.paidAt && !order.sentToProductionAt
-                && (order.status === 'quote_approved' || order.status === 'pending_payment') ? (
+              && (order.status === 'quote_approved' || order.status === 'pending_payment') ? (
               // Accepted but not paid: staff can take the quote back if the
               // customer abandoned checkout (#577; the server allows it since
               // #509 and refuses while a checkout is still open or paid).
@@ -1718,7 +1718,7 @@ export default function InternalOrderDetail() {
       </AlertDialog>
 
       {viewingModel && (
-        <Dialog open={!!viewingModel}onOpenChange={(open) => !open && setViewingModel(null)}>
+        <Dialog open={!!viewingModel} onOpenChange={(open) => !open && setViewingModel(null)}>
           <DialogContent className="max-w-4xl bg-card border-border text-foreground p-0 overflow-hidden rounded-2xl shadow-elevated">
             <div className="flex flex-col h-[650px]">
               <div className="flex items-center justify-between p-4 border-b border-border bg-muted/40 pr-12">
