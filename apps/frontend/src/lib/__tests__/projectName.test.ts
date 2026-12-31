@@ -112,6 +112,92 @@ describe('groupQuoteLines (staff Quotes list)', () => {
     expect(awaitingCustomer(rows)).toHaveLength(1);
   });
 
+  it('uses incl-GST order.totalAmount or line tax+shipping so dashboard pipeline matches customer quotes', () => {
+    // Mirrors FW-1A297D32F88 (₹4,687.62 subtotal, ₹843.77 GST, ₹40.00 delivery = ₹5,571.39)
+    // and FW-1A29855CF33 (₹1,008.19 subtotal, ₹181.47 GST, ₹200.52 delivery = ₹1,390.18).
+    const rows = groupQuoteLines([
+      line({
+        id: 'o1-l1',
+        order: { id: 'o1', orderNumber: 'FW-1A297D32F88', reviewStage: 'quote_sent', totalAmount: 5571.39 },
+        quoteGroupId: 'g1',
+        status: 'sent',
+        sentAt: '2026-12-20T06:00:00Z',
+        calculatedPrice: 4687.62,
+        taxAmount: 843.77,
+        shippingPrice: 0,
+      }),
+      line({
+        id: 'o2-l1',
+        order: { id: 'o2', orderNumber: 'FW-1A29855CF33', reviewStage: 'quote_sent', totalAmount: 1390.18 },
+        quoteGroupId: 'g2',
+        status: 'sent',
+        sentAt: '2026-12-21T06:00:00Z',
+        calculatedPrice: 1008.19,
+        taxAmount: 181.47,
+        shippingPrice: 0,
+      }),
+      line({
+        id: 'solo',
+        quoteGroupId: 'g3',
+        status: 'sent',
+        sentAt: '2026-12-22T06:00:00Z',
+        calculatedPrice: 500,
+        taxAmount: 90,
+        shippingPrice: 40,
+      }),
+    ]);
+
+    const byKey = new Map(rows.map((r) => [r.key, r]));
+    expect(byKey.get('order:o1')?.total).toBe(5571.39);
+    expect(byKey.get('order:o2')?.total).toBe(1390.18);
+    expect(byKey.get('quote:g3')?.total).toBe(630);
+    // Pipeline of the two order-backed quotes matches Customer /quotes exactly
+    expect(byKey.get('order:o1')!.total + byKey.get('order:o2')!.total).toBeCloseTo(6961.57, 2);
+  });
+
+  it('prefers quoteGroupSnapshot.totalAmount over order.totalAmount and line sums when present', () => {
+    const rows = groupQuoteLines([
+      line({
+        id: 'snap-1',
+        order: { id: 'o-snap', orderNumber: 'FW-SNAP', reviewStage: 'quote_sent', totalAmount: 9999 },
+        quoteGroupId: 'g-snap',
+        status: 'sent',
+        sentAt: '2026-12-22T06:00:00Z',
+        calculatedPrice: 1000,
+        taxAmount: 180,
+        shippingPrice: 40,
+        quoteGroupSnapshot: { totalAmount: 1120 },
+      }),
+    ]);
+    expect(rows[0].total).toBe(1120);
+  });
+
+  it('excludes order quotes from awaitingCustomer once the order has moved past placed (e.g. pending_payment)', () => {
+    const rows = groupQuoteLines([
+      line({
+        id: 'pending-pay-line',
+        order: { id: 'o-pp', orderNumber: 'FW-1A297D32F88', status: 'pending_payment', reviewStage: 'quote_sent', totalAmount: 5571.39 },
+        quoteGroupId: 'g-pp',
+        status: 'sent',
+        sentAt: '2026-12-20T06:00:00Z',
+        calculatedPrice: 4687.62,
+      }),
+      line({
+        id: 'placed-sent-line',
+        order: { id: 'o-ps', orderNumber: 'FW-1A29855CF33', status: 'placed', reviewStage: 'quote_sent', totalAmount: 1390.18 },
+        quoteGroupId: 'g-ps',
+        status: 'sent',
+        sentAt: '2026-12-21T06:00:00Z',
+        calculatedPrice: 1008.19,
+      }),
+    ]);
+
+    const pending = awaitingCustomer(rows);
+    expect(pending).toHaveLength(1);
+    expect(pending[0].orderNumber).toBe('FW-1A29855CF33');
+    expect(pending[0].total).toBe(1390.18);
+  });
+
   it('an order nobody has quoted yet needs a quote, not "accepted"', () => {
     const order = { id: 'o1', orderNumber: 'FW-1A139B59292', reviewStage: 'needs_quote' };
     const rows = groupQuoteLines([

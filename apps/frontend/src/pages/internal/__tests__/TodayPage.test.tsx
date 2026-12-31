@@ -90,6 +90,9 @@ describe('Today: the work queue', () => {
     expect(screen.getByTestId('today-payment-count')).toHaveTextContent(/^1$/);
     expect(within(block).getByRole('link', { name: 'Record payment for FW-bank' })).toHaveAttribute('href', '/dashboard/orders/bank');
     expect(within(block).queryByText('FW-accepted')).not.toBeInTheDocument();
+    // Orders in work counts ALL awaiting_payment orders (both placed and accepted quotes)
+    const ordersInWorkCard = screen.getByText('Orders in work').parentElement!;
+    expect(ordersInWorkCard).toHaveTextContent(/^2/);
   });
 
   it('says so when more open orders exist than were loaded', () => {

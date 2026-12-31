@@ -423,10 +423,21 @@ export default function QuoteDetailPage() {
     sent: { label: 'Awaiting your reply', color: 'bg-amber-500/10 text-amber-700 dark:text-amber-500', icon: Clock },
     accepted: { label: 'Accepted', color: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-500', icon: CheckCircle },
     rejected: { label: 'Declined', color: 'bg-destructive/10 text-destructive', icon: XCircle },
+    cancelled: { label: 'Cancelled', color: 'bg-muted text-muted-foreground', icon: XCircle },
     expired: { label: 'Expired', color: 'bg-muted text-muted-foreground', icon: Clock },
   };
 
-  const status = isExpired && quoteGroup.status === 'sent' ? 'expired' : quoteGroup.status;
+  const orderStatus = quote.order?.status;
+  const orderAlreadyAccepted = !!orderStatus && (PAYABLE_ORDER_STATUSES.has(orderStatus) || PAID_ORDER_STATUSES.has(orderStatus));
+  const orderCancelled = orderStatus === 'cancelled' || orderStatus === 'refunded';
+  const status =
+    quoteGroup.status === 'sent' && orderAlreadyAccepted
+      ? 'accepted'
+      : quoteGroup.status === 'sent' && orderCancelled
+        ? 'cancelled'
+        : isExpired && quoteGroup.status === 'sent'
+          ? 'expired'
+          : quoteGroup.status;
   const statusInfo = statusConfig[status];
   const StatusIcon = statusInfo.icon;
 
